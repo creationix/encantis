@@ -2827,4 +2827,26 @@ mod tests {
         assert_eq!(names.len(), 3, "{names:?}");
         assert!(names[0] != names[1] && names[1] == format!("{}~2>", &names[0][..names[0].len() - 1]), "{names:?}");
     }
+
+    /// The name of an application in an error has a `_` for a number that
+    /// is long and written nowhere, with what it depends on, as the rest of
+    /// the message has: the marks that stand for it until then are in no
+    /// message.
+    #[test]
+    fn a_number_in_the_name_of_an_application_is_shown() {
+        let mut source = String::new();
+        for level in 0..20 {
+            let next = level + 1;
+            source +=
+                &format!("func T{level}(comptime k: u32) -> type => (x: *T{next}((k + 1) * (k + 1)), y: *T{next}((k + 1) * (k + 1)))\n");
+        }
+        source += "func T20(comptime k: u32) -> type => (z: u32#(k + 1))\nfunc f(comptime n: u32, p: *T8(n)) -> u32 => 1\n";
+        let compiled = crate::compile(&source, crate::Options::default());
+        let said: Vec<&str> = compiled.diagnostics.iter().map(|d| d.message.as_str()).collect();
+        assert!(!said.is_empty(), "the squares do not fit a u32");
+        for message in &said {
+            assert!(!message.contains(|c: char| c.is_control()), "{message:?}");
+        }
+        assert!(said[0].ends_with(", in T13(_) (_ depends on n)"), "{said:?}");
+    }
 }

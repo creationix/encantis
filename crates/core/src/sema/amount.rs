@@ -97,8 +97,10 @@ impl From<&Side> for Operand {
 enum What {
     /// What a number parameter is given
     Given,
-    /// The size of a type: one number, with the sizes it is made of
-    Size(Vec<Amount>),
+    /// The size of a type, with the sizes it is made of, and whether it is
+    /// one number: that of a `T` of no number class is any `u32`, and
+    /// another where it is asked again (reference 8.7)
+    Size(Vec<Amount>, bool),
     /// Any number between its ends. It may stand for more than one, so it is
     /// not known to be the number that it is itself
     Any,
@@ -227,10 +229,16 @@ impl Amount {
 
     /// The size of a type, by how it is written or by the sizes it is made
     /// of: from `least` on, a `u32`. Where that is not known, as of a `T` of
-    /// no number class, it may be any number (reference 8.7).
+    /// no number class, it may be any number (reference 8.7), which is any
+    /// that a `u32` holds, as a size is one.
     pub fn size(written: Option<String>, of: Vec<Amount>, least: Option<BigInt>) -> Amount {
-        let most = least.is_some().then(|| u32::MAX.into());
-        Amount::new(written, What::Size(of), Ends { least, most })
+        let one = least.is_some();
+        Amount::new(written, What::Size(of, one), Ends { least: Some(least.unwrap_or_default()), most: Some(u32::MAX.into()) })
+    }
+
+    /// Whether it is one number, the same wherever it is asked.
+    pub fn is_one(&self) -> bool {
+        self.form().is_some()
     }
 
     /// Takes a parameter to be given a number of these alone.
@@ -317,7 +325,7 @@ impl Amount {
     pub fn ends(&self) -> Ends {
         let own = || self.0.own.borrow().clone();
         match &self.0.what {
-            What::Given | What::Size(_) | What::Any => own(),
+            What::Given | What::Size(..) | What::Any => own(),
             What::Sum { form, .. } => own().and(form.ends()),
             What::Within(of) => own().and(of.ends()),
             What::Step { step, sides, .. } => {
@@ -334,8 +342,8 @@ impl Amount {
     /// It as a sum of amounts, where all it is computed from is one number.
     fn form(&self) -> Option<Form> {
         match &self.0.what {
-            What::Size(_) if self.0.own.borrow().least.is_none() => None,
-            What::Given | What::Size(_) | What::Step { whole: true, .. } => {
+            What::Size(_, false) => None,
+            What::Given | What::Size(..) | What::Step { whole: true, .. } => {
                 Some(Form { terms: vec![(self.clone(), BigInt::one())], constant: BigInt::zero() })
             }
             What::Sum { form, .. } => Some(form.clone()),
@@ -380,7 +388,7 @@ impl Amount {
                     }
                 }
             }
-            What::Size(_) | What::Any | What::Step { .. } => {}
+            What::Size(..) | What::Any | What::Step { .. } => {}
         }
     }
 
@@ -401,7 +409,7 @@ impl Amount {
             let before = todo.len();
             match &amount.0.what {
                 What::Given | What::Any => {}
-                What::Size(of) => todo.extend(of.iter().cloned()),
+                What::Size(of, _) => todo.extend(of.iter().cloned()),
                 What::Sum { form, .. } => todo.extend(form.terms.iter().map(|(of, _)| of.clone())),
                 What::Within(of) => todo.push(of.clone()),
                 What::Step { sides, .. } => {
@@ -419,7 +427,7 @@ impl Amount {
     fn unnamed(&self) -> String {
         let mut names = String::new();
         for of in self.made_of() {
-            if let (What::Given | What::Size(_), Some(name)) = (&of.0.what, of.text()) {
+            if let (What::Given | What::Size(..), Some(name)) = (&of.0.what, of.text()) {
                 names.push(NAMES);
                 names.push_str(name);
             }
@@ -449,9 +457,9 @@ impl Amount {
     /// nothing.
     pub fn as_bound(&self) -> Option<String> {
         match (self.0.written.get().filter(|written| written.len() <= WRITTEN), &self.0.shown) {
-            (Some(written), _) => Some(format!("({written})")),
+            (Some(written), _) => Some(format!("({})", bare(written))),
             (None, Some(shown)) => Some(shown.clone()),
-            (None, None) => self.made_of().iter().any(|of| matches!(of.0.what, What::Given | What::Size(_))).then(|| self.unnamed()),
+            (None, None) => self.made_of().iter().any(|of| matches!(of.0.what, What::Given | What::Size(..))).then(|| self.unnamed()),
         }
     }
 
@@ -504,7 +512,18 @@ fn floor(of: &BigInt, by: &BigInt) -> BigInt {
 
 /// Without the parentheses around it, if they are.
 fn bare(text: &str) -> &str {
-    text.strip_prefix('(').and_then(|text| text.strip_suffix(')')).unwrap_or(text)
+    let Some(inner) = text.strip_prefix('(').and_then(|text| text.strip_suffix(')')) else { return text };
+    // (`(a) + (b)` is in no pair of its own)
+    let mut depth = 0i32;
+    let closes = inner.chars().any(|c| {
+        depth += i32::from(c == '(') - i32::from(c == ')');
+        depth < 0
+    });
+    if closes {
+        text
+    } else {
+        inner
+    }
 }
 
 /// The least that `a` is more than `b` by, whatever they are: more than 0
@@ -959,7 +978,7 @@ mod tests {
             assert_eq!(once, again);
             let of = match &once.0.what {
                 What::Given => 0,
-                What::Size(_) => 1,
+                What::Size(..) => 1,
                 What::Any => 2,
                 What::Sum { .. } => 3,
                 What::Step { .. } => 4,

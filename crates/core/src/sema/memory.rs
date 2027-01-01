@@ -3273,6 +3273,17 @@ impl<'a> Checker<'a> {
         Some((at, start, end, whole))
     }
 
+    /// Where the data is that a range is of whose bounds are constants,
+    /// one of them a number that each instance of a generic has otherwise.
+    pub(super) fn static_range_of_numbers(&self, value: &Expr) -> Option<(DataId, u32)> {
+        let ExprKind::Range { of, start, end, len, .. } = &value.kind else { return None };
+        let (at, _) = self.static_elements(of, len.as_ref())?;
+        let bounds = || start.iter().chain(end.iter());
+        let constant = |bound: &Expr| matches!(self.constant_value(bound), Some(Const::Int(_) | Const::Open(_)));
+        (bounds().all(|bound| constant(bound)) && bounds().any(|bound| matches!(self.constant_value(bound), Some(Const::Open(_)))))
+            .then_some(at)
+    }
+
     /// Whether a value is a none that is known where the program is
     /// compiled: one that is written, and the range of data, or the
     /// address of an element of it, that constants say is not there.
@@ -3312,7 +3323,11 @@ impl<'a> Checker<'a> {
         let whole = value.clone();
         let mut computed = Vec::new();
         let lay = self.lay_of(value, at, false, &mut computed)?;
-        if !computed.is_empty() {
+        // (a range of data with a number for a bound that each instance of
+        // a generic has otherwise is a constant in each: the look at the
+        // declaration stores nothing, as it lays nothing out)
+        let constant_in_each = self.look && self.static_range_of_numbers(&whole).is_some();
+        if !computed.is_empty() && !constant_in_each {
             let whole = self.placed_parts(whole);
             stores.push((Some(at), whole));
         }

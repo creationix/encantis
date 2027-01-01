@@ -31,9 +31,12 @@ pub struct Diagnostic {
 
 impl Diagnostic {
     /// Names what it is an error of, an instance: `, in f(n = 2)`.
+    /// (A number of its name that is written nowhere is a `_`, with what
+    /// it depends on, as one in the message is.)
     pub fn of(&mut self, instance: &str) {
         let at = self.hint.unwrap_or(self.message.len());
         self.message.insert_str(at, &format!(", in {instance}"));
+        self.message = crate::sema::amount::depends(std::mem::take(&mut self.message));
     }
 
     pub fn error(span: Span, message: impl Into<String>) -> Diagnostic {

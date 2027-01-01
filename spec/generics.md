@@ -5416,6 +5416,157 @@ index 304 out of bounds for *[4]u8, in cast(n = 4)
 index 4 out of bounds for *[4]u8, in size(T = u32)
 ```
 
+What two paths say is known after them where some number makes it one thing: with `n` 2, `i + n < s.len` is `i + 2 < s.len`. Another number's instance says what is not proven there.
+
+```ents
+func f(comptime n: u32, s: []u8, i: u32) -> u8 {
+  let c: u8 = 0
+  if i + n < s.len { c += 1 } elif i + 2 < s.len { c += 2 } else { return 0 }
+  return s[i + 2] + c
+}
+func g(comptime n: u32, s: []u8, i: u32) -> u8 {
+  let c: u8 = 0
+  if i + 2 < s.len { c += 1 } elif i + n < s.len { c += 2 } else { return 0 }
+  return s[i + n] + c
+}
+
+test "the number that makes both paths one" {
+  assert f(2, "abcd", 1) == 'e' && g(2, "abcd", 1) == 'e' && f(2, "abcd", 2) == 0
+}
+```
+
+```ents
+func f(comptime n: u32, s: []u8, i: u32) -> u8 {
+  let c: u8 = 0
+  if i + n < s.len { c += 1 } elif i + 2 < s.len { c += 2 } else { return 0 }
+  return s[i + 2] + c
+}
+export func e(s: []u8, i: u32) -> u8 => f(3, s, i)
+```
+
+```errors
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }), in f(n = 3)
+```
+
+What is known of one element is known of the element that a number picks, for the number that picks it, also where the element is read as other numbers.
+
+```ents
+func first(comptime n: u32, s: []u8, t: []u8, i: u32) -> u32 {
+  let a = [s, t]
+  assert i < a[0].u32.len
+  return a[n % 2].u32[i]
+}
+data words = [1:u32, 2, 3]
+data bytes = [9:u8, 0, 0, 0]
+
+test "the element that the proof is of" { assert first(2, words[..].u8, bytes, 2) == 3 }
+```
+
+```ents
+func first(comptime n: u32, s: []u8, t: []u8, i: u32) -> u32 {
+  let a = [s, t]
+  assert i < a[0].u32.len
+  return a[n % 2].u32[i]
+}
+export func e(s: []u8, t: []u8, i: u32) -> u32 => first(1, s, t, i)
+```
+
+```errors
+runtime index on []u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }), in first(n = 1)
+```
+
+What is known of the element that a number picks is known of that element, and of nothing else: its type's range is no range of another variable.
+
+```ents
+func one(comptime n: u32, comptime m: u32, q: *[4]u8, j: u32, a: [n]u32#4) -> u8 {
+  let x = a[m]
+  let y: u8 = j
+  return q[j]
+}
+func two(comptime n: u32, comptime m: u32, q: *[4]u8, j: u32, a: [n](u32#4, u8)) -> u8 {
+  let x = a[m]
+  return q[x.0] + q[j]
+}
+```
+
+```errors
+cannot assign u32 to u8
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+An array of 4294967295 bytes holds every end that a range can have, so a range of a `*[n]u8` with ends that are in order is right for some number. Another number's instance says that it may be none.
+
+```ents
+func keep(xs: []u8) -> u32 => xs.len
+func whole(xs: *[4294967295]u8, a: u32, b: u32) -> u32 {
+  return 0 when a > b
+  return keep(xs[a..b])
+}
+func some(comptime n: u32, xs: *[n]u8, a: u32, b: u32) -> u32 {
+  return 0 when a > b
+  return keep(xs[a..b])
+}
+```
+
+```ents
+func keep(xs: []u8) -> u32 => xs.len
+func some(comptime n: u32, xs: *[n]u8, a: u32, b: u32) -> u32 {
+  return 0 when a > b
+  return keep(xs[a..b])
+}
+func less(xs: *[4294967294]u8, a: u32, b: u32) -> u32 {
+  return 0 when a > b
+  return keep(xs[a..b])
+}
+export func e(xs: *[8]u8, a: u32, b: u32) -> u32 => some(8, xs, a, b)
+```
+
+```errors
+argument 1: cannot assign ?[]u8 to []u8: it may be none — resolve it with 'if let' or '??' first
+no function 'keep' accepts (?[]u8), in some(n = 8)
+```
+
+The size of a `T` that is no number may be any number that a `u32` holds, as a size is one. So what no size makes right is said where the generic is declared.
+
+```ents
+func small(comptime T: type, j: u32) -> u32#(5 - sizeof(T)) => j
+func more(comptime T: eq, j: u32) -> u32 {
+  let x: u32#(sizeof((T, u32)) + 1) = j
+  return x
+}
+```
+
+```errors
+cannot assign u32 to u32#(5 - sizeof(T))
+cannot assign u32 to u32#(sizeof((T, u32)) + 1)
+```
+
+A range of data from a number on is a constant in each instance, so it may stand where a literal is laid out.
+
+```ents
+data table = "abcdefgh"
+func rows(comptime n: u32) -> u32 {
+  let x: *[][]u8 = &[&[6], table[n..]]
+  if let row = x.*[1] { return row.len }
+  return 99
+}
+export memory 1
+
+test "a range of data from a number on" { assert rows(2) == 6 && rows(8) == 0 }
+```
+
+A bound that is computed is written in one pair of parentheses.
+
+```ents
+func Ring(comptime m: u32) -> type => (a: u8, len: u32#m, items: [m]u8)
+func f(comptime n: u32, r: *Ring(n + 1)) -> bool => r.len
+```
+
+```errors
+cannot assign u32#(n + 1) to bool
+```
+
 An element that a number picks of an array written out is one of those written: it takes the type of its place as one that a constant picks does, and is told as one is.
 
 ```ents

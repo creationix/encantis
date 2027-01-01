@@ -349,12 +349,24 @@ impl<'a> Checker<'a> {
             if a == b {
                 return !strict;
             }
-            let said = self.sums.pair(a, b).and_then(|pair| self.state.as_ref().and_then(|state| state.facts.order(pair)));
+            let said = self.sums.pair(a, b).and_then(|pair| self.order_said(pair));
             if said.is_some_and(|less| less || !strict) {
                 return true;
             }
         }
         self.most_proven(a).is_some_and(|most| self.for_some(most.ordered(self.least_of(b), strict)))
+    }
+
+    /// Whether the low sum of a pair is known to be at most the high one,
+    /// and whether to be less: what a comparison said, or what two paths
+    /// that met know for some number (`Checker::join`).
+    fn order_said(&self, pair: u32) -> Option<bool> {
+        let facts = &self.state.as_ref()?.facts;
+        facts.order(pair).or_else(|| {
+            let less = facts.order_for_some(pair)?;
+            self.by_some.set(true);
+            Some(less)
+        })
     }
 
     /// Whether something is so for some number, in a proof. Where it is not
@@ -425,7 +437,7 @@ impl<'a> Checker<'a> {
         if asked_again && open(a, b) {
             return may(a, b);
         }
-        let order = |pair: u32| self.state.as_ref().and_then(|state| state.facts.order(pair));
+        let order = |pair: u32| self.order_said(pair);
         // (what is below a value that is a number is below the number,
         // and what is above one is above it; nothing is below 0, so what
         // is said to be is where nothing runs, and 0 does for it)
@@ -1182,8 +1194,11 @@ impl<'a> Checker<'a> {
     pub(super) fn range_proven(&self, start: Option<&Side>, end: Option<&Side>, len: Option<&Side>) -> bool {
         let zero = Side::of_number(0);
         let start = start.unwrap_or(&zero);
+        // (a bound is a word, and no word is more than 4294967295: a length
+        // that is that much holds each)
+        let every = Count::from(u64::from(u32::MAX));
         let ends = match (end, len) {
-            (Some(end), Some(len)) => self.at_most(end, len, false),
+            (Some(end), Some(len)) => self.at_most(end, len, false) || self.for_some(every.ordered(self.least_of(len), false)),
             _ => true,
         };
         ends && end.or(len).is_none_or(|end| self.at_most(start, end, false))

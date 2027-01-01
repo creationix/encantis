@@ -564,7 +564,12 @@ impl Types {
                         Count::Open(of) => Some(of),
                         Count::Known(_) => None,
                     });
-                    let least = fields.iter().map(|field| self.size(field.ty).ends().least).sum::<Option<BigInt>>();
+                    // (with a field of a size that is any number it is any)
+                    let least = fields.iter().map(|field| match self.size(field.ty) {
+                        Count::Open(of) if !of.is_one() => None,
+                        size => size.ends().least,
+                    });
+                    let least = least.sum::<Option<BigInt>>();
                     Count::Open(Amount::size(None, of.collect(), least))
                 }
                 _ => Count::Open(Amount::size(None, Vec::new(), None)),

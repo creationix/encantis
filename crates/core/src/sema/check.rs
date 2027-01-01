@@ -3101,9 +3101,37 @@ impl<'a> Checker<'a> {
     }
 
     /// What is assigned where either path may have been taken.
-    pub(super) fn join(&self, a: Assigned, b: Assigned) -> Assigned {
+    ///
+    /// In the look at a generic's declaration, an order that one path said
+    /// and the other knows for some number is known so after them: with
+    /// `x + n < len` on one and `x + 2 < len` on the other, both are, as
+    /// they are one where `n` is 2 (reference 8.7).
+    pub(super) fn join(&mut self, a: Assigned, b: Assigned) -> Assigned {
         match (a, b) {
             (None, other) | (other, None) => other,
+            (Some(a), Some(b)) if self.look && self.sums.has_open() => {
+                let mut one_sided = Vec::new();
+                let paths = [b.clone(), a.clone()];
+                let mut met = a.meet_noting(b, &|a, b| self.joined_value(a, b), &mut one_sided);
+                if one_sided.is_empty() {
+                    return Some(met);
+                }
+                let (around, by_some) = (self.state.take(), self.by_some.get());
+                for (other, ours) in paths.into_iter().zip([true, false]) {
+                    // (the path that did not say it)
+                    self.state = Some(other);
+                    for &(pair, strict, _) in one_sided.iter().filter(|(_, _, of)| *of == ours) {
+                        let Some((low, high)) = self.sums.pair_of(pair) else { continue };
+                        let (low, high) = (self.side_of(self.value_sum(low)), self.side_of(self.value_sum(high)));
+                        if self.at_most(&low, &high, strict) {
+                            met.facts.ordered_for_some(pair, strict);
+                        }
+                    }
+                }
+                self.by_some.set(by_some);
+                self.state = around;
+                Some(met)
+            }
             (Some(a), Some(b)) => Some(a.meet(b, &|a, b| self.joined_value(a, b))),
         }
     }
@@ -3112,7 +3140,7 @@ impl<'a> Checker<'a> {
     /// not both of two: `||` narrows only where it is false, and `&&`
     /// where it is true (reference, Ranged Integers), so what was said
     /// is what had been said `before` the condition.
-    pub(super) fn either(&self, a: Assigned, b: Assigned, before: &Option<Facts>) -> Assigned {
+    pub(super) fn either(&mut self, a: Assigned, b: Assigned, before: &Option<Facts>) -> Assigned {
         let mut met = self.join(a, b);
         if let (Some(met), Some(before)) = (&mut met, before) {
             met.facts.known_as(before);

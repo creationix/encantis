@@ -2012,7 +2012,7 @@ impl<'a> Checker<'a> {
         self.element_sites(Some(value), &mut sites);
         let elements: Option<Vec<Expr>> = sites.into_iter().map(|site| site.cloned()).collect();
         let Some((last, others)) = elements.as_deref().and_then(|elements| elements.split_last()) else {
-            return self.any_value(elem, span);
+            return self.any_value_among(elem, span, Some(value));
         };
         let ty = self.ty_of(elem);
         let block = |element: &Expr| Block { stmts: Vec::new(), value: Some(Box::new(element.clone())) };
@@ -2023,10 +2023,41 @@ impl<'a> Checker<'a> {
 
     /// A value of a type which each instance has otherwise.
     pub(super) fn any_value(&mut self, ty: TyId, span: Span) -> Expr {
+        self.any_value_among(ty, span, None)
+    }
+
+    /// The same. `among`: the array it is an element of, which says what it
+    /// may be where that is a variable of few registers: one of what they
+    /// hold, and no other value. So what is known of it, its type's range
+    /// too, is known of no variable beside the array (`Sums::alike`).
+    fn any_value_among(&mut self, ty: TyId, span: Span, among: Option<&Expr>) -> Expr {
+        const FEW: u32 = 64;
+        let held: Option<Vec<super::sums::Sum>> = among.and_then(|array| {
+            let ExprKind::Local(of, _) = array.kind else { return None };
+            let registers = self.types().count(array.ty()) as u32;
+            if registers > FEW {
+                return None;
+            }
+            (0..registers)
+                .map(|index| {
+                    let register = self.register(of, index)?;
+                    Some(super::sums::Sum::value(self.state.as_ref()?.facts.value(register)))
+                })
+                .collect()
+        });
         let local = self.new_local("_", ty, span.start);
         self.assign(local);
         let count = self.types().count(ty) as u32;
         self.holds_either(local, 0, count);
+        if let Some(held) = &held {
+            let held: Vec<&super::sums::Sum> = held.iter().collect();
+            for index in 0..count {
+                let value = self.register(local, index).and_then(|register| Some(self.state.as_ref()?.facts.value(register)));
+                if let Some(value) = value {
+                    self.sums.is_open_of(value, &held);
+                }
+            }
+        }
         let when = self.now();
         self.narrowed(Expr { kind: ExprKind::Local(local, when), ty: is(ty), span })
     }
@@ -2436,6 +2467,15 @@ impl<'a> Checker<'a> {
                 true
             }
             // (and so is a range of data)
+            // (in the look at a generic's declaration a bound may be a
+            // number that each instance has otherwise: it is a constant
+            // in each, and a look lays nothing out)
+            ExprKind::Range { .. } if self.look && self.static_range_of_numbers(e).is_some() => {
+                let Some(at) = self.static_range_of_numbers(e) else { return false };
+                out.push(super::hir::Init::Address(at.0, at.1));
+                out.push(super::hir::Init::Const(Const::Int(num_bigint::BigInt::from(0))));
+                true
+            }
             ExprKind::Range { .. } | ExprKind::View { .. } => match self.static_slice(e) {
                 Some(((id, more), len)) => {
                     out.push(super::hir::Init::Address(id, more));
