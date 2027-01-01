@@ -293,6 +293,7 @@ impl<'a> Checker<'a> {
     /// is known here of a value is known in that one too (`captured`).
     pub fn enter(&mut self, cx: FuncCx, result: TyId) {
         use std::mem::{replace, take};
+        self.reads_all();
         let inside = self.state.as_ref().map_or_else(Flow::default, |state| state.inside(self.make(), self.make()));
         let registers = self.registers.nested();
         let outer = Outer {

@@ -309,6 +309,8 @@ impl Capturing {
 /// of the block writes, and the variables whose values the call has read
 /// as they are there.
 pub struct Frozen {
+    /// The deferred call that it is in the value of, which runs later still
+    around: Option<Box<Frozen>>,
     later: Option<Later>,
     /// How many variables there were where it starts
     locals: u32,
@@ -316,6 +318,22 @@ pub struct Frozen {
     /// What the call was found to write
     wrote: Vec<(LocalId, u32, u32)>,
     stored: bool,
+}
+
+impl Frozen {
+    /// A variable of `count` registers is read: the ones that hold another
+    /// value where the call runs. Where it was read before, its registers
+    /// hold what they do there since then.
+    fn reads(&mut self, local: LocalId, name: &str, count: u32) -> Vec<Part> {
+        let mut written = self.around.as_mut().map_or(Vec::new(), |around| around.reads(local, name, count));
+        if self.read.insert(local) {
+            match &self.later {
+                Some(later) => written.extend(later.writes.registers_after(later.at, name, count)),
+                None => written.push(Part::whole(count)),
+            }
+        }
+        written
+    }
 }
 
 /// Whether control can go from a place on to the start of the code that
@@ -1422,8 +1440,8 @@ impl<'a> Checker<'a> {
     }
 
     /// A deferred call starts: it reads each variable as it is where the
-    /// block is left. Gives what was around the call.
-    pub(super) fn freeze(&mut self) -> Option<Frozen> {
+    /// block is left.
+    pub(super) fn freeze(&mut self) {
         let later = self.later();
         // (what it reads from memory and from a global is what is there
         // where it runs. No statement writes it here: no error puts what
@@ -1434,15 +1452,18 @@ impl<'a> Checker<'a> {
             self.memory_written();
         }
         self.cause = cause;
-        self.frozen.replace(Frozen { later, locals: self.locals.len() as u32, read: HashSet::new(), wrote: Vec::new(), stored: false })
+        let around = self.frozen.take().map(Box::new);
+        let locals = self.locals.len() as u32;
+        self.frozen = Some(Frozen { around, later, locals, read: HashSet::new(), wrote: Vec::new(), stored: false });
     }
 
     /// The deferred call has been checked, with `before` it what is here:
     /// it writes `written` where it runs, which is what this gives. A variable is written where the
     /// code names what writes it, too (reference, How long it lasts).
-    pub(super) fn defers(&mut self, written: &Written, around: Option<Frozen>, before: super::check::Assigned) -> Option<Run> {
+    pub(super) fn defers(&mut self, written: &Written, before: super::check::Assigned) -> Option<Run> {
         let locals = self.locals.len() as u32;
-        let frozen = std::mem::replace(&mut self.frozen, around)?;
+        let frozen = self.frozen.take()?;
+        self.frozen = frozen.around.map(|around| *around);
         // (what it writes, a deferred call that it is in writes too)
         if let Some(around) = &mut self.frozen {
             around.wrote.extend(&frozen.wrote);
@@ -1471,16 +1492,8 @@ impl<'a> Checker<'a> {
     /// block writes holds another value where the call runs.
     pub(super) fn reads(&mut self, local: LocalId) {
         let Some(frozen) = &mut self.frozen else { return };
-        if !frozen.read.insert(local) {
-            return;
-        }
         let variable = &self.locals[local.0 as usize];
-        let count = self.program.types.count(variable.ty) as u32;
-        // (the registers of it that the rest of the block writes)
-        let written = match &frozen.later {
-            Some(later) => later.writes.registers_after(later.at, &variable.name, count),
-            None => vec![Part::whole(count)],
-        };
+        let written = frozen.reads(local, &variable.name, self.program.types.count(variable.ty) as u32);
         // (no statement of the function writes it here: no error puts
         // what it finds down to one)
         let cause = std::mem::replace(&mut self.cause, Cause::Nothing);
@@ -1488,6 +1501,14 @@ impl<'a> Checker<'a> {
             self.renew_part(local, part);
         }
         self.cause = cause;
+    }
+
+    /// A nested function is declared: in a deferred call it is called where
+    /// that runs, and may read any variable as it is there.
+    pub(super) fn reads_all(&mut self) {
+        if self.frozen.is_some() {
+            (0..self.locals.len() as u32).for_each(|local| self.reads(LocalId(local)));
+        }
     }
 }
 
@@ -1648,6 +1669,9 @@ export {f}
             "func f(x: u32, c: bool) { assert x < 12  defer min(buf[x], 1)  if c { x = 2000  return }  seen = 1 }",
             "func f(x: u32) { assert x < 12  do { defer min(buf[x], 1)  if x > 1 { x = 2000  break }  seen = 2 } }",
             "func f() { assert cur.at < 12  defer min(buf[cur.at], 1)  cur.at = 2000 }",
+            // (in the value of another, and in a nested function there)
+            "func f(x: u32) { assert x < 12  defer min((if x > 1 { defer min(buf[x], 1)  1:u32 } else { 2 }), 1)  x = 2000 }",
+            "func f(x: u32) { assert x < 12  defer min((if x > 1 { func g() -> u32 => buf[x]  g() } else { 2 }), 1)  x = 2000 }",
             // (a way out of a value, whose target may be written there)
             "func f(x: u32, c: bool) { let p = P(x, 1)  assert p.a < 12
                do { defer min(buf[p.a], 1)  p = P(2000, if c { break } else { return }) } }",

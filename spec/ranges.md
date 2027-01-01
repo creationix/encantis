@@ -4489,6 +4489,74 @@ func b(x: u32) -> u8 {
 test "read where it runs, and before" { assert b(3) == 1 && seen == 8 }
 ```
 
+A deferred call reads each variable as it is where its block is left, also in a nested function that its value declares and in a deferred call of that value.
+
+```ents
+data buf = [1:u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+global seen: u32 = 0
+func keep(v: u32) { seen = seen * 100 + v }
+func written(x: u32, y: u32) {
+  x += 1
+  defer keep(if y > 3 {
+    func h() -> u32 => x
+    h()
+  } else { 0 })
+  x = 50
+}
+func compared(x: u32) {
+  defer keep(if x < 12 {
+    func h() -> u32 => buf[x]
+    h()
+  } else { 99 })
+  x += 1
+}
+func deferred(x: u32, y: u32) {
+  defer keep(if y < 3 {
+    defer keep(if x < 12 { buf[x] } else { 98 })
+    y
+  } else { 97 })
+  x += 1
+}
+test "what it finds there" {
+  written(1, 5)
+  assert seen == 50
+  seen = 0
+  compared(3)
+  compared(11)
+  assert seen == 599
+  seen = 0
+  deferred(3, 2)
+  deferred(11, 1)
+  assert seen == 5029801
+}
+```
+
+```ents
+data buf = [1:u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+func keep(v: u32) {}
+func nested(x: u32, y: u32) {
+  return when x >= 12
+  defer keep(if y > 3 {
+    func h() -> u32 => buf[x]
+    h()
+  } else { 0 })
+  x = 50
+}
+func deferred(x: u32, y: u32) {
+  return when x >= 12
+  defer keep(if y > 3 {
+    defer keep(buf[x])
+    1
+  } else { 0 })
+  x = 50
+}
+```
+
+```errors
+runtime index on *[12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
 ## What a nested function knows of two variables
 
 A captured variable that nothing writes, neither the nested function nor what follows it in its block, is in the nested function what it was where that is declared (reference, How long it lasts). So is all that was known there of two of them: that a variable holds the length of a slice, that it holds what another holds, that one was compared with the other, or that it is at least a number.
