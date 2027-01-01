@@ -2,12 +2,12 @@
 //! repository, opened and then edited (`spec --lsp-cases`,
 //! `spec --lsp ORACLE.jsonl`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
 
 use encantis_core::diag::{Diagnostic, Severity};
 use encantis_core::span::{LineIndex, Span};
-use encantis_core::syntax::ast::{DataDecl, DeclKind, Expr, ExprKind, Stmt, StmtKind};
+use encantis_core::syntax::ast::{DataDecl, DeclKind, Expr, Stmt, StmtKind};
 use encantis_core::syntax::lexer::{lex, lex_noting, Tok};
 use encantis_core::syntax::walk::Part;
 use encantis_core::syntax::{parse, read};
@@ -162,89 +162,24 @@ impl Opened {
 /// (docs/design/rust-compiler.md, "The language server"), and what shows it.
 type Difference = (Option<&'static str>, String);
 
-/// Why the released compiler says an error that is not said here: what the
-/// mistake that it follows from says, what the error says, and the reason.
+/// Why the released compiler says an error that is not said here, where what
+/// it follows from is not said by both: what that one says here, what the
+/// error says, and the reason.
 const FOLLOWS: &[(&str, &[&str], &str)] = &[
     ("", &[" a wasm module can "], "how much data a module holds is asked once the program checks"),
-    ("unknown ", OF_UNKNOWN, "of what is unknown nothing more is asked"),
-    ("unknown ", &["branches have different types"], NO_SAY),
-    ("", &["needs more than 50000 registers"], NO_REGISTER),
-    ("rows of different lengths", &["cannot assign ["], "rows of different lengths are no array"),
     (
         "elements have different types",
         &["cannot assign ", " fields, got ", "' not found in ", "out of bounds for ", " doesn't fit "],
         "elements of different types are no array",
     ),
     ("array elements must agree", &[": cannot assign ["], "elements of different types are no array"),
-    ("int() to ", &["is a sequence in memory of "], "an array of no type is laid out nowhere"),
-    ("cannot assign *int(", &["cannot assign int("], BESIDE),
-    ("condition must be bool", &["doesn't fit i32"], "a condition that is no bool takes no type"),
-    ("' is given twice", &["branches have different types"], "a literal with two fields of one name has no type"),
-    ("' cannot be applied to ", &["doesn't fit i32"], "an operand of an operator that does not apply takes no type"),
-    ("cannot assign () to ", &["a plain pointer is never 0"], "branches of which one has no value have none"),
-    ("none takes its type from where it is used", &["i32"], "a none that has no type refuses what holds it"),
-    (", none)", &["none takes its type from where it is used"], "a none in what does not fit is shown as none"),
-    (
-        "no function '",
-        &["none takes its type from where it is used", "is a function, which has no", " doesn't fit "],
-        "what no function takes is shown as itself",
-    ),
     ("?? requires an optional", &[" to [0]i32"], EMPTY_INDEX),
     ("out of bounds for [0]int()", &["int()", "cannot assign ["], EMPTY_INDEX),
-    ("out of bounds for ", &["global initializer must be"], "a global that is refused has no value"),
-    ("past its one element", &["cannot assign ", "cannot cast ", "' cannot be applied to "], NO_ELEMENT),
-    ("cannot assign ", &["runtime index on "], NO_ELEMENT),
-    ("cannot assign ", &["cannot place "], "a data that is refused is laid out nowhere"),
-    ("a declaration needs a type or a value", &["a fill of "], "a name with no type is given to no place"),
-    ("needs an end: it has no length", &["cannot assign "], NO_ELEMENT),
-    ("repeat count must be", &["repeat count must be"], "a variable that is refused is no function"),
-    ("expects ", &["calls itself"], "a call that is refused calls nothing"),
-    ("is already declared in this scope", &["may be unassigned here", "runtime index on "], "a second let of a name assigns it"),
-    ("is already declared", &["cannot place ", "export name '"], "what is declared twice is laid out and exported once"),
-    ("is already declared", &["` would be a writable cell"], "the value of a second global of a name is not read"),
-    ("is already declared", &["a type parameter cannot be applied"], "a second generic of a name is not read"),
-    ("a function needs a name", &["export name '"], "a function with no name is exported under none"),
-    ("a generic function needs a name", &["unknown "], "a generic with no name is not read"),
-    ("the results are ", &["cannot assign "], "a function that gives back too much is not read"),
-    ("must be a compile-time constant", &["cannot assign "], "a type with no length is none"),
-    ("is a type; a type can only be passed", &["cannot assign "], "what holds a type's name is no value"),
-    ("cannot assign (", &["cannot assign "], ONE_CELL),
-    ("a parameter cannot reuse the name", &["cannot assign "], "a parameter that is refused its name does not have it"),
-    ("", &["a literal is laid out in memory only where", " elements to *["], "of a literal with a wrong element nothing more is said"),
-    ("", &["sizeof: cannot compute size of dynamically"], "a type that asks for the size of another that holds it"),
 ];
-const OF_UNKNOWN: &[&str] = &[
-    " is no type: ",
-    "`mut` lays out a number only",
-    "& requires a literal",
-    "a block body returns with ",
-    "a string is bytes in memory",
-    "an index must be an integer",
-    "calling a function value is not supported yet",
-    "cannot assign a string of ",
-    "cannot cast ",
-    "cannot infer ",
-    "cannot use a string literal among i32 ",
-    "cannot write through const ",
-    "data value must be a literal",
-    "is a type; a type can only be passed",
-    "its values must be constants",
-    "may be unassigned here",
-    "must be a compile-time constant",
-    "mut goes before a literal",
-    "none takes its type from where it is used",
-    "out of bounds for ",
-    "runtime index on ",
-    "shift count ",
-    "the elements of a terminated array",
-    "writing to an element needs an index known to be in range",
-];
-const NO_SAY: &str = "a branch that is refused has no say in the type of the others";
+const FOLLOWS_BOTH: &str = "what is said after a mistake that both say, in its declaration or in one that names that";
 const ONE_CELL: &str = "a literal after `mut` is one cell";
-const NO_REGISTER: &str = "what is refused takes no register";
-const BESIDE: &str = "an address in a literal is held to its place, and not to the address beside it";
+const MORE_DIGITS: &str = "the digits after a tuple index are read as more of it there";
 const AS_ONE: &str = "an array is refused as one, and not each of its elements";
-const NO_ELEMENT: &str = "an index or a range that is refused has no type";
 const EMPTY_INDEX: &str = "an empty index is no index (#968)";
 
 const UNNAMED: &str = "a name imported alone is what the other file says it is";
@@ -332,17 +267,10 @@ impl Answers<'_> {
             let same = ours[0]["range"]["start"] == theirs[0]["range"]["start"];
             let listed = theirs[0]["message"].as_str().is_some_and(|message| message.starts_with("Line "));
             let second = ours[0]["message"].as_str().is_some_and(|message| message.starts_with("mut goes before"));
-            // (`p.0 7`)
-            let index = |i: usize| i > 0 && self.text[..i].ends_with(char::is_numeric);
-            let spaced = self.text.match_indices(|c: char| c.is_whitespace()).any(|(i, _)| {
-                index(i)
-                    && self.text[..i].trim_end_matches(char::is_numeric).ends_with('.')
-                    && self.text[i..].trim_start().starts_with(char::is_numeric)
-            });
             let why = if ours[0]["message"].as_str().is_some_and(|message| message.ends_with(" needs a type or a value")) {
                 Some("that a name has no value is not said there where a comment is behind it")
-            } else if spaced {
-                Some("the digits after a tuple index are read as more of it there")
+            } else if self.spaced() {
+                Some(MORE_DIGITS)
             } else if second {
                 Some(SECOND_MUT)
             } else if listed && theirs[0]["message"].as_str().is_some_and(|message| message.ends_with("expected not \"=\"")) {
@@ -376,32 +304,86 @@ impl Answers<'_> {
         out
     }
 
+    /// Whether digits stand behind a tuple index: `p.0 7`.
+    fn spaced(&self) -> bool {
+        self.text.match_indices(|c: char| c.is_whitespace()).any(|(i, _)| {
+            self.text[..i].ends_with(char::is_numeric)
+                && self.text[..i].trim_end_matches(char::is_numeric).ends_with('.')
+                && self.text[i..].trim_start().starts_with(char::is_numeric)
+        })
+    }
+
     /// Each error that one of them says alone, of a text that parses. (An
     /// editor shows them by place, whatever their order.)
     fn errors<'a>(&self, ours: &'a [Value], theirs: &'a [Value]) -> Vec<Difference> {
         let mut out = Vec::new();
+        let place = |one: &Value| offset(self.text, &one[0]);
+        let message = |one: &'a Value| one[1].as_str().unwrap_or_default();
+        let mut mistakes: Vec<usize> = ours.iter().filter(|one| theirs.contains(one)).map(place).collect();
         let mut left: Vec<&Value> = theirs.iter().filter(|one| !ours.contains(one)).collect();
-        let placed = |all: &mut dyn Iterator<Item = &'a Value>| -> Vec<(usize, &'a str)> {
-            all.map(|one| (offset(self.text, &one[0]), one[1].as_str().unwrap_or_default())).collect()
-        };
-        let both = placed(&mut ours.iter().filter(|one| theirs.contains(one)));
-        let starts = |one: &Value, with: &str| one[1].as_str().is_some_and(|message| message.starts_with(with));
+        let (mut alone, mut otherwise) = (Vec::new(), Vec::new());
         for one in ours.iter().filter(|one| !theirs.contains(one)) {
-            let same = left.iter().position(|other| other[0] == one[0]).map(|at| left.remove(at));
-            let why = match same {
-                Some(other) => self.said_otherwise(one, other),
-                None if left.iter().any(|other| other[1] == one[1]) => Some(AS_ONE),
-                None if starts(one, "cannot assign *") && left.iter().any(|other| starts(other, "cannot assign int(")) => Some(BESIDE),
-                None => self.said_alone(offset(self.text, &one[0]), one[1].as_str().unwrap_or_default(), &both),
+            let Some(at) = left.iter().position(|other| other[0] == one[0]) else {
+                alone.push(one);
+                continue;
             };
-            differ(&mut out, why.or(self.known_bug()), &json!([one]), &same.into_iter().cloned().collect());
+            let other = left.remove(at);
+            let why = self.said_otherwise(one, other);
+            mistakes.extend(why.map(|_| place(one)));
+            otherwise.push((one, other, why));
         }
-        let own = placed(&mut ours.iter());
+        let follows = |one: &Value| self.follows(place(one), &mistakes).then_some(FOLLOWS_BOTH);
+        for (one, other, why) in otherwise {
+            differ(&mut out, why.or_else(|| follows(one)).or(self.known_bug()), &json!([one]), &json!([other]));
+        }
+        for one in alone {
+            let why = follows(one).or_else(|| match one {
+                _ if left.iter().any(|other| other[1] == one[1]) => Some(AS_ONE),
+                _ => self.said_alone(place(one), message(one)),
+            });
+            differ(&mut out, why.or(self.known_bug()), &json!([one]), &json!([]));
+        }
+        let own: Vec<&str> = ours.iter().map(message).collect();
         for one in left {
-            let why = self.said_there(offset(self.text, &one[0]), one[1].as_str().unwrap_or_default(), &own);
+            let why = follows(one).or_else(|| self.said_there(message(one), &own));
             differ(&mut out, why.or(self.known_bug()), &json!([]), &json!([one]));
         }
         out
+    }
+
+    /// Whether what is said at a place may follow from a mistake that both
+    /// say: one before the end of the statement or the value it is in, in
+    /// its declaration, or one in a declaration that this one reaches by the
+    /// names in it. (So a text that one of them takes is never said to.)
+    fn follows(&self, at: usize, mistakes: &[usize]) -> bool {
+        let holds = |span: Span, at: usize| (span.start as usize..span.end as usize).contains(&at);
+        let ast = read(self.text).ast;
+        let Some(home) = ast.decls.iter().find(|decl| holds(decl.span, at)) else { return false };
+        let mut around = None;
+        ast.all_of(Part::Decl(home), &mut |part| match part {
+            Part::Stmt(Stmt { span, .. }) | Part::Expr(Expr { span, .. }) if holds(*span, at) => around = around.or(Some(*span)),
+            _ => {}
+        });
+        let end = around.unwrap_or(home.span).end;
+        let mut named: Vec<(usize, &str)> = Vec::new();
+        for symbol in list(self.ours, "symbols") {
+            let inner = [2, 10].iter().any(|kind| symbol["kind"] == *kind).then(|| list(symbol, "children"));
+            let names = [symbol].into_iter().chain(inner.into_iter().flatten());
+            named.extend(names.filter_map(|one| Some((offset(self.text, &symbol["range"]["start"]), one["name"].as_str()?))));
+        }
+        let mut reached = vec![home.span];
+        let mut i = 0;
+        while let Some(&decl) = reached.get(i) {
+            let words = words(decl.text(self.text));
+            for (at, _) in named.iter().filter(|(_, name)| words.contains(name)) {
+                let other = ast.decls.iter().map(|decl| decl.span).find(|span| holds(*span, *at));
+                reached.extend(other.filter(|other| !reached.contains(other)));
+            }
+            i += 1;
+        }
+        let of =
+            |mistake: usize| holds(home.span, mistake) && mistake < end as usize || reached[1..].iter().any(|&decl| holds(decl, mistake));
+        mistakes.iter().any(|&mistake| of(mistake))
     }
 
     fn known_bug(&self) -> Option<&'static str> {
@@ -421,6 +403,12 @@ impl Answers<'_> {
                 rest = rest[at..].split_once(')').map_or("", |(_, rest)| rest);
             }
             out + rest
+        };
+        // (`*[3]u64#102` and `*[3]u64`)
+        let unranged = |message: &str| {
+            let mut parts = message.split('#');
+            let first = parts.next().unwrap_or_default().to_string();
+            parts.fold(first, |out, part| out + part.trim_start_matches(char::is_numeric))
         };
         fn first(message: &str) -> Option<&str> {
             Some(message.split_once("(first declared at ")?.0)
@@ -463,12 +451,16 @@ impl Answers<'_> {
             Some(A_FIELD)
         } else if own.split_once(": ").is_some_and(|(_, rest)| rest == their) {
             Some("a part of a slice is said with the argument it is in")
+        } else if own.contains(" is a codepoint, not a string") && their.contains(" is bytes in memory, not a character") {
+            Some("beside a string it is the quoted character that is named")
         } else if own.contains(": an address needs an explicit cast") && their.contains(": a plain pointer is never 0") {
             Some("a number that is 0 in its low 32 bits is not 0")
         } else if own == format!("cannot assign () to *{}", their.strip_prefix("cannot assign () to ").unwrap_or_default()) {
             Some(ONE_CELL)
         } else if self.shown_itself(own, their) {
             Some(NO_TYPE)
+        } else if unranged(own) == unranged(their) {
+            Some("the address of an array literal is shown with the range of its elements, or without")
         } else {
             // (`*[1]int(2)` and `*[1]u8`)
             let open = own.contains("int(") && self.shown_itself(&typed(own).replace("i32", "?"), their);
@@ -492,110 +484,54 @@ impl Answers<'_> {
         ours.len() == theirs.len() && ours.iter().zip(&theirs).all(|(own, their)| own == their || their == "i32" && untyped(own))
     }
 
-    /// The words of the line that a place is on.
-    fn line(&self, at: usize) -> Vec<&str> {
-        let start = self.text[..at].rfind('\n').map_or(0, |end| end + 1);
-        words(self.text[start..].lines().next().unwrap_or(""))
-    }
-
-    /// Why an error is said here alone. `both`: those that both say.
-    fn said_alone(&self, at: usize, message: &str, both: &[(usize, &str)]) -> Option<&'static str> {
+    /// Why an error is said here alone.
+    fn said_alone(&self, at: usize, message: &str) -> Option<&'static str> {
         let holds = |span: Span, at: usize| (span.start as usize..span.end as usize).contains(&at);
         let ast = parse(self.text).ok()?;
-        let line = self.line(at);
-        let twice = |(_, said): &(usize, &str)| {
-            said.contains("' is already declared") && said.split('\'').nth(1).is_some_and(|name| line.contains(&name))
-        };
-        let says = |start: &str| both.iter().any(|(_, other)| other.starts_with(start));
-        let mut why = if message.contains("needs more than 50000 registers") {
-            Some(NO_REGISTER)
-        } else if message.ends_with("' is given twice") {
-            Some("a literal's own fields are checked whatever its place is")
-        } else if message.starts_with("unknown ") && says("unknown ") {
-            Some("a name that nothing declares is said wherever it is written")
-        } else if both.iter().any(twice) {
-            Some("a use of a name that is declared twice is checked")
-        } else if message.starts_with("cannot call non-function type: ") {
-            Some(A_FIELD)
-        } else if message.starts_with("the data takes at least ") {
+        let mut why = if message.starts_with("the data takes at least ") {
             Some("how much memory the data takes is said before it is laid out")
         } else if message.starts_with("pointers and slices need at least 1 page") {
             Some("that a memory has no page is said beside any other error")
         } else if message.starts_with("elements have different types: ") {
             Some("elements of different types are no array, whatever its place is")
-        } else if message.ends_with("assign it on every path before reading it") && says("unknown ") {
-            Some("what is refused on one path assigns nothing on it")
-        } else if message.starts_with("cannot assign () to *") {
-            Some("a branch that ends with a let has no value")
-        } else if message.contains("cannot assign [") && message.contains(" to []") && line.contains(&"&") {
-            Some(LITERALS)
         } else if ["(?", ", ?", ": ?", "]?"].iter().any(|part| message.contains(part)) {
             Some("a literal with a refused part is held to its place by the others")
-        } else if message.starts_with("the parameters are ") && says("a function needs a name") {
-            Some("a function with no name is checked as any is")
-        } else if ["global initializer must be", "data value must be"].iter().any(|must| message.starts_with(must)) && says("unknown ") {
-            Some("a call is no constant, whatever it gives")
-        } else if message.contains(" have different types: ") && says("unknown ") {
-            Some(NO_SAY)
         } else {
             None
         };
-        let mut names = BTreeSet::new();
         for decl in &ast.decls {
-            let name = match &decl.kind {
-                DeclKind::Def { name, .. } => Some(name),
-                // `data t: *[2]u8 = mut [1, 2]`
-                DeclKind::Data(DataDecl { ty: Some(ty), value, .. }) => {
-                    let ty = ast.ty(*ty).span.text(self.text);
-                    let writes = [" to *mut ", " to []mut ", " through const "].iter().any(|part| message.contains(part));
-                    if ast.expr(*value).span.text(self.text).starts_with("mut") {
-                        why = why.or((!ty.contains("mut") && writes).then_some(AS_WRITTEN));
-                        why = why.or((ty.starts_with("*mut *") && holds(decl.span, at)).then_some(ONE_CELL));
-                    }
-                    None
+            // `data t: *[2]u8 = mut [1, 2]`
+            if let DeclKind::Data(DataDecl { ty: Some(ty), value, .. }) = &decl.kind {
+                let ty = ast.ty(*ty).span.text(self.text);
+                let writes = [" to *mut ", " to []mut ", " through const "].iter().any(|part| message.contains(part));
+                if ast.expr(*value).span.text(self.text).starts_with("mut") {
+                    why = why.or((!ty.contains("mut") && writes).then_some(AS_WRITTEN));
+                    why = why.or((ty.starts_with("*mut *") && holds(decl.span, at)).then_some(ONE_CELL));
                 }
-                _ => None,
-            };
-            if name.is_some_and(|name| !names.insert(&name.text)) && holds(decl.span, at) {
-                why = Some("the value of a second def of a name is checked too");
             }
         }
         ast.every(&mut |part| match part {
             Part::Stmt(Stmt { kind: StmtKind::Expr(_), span }) if span.start as usize == at && message.contains("empty array literal") => {
                 why = why.or(Some("an empty literal as a statement has no type (#968)"));
             }
-            Part::Expr(Expr { kind: ExprKind::Array(parts), span }) if holds(*span, at) => {
-                let other = parts
-                    .iter()
-                    .map(|&part| ast.expr(part).span)
-                    .any(|part| !holds(part, at) && both.iter().any(|&(at, _)| holds(part, at)));
-                why = why.or(other.then_some("each part of a literal is checked by itself"));
-            }
             _ => {}
         });
-        why
+        // (spec/memory.md: `*(a: [1](*mut u8, *mut u8)) = (a: mut [(mut 7, mut 8)])`)
+        let inner = message.contains("cannot assign int(") && self.text[..at].ends_with("mut ");
+        why.or(inner.then_some("a mut in a part of a mut literal is a cell there, which is a bug here"))
     }
 
     /// Why an error is said by the released server alone. `ours`: those that
     /// are said here, of which one is the mistake that it follows from.
-    fn said_there(&self, at: usize, message: &str, ours: &[(usize, &str)]) -> Option<&'static str> {
+    fn said_there(&self, message: &str, ours: &[&str]) -> Option<&'static str> {
         let follows = |(mistake, others, _): &&(&str, &[&str], &str)| {
-            ours.iter().any(|(_, own)| own.contains(mistake)) && others.iter().any(|other| message.contains(other))
+            ours.iter().any(|own| own.contains(mistake)) && others.iter().any(|other| message.contains(other))
         };
-        let ranged = message.starts_with("unknown identifier ") && self.text[..at].ends_with("] = ") && !ours.is_empty();
-        let ranged = ranged.then_some("what is given to a range of what is unknown is not read");
         let widened = message.starts_with("runtime index on ") && self.text.contains(": u32 = ");
         let widened = widened.then_some("a u32 that is given a u8 is below 256 (#964)");
-        let place = ours.iter().any(|(there, _)| *there == at).then_some("where a mistake is said nothing more is");
-        let as_one = message.starts_with("cannot assign ") && ours.iter().any(|(_, own)| *own == message);
-        let as_one = as_one.then_some(AS_ONE);
-        // (`cannot assign *[2]E to`, of an unknown type E or what is made of it)
-        let of = |(there, own): &(usize, &str)| {
-            let shown = |name: &&str| name.starts_with(|c: char| c.is_ascii_uppercase()) && words(message).contains(name);
-            own.starts_with("unknown type '") && self.line(*there).iter().any(shown)
-        };
-        let of = ours.iter().any(of).then_some("of what is unknown nothing more is asked");
-        FOLLOWS.iter().find(follows).map(|(_, _, why)| *why).or(ranged).or(widened).or(place).or(as_one).or(of)
+        let as_one = (message.starts_with("cannot assign ") && ours.contains(&message)).then_some(AS_ONE);
+        let index = (message == "invalid tuple index" && self.spaced()).then_some(MORE_DIGITS);
+        FOLLOWS.iter().find(follows).map(|(_, _, why)| *why).or(widened).or(as_one).or(index)
     }
 
     fn symbols(&self) -> Vec<Difference> {
