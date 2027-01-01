@@ -61,6 +61,12 @@ fn known(source: &str, ours: &Places, theirs: &Places) -> Option<&'static str> {
     if fewer && generic {
         return Some("a name in the parameters of a generic, or a field of a generic type that nothing applies, is left out there (#972)");
     }
+    // (`[(len: n, ptr: p), (len: 2, ptr: p)]`)
+    let of_a_slice = |at: u32| source[at as usize..].starts_with("len:") || source[at as usize..].starts_with("ptr:");
+    let alone = |(at, all): (&u32, &BTreeSet<u32>)| theirs.get(at) == Some(all) || of_a_slice(*at) && all.len() == 1;
+    if ours.len() == theirs.len() && ours.iter().all(alone) {
+        return Some("the parts of a slice that is written out are named by it alone");
+    }
     source.contains("(comptime make: () -> Pair)").then_some("what a comptime function parameter gives is what its type says")
 }
 
