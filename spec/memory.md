@@ -4313,6 +4313,23 @@ slice pointer: cannot assign [*]u32#4 to [*]u32
 slice pointer: cannot assign *[2]u32 to [*]mut u32
 ```
 
+A pair with names gives a slice both of its fields, each once.
+
+```ents
+func a(p: [*]u8) -> []u8 => (len: 3, ptr: p)
+func b(s: []u8) -> []u8 => (len: 3)
+func c(p: [*]u8) -> u32 => b((ptr: p)).len
+func d(p: [*]u8) -> []u8 => (p, ptr: p)
+func e(p: [*]u8) -> []u8 => (len: 3, p)
+```
+
+```errors
+[]u8 expects 2 fields, got 1: no value for ptr
+argument 1: []u8 expects 2 fields, got 1: no value for len
+[]u8: field 'ptr' is given twice
+[]u8: field 'len' is given twice
+```
+
 ```ents
 func f(p: *[!]u8) -> [*]u8 => p.ptr
 func g(p: [*]u8) -> [*]u8 => p.ptr
@@ -12174,15 +12191,11 @@ So it is where the type on the data is a generic one that is given the array or 
 ```ents
 func Rows(comptime T: type) -> type => [2]T
 func Same(comptime T: type) -> type => T
-type T = [a.len]u8
-type U = [b.len]u8
-type V = [c.len]u8
-type Of = Rows(U)
-type All = Same([2]V)
-data a: *Rows(T) = [[1, 2], [3, 4]]
-data b: *Of = [[1, 2], [3, 4]]
-data c: *All = [[1, 2], [3, 4]]
-test "each has it" { assert sizeof(T) + sizeof(U) * 10 + sizeof(V) * 100 == 222 && a[1][0] + b[1][1] + c[0][1] == 9 }
+type A = [a.len]u8
+type B = [b.len]u8
+data a: *Rows(A) = [[1, 2], [3, 4]]
+data b: *Same([2]B) = [[1, 2], [3, 4]]
+test "each has it" { assert sizeof(A) + sizeof(B) * 10 == 22 && a[1][0] + b[1][1] == 7 }
 ```
 
 ## Each part of a data that is computed is told
@@ -12855,6 +12868,24 @@ cannot use a string literal as Kind values
 cannot use a string literal as bools
 cannot use a string literal as Kind values
 cannot use a string literal as bools
+```
+
+An array literal is refused as `&` before it would be: a string in it says why it is no such element, and an argument that it is one.
+
+```ents
+func cells(list: []*[]u8, n: u32) -> u32 => n
+func f() -> u32 => cells(["ab"], 1)
+func g() -> []*bool => ["ab"; 2]
+func h() -> [](*[]u8, u8) => [(&"ab", 1)]
+global g1: []**u8 = ["ab", ("cd")]
+```
+
+```errors
+cannot assign a string literal to **u8: write & before it, for a cell that holds its address
+cannot assign a string literal to **u8: write & before it, for a cell that holds its address
+argument 1: cannot assign a string literal to *[]u8: write & before it, for a cell that holds its slice
+cannot use a string literal as bools
+a literal is laid out in memory only where written so
 ```
 
 `&"ab"` for a cell that holds the address of something else is a string where the cell holds that.

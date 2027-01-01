@@ -3568,6 +3568,21 @@ shift count -1 is negative
 integer literal outside the range -2^63 to 2^512-1
 ```
 
+A literal that an argument is given says which argument it is, also where a shift is exact.
+
+```ents
+def shifted = 600 >> 1
+def added = 300 + 1
+func small(x: u8) -> u8 => x
+func f() -> u8 => small(shifted)
+func g() -> u8 => small(added)
+```
+
+```errors
+argument 1: cannot assign int(300) to u8
+argument 1: cannot assign int(301) to u8
+```
+
 ```ents
 global n: u32 = 0
 func note() { n += 1 }

@@ -268,7 +268,7 @@ impl<'a> Checker<'a> {
         };
         let why = self.string_as_values_text(bytes)?;
         let span = self.ast.expr(e).span;
-        self.error(span.start, format!("{prefix}{why}"));
+        self.error(ungrouped(self.source, span), format!("{prefix}{why}"));
         self.string_size(written.len(), want, span, prefix);
         Some(Expr::error(span))
     }
@@ -928,7 +928,7 @@ impl<'a> Checker<'a> {
                 left && right
             }
             ExprKind::ShrExact(a, b) => {
-                let left = self.settle(a, base);
+                let left = self.settle_as(a, base, false, prefix);
                 let right = self.settle_default(b);
                 // (the count is kept in an i32 while both shifts read it)
                 if right && self.types().int(b.ty()).is_some_and(|(bits, _)| bits > 32) {

@@ -6537,6 +6537,21 @@ def cap = 8
 test "each is 8" { assert f(ring, 8) == 24 && g == 7 && bytes == 8 }
 ```
 
+So does the function that a generic type is given, also in the type of a `data` or a global.
+
+```ents
+func Tally(comptime K: type, comptime hash: (K) -> u32) -> type => (n: u32, last: u32)
+func seen(comptime K: type, comptime hash: (K) -> u32, t: *mut Tally(K, hash), key: K) -> u32 {
+  t.n += 1
+  t.last = hash(key)
+  return t.n + t.last
+}
+data keys: *mut Tally(u32, scaled) = mut (3, 0)
+global other: ?*mut Tally(u32, scaled) = none
+inline func scaled(k: u32) -> u32 => k * keys.n
+test "it is called" { assert keys.seen(5) == 24 && other == none }
+```
+
 ```ents
 func size() -> u32 => 4
 func f(p: *[size]u8, i: u32#size) {}

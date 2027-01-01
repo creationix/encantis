@@ -1971,6 +1971,7 @@ impl<'a> Checker<'a> {
         // addresses, each of them that is a literal needs an `&` too, which
         // is said beside what this one needs)
         let mut fits = true;
+        let around = (!prefix.is_empty()).then(|| std::mem::replace(&mut self.string_prefix, prefix.to_string()));
         let written = match &ast.expr(literal).kind {
             ast::ExprKind::Array(elements) if self.types().takes_pointer(elem) => {
                 for &element in elements {
@@ -1989,6 +1990,9 @@ impl<'a> Checker<'a> {
                 None
             }
         };
+        if let Some(around) = around {
+            self.string_prefix = around;
+        }
         if !fits {
             return Some(Expr::error(span));
         }
@@ -2021,12 +2025,15 @@ impl<'a> Checker<'a> {
     /// it is written with no `&` itself, leaves it the element it is.
     fn element_fits(&mut self, element: ExprId, elem: TyId, around: TyId) -> bool {
         let ast = self.ast;
-        // (a string whose bytes would be bools or enums is told what to
-        // write)
-        let values = self.string_bytes(element).and_then(|_| self.string_as_values_text(elem));
-        if let Some(said) = values.filter(|_| self.types().element(elem).is_none()) {
-            self.error(ast.expr(element).span.start, said);
-            return false;
+        // (a string whose bytes would be bools or enums, or that lies behind
+        // no such address, is told what to write)
+        if self.untyped_string(element).is_some() {
+            let values = || self.string_as_values_text(elem).filter(|_| self.types().element(elem).is_none());
+            if let Some(why) = self.string_behind(elem).or_else(values) {
+                let (at, prefix) = (super::expr::ungrouped_span(self.source, ast.expr(element).span).start, &self.string_prefix);
+                self.error(at, format!("{prefix}{why}"));
+                return false;
+            }
         }
         let said = self.diagnostics.len();
         if self.types().is_array(elem) {
@@ -2099,23 +2106,38 @@ impl<'a> Checker<'a> {
         let order = match &value.kind {
             // (a tuple: an array literal of two elements is no pair)
             ExprKind::Tuple { parts, literal: Some(names), .. }
-                if parts.len() == 2 && matches!(value.ty, Ty::Is(ty) if matches!(self.types().kind(ty), TyKind::Tuple(_))) =>
+                if (parts.len() == 2 || names.iter().any(Option::is_some))
+                    && matches!(value.ty, Ty::Is(ty) if matches!(self.types().kind(ty), TyKind::Tuple(_))) =>
             {
                 // (a part with no name is the one of its place)
-                let mut order = [0, 1];
-                for (part, name) in order.iter_mut().zip(names) {
-                    let Some((name, at)) = name else { continue };
-                    *part = match name.as_str() {
-                        "ptr" => 0,
-                        "len" => 1,
-                        _ => {
+                let mut order = Vec::with_capacity(names.len());
+                for (i, name) in names.iter().enumerate() {
+                    order.push(match name.as_ref().map(|(name, at)| (name.as_str(), at)) {
+                        None => i,
+                        Some(("ptr", _)) => 0,
+                        Some(("len", _)) => 1,
+                        Some((name, at)) => {
                             let to = self.show(want);
                             self.error(*at, format!("{prefix}field '{name}' not found in {to}: a slice's fields are ptr and len"));
                             return Ok(Expr::error(span));
                         }
-                    };
+                    });
                 }
-                (order[0] != order[1]).then_some(order[0] == 1)
+                let to = self.show(want);
+                let [ptr, len] = [0, 1].map(|part| order.contains(&part));
+                if order.len() != 2 {
+                    let missing = if ptr { "len" } else { "ptr" };
+                    let hint = if order.len() < 2 { format!(": no value for {missing}") } else { String::new() };
+                    self.error(span.start, format!("{prefix}{to} expects 2 fields, got {}{hint}", order.len()));
+                    return Ok(Expr::error(span));
+                }
+                if !(ptr && len) {
+                    let at = names[1].as_ref().map_or(parts[1].span.start, |(_, at)| *at);
+                    let twice = if ptr { "ptr" } else { "len" };
+                    self.error(at, format!("{prefix}{to}: field '{twice}' is given twice"));
+                    return Ok(Expr::error(span));
+                }
+                Some(order[0] == 1)
             }
             _ => None,
         };
