@@ -763,8 +763,10 @@ impl<'a> Checker<'a> {
     fn registers_held(&mut self, value: &Expr, given: Option<TyId>, out: &mut Vec<(Value, Option<Count>)>) {
         let ty = value.ty();
         let count = self.types().count(ty) as usize;
-        // (a struct or an array of one register is its part)
-        if count == 1 && !self.is_compound(ty) {
+        // (a struct or an array of one register is its part. An integer
+        // wider than 64 bits is one number, which its first register names:
+        // nothing is said of the others)
+        if !self.is_compound(ty) && (count == 1 || self.width(ty).is_some()) {
             let most = Count::least(self.most_written(given.unwrap_or(ty)).into_iter().chain(self.most_widened(value, given)));
             let holds = match self.side(value) {
                 Some(Side { id: Some(id), .. }) => id,
@@ -778,7 +780,8 @@ impl<'a> Checker<'a> {
             if let (Some(most), Some(state)) = (self.most_by_width(value), &mut self.state) {
                 state.facts.read_as_wide(holds, most);
             }
-            return out.push((holds, most));
+            out.push((holds, most));
+            return out.extend((1..count).map(|_| (self.make(), None)));
         }
         // A variable or a part of one: what its registers held. An optional
         // in it is one in the copy too, of which nothing is known: a
@@ -803,7 +806,7 @@ impl<'a> Checker<'a> {
                     // (a number is also what the type it has in the literal
                     // says: a constant that had no type where it was
                     // written has one here)
-                    if let [(_, most)] = &mut out[from..] {
+                    if let Some((_, most)) = out.get_mut(from) {
                         *most = Count::least(most.iter().copied().chain(self.most_written(parts[part].ty())));
                     }
                 }

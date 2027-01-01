@@ -3400,9 +3400,10 @@ impl<'a> Checker<'a> {
                             None if value.is_error() => self.refused_shape(written, pattern),
                             Some(_) => value.ty(),
                             None => {
-                                let ty = if value.is_error() { TyId::ERROR } else { self.with_ranges(&value) };
-                                let ty = self.held(ty, pattern.span.start);
-                                self.program.types.base(ty)
+                                // (each variable takes the plain type of its
+                                // part, and an error shows the ranges)
+                                let ty = self.with_ranges(&value);
+                                self.held(ty, pattern.span.start)
                             }
                         };
                         let mut takers = Vec::new();

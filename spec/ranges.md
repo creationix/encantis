@@ -551,6 +551,71 @@ an index must be an integer of at most 32 bits, not u64
 cannot assign u64#4294967297 to u32
 ```
 
+Below a number of a narrower type it is one that the type holds, of whatever width, and below itself it is nothing.
+
+```ents
+global g: u32 = 9
+func below(x: u64, n: u32) -> u32 {
+  return 0 when x >= n
+  return x
+}
+func same(x: u128, n: u64) -> u64 => if x == n { x } else { 0 }
+func turned(x: u256, n: u128) -> u128 {
+  if n > x { return x }
+  return 0
+}
+func counted(x: u128, xs: []u8) -> u8 {
+  if x < xs.len {
+    let i: u32 = x
+    return xs[i] ?? 0
+  }
+  return 0
+}
+func below_global(x: u64) -> u32 => if x < g { x } else { 0 }
+func part(t: (u64, u8), n: u32) -> u32 => if t.0 <= n { t.0 } else { 0 }
+test "it is the number" {
+  assert below(7, 9) == 7 && below(1 << 40, 9) == 0
+  assert same(7, 7) == 7 && same((1:u128 << 64) + 7, 7) == 0
+  assert turned(5, 6) == 5 && turned((1:u256 << 128) + 5, 6) == 0
+  assert counted(1, &[3, 4]) == 4 && counted(1:u128 << 64, &[3, 4]) == 0
+  assert below_global(8) == 8 && part((9, 1), 9) == 9
+}
+```
+
+One less than all of that type where it is below, and no less where it may be the number itself.
+
+```ents
+def most = 0xFFFFFFFF
+func f(x: u64, n: u32) -> u32#most {
+  return 0 when x >= n
+  return x
+}
+```
+
+```ents
+def most = 0xFFFFFFFF
+func f(x: u64, n: u32) -> u32#most {
+  return 0 when x > n
+  return x
+}
+```
+
+```errors
+cannot assign u64#4294967296 to u32#4294967295
+```
+
+```ents
+def most = 0xFFFFFFFF
+func f(x: u32, n: u32) -> u32#most {
+  return 0 when x >= n
+  return x
+}
+```
+
+```errors
+cannot assign u32 to u32#4294967295
+```
+
 ## What a `let` holds
 
 A variable holds the range of the value its `let` gave it, up to its first assignment. Two variables of one value are one value: what is said of one is known of the other, until one of them is assigned.
@@ -3260,6 +3325,44 @@ runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if 
 runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+A pattern without `let` gives the variables that are there the parts as they are known too.
+
+```ents
+func split(p: u64) -> (u32, u8) {
+  let t = (p & 0xFFFF, (p >> 40, 1:u8), p >> 60)
+  let low: u32 = 0
+  let high: u32 = 0
+  let top: u8 = 0
+  (low, (high, _), top) = t
+  return (low + high, top)
+}
+func compared(t: (u64, u64)) -> u32 {
+  return 0 when t.0 > 7 || t.1 > 9
+  let x: u32 = 0
+  (_, x) = t
+  return x
+}
+test "the parts" {
+  let (sum, top) = split(0xA000030000000005)
+  assert sum == 0xA00008 && top == 10
+  assert compared((1, 9)) == 9
+}
+```
+
+```ents
+func f(p: u64) -> u32 {
+  let t = (p & 0xFFFF, p >> 40)
+  t.1 = p
+  let x: u32 = 0
+  (_, x) = t
+  return x
+}
+```
+
+```errors
+cannot assign to 'x' (u32) from a field of type u64
 ```
 
 ## What a block's nested functions store

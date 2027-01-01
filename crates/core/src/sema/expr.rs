@@ -1742,11 +1742,13 @@ impl<'a> Checker<'a> {
     fn infer_comparison(&mut self, id: ExprId, op: BinOp, lhs: ExprId, rhs: ExprId, span: Span) -> Expr {
         self.operand = true;
         let a = self.infer(lhs);
-        let of_a = self.compared_side(&a);
+        let mut of_a = self.compared_side(&a);
         let since = self.made.get();
         self.operand = true;
         let b = self.infer(rhs);
-        let of_b = self.compared_side(&b);
+        let mut of_b = self.compared_side(&b);
+        self.known_beside(&mut of_a, &a.ty, &b.ty);
+        self.known_beside(&mut of_b, &b.ty, &a.ty);
         self.comparing = of_a.zip(of_b);
         self.hints.since = since;
         self.hints.comparing(id);

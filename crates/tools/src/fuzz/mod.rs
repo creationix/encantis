@@ -24,6 +24,7 @@ pub mod reduce;
 pub mod rng;
 pub mod serve;
 pub mod setgen;
+pub mod widegen;
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -280,6 +281,7 @@ fn but_for_tests(source: &str, wasm: &str) -> bool {
 }
 
 const GLOBAL_UNFOUND: &str = "a bug of the TypeScript compiler: a global exported under another name is not found (#988)";
+const OPERANDS_MIXED: &str = "a bug of the TypeScript compiler: the limbs of two operands of a wide integer are read in turn (#1059)";
 const VARIANT_LEFT: &str = "a bug of the TypeScript compiler: an enum is left with its tag set where a field of the variant leaves (#925)";
 
 /// Whether a field of a variant that is made leaves: a `return`, a `break`
@@ -308,13 +310,16 @@ fn failing(source: &str) -> Option<&'static str> {
     if source.starts_with(proofgen::MARK) {
         return Some("UNSOUND, {who} accepts it and a read is past its array");
     }
+    if source.starts_with(widegen::MARK) {
+        return Some("{who} takes a part of a wide integer for another");
+    }
     source.starts_with(oncegen::MARK).then_some("{who} reads an operand at another time")
 }
 
 /// Whether a program is one of those that a compiler may refuse alone, for
 /// a proof that the other makes.
 fn of_proofs(source: &str) -> bool {
-    [proofgen::MARK, pathgen::MARK, oncegen::MARK].iter().any(|mark| source.starts_with(mark))
+    [proofgen::MARK, pathgen::MARK, oncegen::MARK, widegen::MARK].iter().any(|mark| source.starts_with(mark))
 }
 
 /// How a program of proofs comes out, where that is not as any program
@@ -351,6 +356,10 @@ fn proven(source: &str, ours: &Answer, theirs: &Answer) -> Option<Verdict> {
         if let Some(verdict) = run(theirs, "ts") {
             if variant_left(source) {
                 return Some(Verdict::Skip(VARIANT_LEFT));
+            }
+            // (and every test passes here, which says what is right)
+            if here && widegen::of_operands(source) {
+                return Some(Verdict::Skip(OPERANDS_MIXED));
             }
             return Some(verdict);
         }
@@ -984,9 +993,8 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
     if let Some(why) = &ours.build {
         return Verdict::Differ(format!("rust builds no module: {}", plain(why)), format!("rust: {why}\n"));
     }
-    let unfound = |why: &String| why.contains("undefined global variable") && source.contains("export \"");
     if let Some(why) = &theirs.build {
-        if unfound(why) {
+        if unfound(source, why) {
             return Verdict::Skip(GLOBAL_UNFOUND);
         }
         return Verdict::Differ(format!("ts builds no module: {}", plain(why)), format!("ts: {why}\n"));
@@ -999,12 +1007,16 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         if same_runs && theirs.wasm.as_deref().is_some_and(|wasm| but_for_tests(source, wasm)) {
             return Verdict::Skip("on purpose: an index that is tested is proven here alone, and the module is the same but for the test");
         }
+        let other_results = other_outcome(source, ours, theirs);
         let ran = match (&ours.calls, &theirs.calls) {
             (Some(a), Some(b)) if a != b => format!("the exports give other results:\n  rust: {a:?}\n  ts:   {b:?}\n"),
+            _ if other_results => format!(
+                "the tests come out otherwise:\n  rust: {:?} {:?}\n  ts:   {:?} {:?}\n",
+                ours.tests, ours.test_build, theirs.tests, theirs.test_build
+            ),
             (Some(a), Some(_)) if !a.is_empty() => "the exports give the same results\n".to_string(),
             _ => String::new(),
         };
-        let other_results = ran.starts_with("the exports give other");
         // A part of a slice that nothing takes is not loaded, and none of a
         // view is computed (a decision): the other compiler loads the
         // length and drops it (issue 952), and the limbs that a cast leaves
@@ -1133,7 +1145,7 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
             return Verdict::Differ(kind.into(), format!("rust: ran {:?}, failed {:?}\nts:   ran {:?}, failed {:?}\n", a.0, a.1, b.0, b.1));
         }
         _ => {
-            if ours.test_build.is_none() && theirs.test_build.as_ref().is_some_and(unfound) {
+            if ours.test_build.is_none() && theirs.test_build.as_ref().is_some_and(|why| unfound(source, why)) {
                 return Verdict::Skip(GLOBAL_UNFOUND);
             }
             if ours.test_build.is_some() || theirs.test_build.is_some() {
@@ -1144,6 +1156,24 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         }
     }
     Verdict::Same("built by both, the same bytes")
+}
+
+/// Whether the TypeScript compiler builds no module as it does not find a
+/// global exported under another name (issue 988).
+fn unfound(source: &str, why: &str) -> bool {
+    why.contains("undefined global variable") && source.contains("export \"")
+}
+
+/// Whether two modules are known to do something else where they run: an
+/// export gives another result, other tests run or fail, or one of the two
+/// has no test build. Whatever else differs of them by a decision is no
+/// reason to set that aside.
+fn other_outcome(source: &str, ours: &Answer, theirs: &Answer) -> bool {
+    fn differ<T: PartialEq>(a: &Option<T>, b: &Option<T>) -> bool {
+        a.is_some() && b.is_some() && a != b
+    }
+    let fails = |answer: &Answer| answer.test_build.as_ref().is_some_and(|why| !unfound(source, why));
+    differ(&ours.calls, &theirs.calls) || differ(&ours.tests, &theirs.tests) || fails(ours) != fails(theirs)
 }
 
 /// Both compilers, for one worker.
@@ -1235,6 +1265,8 @@ pub struct Mix {
     pub sets: u32,
     /// Of literals behind addresses (`cellgen`)
     pub cells: u32,
+    /// Of integers wider than 64 bits (`widegen`)
+    pub wide: u32,
     /// Of generics (`genericgen`)
     pub generics: u32,
     /// Of memory (`memgen`)
@@ -1247,7 +1279,7 @@ pub struct Mix {
 
 impl Default for Mix {
     fn default() -> Mix {
-        Mix { mutants: 25, proofs: 0, paths: 0, once: 0, sets: 0, cells: 0, generics: 25, memory: 30, host: 20, split: 10 }
+        Mix { mutants: 25, proofs: 0, paths: 0, once: 0, sets: 0, cells: 0, wide: 5, generics: 25, memory: 30, host: 20, split: 10 }
     }
 }
 
@@ -1288,6 +1320,8 @@ pub fn program(seed: u64, index: u64, mix: Mix, cases: &[String]) -> (String, St
         (setgen::program(&mut rng), ", of literals")
     } else if mix.cells > 0 && rng.chance(mix.cells) {
         (cellgen::program(&mut rng), ", of literals behind addresses")
+    } else if mix.wide > 0 && rng.chance(mix.wide) {
+        (widegen::program(&mut rng), ", of wide integers")
     } else if rng.chance(mix.generics) {
         (genericgen::program(&mut rng), ", of generics")
     } else if rng.chance(mix.memory) {
@@ -1475,6 +1509,52 @@ mod tests {
         assert!(matches!(verdict(&moved, &moved), Verdict::Differ(kind, _) if kind.contains("does not lay buf out")));
         // Any other program is compared as it always was
         assert!(matches!(compare("func f() {}\n", &passes, &refuses), Verdict::Differ(kind, _) if kind.starts_with("errors: only ts")));
+    }
+
+    /// A difference on purpose is one of two modules that do the same: one
+    /// whose tests come out otherwise, or that has no test build, is a
+    /// difference whatever else its bytes say.
+    #[test]
+    fn what_differs_on_purpose_does_the_same() {
+        let written = |last: &str| format!("export func f(x: u128) -> u128 => x & {last}\n");
+        let source = written("~(1:u128)");
+        let answer = |source: &str, failed: &[&str]| {
+            let module = compile_sources(&sources_in(source, false).unwrap(), Options::default()).module.unwrap();
+            Answer { wasm: Some(serve::hex(&emit(&module))), ..answer(&[], failed) }
+        };
+        let (ours, other) = (answer(&source, &[]), written("(~x | 7)"));
+        let theirs = answer(&other, &[]);
+        assert!(
+            matches!(compare(&source, &ours, &theirs), Verdict::Skip(why) if why.starts_with("on purpose: constants of a wide integer"))
+        );
+        let fails = answer(&other, &["test:f0_run_0"]);
+        assert!(
+            matches!(compare(&source, &ours, &fails), Verdict::Differ(kind, detail) if kind.starts_with("wasm, and other results") && detail.contains("the tests come out otherwise"))
+        );
+        let builds_no_test = Answer { tests: None, test_build: Some("it does not validate".into()), ..theirs };
+        assert!(
+            matches!(compare(&source, &ours, &builds_no_test), Verdict::Differ(kind, _) if kind.starts_with("wasm, and other results"))
+        );
+    }
+
+    /// A program of wide integers says what is right: a compiler whose
+    /// tests fail is wrong, and one fault of the other is known.
+    #[test]
+    fn a_wide_program_is_held_to_its_tests() {
+        let (passes, fails) = (answer(&[], &[]), answer(&[], &["test:f0_run_0"]));
+        let (mut operands, mut places) = (0, 0);
+        for index in 0..20 {
+            let source = widegen::program(&mut rng::Rng::of(1, index));
+            for theirs in [&passes, &fails] {
+                assert!(matches!(compare(&source, &fails, theirs), Verdict::Differ(kind, _) if kind.contains("rust takes a part")));
+            }
+            match compare(&source, &passes, &fails) {
+                Verdict::Skip(why) => operands += u32::from(why == OPERANDS_MIXED),
+                Verdict::Differ(kind, _) => places += u32::from(kind.contains("ts takes a part")),
+                _ => panic!("{source}"),
+            }
+        }
+        assert!(operands > 0 && places > 0 && operands + places == 20, "{operands} {places}");
     }
 
     /// A module that differs from the one built here in the test of an

@@ -4531,7 +4531,9 @@ impl<'a> Checker<'a> {
         }
         let value = self.defaulted(value, Taken::Nothing);
         let refused = self.diagnostics[before..].iter().any(|d| d.severity == crate::diag::Severity::Error) || value.is_error();
-        let ty = if refused { TyId::ERROR } else { value.ty() };
+        // (each part of a variable is what is known of it, as where a `let`
+        // takes it apart)
+        let ty = if refused { TyId::ERROR } else { self.type_read(value.ty(), Some(&value)) };
         let mut takers = Vec::new();
         self.set_pattern(pattern, ty, value.is_nothing(), &mut takers);
         if !value.is_error() {

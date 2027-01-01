@@ -1943,31 +1943,10 @@ impl<'a> FuncLower<'a> {
                         out.extend((0..taker.count).map(|_| Instr::Drop));
                         continue;
                     };
-                    // A field its variable holds wider is converted where it lies
+                    // A field of another type than its variable is converted where it lies
                     if let Some((from, to)) = taker.widen {
-                        let signed = matches!(self.program.types.int(from), Some((_, true)));
-                        match (self.val_type(from), self.val_type(to)) {
-                            (Some(ValType::I32), Some(ValType::I64)) => {
-                                out.push(Instr::Op(if signed { Op::I64ExtendI32S } else { Op::I64ExtendI32U }, Vec::new()))
-                            }
-                            // (the limbs above it are zeros: it has no sign)
-                            _ if self.limbs(to).is_some() => {
-                                if self.val_type(from) == Some(ValType::I32) {
-                                    out.push(Instr::Op(Op::I64ExtendI32U, Vec::new()));
-                                }
-                                let (has, n) = (self.program.types.count(from), self.program.types.count(to));
-                                out.extend((has..n).map(|_| Instr::I64Const(0)));
-                            }
-                            (Some(ValType::F32), Some(ValType::F64)) => out.push(Instr::Op(Op::F64PromoteF32, Vec::new())),
-                            // (a pointer to an array, for a slice: its length beside it)
-                            _ => {
-                                if let (Some(len), TyKind::Slice { .. }) =
-                                    (self.program.types.pointed_len(from), self.program.types.held(to))
-                                {
-                                    out.push(Instr::I32Const(len.number() as i32));
-                                }
-                            }
-                        }
+                        let converted = self.converted_there(from, to);
+                        out.extend(converted);
                     }
                     let regs = self.registers(target);
                     out.extend(regs.ids.iter().rev().map(|&id| if regs.global { Instr::GlobalTake(id) } else { Instr::LocalTake(id) }));
@@ -3176,23 +3155,41 @@ impl<'a> FuncLower<'a> {
         if let Some(wide) = self.convert_to_wide(how, a, to) {
             return wide;
         }
-        // Of an integer wider than 64 bits its lowest limb is taken, and
-        // then as of any number of 64 bits
+        // (an integer wider than 64 bits)
         if let Some(has) = self.limbs(a.ty()) {
-            let mut low = self.low_limbs(a, has, 1);
-            let wrap = self.val_type(to) == Some(ValType::I32);
-            let low = match low.len() {
-                1 if wrap => Instr::op1(Op::I32WrapI64, low.remove(0)),
-                1 => low.remove(0),
-                _ => {
-                    low.extend(wrap.then(|| Instr::Op(Op::I32WrapI64, Vec::new())));
-                    Instr::Beside(low)
-                }
-            };
+            let low = self.low_limbs(a, has, 1);
+            let mut low = self.resized(low, 1, false, to);
+            let low = if low.len() == 1 { low.remove(0) } else { Instr::Beside(low) };
             return (low, narrow(self.program, to).is_none() || holds_range(self.program, to, a.ty()));
         }
         let (value, clean) = self.expr(a);
         self.converted(how, (value, clean), a.ty(), to)
+    }
+
+    /// What converts a value that lies on the stack to a type it is given
+    /// to (`Types::converts`), as `convert` does where it is written.
+    #[inline(never)]
+    fn converted_there(&mut self, from: TyId, to: TyId) -> Vec<Instr> {
+        let types = &self.program.types;
+        // (a pointer to an array, for a slice: its length beside it)
+        if let (Some(len), TyKind::Slice { .. }) = (types.pointed_len(from), types.held(to)) {
+            return vec![Instr::I32Const(len.number() as i32)];
+        }
+        if let Some(has) = self.limbs(from) {
+            return self.resized(Vec::new(), has, false, to);
+        }
+        // (an operator with no operand takes what lies there)
+        let one = |to: TyId| match self.converted(Conversion::Widen, (Instr::Beside(Vec::new()), true), from, to).0 {
+            Instr::Op(op, _) => vec![Instr::Op(op, Vec::new())],
+            _ => Vec::new(),
+        };
+        if self.limbs(to).is_none() {
+            return one(to);
+        }
+        let signed = matches!(types.int(from), Some((_, true)));
+        let mut out = one(if signed { TyId::I64 } else { TyId::U64 });
+        out.extend(self.resized(Vec::new(), 1, signed, to));
+        out
     }
 
     /// A narrow value converted straight from and to a 64-bit register,
@@ -3246,7 +3243,7 @@ impl<'a> FuncLower<'a> {
     /// The conversion of a value from its code, and whether that code is
     /// normalized (`convert`).
     #[inline(never)]
-    fn converted(&mut self, how: Conversion, (value, clean): (Instr, bool), from: TyId, to: TyId) -> (Instr, bool) {
+    fn converted(&self, how: Conversion, (value, clean): (Instr, bool), from: TyId, to: TyId) -> (Instr, bool) {
         let types = &self.program.types;
         let (from_vt, to_vt) = (self.val_type(from).unwrap_or(ValType::I32), self.val_type(to).unwrap_or(ValType::I32));
         let from_signed = matches!(types.int(from), Some((_, true)));

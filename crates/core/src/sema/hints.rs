@@ -657,6 +657,17 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The type of a side says the most it can be where it is narrower than
+    /// the other's, however wide (reference, Ranged Integers: Narrowing):
+    /// below a `u64`, a `u128` is one that a `u64` holds.
+    pub(super) fn known_beside(&self, side: &mut Option<Compares>, own: &Ty, other: &Ty) {
+        let (Ty::Is(own), Ty::Is(other)) = (own, other) else { return };
+        let narrower = self.width(*own).filter(|&own| self.width(*other).is_some_and(|other| own < other));
+        if let (Some(width), Some(Compares::Value(Side { typed, number: None, .. }) | Compares::Place(_, typed))) = (narrower, side) {
+            *typed = Count::least(typed.iter().copied().chain([width.less(Whole::ONE).into()]));
+        }
+    }
+
     /// A comparison said that one side is at most the other, or less where
     /// `strict`, and one of them is a place that it does not narrow. Of
     /// that place nothing is known but what its type promises: what was
@@ -1043,9 +1054,12 @@ impl<'a> Checker<'a> {
                 }
             }
             _ => {
-                let count = self.types().count(ty) as usize;
-                let most = if count == 1 { self.most_of_type(ty).filter(|_| self.types().bound(ty).is_some()) } else { None };
-                out.resize(out.len() + count, most);
+                // (that of a wide integer is said of its first register)
+                let first = out.len();
+                out.resize(first + self.types().count(ty) as usize, None);
+                if let Some(number) = out.get_mut(first) {
+                    *number = self.most_written(ty);
+                }
             }
         }
     }

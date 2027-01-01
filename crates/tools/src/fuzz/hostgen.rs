@@ -31,8 +31,8 @@ use encantis_core::syntax::ast::{Ast, Decl, DeclKind, ParamKind, PatternKind};
 use encantis_core::wasm::ValType;
 use encantis_core::{compile, sema, syntax, Options};
 
+use super::of_proofs;
 use super::rng::Rng;
-use super::{oncegen, pathgen, proofgen};
 use crate::split::without_body;
 
 /// What a call is written after.
@@ -119,7 +119,7 @@ fn taken_from_host(source: &str, rng: &mut Rng) -> Option<String> {
 /// has the host's.
 pub fn called(source: &str, rng: &mut Rng) -> String {
     // (a program of proofs says itself what its functions do)
-    let of_proofs = [proofgen::MARK, pathgen::MARK, oncegen::MARK].iter().any(|mark| source.starts_with(mark));
+    let of_proofs = of_proofs(source);
     let taken = if !of_proofs && rng.chance(50) { taken_from_host(source, rng) } else { None };
     let mut out = String::new();
     for line in taken.as_deref().unwrap_or(source).lines() {

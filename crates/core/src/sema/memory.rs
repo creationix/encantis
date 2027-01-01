@@ -4928,6 +4928,16 @@ impl<'a> Checker<'a> {
             // (what follows is refused, where the fallback is given: a
             // part that agrees on more than the type has, or on nothing)
             Ok(_) if self.is_compound(own) && !types.same(unranged(elem), elem) => (unranged(elem), unranged(elem)),
+            // (a number of a wider type with a range that the element's
+            // type holds: two sides of an `if` would be of the wider one)
+            _ if types.is_number(elem) && types.widens(own, given) => {
+                let ty = self.with_bounds(given, [(elem, None), (own, Some(fallback))].into_iter());
+                if self.types().same(ty, elem) {
+                    (given, elem)
+                } else {
+                    (ty, ty)
+                }
+            }
             _ => (given, given),
         }
     }

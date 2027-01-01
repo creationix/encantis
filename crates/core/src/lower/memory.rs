@@ -147,6 +147,17 @@ pub(super) fn commutes(first: &Instr, second: &[Instr]) -> bool {
     is_droppable(first) && !alters(second, first)
 }
 
+/// Whether two values can be computed register by register, each register
+/// of `second` right after that of `first` at its place: of what runs
+/// earlier so, a part of `second` before a later one of `first`, neither
+/// can tell. (Two that only read cannot, also where both may trap.)
+pub(super) fn go_together(first: &[Instr], second: &[Instr]) -> bool {
+    first.iter().enumerate().skip(1).all(|(i, part)| {
+        let earlier = &second[..i.min(second.len())];
+        commutes(part, earlier) || (is_repeatable(part) && earlier.iter().all(is_repeatable))
+    })
+}
+
 /// Whether `code` can change what `read` gives, as far as that is locals
 /// and globals: by setting one it reads, or, where it reads a global, by a
 /// call.

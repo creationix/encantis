@@ -280,6 +280,74 @@ export func clear(x: u128, y: u128) -> u128 {
 }
 ```
 
+The left operand is read whole before the right one is computed, also where that writes what the left one reads, as of a number of one register.
+
+```ents known-bug=#1059
+global g: u128 = 0
+data cell = mut [0:u128; 2]
+def high = 1:u128 << 64
+
+func one() -> u32 {
+  g = 0
+  cell[1] = 0
+  return 1
+}
+func clear() -> u128 {
+  g = 0
+  return 2
+}
+func captured(x: u256) -> u256 {
+  func two() -> u64 {
+    x = 0
+    return 2
+  }
+  return x & (two() to u256)
+}
+func branch(x: u128, c: bool) -> u128 => x ^ (if c { x = 0  1:u32 } else { 2 } to u128)
+
+test "a global" {
+  g = high
+  assert (g | (one() to u128)) == high + 1 && g == 0
+  g = high + 1
+  assert !(g == (one() to u128))
+  g = high + 1
+  assert g != (one() to u128)
+  g = high
+  assert (g | clear()) == high + 2
+}
+test "a place in memory, and one that is assigned" {
+  cell[1] = high
+  assert (cell[1] ^ (one() to u128)) == high + 1 && cell[1] == 0
+  cell[1] = high
+  cell[1] |= one() to u128
+  assert cell[1] == high + 1
+  g = high
+  g ^= one() to u128
+  assert g == high + 1
+}
+test "a variable that a nested function or a branch writes" {
+  assert captured((1:u256 << 192) + 3) == 2
+  assert branch(high, true) == high + 1 && branch(high, false) == high + 2
+}
+```
+
+Where the right operand writes nothing that the left one reads, they are in place, in whatever they are.
+
+```ents
+memory 1
+func kept(p: *u128, q: *u128, n: u32) -> u128 => p.* | (q.* & (n to u128))
+```
+
+```wat
+(func $kept (param $p i32) (param $q i32) (param $n i32) (result i64 i64)
+  (i64.or
+    (i64.load (local.get $p))
+    (i64.and (i64.load (local.get $q)) (i64.extend_i32_u (local.get $n))))
+  (i64.or
+    (i64.load offset=8 (local.get $p))
+    (i64.and (i64.load offset=8 (local.get $q)) (i64.const 0))))
+```
+
 A cast to fewer limbs is the lowest of them. The others are left out, as the fields of a struct are that nothing takes, and of a number in memory they are not loaded. After a call they are dropped.
 
 ```ents known-bug=#1040
@@ -296,6 +364,21 @@ func half(p: *u256) -> u128 => p.* to u128
   (func $half (param $p i32) (result i64 i64)
     (i64.load (local.get $p))
     (i64.load offset=8 (local.get $p))))
+```
+
+A limb that is left out is computed all the same where that may trap: `&` of a limb in memory reads it.
+
+```ents
+memory 1
+func low(p: *u128, x: u128) -> u64 => (p.* & x) to u64
+```
+
+```wat same-wasm
+(module
+  (memory 1)
+  (func $low (param $p i32) (param $x_0 i64) (param $x_1 i64) (result i64)
+    (i64.and (i64.load (local.get $p)) (local.get $x_0))
+    (drop (i64.and (i64.load offset=8 (local.get $p)) (local.get $x_1)))))
 ```
 
 A sum is a function that the compiler adds once, however often the program adds.
@@ -405,6 +488,51 @@ func wrapped(x: u256) -> Scalar => if x < order { x } else { 0 }
 test "a number below the bound" {
   assert low(wrapped(5)) == 5 && low(wrapped(order)) == 0
   assert low(wrapped(order - 1)) == 0xFFFFFFFFFFFFFFFE
+}
+```
+
+A number whose range a narrower type holds is given to that type as it is, in a pattern too.
+
+```ents
+type Small = u256#1000
+enum Found { Nothing, At(u16, u64) }
+type Row = (a: u32, b: u64, c: Small)
+data rows = [Row(5, 7, 999)]
+global last: u16 = 0
+
+func parts(x: Small) -> (Small, u8, Small) => (x, 3, x)
+func swap(x: Small) -> (u16, u128) {
+  let a: u16 = 0
+  let b: u128 = 0
+  (a, _, b) = parts(x)
+  return (a, b)
+}
+func of_row() -> u32 {
+  let small: u16 = 0
+  (_, last, small) = (1:u8, rows[0].c, rows[0].c)
+  return small + last
+}
+func kept(x: Small, xs: []u32#1000) -> u32#1000 => xs[3] ?? x
+
+test "the lowest limbs are taken" {
+  let (a, b) = swap(999)
+  assert a == 999 && b == 999
+  assert of_row() == 1998 && last == 999
+  assert kept(7, &[1, 2]) == 7 && kept(7, &[1, 2, 3, 4]) == 4
+  if let At(n, _) = At(rows[0].c, 1) { assert n == 999 } else { assert false }
+}
+```
+
+And a wide variable that was given a narrower number has its range, as a `u64` has.
+
+```ents
+func pick(xs: *[256]u8, b: u8) -> u8 {
+  let wide: u128 = b
+  let copy = wide
+  let t = (copy, 1:u32)
+  let i: u16 = copy
+  let j: u32 = t.0
+  return xs[i] + xs[j]
 }
 ```
 

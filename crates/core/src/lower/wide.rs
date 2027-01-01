@@ -6,12 +6,15 @@
 //!
 //! An operation that treats each limb by itself (`&`, `|`, `^`, `~`, `==`,
 //! `!=`) is one instruction for each, where the limbs of its operands stand
-//! apart (`FuncLower::split`). Any other, and one of these on a value that
-//! comes off the stack in one piece, is a call of a function that the
+//! apart (`FuncLower::split`) and the second operand does nothing that the
+//! first can tell (`go_together`): then a limb of the second is computed
+//! before the first is read whole. Any other, and one of these on a value
+//! that comes off the stack in one piece, is a call of a function that the
 //! compiler adds to the module, `$__w2_add`: it takes the limbs of each
 //! operand and gives those of the result. So an operation is written once
 //! for each time it is used, whatever its operands are.
 
+use super::memory::go_together;
 use super::*;
 use crate::wasm::MemOp;
 
@@ -133,7 +136,7 @@ impl FuncLower<'_> {
     pub(super) fn wide_values(&mut self, e: &Expr, n: usize) -> Vec<Instr> {
         match &e.kind {
             ExprKind::Const(Const::Int(value)) => Self::constant_limbs(value, n),
-            ExprKind::Convert(_, inner) => self.widened(inner, n),
+            ExprKind::Convert(_, inner) => self.widened(inner, e.ty(), n),
             ExprKind::Binary(op, a, b) => self.wide_binary(*op, a, b, n),
             ExprKind::ShrExact(a, b) => self.wide_shr_exact(a, b, n),
             ExprKind::Neg(a) => {
@@ -174,6 +177,11 @@ impl FuncLower<'_> {
         both
     }
 
+    /// Whether an operation on two numbers of `n` limbs is done limb by limb.
+    fn by_limbs(&self, a: &[Instr], b: &[Instr], n: usize) -> bool {
+        self.split(a, n) && self.split(b, n) && go_together(a, b)
+    }
+
     #[inline(never)]
     fn wide_binary(&mut self, op: BinOp, a: &Expr, b: &Expr, n: usize) -> Vec<Instr> {
         let mut a = self.values(a);
@@ -182,7 +190,7 @@ impl FuncLower<'_> {
             _ => self.values(b),
         };
         let op = Wide::of(op);
-        if let (Some(each), true) = (op.by_limb(), self.split(&a, n) && self.split(&b, n)) {
+        if let (Some(each), true) = (op.by_limb(), self.by_limbs(&a, &b, n)) {
             return a.into_iter().zip(b).map(|(a, b)| Instr::op2(each, a, b)).collect();
         }
         a.extend(b);
@@ -193,7 +201,7 @@ impl FuncLower<'_> {
     #[inline(never)]
     pub(super) fn wide_compare(&mut self, op: BinOp, a: &Expr, b: &Expr, n: usize) -> Instr {
         let (mut a, b) = (self.values(a), self.values(b));
-        if matches!(op, BinOp::Eq | BinOp::Ne) && self.split(&a, n) && self.split(&b, n) {
+        if matches!(op, BinOp::Eq | BinOp::Ne) && self.by_limbs(&a, &b, n) {
             let equal = all_equal(a.into_iter().zip(b));
             return if op == BinOp::Eq { equal } else { Instr::op1(Op::I32Eqz, equal) };
         }
@@ -201,34 +209,58 @@ impl FuncLower<'_> {
         self.wide_call(n, Wide::of(op), a)
     }
 
-    /// A number converted to one of `n` limbs: from a narrower one it has
-    /// the 64 bits it has as a `u64` or an `i64`, and above them zeros, or
-    /// its sign. Of a wider one it is the lowest limbs.
+    /// A number converted to one of `n` limbs (`resized`).
     #[inline(never)]
-    fn widened(&mut self, e: &Expr, n: usize) -> Vec<Instr> {
+    fn widened(&mut self, e: &Expr, to: TyId, n: usize) -> Vec<Instr> {
         let e = written(e);
         let from = e.ty();
-        let has = self.limbs(from);
-        let mut value = match has {
-            Some(has) => self.low_limbs(e, has, n),
-            None => {
-                let signed = matches!(self.program.types.int(from), Some((_, true)));
-                let low = self.convert(Conversion::Convert, e, if signed { TyId::I64 } else { TyId::U64 }).0;
-                if signed {
-                    return vec![self.wide_call(1, Wide::Sext(n as u8), vec![low])];
-                }
-                vec![low]
+        if let Some(has) = self.limbs(from) {
+            let low = self.low_limbs(e, has, n);
+            return self.resized(low, has.min(n), false, to);
+        }
+        let signed = matches!(self.program.types.int(from), Some((_, true)));
+        let low = self.convert(Conversion::Convert, e, if signed { TyId::I64 } else { TyId::U64 }).0;
+        self.resized(vec![low], 1, signed, to)
+    }
+
+    /// The registers of an integer of type `to` from the `has` limbs of
+    /// another, which are `limbs`, or lie on the stack already where that
+    /// is nothing. A wider number has zeros above them, or the sign of an
+    /// `i64` (`signed`). A narrower one is the lowest limbs, and the low
+    /// bits of the lowest where it is 32 bits or less.
+    pub(super) fn resized(&mut self, limbs: Vec<Instr>, has: usize, signed: bool, to: TyId) -> Vec<Instr> {
+        let Some(n) = self.limbs(to) else {
+            let mut low = self.fewer(limbs, has, 1);
+            if self.val_type(to) == Some(ValType::I32) {
+                let operands = if low.len() == 1 { low.split_off(0) } else { Vec::new() };
+                low.push(Instr::Op(Op::I32WrapI64, operands));
             }
+            return low;
         };
-        value.extend((has.unwrap_or(1)..n).map(|_| Instr::I64Const(0)));
+        if signed {
+            return vec![self.wide_call(has, Wide::Sext(n as u8), limbs)];
+        }
+        let mut value = self.fewer(limbs, has, n);
+        value.extend((has..n).map(|_| Instr::I64Const(0)));
         value
     }
 
-    /// The lowest `n` limbs of a number that `has` so many, all of them
-    /// where it has fewer. The others are left out as a field that nothing
-    /// takes is: in registers they are not named, and of a number in memory
-    /// they are not loaded. Where they come off the stack with the rest, or
-    /// compute something that may trap, they are dropped.
+    /// The lowest `n` of the `has` limbs of a number, all of them where it
+    /// has fewer. The others are left out as a field that nothing takes is:
+    /// where they stand apart they are not named. Where they come off the
+    /// stack with the rest, or compute something that may trap, they are
+    /// dropped.
+    fn fewer(&self, mut limbs: Vec<Instr>, has: usize, n: usize) -> Vec<Instr> {
+        if !self.as_released && self.split(&limbs, has) && limbs.iter().skip(n).all(is_droppable) {
+            limbs.truncate(n);
+        } else {
+            limbs.extend((n..has).map(|_| Instr::Drop));
+        }
+        limbs
+    }
+
+    /// The lowest `n` limbs of a number that `has` so many (`fewer`). Of a
+    /// number in memory the others are not loaded.
     #[inline(never)]
     pub(super) fn low_limbs(&mut self, e: &Expr, has: usize, n: usize) -> Vec<Instr> {
         let e = written(e);
@@ -237,13 +269,8 @@ impl FuncLower<'_> {
             let address = self.address(address);
             return self.load_accesses(&accesses, true, true, address, *offset);
         }
-        let mut value = self.values(e);
-        if !self.as_released && self.split(&value, has) && value.iter().skip(n).all(is_droppable) {
-            value.truncate(n);
-        } else {
-            value.extend((n..has).map(|_| Instr::Drop));
-        }
-        value
+        let limbs = self.values(e);
+        self.fewer(limbs, has, n)
     }
 
     /// The count of a shift of a number of `n` limbs, as one: the function
