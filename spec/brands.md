@@ -2391,6 +2391,20 @@ cannot assign [3]u8 to Row
 cannot assign [1]int(1) to [Few]u8
 ```
 
+A def of a bool is a constant, as `true` written is: no value of a brand of a number.
+
+```ents
+type Id = brand u32
+def n = true
+func f(x: Id) -> bool => x == n
+func g(x: Id) -> bool => x == true
+```
+
+```errors
+'==' cannot be applied to Id and bool: n is no u32, which Id is a brand of
+'==' cannot be applied to Id and bool: true is no u32, which Id is a brand of
+```
+
 ## Where a brand is written
 
 A brand is declared only as the body of a type: it is no type anywhere else.

@@ -763,8 +763,8 @@ impl<'a> Checker<'a> {
                     return TyId::ERROR;
                 }
             },
-            Some(Const::Float(_) | Const::Bool(_) | Const::Open(_)) => {
-                let shown = self.show_ty(&value.ty);
+            Some(number @ (Const::Float(_) | Const::Bool(_) | Const::Open(_))) => {
+                let shown = self.no_integer(&number, &value);
                 self.error(at, format!("array length must be an integer: it is {shown}"));
                 return TyId::ERROR;
             }
@@ -826,8 +826,8 @@ impl<'a> Checker<'a> {
                 }
                 return self.program.types.ranged(prim, Count::Open(n));
             }
-            Some(Const::Float(_) | Const::Bool(_) | Const::Open(_)) => {
-                let shown = self.show_ty(&value.ty);
+            Some(number @ (Const::Float(_) | Const::Bool(_) | Const::Open(_))) => {
+                let shown = self.no_integer(&number, &value);
                 self.error(at, format!("range bound must be an integer: it is {shown}"));
                 return TyId::ERROR;
             }
@@ -910,6 +910,15 @@ impl<'a> Checker<'a> {
             self.error(at, format!("type '{name}' is too large: written out in full it has more than {MAX_PARTS} parts"));
         }
         large
+    }
+
+    /// What a constant is that is no integer where one is wanted: a float
+    /// by its number.
+    fn no_integer(&self, number: &Const, value: &Expr) -> String {
+        match number {
+            Const::Float(f) => format!("float({})", super::consts::show_f64(f.value)),
+            _ => self.show_ty(&value.ty),
+        }
     }
 
     /// The type of a value held by value: a parameter, a result, a variable
@@ -1796,7 +1805,7 @@ impl<'a> Checker<'a> {
                         ExprKind::At { .. } => {
                             format!(" (where it lies in memory, (&{}).ptr is its address)", value.span.text(self.source))
                         }
-                        _ => String::new(),
+                        _ => self.address_hint(&value, None, false).unwrap_or_default(),
                     };
                     self.error(span.start, format!("cannot take .ptr of {shown}: a fixed array held by value has no address{place}"));
                     return Expr::error(span);

@@ -12202,6 +12202,37 @@ data s = mut (mut "abc")
 mut goes before a literal (an array, a string or a tuple), not before (mut "abc")
 ```
 
+`mut` lays the cell out, so no `&` stands before it. In `data` the error is for the `&`, and anywhere else the cell is what is wrong, and all that is said.
+
+```ents
+data a: *[1]*mut [3]u8 = [&mut "abc"]
+data b: *[1]*mut u8 = [&mut 7:u8]
+func d() { let p: []mut u8 = &mut [1, 2]  let q: *mut u8 = &(mut 7)  let r = &mut "abc" }
+```
+
+```errors
+`mut "abc"` is a writable cell of its own already: drop the &
+`mut 7:u8` is a writable cell of its own where a *mut u8 is wanted: drop the & and give the value that type
+`mut [1, 2]` would be a writable cell, which only `data` declares: declare `data name: []mut u8 = mut [1, 2]`
+`mut 7` would be a writable cell, which only `data` declares: declare `data name: *mut u8 = mut 7`
+`mut "abc"` would be a writable cell, which only `data` declares: declare `data name = mut "abc"`
+```
+
+The cell that is declared for an optional address is always there: data is never none. A call that makes no struct is no literal, in a function too, and a global's cell of a value that runs is told once, that it is no constant.
+
+```ents
+func k(x: u32) -> u32 => x
+func a() -> ?*mut [2]u32 => [1, 2]
+func b() { let p = mut k(1) }
+global g = mut [k(1), 1]
+```
+
+```errors
+global initializer must be a compile-time constant
+a literal is constant, and a ?*mut [2]u32 is writable: declare a cell, `data name: *mut [2]u32 = mut [1, 2]`, and use its name
+mut goes before a literal (an array, a string, a tuple or a constructor), not before k(1)
+```
+
 ## A struct or an array where its address is wanted
 
 A struct written out where a pointer to one is wanted is told how to lay it out: `&` for one that is read, a cell for one that is written.
@@ -12380,6 +12411,18 @@ cannot assign int(5) to *u8: an address needs an explicit cast (5 as *u8)
 cannot assign (int(5), int(2)) to *P
 ```
 
+A 0 that is computed is a 0, and so is one with its type: what the error offers is what it offers for a 0 written.
+
+```ents
+global g: *u8 = (0:u32)
+func f(t: []mut *u8) { t[..] = 2 - 2 }
+```
+
+```errors
+cannot assign u32 to *u8: a plain pointer is never 0: declare the global with no value, global g: *u8, and set it before it is read
+a fill of pointers takes a pointer, not a number: a plain pointer is never 0: use ?*u8 with none, or a real address such as a data cell
+```
+
 ## Parentheses around the literal of a cell
 
 Parentheses change nothing, as after `&` (3.2).
@@ -12392,6 +12435,26 @@ test "a cell that is written" {
   e[1] += 1
   assert d.* == 2 && e[1] == 3
 }
+```
+
+## The address of an array that is a copy
+
+A variable that holds an array has no address. Where it is a copy of one in memory, the error says how to have the address instead, whatever asked for it.
+
+```ents
+type T = (rows: [4][7]u8)
+func f(p: *T, i: u32#4) {
+  let r = p.rows[i]
+  let a = r.ptr
+  let b = r.*
+  for x in p.rows { let c = x.ptr }
+}
+```
+
+```errors
+cannot take .ptr of [7]u8: a fixed array held by value has no address: r is a copy of p.rows[i]; for its address, write let r = &p.rows[i]
+cannot use .* on [7]u8: r is a copy of p.rows[i]; for its address, write let r = &p.rows[i]
+cannot take .ptr of [7]u8: a fixed array held by value has no address: x is a copy of the element; for its address, loop with for &x
 ```
 
 ## The size of a type that is written below

@@ -2601,8 +2601,7 @@ impl<'a> Checker<'a> {
             // A value of another type than the global's is still asked to
             // be a constant, and so is one that is refused and calls a function
             if runs || cast_runs || !matches!(expr.kind, hir::ExprKind::Error) || self.calls_function(value) {
-                let hint = self.unset_hint(self.ast.expr(value).span);
-                self.error(expr.span.start, format!("global initializer must be a compile-time constant{hint}"));
+                self.no_initializer(value, expr.span.start);
             }
             return;
         }
@@ -2628,9 +2627,22 @@ impl<'a> Checker<'a> {
         {
             // (a struct, an array, an address or a variant that is refused
             // says nothing more, unless it calls a function or holds a cast)
-            let hint = self.unset_hint(self.ast.expr(value).span);
-            self.error(expr.span.start, format!("global initializer must be a compile-time constant{hint}"));
+            self.no_initializer(value, expr.span.start);
         }
+    }
+
+    /// The value of a global is no constant. (Of a cell written there that
+    /// is all that is said: of its literal, which no `data` could have)
+    fn no_initializer(&mut self, value: ExprId, at: u32) {
+        let ast = self.ast;
+        let whole = ast.expr(value).span;
+        let at = match ast.expr(self.ungrouped(value)).kind {
+            ast::ExprKind::Unary { op: ast::UnOp::Mut, operand } => ast.expr(operand).span.start,
+            _ => at,
+        };
+        self.cells_outside.retain(|(cell, _)| !(whole.start..whole.end).contains(cell));
+        let hint = self.unset_hint(whole);
+        self.error(at, format!("global initializer must be a compile-time constant{hint}"));
     }
 
     /// Whether a value is, as it is written, an element, a range or the
@@ -4372,7 +4384,14 @@ impl<'a> Checker<'a> {
         }
         self.opens(FrameKind::Loop, None);
         // The element by value, or its address, as writable as the sequence
-        let var_ty = if value.by_ref { self.program.types.pointer(mutable, elem) } else { elem };
+        let var_ty = match &value.name {
+            _ if value.by_ref => self.program.types.pointer(mutable, elem),
+            Some(name) => {
+                let first = index.and_then(|index| index.name.as_ref()).unwrap_or(name);
+                self.held(elem, first.span.start)
+            }
+            None => elem,
+        };
         // The index is below the length of a `*[N]T`, and that of a table
         // is the brand it claims
         let index_ty = match &len {

@@ -523,7 +523,11 @@ impl<'a> Checker<'a> {
                         && matches!(value.known(), Some((Const::Int(n), _)) if n == BigInt::from(0));
                     let hint =
                         if zero { format!(": {}", self.null_hint(want)) } else { self.unresolved(have, want, at).unwrap_or_default() };
-                    self.error(at, format!("{prefix}cannot assign {from} to {to}{hint}"));
+                    let refused = format!("{prefix}cannot assign {from} to {to}");
+                    if zero && self.global_value.is_some() {
+                        self.nulls.push((self.diagnostics.len(), value.span, want, refused.clone()));
+                    }
+                    self.error(at, format!("{refused}{hint}"));
                     return self.nones_alone(&value);
                 }
                 if self.types().widens(have, want) {
@@ -2235,8 +2239,9 @@ impl<'a> Checker<'a> {
     /// The message for a name nothing declares: a variable of a block that
     /// has ended, or the nearest name there is.
     pub fn unknown_identifier(&self, name: &str, at: u32) -> String {
-        // (a length of a declaration is read before anything has a name to offer)
-        if self.declaring && self.length_at.is_some() {
+        // (a number in the type of a declaration is read before anything has
+        // a name to offer)
+        if self.declaring {
             return format!("unknown identifier '{name}'");
         }
         if let Some(unseen) = self.unseen_name(name, at) {
@@ -2292,6 +2297,9 @@ impl<'a> Checker<'a> {
             .filter(|(n, symbol, declared)| self.offered_symbol(n).is_some() && seen(symbol, *declared))
             .map(|(n, _, _)| n.as_str());
         for candidate in locals.chain(module) {
+            // (an import that has no name of its own is called by none, and
+            // is named as the import writes it)
+            let candidate = candidate.strip_prefix('%').unwrap_or(candidate);
             if capital(candidate) != capital(name) {
                 continue;
             }
@@ -3075,7 +3083,17 @@ impl<'a> Checker<'a> {
             });
             if let Some((out, to)) = out {
                 // (the cast is still one: where it runs, it traps)
-                let message = format!("{} is out of the range of {}", consts::show_f64(out), self.show(to));
+                let shown = consts::show_f64(out);
+                let message = match self.types().bound(to) {
+                    // (one that fits the plain type is said as a cast to
+                    // the range is)
+                    Some(bound)
+                        if consts::int_fits(self.types(), &BigInt::from_f64(out.trunc()).unwrap_or_default(), self.types().base(to)) =>
+                    {
+                        format!("cannot cast {shown} to {}: it is {}, not below {bound}", self.show(to), consts::show_f64(out.trunc()))
+                    }
+                    _ => format!("{shown} is out of the range of {}", self.show(to)),
+                };
                 self.error(span.start, message);
             }
         }
@@ -3927,7 +3945,10 @@ impl<'a> Checker<'a> {
                 value
             }
             Builtin::Clz | Builtin::Ctz | Builtin::Popcnt => {
-                let value = self.defaulted(values.remove(0), Taken::Nothing);
+                let value = values.remove(0);
+                let written = self.show_ty(&value.ty);
+                let literal = matches!(value.ty, Ty::Lit(_));
+                let value = self.defaulted(value, Taken::Nothing);
                 if value.is_error() {
                     return Expr::error(span);
                 }
@@ -3935,7 +3956,7 @@ impl<'a> Checker<'a> {
                 match self.types().int(ty) {
                     Some((bits, _)) if bits <= 64 => {}
                     _ => {
-                        let shown = self.show(ty);
+                        let shown = if literal { written } else { self.show(ty) };
                         self.error(value.span.start, format!("{name} requires an integer type, got {shown}"));
                         return Expr::error(span);
                     }

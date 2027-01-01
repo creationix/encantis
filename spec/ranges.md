@@ -4840,6 +4840,36 @@ runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if 
 runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
+It names it too where the index has a range that is too wide without it, and the write is the condition's where a later `elif` makes it, by the line of that condition.
+
+```ents
+data xs = mut [0:u32; 10]
+type R = (n: u32, size: u32#20)
+func k() { }
+func f(p: *R) -> u32 {
+  return 0 when p.size >= 10
+  k()
+  return xs[p.size]
+}
+func g(i: u32, p: ?*u32) -> u32 {
+  func bump() -> ?*u32 {
+    i = 100
+    return p
+  }
+  if i >= 10 {
+    return 0
+  } elif let q = bump() {
+    return xs[i]
+  }
+  return 0
+}
+```
+
+```errors
+index type u32#20 may exceed *mut [10]u32 bounds (max index 19 >= 10) — narrow the index range to fit, or use '??'. 'p.size' and '10' were compared, but what is on line 6 may write what is in memory: compare them again before this index
+'i' and '10' were compared, but 'i' is assigned on line 16: compare them again before this index
+```
+
 ## The range a value has where it is converted, joined and given on
 
 A number that is known is its own range: a constant computed of typed constants, an element or a part of a literal of them, and what `min` or `max` gives of them. So nothing is masked where one is converted to a narrower type. The `abs` of an unsigned number is the number, with its range.

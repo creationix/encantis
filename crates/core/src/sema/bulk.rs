@@ -468,7 +468,8 @@ impl<'a> Checker<'a> {
     fn scalar_refused(&mut self, target: ExprId, written: ExprId, value: &Expr, cell: TyId) -> bool {
         let number = self.expr_text(written, 0).unwrap_or_else(|| "n".to_string());
         if self.types().is_address(cell) && matches!(&value.ty, Ty::Lit(LitSet::Ints(_))) {
-            let zero = matches!(value.known(), Some((Const::Int(ref n), _)) if (n % (BigInt::from(1u64) << 32u32)).is_zero());
+            let comes_to = value.known().map(|(number, _)| number).or_else(|| self.constant_value(value));
+            let zero = matches!(comes_to, Some(Const::Int(ref n)) if (n % (BigInt::from(1u64) << 32u32)).is_zero());
             let how = if zero || self.written_zero(written) {
                 self.null_hint(cell)
             } else {

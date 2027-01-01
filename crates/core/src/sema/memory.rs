@@ -302,7 +302,9 @@ impl<'a> Checker<'a> {
             TyKind::Array { .. } => {
                 let (shown, text) = (self.show(ty), self.expr_text(operand, 0));
                 let text = text.unwrap_or_else(|| "this".to_string());
-                self.error(span.start, format!("cannot use .* on {shown}: {text} is the array's value already, so drop the .*"));
+                let copy = if let ExprKind::Local(local, _) = value.kind { self.copy_hint(local) } else { None };
+                let hint = copy.unwrap_or_else(|| format!(": {text} is the array's value already, so drop the .*"));
+                self.error(span.start, format!("cannot use .* on {shown}{hint}"));
                 Expr::error(span)
             }
             _ => {
@@ -425,6 +427,30 @@ impl<'a> Checker<'a> {
         value
     }
 
+    /// `&mut literal` is refused: `mut` lays out the cell already. Where
+    /// `cell` is wanted, or nothing is. (Outside of data the cell itself is
+    /// what is wrong, which is all that is said)
+    fn cell_addressed(&mut self, operand: ExprId, literal: ExprId, cell: Option<(TyId, &str)>, span: Span) {
+        let (value, prefix) = match cell.filter(|_| !self.in_data) {
+            Some((cell, prefix)) => (self.check_to(operand, cell, prefix), prefix),
+            None => (self.infer(operand), cell.map_or("", |(_, prefix)| prefix)),
+        };
+        if !self.in_data || value.is_error() {
+            return;
+        }
+        let value = self.defaulted(value, Taken::Nothing);
+        let (Ty::Is(ty), ast) = (value.ty, self.ast) else { return };
+        let text = ast.expr(self.ungrouped(operand)).span.text(self.source);
+        let listed = matches!(ast.expr(self.standing(literal)).kind, ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. });
+        let how = if listed || self.types().takes_pointer(ty) {
+            " already: drop the &".to_string()
+        } else {
+            let wanted = self.program.types.pointer(true, ty);
+            format!(" where a {} is wanted: drop the & and give the value that type", self.show(wanted))
+        };
+        self.error(span.start, format!("{prefix}`{text}` is a writable cell of its own{how}"));
+    }
+
     fn reference_shown(&mut self, operand: ExprId, span: Span, want: Option<TyId>, given: Shown) -> Expr {
         let Shown { shown, prefix } = given;
         let ast = self.ast;
@@ -436,6 +462,10 @@ impl<'a> Checker<'a> {
         // (`none` is no value that is laid out)
         if self.written_none(operand).is_some() {
             self.error(span.start, "none has no address: & takes a literal laid out in memory, a value in memory or an element");
+            return Expr::error(span);
+        }
+        if let ast::ExprKind::Unary { op: UnOp::Mut, operand: literal } = ast.expr(self.ungrouped(operand)).kind {
+            self.cell_addressed(operand, literal, None, span);
             return Expr::error(span);
         }
         // `& &literal`: the address of a literal is an address already,
@@ -1693,7 +1723,8 @@ impl<'a> Checker<'a> {
     fn cell_declared(&self, own: Option<TyId>, text: &str, want: Option<TyId>) -> String {
         let typed = match (want, own) {
             (Some(want), Some(own)) if self.types().widens(own, want) || self.types().slices(own, want).is_some() => String::new(),
-            (Some(want), _) => format!(": {}", self.show(want)),
+            // (data is never none)
+            (Some(want), _) => format!(": {}", self.show(self.types().there(want))),
             (None, _) => String::new(),
         };
         format!("data name{typed} = mut {text}")
@@ -1709,6 +1740,14 @@ impl<'a> Checker<'a> {
         let ast::ExprKind::Unary { op: UnOp::Mut, operand } = ast.expr(inner).kind else { return None };
         if self.in_data {
             return None;
+        }
+        // (`mut` before a call that makes no struct)
+        if let ast::ExprKind::Call { callee, .. } = &ast.expr(self.ungrouped(operand)).kind {
+            if !self.makes_a_struct(*callee) {
+                self.no_literal(operand, ast.expr(self.ungrouped(operand)).span.start);
+                self.infer(operand);
+                return Some(Expr::error(ast.expr(inner).span));
+            }
         }
         let said = self.diagnostics.len();
         self.in_data = true;
@@ -1752,6 +1791,12 @@ impl<'a> Checker<'a> {
             ));
         }
         Some(value)
+    }
+
+    /// `mut` stands before a call that makes no struct, which is said last.
+    fn no_literal(&mut self, call: ExprId, at: u32) {
+        let text = self.expr_text(call, 0).unwrap_or_else(|| "a call".to_string());
+        self.late_errors.push((at, format!("mut goes before a literal (an array, a string, a tuple or a constructor), not before {text}")));
     }
 
     /// Whether a literal is written of constants alone: a `data` can have
@@ -3746,12 +3791,7 @@ impl<'a> Checker<'a> {
                 // (`mut` before a call that makes no struct)
                 if let (true, ast::ExprKind::Call { callee, .. }) = (mutable, &ast.expr(literal).kind) {
                     if !self.makes_a_struct(*callee) {
-                        let at = ast.expr(literal).span.start;
-                        let text = self.expr_text(literal, 0).unwrap_or_else(|| "a call".to_string());
-                        self.late_errors.push((
-                            at,
-                            format!("mut goes before a literal (an array, a string, a tuple or a constructor), not before {text}"),
-                        ));
+                        self.no_literal(literal, ast.expr(literal).span.start);
                     }
                 }
                 self.laying -= 1;
@@ -4519,11 +4559,6 @@ impl<'a> Checker<'a> {
             }
             (Some(_), None) => format!("runtime index on {shown} requires 'if let' or '??' {ways}"),
         };
-        // (a range that is too wide is all that is said of it)
-        if too_wide {
-            self.error(at, message);
-            return;
-        }
         // What a comparison said of the index before a write since, or
         // why the index has no range that a comparison or a `let` nearly
         // gave it
@@ -4532,6 +4567,8 @@ impl<'a> Checker<'a> {
         let ended = high.map_or_else(String::new, |high| self.ended_hint(&low, &high, true, "index"));
         match len {
             _ if !ended.is_empty() => self.error(at, format!("{message}{ended}")),
+            // (and no more of a range that is too wide)
+            _ if too_wide => self.error(at, message),
             Some(needed) => {
                 let why = self.range_hint(index, needed.clone());
                 self.error(at, format!("{message}{why}"));
@@ -5188,6 +5225,11 @@ impl<'a> Checker<'a> {
             inner = *next;
         }
         let ast::ExprKind::Unary { op: UnOp::Ref, operand } = &ast.expr(inner).kind else { return None };
+        if let ast::ExprKind::Unary { op: UnOp::Mut, operand: literal } = ast.expr(self.ungrouped(*operand)).kind {
+            let span = ast.expr(e).span;
+            self.cell_addressed(*operand, literal, Some((want, prefix)), span);
+            return Some(Expr::error(span));
+        }
         let to = match *self.types().held(want) {
             TyKind::Pointer { to, .. } => to,
             // The address of an array literal, where a slice is wanted, is

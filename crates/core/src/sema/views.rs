@@ -164,6 +164,10 @@ impl<'a> Checker<'a> {
             Ok(value) => return value,
             Err(value) => value,
         };
+        if self.types().present(value.ty()).is_some() {
+            self.resolved_first(value, span.start, &format!("use .{view} on"));
+            return Expr::error(span);
+        }
         let types = self.types();
         let ty = value.ty();
         let message = match types.kind(ty) {
@@ -231,6 +235,7 @@ impl<'a> Checker<'a> {
             TyKind::Slice { of: held, .. } | TyKind::Many { to: held, .. } | TyKind::Pointer { to: held, .. } => {
                 self.may_be_function(*held).map_or(String::new(), |why| format!(": {why}"))
             }
+            _ if self.types().present(value.ty()).is_some() => ": it may be none — resolve it with 'if let' or '??' first".to_string(),
             _ => ": view reads memory through a pointer or a slice".to_string(),
         };
         let at = self.ast.expr(of).span.start;

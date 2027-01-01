@@ -9900,6 +9900,42 @@ a loop count must be an integer of at most 32 bits, not bool
 cannot iterate over (): use a count, a slice, or a pointer to a fixed-size array
 ```
 
+## What a message says of a number
+
+A float where an integer has to stand is shown by its number, and a literal as what it is before it has a type. A float cast to a range names the integer it comes to, where the range is what it misses.
+
+```ents
+func a(p: *[0.5]u8) {}
+func b(p: u32#(1.0)) {}
+func c() -> u8 => popcnt(1.5)
+func d() -> u32#4 => 7.9 to u32#4
+func e() -> u32#4 => 5000000000.5 to u32#4
+func g() -> u32#4 => -1.5 to u32#4
+```
+
+```errors
+array length must be an integer: it is float(0.5)
+range bound must be an integer: it is float(1)
+popcnt requires an integer type, got float(1.5)
+cannot cast 7.9 to u32#4: it is 7, not below 4
+5000000000.5 is out of the range of u32#4
+-1.5 is out of the range of u32#4
+```
+
+A number in the type of a declaration is read before the functions and the constants have their names, so an unknown name in it is likened to none of them. An import that has no name of its own is likened as the import writes it.
+
+```ents
+import "env" "console.log" func(msg: []u8)
+func f(x: u32#n, p: *[m]u8) {}
+func g() { consolelog("hi") }
+```
+
+```errors
+unknown identifier 'n'
+unknown identifier 'm'
+unknown identifier 'consolelog' — did you mean 'console.log'?
+```
+
 ## `()` is a value
 
 `()` is the one value of its type, the empty tuple, and takes no register: a variable, a parameter, a field, an element or a result can be one.
@@ -12371,6 +12407,24 @@ export func f() -> f64 => abs([(true, 2:u8)][0].0 to f64)
 
 ```ents
 export func f() -> f64 => -((true, 1:i16).0 to f64)
+```
+
+## An element too large to hold
+
+What a loop or an `if let` binds is held by value, as what a `let` binds is: its type has at most 65536 parts, each element of an array one.
+
+```ents
+type S = (a: [70000]u8, b: u8)
+func f(p: *[2]S) { for s in p { } }
+func g(p: *[2]S) { for i, s in p { } }
+func h(q: []S, i: u32) { if let s = q[i] { } }
+func k(p: *[2]S) { for &s in p { } }
+```
+
+```errors
+type 'S' is too large: written out in full it has more than 65536 parts
+type 'S' is too large: written out in full it has more than 65536 parts
+type 'S' is too large: written out in full it has more than 65536 parts
 ```
 
 ## The registers of a signature
