@@ -10,7 +10,7 @@ use encantis_cli::sourcemap::{with_source_map, Build, Mapped};
 use encantis_core::load::{Given, Loader, Sources};
 use encantis_core::wasm::emit::emit;
 use encantis_core::{compile_sources, Options};
-use encantis_tools::maps::{check, read, wrong, MODES};
+use encantis_tools::maps::{check, printed, read, wrong, MODES};
 use encantis_tools::spec::{all_cases, repo_root};
 use wasmtime::{Config, Engine, Linker, Module, OptLevel, Store, Val, WasmBacktrace};
 
@@ -212,6 +212,105 @@ fn every_module_has_a_map_of_all_its_code() {
     // (what has none is what the compiler adds: the helpers of its tests)
     let (placed, nowhere) = (one.placed + two.placed, one.nowhere + two.nowhere);
     assert!(nowhere * 1000 < placed, "{nowhere} instructions of {} have no place", placed + nowhere);
+}
+
+/// What a map gives of the program of the test below: the line and the
+/// column of each instruction. A condition is where it starts and so is the
+/// branch on it, a call is at its name, and what goes on on the line of a
+/// call goes on from there; what is on another line than its statement is
+/// at its operator.
+const PLACES: &str = "\
+1:29 local.get 0
+1:29 i32.const 2
+1:31 i32.div_u
+
+4:3 local.get 0
+4:3 local.set 2
+5:3 block ;; label = @1
+5:3 loop ;; label = @2
+5:9 local.get 2
+5:9 i32.const 3
+5:9 i32.gt_u
+5:3 i32.eqz
+5:3 br_if 1 (;@1;)
+6:5 local.get 2
+6:5 local.get 2
+6:13 call $half
+6:13 local.get 2
+6:13 i32.const 2
+6:13 i32.mul
+6:13 i32.add
+7:9 local.get 1
+7:9 i32.load
+7:11 i32.const 5
+7:11 i32.mul
+6:5 i32.add
+6:5 i32.sub
+6:5 local.set 2
+8:8 local.get 2
+8:8 i32.const 7
+8:8 i32.eq
+8:8 if ;; label = @3
+8:20 br 2 (;@1;)
+5:3 br 0 (;@2;)
+10:3 local.get 2
+
+3:8 local.get 1
+3:8 i32.eqz
+3:8 local.get 1
+3:8 i64.extend_i32_u
+3:8 i64.const 4
+3:8 i64.add
+3:8 memory.size
+3:8 i64.extend_i32_u
+3:8 i64.const 16
+3:8 i64.shl
+3:8 i64.gt_u
+3:8 i32.or
+3:8 if ;; label = @1
+3:8 unreachable
+3:8 local.get 0
+3:8 local.get 1
+3:8 call $f
+
+14:6 local.get 0
+14:6 i32.const 1
+14:6 i32.gt_u
+14:6 if ;; label = @1
+15:5 local.get 0
+15:5 call $half
+15:5 drop";
+
+// The rules of a place, one by one
+#[test]
+fn each_instruction_has_the_place_of_what_it_is_for() {
+    let text = "\
+func half(n: u32) -> u32 => n / 2
+
+export func f(n: u32, p: *u32) -> u32 {
+  let left = n
+  while left > 3 {
+    left -= half(left) + left * 2 +
+      p.* * 5
+    if left == 7 { break }
+  }
+  return left
+}
+
+export func g(n: u32) {
+  if n > 1 {
+    half(n)
+  }
+}
+";
+    let (_, mapped) = built(&sources(&[("/app/a.ents", text)]), None, Options::default());
+    let (map, printed) = (read(&mapped.map).unwrap(), printed(&mapped.wasm));
+    let code = functions(&mapped.wasm).unwrap();
+    let listed = code.iter().map(|function| {
+        let lines = function.named().map(|i| format!("{} {}", map.at(i.at).unwrap().trim_start_matches("../a.ents:"), printed[&i.at]));
+        lines.collect::<Vec<_>>().join("\n")
+    });
+    assert_eq!(listed.collect::<Vec<_>>().join("\n\n"), PLACES);
 }
 
 /// The places of the traps of a module, function by function, of those that

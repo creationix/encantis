@@ -60,6 +60,40 @@ test "out of range" {
 }
 "#;
 
+/// Two functions alike but for a number, which binaryen makes one of.
+#[cfg(feature = "binaryen")]
+const ALIKE: &str = r#"export memory 1
+
+func mixed(p: *mut [64]u32, n: u32) {
+  for i in 64 {
+    let x = p[i]
+    p[i] = (x ^ (x >> 13)) * 1540483477 + n / (x | 1)
+    if x % 7 == 3 { p[i] += n * x }
+    if x % 11 == 5 { p[i] ^= n + x }
+  }
+}
+func blended(p: *mut [64]u32, n: u32) {
+  for i in 64 {
+    let x = p[i]
+    p[i] = (x ^ (x >> 13)) * 1640531527 + n / (x | 1)
+    if x % 7 == 3 { p[i] += n * x }
+    if x % 11 == 5 { p[i] ^= n + x }
+  }
+}
+export func first(a: u32, n: u32) {
+  let p = a as *mut [64]u32
+  mixed(p, n)
+  mixed(p, n + 1)
+  mixed(p, n + 2)
+}
+export func second(a: u32, n: u32) {
+  let p = a as *mut [64]u32
+  blended(p, n)
+  blended(p, n + 1)
+  blended(p, n + 3)
+}
+"#;
+
 /// A program of several files (reference 7.1), under `several`: its entry,
 /// and what is wrong with others there.
 const SEVERAL: &[(&str, &str)] = &[
@@ -245,6 +279,8 @@ const OPTIMIZED: &[&[&str]] = &[
     &["wasm", "a.ents", "--release", "--source-map", "-o", "maps/r.wasm", "--functions", "--size"],
     &["wasm", "several/main.ents", "-O", "--source-map", "-o", "maps/so.wasm"],
     &["wasm", "several/main.ents", "--release", "--source-map", "-o", "maps/sr.wasm", "--compare", "maps/r.wasm"],
+    &["wasm", "alike.ents", "--release", "--functions"],
+    &["wasm", "alike.ents", "-O", "--source-map", "-o", "maps/alike.wasm", "--functions", "--json"],
     &["wasm", "trusted.ents", "--strict-opt", "--source-map", "--check-host", "-o", "maps/host.wasm", "--functions", "--json"],
 ];
 #[cfg(not(feature = "binaryen"))]
@@ -259,6 +295,8 @@ fn files(dir: &Path) {
     }
     std::fs::write(dir.join("a.ents"), AREA).unwrap();
     std::fs::write(dir.join("trusted.ents"), TRUSTED).unwrap();
+    #[cfg(feature = "binaryen")]
+    std::fs::write(dir.join("alike.ents"), ALIKE).unwrap();
     std::fs::write(dir.join("err.ents"), "func f(a: i32) -> i64 => a + nope\n\nfunc g() -> i32 => 1.5\n").unwrap();
     std::fs::write(dir.join("none.ents"), "export func g(a: i32) -> i32 => a\n").unwrap();
     // Two to format, one that ends where it is being typed

@@ -309,7 +309,7 @@ fn compared(tally: &mut Tally, id: &str, (wasm, ours, build): (&[u8], &Mapped, &
 }
 
 /// The text of each instruction of a module, by its offset.
-fn printed(wasm: &[u8]) -> HashMap<usize, String> {
+pub fn printed(wasm: &[u8]) -> HashMap<usize, String> {
     let mut text = String::new();
     let lines = wasmprinter::Config::new().offsets_and_lines(wasm, &mut text).into_iter().flatten();
     lines.filter_map(|(at, line)| Some((at? as usize, line.trim().to_string()))).collect()
