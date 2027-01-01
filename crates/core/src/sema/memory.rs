@@ -565,6 +565,11 @@ impl<'a> Checker<'a> {
                     Some(address) => {
                         let layout = match *self.types().held(address) {
                             TyKind::Slice { of, .. } | TyKind::Many { to: of, .. } => self.set_of(of),
+                            // (an array written out for a cell that holds
+                            // the address of its elements)
+                            TyKind::Pointer { to, .. } if self.types().takes_pointer(to) && self.array_written_at(operand) => {
+                                self.types().element(to).map_or(to, |of| self.set_of(of))
+                            }
                             TyKind::Pointer { to, .. } => to,
                             _ => address,
                         };
@@ -3137,6 +3142,11 @@ impl<'a> Checker<'a> {
                 let count = parts.len();
                 let elements = top && matches!(self.types().kind(ty), TyKind::Array { .. });
                 let field_of: Vec<usize> = match &order {
+        // (so is a part of a tuple written out that has registers of its
+        // own, where nothing runs for the others: as in a global)
+        if let Some(part) = self.field_alone(&value).filter(|part| self.initial_values(part, &mut Vec::new())) {
+            return self.lay_of(part.clone(), at, top, stores);
+        }
                     None => (0..count).collect(),
                     Some(order) => {
                         let mut field_of = vec![0; count];
@@ -4487,6 +4497,17 @@ impl<'a> Checker<'a> {
             Ty::Is(_) => index.number(),
         }
     }
+                // (a generic type says it of what it is given, behind the
+                // address that the data is)
+                TypeKind::Apply { .. } => {
+                    let was = std::mem::replace(&mut self.needs, Need::Behind);
+                    let made = self.silently(|checker| checker.resolve_type(ty));
+                    self.needs = was;
+                    return match self.types().kind(made) {
+                        TyKind::Array { len, .. } => Some(len.clone()),
+                        _ => None,
+                    };
+                }
 
     /// An index as it is used: an integer of at most 32 bits.
     fn index_value(&mut self, of: TyId, index: ExprId) -> Option<Expr> {

@@ -10863,6 +10863,17 @@ test "an element that is picked" {
 }
 ```
 
+An array written out for a cell that holds the address of its elements has their type from there too.
+
+```ents
+func wide() -> *(*[]*[2]i16, u8) => &(&[&[7:i8, 1], &[7:u8, 2]], 1)
+func numbers() -> [1]*[]*i16 => [&[&(7:i8), &(8:u8)]]
+data rows: *[1]*[]*[2]i16 = [&[&[7:i8, 1], &[7:u8, 2]]]
+func second(p: *[]*[2]i16) -> i16 { if let row = p.*[1] { return row[1] }  return 0 }
+func last(p: *[]*i16) -> i16 { if let n = p.*[1] { return n.* }  return 0 }
+test "they are of one type" { assert second(wide().0) == 2 && last(numbers()[0]) == 8 && second(rows[0]) == 2 }
+```
+
 A cell of the narrower type is no place for what the program stores there: the bytes after it are other data's.
 
 ```ents
@@ -12158,6 +12169,22 @@ data a: *[2]*[2]u8 = [&[1, 2], &[3, 4]]
 func f() -> u8 => a[1][1] + first.*
 ```
 
+So it is where the type on the data is a generic one that is given the array or what is in it.
+
+```ents
+func Rows(comptime T: type) -> type => [2]T
+func Same(comptime T: type) -> type => T
+type T = [a.len]u8
+type U = [b.len]u8
+type V = [c.len]u8
+type Of = Rows(U)
+type All = Same([2]V)
+data a: *Rows(T) = [[1, 2], [3, 4]]
+data b: *Of = [[1, 2], [3, 4]]
+data c: *All = [[1, 2], [3, 4]]
+test "each has it" { assert sizeof(T) + sizeof(U) * 10 + sizeof(V) * 100 == 222 && a[1][0] + b[1][1] + c[0][1] == 9 }
+```
+
 ## Each part of a data that is computed is told
 
 ```ents
@@ -12273,6 +12300,23 @@ global first = (table, 5).0
 global at: u32 = (table, 5).0 as u32
 global second = ((table, 5), 6).1
 test "each is the part" { assert first == table && at == (table as u32) && second == 6 }
+```
+
+So is a slice, in a global, in a data and in a cell.
+
+```ents
+data table = [1:u8, 2]
+global whole: []u8 = (table, 5).0
+global some: []u8 = (table[..1], 5).0
+global made: []u8 = (&[3, 4, 5], 6).0
+data held: *[][]u32 = &[(&[9], 1).0, (&[7:u32, 8], 2).0]
+func cells() -> *[][]u8 => &[(&[6], 1).0, (table[1..], 1).0]
+func first(comptime T: int, s: []T) -> T => s[0] ?? 0
+test "each is the slice" {
+  assert whole.len == 2 && some.len == 1 && some.ptr == table.ptr && first(made) == 3
+  assert first(held.*[0] ?? &[]) == 9 && first(held.*[1] ?? &[]) == 7
+  assert first(cells().*[0] ?? &[]) == 6 && first(cells().*[1] ?? &[]) == 2
+}
 ```
 
 What reads memory is no constant, and neither is what a call gives.

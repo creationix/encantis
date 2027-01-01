@@ -2411,6 +2411,11 @@ impl<'a> Checker<'a> {
                 }
                 None => false,
             },
+            // (and a part of a tuple written out that has registers of
+            // its own, where nothing runs for the others)
+            ExprKind::Part { .. } if matches!(e.ty, Ty::Is(ty) if self.is_compound(ty) || self.types().is_slice(self.types().there(ty))) => {
+                self.field_alone(e).is_some_and(|part| self.initial_values(part, out))
+            }
             _ => match self.worked(e) {
                 Some(Worked::Number(c)) => {
                     out.push(super::hir::Init::Const(c));
