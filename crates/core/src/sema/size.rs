@@ -913,7 +913,7 @@ fn find_in_stmt(stmt: &Stmt, finals: &mut Finals) {
             }
         }
         // (the test of a branch that is taken with none is not written)
-        Stmt::Known(_) | Stmt::Unreachable | Stmt::NoVariant => {}
+        Stmt::Known(_) | Stmt::Unreachable | Stmt::NoVariant | Stmt::At(_) => {}
     }
 }
 

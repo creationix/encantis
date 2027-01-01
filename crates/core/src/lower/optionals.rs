@@ -196,7 +196,8 @@ impl FuncLower<'_> {
             }
             _ => {
                 let Tested { setup, fits, value, .. } = self.tested(names, of);
-                (setup, fits, value)
+                // (the arms may be taken apart, and with them the `if`)
+                (setup, fits, self.all_of_expr(e, value))
             }
         };
         let test = Instr::If { label: None, result: result.clone(), cond: Box::new(fits), then, otherwise };
@@ -249,9 +250,14 @@ impl FuncLower<'_> {
     #[inline(never)]
     pub(super) fn arm(&mut self, cond: &Expr, branch: &mut dyn FnMut(&mut Self) -> Vec<Instr>) -> Arm {
         if let ExprKind::Bind { value, to } = &cond.kind {
-            return self.let_arm(cond.span.start, value, *to, branch);
+            let mut arm = self.let_arm(cond.span.start, value, *to, branch);
+            let at = value.span.start;
+            self.all_of_statement(at, 0, &mut arm.setup);
+            arm.test = arm.test.map(|test| self.of_statement(at, test));
+            return arm;
         }
-        let test = Some(self.kept(cond));
+        let test = self.kept(cond);
+        let test = Some(self.of_statement(cond.span.start, test));
         Arm { setup: Vec::new(), test, body: branch(self), range: None }
     }
 
@@ -295,15 +301,17 @@ impl FuncLower<'_> {
                     }
                 }
             }
+            self.all_binds(value, &mut body);
             body.extend(rest);
             return Arm { setup: Vec::new(), test: None, body, range: None };
         }
-        let Tested { setup, fits, value, held } = self.tested(("iflet", at), value);
+        let Tested { setup, fits, value: parts, held } = self.tested(("iflet", at), value);
         if held {
-            body.extend(names.iter().zip(value).map(|(&name, part)| Instr::LocalSet(name, Box::new(part))));
+            body.extend(names.iter().zip(parts).map(|(&name, part)| Instr::LocalSet(name, Box::new(part))));
         } else {
-            bind(value, &mut body);
+            bind(parts, &mut body);
         }
+        self.all_binds(value, &mut body);
         body.extend(rest);
         Arm { setup, test: Some(fits), body, range: None }
     }
@@ -332,6 +340,7 @@ impl FuncLower<'_> {
         if reads == Reads::Loops && range.walks() && !self.holding {
             let mut bound = Vec::new();
             self.set_to_range(to, &range, pair.clone(), (reads, false, false), &mut bound);
+            self.all_binds(value, &mut bound);
             let body = branch(self);
             if ![&range.ptr, &range.start, &range.end].into_iter().any(|part| sets_local_of(&body, part)) {
                 let mut named = false;
@@ -352,6 +361,7 @@ impl FuncLower<'_> {
         let around = std::mem::replace(&mut self.holding, true);
         let mut body = Vec::new();
         self.set_to_range(to, &range, pair, (reads, true, false), &mut body);
+        self.all_binds(value, &mut body);
         body.extend(branch(self));
         self.holding = around;
         Arm { setup, test, body, range: None }
@@ -364,7 +374,7 @@ impl FuncLower<'_> {
         // empty
         if let (true, [Arm { range: Some(range), body, setup, .. }]) = (otherwise.is_empty(), arms.as_mut_slice()) {
             let walked = range.is_walked();
-            if let [Instr::If { label: Some(label), cond, .. }] = body.as_mut_slice() {
+            if let (1, Some(Instr::If { label: Some(label), cond, .. })) = (body.len(), body.first_mut().map(Instr::bare_mut)) {
                 if label == "break" && same_code(cond, &walked) {
                     **cond = range.fits_walked();
                     setup.append(body);

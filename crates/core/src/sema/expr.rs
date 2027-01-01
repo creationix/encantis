@@ -3340,6 +3340,10 @@ impl<'a> Checker<'a> {
                 let at = self.cast_at(&value);
                 let mut converted = self.convert(how, value, to);
                 converted.span = span;
+                // (of a number that is known, the cast that runs)
+                if let ExprKind::Known { of, .. } = &mut converted.kind {
+                    of.span = span;
+                }
                 if self.types().is_address(to) && !self.types().is_address(from) {
                     return self.promised(converted, None, at);
                 }
@@ -4281,7 +4285,7 @@ impl<'a> Checker<'a> {
                 for (cond, mut block, _) in out {
                     if let Some(value) = block.value.take() {
                         let value = self.dropped(*value);
-                        block.stmts.push(Stmt::Expr(value));
+                        self.last_runs(value, &mut block.stmts);
                     }
                     branches.push((cond, block));
                 }
@@ -4307,7 +4311,7 @@ impl<'a> Checker<'a> {
             for (_, block, _) in out.iter_mut() {
                 if let Some(value) = block.value.take() {
                     let value = self.dropped(*value);
-                    block.stmts.push(Stmt::Expr(value));
+                    self.last_runs(value, &mut block.stmts);
                 }
             }
             is(TyId::UNIT)
@@ -4325,7 +4329,7 @@ impl<'a> Checker<'a> {
                 if *ends != Arrives::Value {
                     if let Some(value) = block.value.take_if(|value| none || !unsettled(value)) {
                         let value = self.dropped(*value);
-                        block.stmts.push(Stmt::Expr(value));
+                        self.last_runs(value, &mut block.stmts);
                     }
                 }
             }
@@ -4388,12 +4392,19 @@ impl<'a> Checker<'a> {
             for block in branches.iter_mut().map(|(_, block)| block).chain(otherwise.iter_mut()) {
                 if let Some(member) = block.value.take() {
                     let member = self.dropped(*member);
-                    block.stmts.push(Stmt::Expr(member));
+                    self.last_runs(member, &mut block.stmts);
                 }
             }
         }
         value.ty = is(TyId::UNIT);
         value
+    }
+
+    /// A value as the last statement of a block.
+    fn last_runs(&self, value: Expr, out: &mut Vec<Stmt>) {
+        let (at, last) = (value.span.start, out.len());
+        out.push(Stmt::Expr(value));
+        self.places(at, last, out);
     }
 
     /// A block whose last statement, where it is an expression, is its value.
@@ -4412,8 +4423,10 @@ impl<'a> Checker<'a> {
         let mut stmts = self.statements_before(stmts, count);
         // (the trap `unreachable` is a statement, and no value: asked past
         // the statements that may declare the name)
-        if tail.take_if(|e| self.is_unreachable(*e)).is_some() {
+        let last = stmts.len();
+        if let Some(e) = tail.take_if(|e| self.is_unreachable(*e)) {
             stmts.push(Stmt::Unreachable);
+            self.places(ast.expr(e).span.start, last, &mut stmts);
             self.leaves();
         }
         // (the value is the expression of a statement, where a `let`
@@ -4452,7 +4465,7 @@ impl<'a> Checker<'a> {
             // (a value that is not used is a statement after all)
             if let Some(value) = value.take() {
                 let value = self.dropped(*value);
-                stmts.push(Stmt::Expr(value));
+                self.last_runs(value, &mut stmts);
             }
         }
         // (the deferred calls run after the value)

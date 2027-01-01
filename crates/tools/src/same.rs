@@ -107,7 +107,7 @@ fn known(sources: &Sources, tests: bool, on: usize) -> Result<Known, String> {
     if on > 0 {
         move_on(&mut program, on, false);
     }
-    let build = Build { tests, proofs: false, check_host: false, as_released: false };
+    let build = Build { tests, ..Default::default() };
     let mut module = lower(&program, &build).map_err(first)?;
     name_places(&mut module, &sources.text);
     if let (Some(memory), Some(pages), true) = (&mut module.memory, pages, on > 0) {

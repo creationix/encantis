@@ -52,9 +52,10 @@ fn hex(bytes: &[u8]) -> String {
 
 /// The cases whose module is other bytes than the TypeScript compiler's and
 /// is meant to be, or is until a milestone: `differs.txt`, a case's key and
-/// why on each line.
-pub fn read_listed() -> HashMap<String, String> {
-    let path = crate::spec::repo_root().join("crates/tools/differs.txt");
+/// why on each line. `differs-maps.txt` lists those whose source map is
+/// another, in the same way.
+pub fn read_listed(file: &str) -> HashMap<String, String> {
+    let path = crate::spec::repo_root().join("crates/tools").join(file);
     let text = std::fs::read_to_string(path).unwrap_or_default();
     text.lines()
         .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
@@ -65,7 +66,7 @@ pub fn read_listed() -> HashMap<String, String> {
 
 pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
     let mut tally = Tally::default();
-    let listed = read_listed();
+    let listed = read_listed("differs.txt");
     for case in cases {
         if Rule::named(case.rule()) != Some(Rule::Module) {
             continue;

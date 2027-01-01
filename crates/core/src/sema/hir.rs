@@ -376,6 +376,8 @@ pub struct HostFunc {
     /// Each by the name it has in the source, or by none
     pub params: Vec<(String, TyId)>,
     pub result: TyId,
+    /// Where its import is written
+    pub at: u32,
 }
 
 #[derive(Debug)]
@@ -1389,7 +1391,7 @@ pub fn each_expr<'e>(stmts: &'e [Stmt], visit: &mut dyn FnMut(&'e Expr)) {
                 }
             }
             Stmt::Known(cond) => of(cond, visit),
-            Stmt::Unreachable | Stmt::NoVariant => {}
+            Stmt::Unreachable | Stmt::NoVariant | Stmt::At(_) => {}
         }
     }
 }
@@ -1542,6 +1544,10 @@ pub enum Stmt {
     /// Nothing is written for it: a build that tests its proofs (`claims`)
     /// reads it.
     Known(Expr),
+    /// Where the statement after it starts in the source. It is here only
+    /// where a source map asks for it (`check::check_placed`), is never the
+    /// last, and nothing is written for it.
+    At(u32),
 }
 
 /// The most parts of a value that loads and stores move from one place in

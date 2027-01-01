@@ -996,7 +996,9 @@ impl<'a> Checker<'a> {
                 let value = self.returned(*value);
                 self.leaves();
                 self.flow_said();
-                vec![Stmt::Return { value: Some(value), when: None }]
+                let (at, mut body) = (value.span.start, vec![Stmt::Return { value: Some(value), when: None }]);
+                self.places(at, 0, &mut body);
+                body
             }
         };
         (params, body)
