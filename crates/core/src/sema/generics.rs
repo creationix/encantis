@@ -2528,6 +2528,12 @@ impl<'a> Checker<'a> {
                     diagnostic.of(label);
                     diagnostic.required_from.clone_from(&asked);
                 }
+                // (what is not supported is so for every instance)
+                Severity::Unsupported
+                    if self.diagnostics.iter().any(|d| (d.span, &d.message) == (diagnostic.span, &diagnostic.message)) =>
+                {
+                    continue
+                }
                 Severity::Unsupported => {}
             }
             self.diagnostics.push(diagnostic);
