@@ -1518,17 +1518,20 @@ pub fn viewed_length(len: &Count, from: &Count, to: &Count) -> Option<Count> {
     Some(len.times(from).over(to)).filter(|len| len.at_most(u32::MAX).may())
 }
 
-/// The same, wrapped as the program computes it where it runs: a length that
-/// a range of a many-pointer states may be any number of 32 bits.
+/// The same of a length that a range of a many-pointer states, which may be
+/// any number of 32 bits: as the program computes it where it runs
+/// (`FuncLower::viewed`), where a product wraps, and is of 64 bits only
+/// where neither size is a multiple of the other.
 pub fn viewed_wrapping(len: u32, from: u32, to: u32) -> u32 {
-    let both = {
-        let (mut a, mut b) = (from, to);
-        while b > 0 {
-            (a, b) = (b, a % b);
-        }
-        a.max(1)
-    };
-    len.wrapping_mul(from / both).checked_div(to / both).unwrap_or(0)
+    if to == 0 {
+        0
+    } else if from.is_multiple_of(to) {
+        len.wrapping_mul(from / to)
+    } else if to.is_multiple_of(from) {
+        len / (to / from)
+    } else {
+        (len as u64 * from as u64 / to as u64) as u32
+    }
 }
 
 #[cfg(test)]

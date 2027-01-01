@@ -12042,6 +12042,28 @@ test "as it is computed" {
 }
 ```
 
+So has a view of one, which counts the bytes in 64 bits where neither size is a multiple of the other.
+
+```ents
+type P3 = (a: u8, b: u16)
+type P5 = (x: u8, y: u32)
+global thirds = view(P3, (4096 as [*]u16)[5..0])
+global fifths = view(P5, (4096 as [*]u16)[5..0])
+global halves = view(u32, (4096 as [*]u16)[5..0])
+global long = view(P5, (4096 as [*]P3)[0..0x7fffffff])
+func third(s: []u16) -> []P3 => view(P3, s)
+func fifth(s: []u16) -> []P5 => view(P5, s)
+func half(s: []u16) -> []u32 => view(u32, s)
+func whole(s: []P3) -> []P5 => view(P5, s)
+test "as where it runs" {
+  let all = (4096 as [*]u16)[5..0]
+  assert thirds.len == third(all).len && thirds.len == 2863311527
+  assert fifths.len == fifth(all).len && fifths.len == 1717986916
+  assert halves.len == half(all).len && halves.len == 2147483645
+  assert long.len == whole((4096 as [*]P3)[0..0x7fffffff]).len
+}
+```
+
 A length is a constant where nothing has to run for what it is the length of: a part of data at a constant place, a range of one, and literals of constants.
 
 ```ents
