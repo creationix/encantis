@@ -57,6 +57,8 @@ const CONSTANT: &[Values] = &[
             ("((len: 2, ptr: table): []u8).ptr", "_[1] == 8"),
             ("((ptr: table, len: (table as u32) & 3): []u8).ptr", "_[1] == 8"),
             ("((len: (table as u32) * 2 + 1, ptr: table): []u8).ptr", "_[1] == 8"),
+            ("((len: min(table as u32, 5), ptr: table): []u8).ptr", "_[1] == 8"),
+            ("((ptr: table, len: ((table as u32) / 4) as u16): []u8).ptr", "_[1] == 8"),
         ],
     ),
     ("?*[1]u8", &[("none", "_ == none"), ("&[7:u8]", "_ != none")]),
@@ -144,5 +146,22 @@ fn a_literal_holds_what_it_is_given_in_any_order() {
         assert!(wrong.is_empty(), "{} of the pairs of types:\n{}", wrong.len(), wrong.join("\n"));
         eprintln!("{ran} literals");
         assert!(ran > 4000, "{ran}");
+    });
+}
+
+/// The address of a slice alone is laid out as a constant only where nothing
+/// has to run for the length beside it, and a trap has to.
+#[test]
+fn a_length_that_traps_traps_where_its_address_alone_is_taken() {
+    encantis_cli::with_stack(|| {
+        for length in ["(1.0e10:f64) to u32", "((n + 7) to f64 * 1.0e10) to u32", "(table as u32) / n", "(table as u32) % n"] {
+            for slice in [format!("(ptr: table, len: {length})"), format!("(len: {length}, ptr: table)")] {
+                let source =
+                    format!("{BEFORE}func f() -> *[1][*]u8 => &[({slice}: []u8).ptr]\ntest \"t\" {{ let p = f()  assert p[0][1] == 8 }}\n");
+                let ran = bytes_of(&source, true, false).map(|bytes| run_tests(&bytes));
+                let why = ran.expect("it compiles").expect_err(&slice);
+                assert!(!why.contains("assert at"), "{slice}: {why}");
+            }
+        }
     });
 }
