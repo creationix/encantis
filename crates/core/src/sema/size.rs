@@ -148,18 +148,7 @@ impl<'a> Checker<'a> {
             Ty::Lit(set) => (if set.is_int() { TyId::I32 } else { TyId::F64 }, 1, set.len() == 1),
         };
         // (a def's name is its value, written out where it is used)
-        let def = match &self.ast.expr(id).kind {
-            ast::ExprKind::Ident(name) => {
-                let named = match self.symbol_named(name) {
-                    Some(super::check::Symbol::Def(id)) => Some(id),
-                    _ => None,
-                };
-                // (one that has a value: what is refused is written out nowhere)
-                let valued = named.filter(|&id| matches!(self.defs[id].state, super::check::DefState::Done(Some(_))));
-                valued.and_then(|id| self.def_exprs.get(id).copied())
-            }
-            _ => None,
-        };
+        let def = self.def_written(id);
         self.notes.see(id, Seen { ty, registers, literal, def, typed: false });
     }
 

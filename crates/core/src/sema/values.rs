@@ -2174,24 +2174,23 @@ impl<'a> Checker<'a> {
         true
     }
 
-    /// What a name stands for in a message that writes an expression out:
-    /// the value of a def, which is put in where the def is named.
-    fn def_written(&self, e: ExprId) -> Option<ExprId> {
+    /// The value of the def that an expression is the name of, which is put
+    /// in there.
+    pub(super) fn def_written(&self, e: ExprId) -> Option<ExprId> {
         let ast::ExprKind::Ident(name) = &self.ast.expr(e).kind else { return None };
         match self.symbol_named(name) {
-            Some(Symbol::Def(id)) => self.def_exprs.get(id).copied(),
+            Some(Symbol::Def(id)) => self.written_as(id),
             _ => None,
         }
     }
 
     /// An expression as a message writes it: names, whole numbers, typed
     /// ones, fields, indexes and calls of them. None for anything else.
-    /// `defs`: how many defs' values it is inside of, which has an end.
-    pub(super) fn expr_text(&self, e: ExprId, defs: u32) -> Option<String> {
+    pub(super) fn expr_text(&self, e: ExprId) -> Option<String> {
         if let Some(value) = self.def_written(e) {
-            return if defs < 32 { self.expr_text(value, defs + 1) } else { None };
+            return self.expr_text(value);
         }
-        let text = |e: ExprId| self.expr_text(e, defs);
+        let text = |e: ExprId| self.expr_text(e);
         Some(match &self.ast.expr(e).kind {
             ast::ExprKind::Ident(name) | ast::ExprKind::TypeName(name) => name.text.clone(),
             ast::ExprKind::Int { negative, radix: 10, digits } => {
@@ -4366,8 +4365,7 @@ impl<'a> Checker<'a> {
                 let prefix = match (peer, &value.ty) {
                     (Some(peer), Ty::Lit(set @ LitSet::Ints(_))) if !ranged => {
                         let hint = hint.get_or_insert_with(|| {
-                            let written =
-                                self.ast.exprs.iter().position(|e| e.span == peer).and_then(|e| self.expr_text(ExprId(e as u32), 0));
+                            let written = self.ast.exprs.iter().position(|e| e.span == peer).and_then(|e| self.expr_text(ExprId(e as u32)));
                             let widen = written.unwrap_or_else(|| "the other element".to_string());
                             format!("array elements must agree (widen {widen} or give this element a type): ")
                         });

@@ -5601,6 +5601,27 @@ a literal is constant, and a *mut i32 is writable: declare a cell, `data name = 
 a literal is constant, and a *mut [2]u32 is writable: declare a `data` cell, store the values into it and use its name, or allocate the memory (lib/stack.ents)
 ```
 
+One that is refused stands for nothing. So it is where a def names itself, or one below it.
+
+```ents
+def low = -low
+def high = high + 1
+def left = -right
+def right = left
+func f() -> i32 {
+  let p = &low
+  let q: *i32 = &(~high)
+  let r = &[left, right]
+  return p.* + q.* + r[0]
+}
+```
+
+```errors
+unknown identifier 'low'
+unknown identifier 'high'
+unknown identifier 'right' — did you mean 'high'?
+```
+
 A branch, or what is taken of a literal, among the elements of an array is an element as any other: its addresses wait with the rest, and its strings meet the type of the array in the order written. Branches that are of two types, or one of which is a value that exists, met their type before.
 
 ```ents

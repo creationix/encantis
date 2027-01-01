@@ -185,7 +185,7 @@ impl<'a> Checker<'a> {
                 format!("cannot view {shown}: {}", why.unwrap_or_else(|| "its elements have no size in memory".to_string()))
             }
             kind => {
-                let text = self.expr_text(of, 0).unwrap_or_else(|| "it".to_string());
+                let text = self.expr_text(of).unwrap_or_else(|| "it".to_string());
                 let held = if matches!(kind, TyKind::Array { .. }) { "held by value" } else { "held in a register" };
                 let convert = if types.is_number(ty) {
                     let bits = cast_rule(types, ty, to, to, ast::Conversion::As, &text).is_ok();

@@ -310,7 +310,7 @@ impl<'a> Checker<'a> {
             }
             // (an array held by value is its value already)
             TyKind::Array { .. } => {
-                let text = self.expr_text(operand, 0).unwrap_or_else(|| "this".to_string());
+                let text = self.expr_text(operand).unwrap_or_else(|| "this".to_string());
                 self.error(span.start, format!("cannot use .* on {written}: {text} is the array's value already, so drop the .*"));
                 Expr::error(span)
             }
@@ -724,12 +724,9 @@ impl<'a> Checker<'a> {
     /// the def's value. No variable can have the name of a def.
     pub fn standing(&self, e: ExprId) -> ExprId {
         let mut e = self.ungrouped(e);
-        // (a def names no def after it, so the walk ends: the count is
-        // for a program that is refused for one that does)
-        for _ in 0..64 {
-            let ast::ExprKind::Ident(name) = &self.ast.expr(e).kind else { break };
+        while let ast::ExprKind::Ident(name) = &self.ast.expr(e).kind {
             let Some(Symbol::Def(def)) = self.lookup_symbol(name) else { break };
-            let Some(&value) = self.def_exprs.get(def) else { break };
+            let Some(value) = self.written_as(def) else { break };
             e = self.ungrouped(value);
         }
         e
@@ -3860,7 +3857,7 @@ impl<'a> Checker<'a> {
                 if let (true, ast::ExprKind::Call { callee, .. }) = (mutable, &ast.expr(literal).kind) {
                     if !self.makes_a_struct(*callee) {
                         let at = ast.expr(literal).span.start;
-                        let text = self.expr_text(literal, 0).unwrap_or_else(|| "a call".to_string());
+                        let text = self.expr_text(literal).unwrap_or_else(|| "a call".to_string());
                         self.late_errors.push((
                             at,
                             format!("mut goes before a literal (an array, a string, a tuple or a constructor), not before {text}"),

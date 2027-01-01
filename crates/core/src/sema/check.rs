@@ -2463,6 +2463,13 @@ impl<'a> Checker<'a> {
         names.into_iter().find(unset).map_or(String::new(), |name| format!(": '{}' has no value until the program sets it", name.text))
     }
 
+    /// What a def stands for where it is named: its value as it is written.
+    /// None where that is refused, or has not had its turn: it may name the
+    /// def itself, and who follows the names of defs comes to an end.
+    pub(super) fn written_as(&self, id: usize) -> Option<ExprId> {
+        matches!(self.defs[id].state, DefState::Done(Some(_))).then(|| self.def_exprs[id])
+    }
+
     /// The value of a `def`, checked where it is first asked for.
     pub fn def_value(&mut self, id: usize) -> Option<hir::Expr> {
         match &self.defs[id].state {

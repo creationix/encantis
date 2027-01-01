@@ -718,7 +718,7 @@ impl<'a> Checker<'a> {
             }
             if let Some(Symbol::Def(id)) = self.symbol_named(name) {
                 if !self.def_named.get(&id).copied().unwrap_or(true) {
-                    written = self.def_exprs.get(id).map(|&value| &self.ast.expr(value).kind);
+                    written = self.written_as(id).map(|value| &self.ast.expr(value).kind);
                 }
             }
         }
@@ -1172,9 +1172,7 @@ impl<'a> Checker<'a> {
         }
         let name = text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !text.is_empty();
         match (name, self.visible_symbol((text, span.start))) {
-            (true, Some(Symbol::Def(id))) => {
-                self.def_exprs.get(id).is_some_and(|&value| self.written_literal_at(self.ast.expr(value).span))
-            }
+            (true, Some(Symbol::Def(id))) => self.written_as(id).is_some_and(|value| self.written_literal_at(self.ast.expr(value).span)),
             (true, Some(Symbol::Number)) => true,
             _ => false,
         }

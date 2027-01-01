@@ -191,7 +191,7 @@ impl<'a> Checker<'a> {
                             Some(n) => Some(n),
                             None => {
                                 let shown = self.show(value_of.ty());
-                                let text = self.expr_text(value, 0).unwrap_or_else(|| "p".to_string());
+                                let text = self.expr_text(value).unwrap_or_else(|| "p".to_string());
                                 self.error(value_of.span.start, format!("{shown} has no length to copy: copy a range of it, {text}[..n]"));
                                 return;
                             }
@@ -466,7 +466,7 @@ impl<'a> Checker<'a> {
     /// at the address 0. Nor does it fill rows, which are arrays: each row
     /// is filled. Whether that is said of a scalar.
     fn scalar_refused(&mut self, target: ExprId, written: ExprId, value: &Expr, cell: TyId) -> bool {
-        let number = self.expr_text(written, 0).unwrap_or_else(|| "n".to_string());
+        let number = self.expr_text(written).unwrap_or_else(|| "n".to_string());
         if self.types().is_address(cell) && matches!(&value.ty, Ty::Lit(LitSet::Ints(_))) {
             let zero = matches!(value.known(), Some((Const::Int(ref n), _)) if (n % (BigInt::from(1u64) << 32u32)).is_zero());
             let how = if zero || self.written_zero(written) {
@@ -481,7 +481,7 @@ impl<'a> Checker<'a> {
             return false;
         }
         let ast::ExprKind::Range { expr: of, .. } = &self.ast.expr(self.ungrouped(target)).kind else { return false };
-        let of = self.expr_text(*of, 0).unwrap_or_else(|| "t".to_string());
+        let of = self.expr_text(*of).unwrap_or_else(|| "t".to_string());
         let row = self.show(cell);
         self.error(
             value.span.start,
