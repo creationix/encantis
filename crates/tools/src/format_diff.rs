@@ -222,7 +222,9 @@ fn differences(source: &str, theirs: &str, ours: &str) -> Vec<(Option<&'static s
             let prefix = |n: usize| was(n, &["-", "&", "*", "!", "~", "?"]);
             let value = |n: usize| matches!(kinds(n), Some(Tok::Kw(Kw::True | Kw::False | Kw::None)));
             let starts_line = before.first().is_some_and(|p| p.starts_line());
-            let why = if b[line..=i].iter().any(Piece::stops) {
+            // (after `assert` also one that only follows, on the same line)
+            let rest = b[i..].iter().enumerate().take_while(|(k, p)| *k == 0 || !p.starts_line());
+            let why = if b[line..=i].iter().any(Piece::stops) || was(0, &["assert"]) && rest.map(|(_, p)| p).any(Piece::stops) {
                 Some(COMMENT)
             } else if was(0, &["brand"]) || was(1, &["brand"]) && prefix(0) {
                 Some("brand is a keyword")
