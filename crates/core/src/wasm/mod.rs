@@ -321,6 +321,8 @@ pub enum Mark {
     /// The same of a call, which also a name after a dot may have left so:
     /// `f().ptr`
     Call(Span),
+    /// What comes after an operand that ends here
+    After(u32),
 }
 
 macro_rules! ops {
@@ -613,16 +615,37 @@ impl Instr {
         self.parts_mut(&mut |part| part.walk_mut(visit));
     }
 
-    /// The code without the places in it and around it.
-    pub fn without_places(mut self) -> Instr {
-        fn strip(code: &mut Instr) {
-            while let Instr::At(_, inner) = code {
-                *code = std::mem::replace(inner, Instr::Unreachable);
+    /// Whether two pieces of code are the same, wherever in the source each
+    /// part of them is from.
+    pub fn is_same(&self, other: &Instr) -> bool {
+        let all = |a: &[Instr], b: &[Instr]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.is_same(b));
+        match (self.bare(), other.bare()) {
+            (Instr::LocalSet(i, a), Instr::LocalSet(j, b))
+            | (Instr::LocalTee(i, a), Instr::LocalTee(j, b))
+            | (Instr::GlobalSet(i, a), Instr::GlobalSet(j, b)) => i == j && a.is_same(b),
+            (Instr::BrIf(i, a), Instr::BrIf(j, b)) => i == j && a.is_same(b),
+            (Instr::Op(i, a), Instr::Op(j, b)) => i == j && all(a, b),
+            (Instr::Call(i, a), Instr::Call(j, b)) | (Instr::Seq(i, a), Instr::Seq(j, b)) => i == j && all(a, b),
+            (Instr::Mem(i, at, a), Instr::Mem(j, there, b)) => (i, at) == (j, there) && all(a, b),
+            (Instr::Bulk(i, a), Instr::Bulk(j, b)) => i == j && all(a, b),
+            (Instr::Beside(a), Instr::Beside(b)) => all(a, b),
+            (Instr::Block { label, result, body }, Instr::Block { label: l, result: r, body: b })
+            | (Instr::Loop { label, result, body }, Instr::Loop { label: l, result: r, body: b }) => {
+                (label, result) == (l, r) && all(body, b)
             }
-            code.parts_mut(&mut strip);
+            (Instr::If { label, result, cond, then, otherwise }, Instr::If { label: l, result: r, cond: c, then: t, otherwise: o }) => {
+                (label, result) == (l, r) && cond.is_same(c) && all(then, t) && all(otherwise, o)
+            }
+            (Instr::Chain { result, arms, otherwise }, Instr::Chain { result: r, arms: others, otherwise: o }) => {
+                let alike = arms.len() == others.len() && arms.iter().zip(others).all(|((a, then), (b, t))| a.is_same(b) && all(then, t));
+                result == r && alike && all(otherwise, o)
+            }
+            // (a 0 is not a -0, and a NaN is the one it is)
+            (Instr::F32Const(a), Instr::F32Const(b)) => a.to_bits() == b.to_bits(),
+            (Instr::F64Const(a), Instr::F64Const(b)) => a.to_bits() == b.to_bits(),
+            // (these hold no instruction)
+            (a, b) => a == b,
         }
-        strip(&mut self);
-        self
     }
 
     /// Calls `visit` on each instruction that this one holds.
@@ -668,5 +691,34 @@ impl Instr {
                 *n = to[*n as usize];
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn code_is_the_same_wherever_it_is_from() {
+        let at = |at: u32, code: Instr| Instr::At(Mark::Statement(at), Box::new(code));
+        let choice = |place: u32, n: i32, x: f64| {
+            let then = vec![at(place, Instr::I32Const(n)), Instr::Br("out".to_string())];
+            let block = Instr::Block {
+                label: "out".to_string(),
+                result: vec![ValType::I32],
+                body: vec![at(place, Instr::F64Const(x)), Instr::Drop],
+            };
+            let test = Instr::op1(Op::I32Eqz, at(place, Instr::LocalGet(0)));
+            at(place, Instr::If { label: None, result: vec![ValType::I32], cond: Box::new(test), then, otherwise: vec![block] })
+        };
+        assert!(choice(1, 7, 0.0).is_same(&choice(2, 7, 0.0)));
+        assert!(choice(1, 7, f64::NAN).is_same(choice(2, 7, f64::NAN).bare()));
+        assert!(!choice(1, 7, 0.0).is_same(&choice(1, 8, 0.0)));
+        assert!(!choice(1, 7, 0.0).is_same(&choice(1, 7, -0.0)));
+        // One with more in it, of another kind, and with another number
+        let sum = |parts: &[i32]| Instr::Seq(1, parts.iter().map(|n| Instr::I32Const(*n)).collect());
+        assert!(sum(&[1, 2]).is_same(&sum(&[1, 2])) && !sum(&[1, 2]).is_same(&sum(&[1])));
+        assert!(!sum(&[1]).is_same(&Instr::Beside(vec![Instr::I32Const(1)])));
+        assert!(!Instr::LocalGet(0).is_same(&Instr::GlobalGet(0)) && !Instr::LocalGet(0).is_same(&Instr::LocalGet(1)));
     }
 }

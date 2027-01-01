@@ -3205,7 +3205,8 @@ impl<'a> FuncLower<'a> {
                     (_, false) => I64Load32U,
                 };
                 let address = self.address(address);
-                return Some((Instr::load(op, *offset, address), true));
+                // (the load is the value's own, and not the cast's)
+                return Some((self.of_expr(a, Instr::load(op, *offset, address)), true));
             }
             if let ExprKind::Convert(Conversion::Convert, inner) = &a.kind {
                 let inner = written(inner);

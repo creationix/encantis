@@ -601,6 +601,25 @@ fn a_map_that_can_not_be_written_leaves_the_module_as_it_is() {
         assert!(blocked.code == 0 && blocked.err.starts_with("Warning: couldn't write the source map"), "{}", blocked.err);
         assert!(std::fs::read(dir.join("d.wasm")).unwrap() == plain && old.symlink_metadata().is_err());
     }
+    // A source that has the map's name, and one that the name leads to
+    std::fs::write(dir.join("e.wasm.map"), PROGRAM).unwrap();
+    let over = ents(&dir, &["wasm", "e.wasm.map", "--source-map", "-o", "e.wasm"]);
+    let here = whole(&dir, &["e.wasm.map"]);
+    let why = format!("Warning: couldn't write the source map, and the module is written without one: e.wasm.map is {here}\n");
+    assert_eq!((over.code, over.err), (0, format!("{why}Wrote {} bytes to e.wasm\n", plain.len())));
+    assert!(std::fs::read(dir.join("e.wasm")).unwrap() == plain);
+    assert_eq!(std::fs::read_to_string(dir.join("e.wasm.map")).unwrap(), PROGRAM);
+    #[cfg(unix)]
+    for link in [|from: &Path, to: &Path| std::os::unix::fs::symlink(from, to), |from: &Path, to: &Path| std::fs::hard_link(from, to)] {
+        std::fs::write(dir.join("lib.ents"), "export func one() -> i32 => 1").unwrap();
+        std::fs::write(dir.join("f.ents"), "import \"./lib\" (\"one\")\nexport func two() -> i32 => one() + 1").unwrap();
+        let _ = std::fs::remove_file(dir.join("f.wasm.map"));
+        link(&dir.join("lib.ents"), &dir.join("f.wasm.map")).unwrap();
+        let over = ents(&dir, &["wasm", "f.ents", "--source-map"]);
+        assert!(over.code == 0 && over.err.starts_with("Warning: couldn't write the source map"), "{}", over.err);
+        assert_eq!(std::fs::read_to_string(dir.join("lib.ents")).unwrap(), "export func one() -> i32 => 1");
+        assert!(dir.join("f.wasm.map").exists());
+    }
     // And a folder where the module would be
     std::fs::create_dir(dir.join("c.wasm")).unwrap();
     for flags in [&["--source-map"][..], &[]] {

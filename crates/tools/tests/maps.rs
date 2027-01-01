@@ -99,6 +99,14 @@ export func chosen(p: u32, n: u32, i: u32) -> u64 {
     /*@chosen*/xs[i] ?? [1, 2]
   return row[0] + row[1]
 }
+export func widened(p: u32) -> u64 =>
+  (p as *u8)
+    ./*@widened*/*
+    as u64
+export func twice(x: f64) -> i32 =>
+  ((x
+    /*@twice*/to i32)
+    as i32) + 1
 "#;
 
 const SHAPES: &str = r#"// another file
@@ -130,6 +138,8 @@ const TRAPS: &[(&str, &[Val], &[&str])] = &[
     ("counted", &[Val::I32(1), Val::I32(0)], &["add", "counted"]),
     ("tested", &[FAR, Val::I32(5), Val::I32(1)], &["tested"]),
     ("chosen", &[FAR, Val::I32(5), Val::I32(0)], &["chosen"]),
+    ("widened", &[FAR], &["widened"]),
+    ("twice", &[Val::F64(0x7e37_e43c_8800_759c)], &["twice"]),
 ];
 
 fn sources(files: &[(&str, &str)]) -> Sources {

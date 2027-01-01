@@ -82,7 +82,10 @@ fn is_written(e: &Expr) -> bool {
 fn mark(e: &Expr) -> Mark {
     // (the element that `??` tests, or the place where it is one or the other)
     let chosen = |e: &Expr| matches!(e.kind, ExprKind::Coalesce { .. });
+    // (the cast that is there: another around it may have left it as it is)
+    let within = |of: &Expr| e.span.start <= of.span.start && of.span.end < e.span.end;
     match &e.kind {
+        ExprKind::Convert(_, of) if within(of) => Mark::After(of.span.end),
         ExprKind::Convert(..) | ExprKind::View { .. } | ExprKind::Promised { .. } | ExprKind::Coalesce { .. } => Mark::Expr(e.span),
         ExprKind::Call(..) => Mark::Call(e.span),
         ExprKind::At { address, .. } if chosen(address) => Mark::Expr(e.span),

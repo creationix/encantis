@@ -373,6 +373,19 @@ fn put(path: &str, content: &[u8]) -> std::io::Result<()> {
     std::fs::write(path, content)
 }
 
+/// Whether two paths lead to one file, by a link too. One that leads to none
+/// is no other's.
+fn is_one_file(a: &str, b: &str) -> bool {
+    #[cfg(unix)]
+    let is = |path: &str| {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).map(|file| (file.dev(), file.ino())).ok()
+    };
+    #[cfg(not(unix))]
+    let is = |path: &str| std::fs::canonicalize(path).ok();
+    is(a).is_some_and(|a| is(b) == Some(a))
+}
+
 /// A file's name with `.ents` replaced by an ending, which is added where
 /// the name has no `.ents`: the source is never what is written.
 fn beside(input: &str, ending: &str) -> String {
@@ -506,7 +519,7 @@ fn build(input: &str, args: &Args) -> ExitCode {
     let build = sourcemap::Build { sources: &sources, module: &module, places: &places, unoptimized: &unoptimized, wasm: &wasm, plan };
     let mut mapped = None;
     if let Some(path) = &out_path {
-        mapped = match write_mapped(&build, path, args.source_map) {
+        mapped = match write_mapped(&build, path, args.source_map, old.as_ref().map(|(file, _)| file.as_str())) {
             Ok(mapped) => mapped,
             Err(ended) => return ended,
         };
@@ -586,13 +599,21 @@ fn build(input: &str, args: &Args) -> ExitCode {
 
 /// Writes the module, and with it its source map where one is asked for:
 /// what is written of it then. The module is the build without a map, so it
-/// is written also where no map can be, without the map's address.
-fn write_mapped(build: &sourcemap::Build, path: &str, asked: bool) -> Result<Option<Vec<u8>>, ExitCode> {
+/// is written also where no map can be, without the map's address. `old` is
+/// the build that it is compared with.
+fn write_mapped(build: &sourcemap::Build, path: &str, asked: bool, old: Option<&str>) -> Result<Option<Vec<u8>>, ExitCode> {
     const REPORT: &str = "Please report this, with the program if you can: https://github.com/creationix/encantis/issues";
     if !asked {
         return write(path, build.wasm).map(|()| None);
     }
     let map_path = format!("{path}.map");
+    // (nobody names the map's file: one that was read is not written over,
+    // and not taken away)
+    let read = build.sources.files.iter().map(|file| file.path.as_str()).chain(old).chain([path]);
+    if let Some(file) = read.into_iter().find(|file| is_one_file(file, &map_path)) {
+        eprintln!("Warning: couldn't write the source map, and the module is written without one: {map_path} is {file}");
+        return write(path, build.wasm).map(|()| None);
+    }
     let mapped = with_source_map(build, &resolve(path));
     match &mapped {
         Ok(mapped) if mapped.partial.is_empty() => {}
@@ -922,7 +943,7 @@ mod tests {
         let wasm = emit(&module);
         // (built without places: what a map needs is not there)
         let build = sourcemap::Build { sources: &sources, module: &module, places: &[], unoptimized: &wasm, wasm: &wasm, plan: None };
-        let mapped = write_mapped(&build, &file("a.wasm"), true);
+        let mapped = write_mapped(&build, &file("a.wasm"), true, None);
         let (there, map) = (std::fs::read(file("a.wasm")).unwrap(), Path::new(&file("a.wasm.map")).exists());
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(matches!(mapped, Ok(None)) && there == wasm && !map);

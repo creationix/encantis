@@ -2,12 +2,14 @@
 //! beside the released command's (`map-oracle.ts`), where the two compilers
 //! make the same module.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 use encantis_cli::code::functions;
 use encantis_cli::optimize::{binaryen_version, optimize_by_plan, Mode, Plan};
 use encantis_cli::sourcemap::{from_vlq, function_names, with_source_map, Build, Mapped};
-use encantis_core::syntax::ast::Ast;
+use encantis_core::span::Span;
+use encantis_core::syntax::ast::{AssignOp, Ast, BinOp, DeclKind, ExprKind, StmtKind};
 use encantis_core::syntax::{parse, Rule};
 use encantis_core::wasm::emit::emit;
 use encantis_core::{compile_sources, Options};
@@ -45,6 +47,8 @@ pub struct Read {
     pub sources: Vec<String>,
     pub contents: Vec<String>,
     pub segments: Vec<(usize, Option<[usize; 3]>)>,
+    /// What each source reads as, when it is asked for
+    trees: OnceCell<Vec<Option<Ast>>>,
 }
 
 /// Reads a map back, or says what in it is no number of a map's.
@@ -65,7 +69,7 @@ pub fn read(map: &str) -> Result<Read, String> {
         let place = if numbers.len() == 4 { Some([number(1)?, number(2)?, number(3)?]) } else { None };
         segments.push((number(0)?, place));
     }
-    Ok(Read { sources: texts("sources"), contents: texts("sourcesContent"), segments })
+    Ok(Read { sources: texts("sources"), contents: texts("sourcesContent"), segments, trees: OnceCell::new() })
 }
 
 impl Read {
@@ -91,6 +95,32 @@ impl Read {
             units > column
         });
         at.map_or("", |(at, _)| &text[at..])
+    }
+
+    /// What the source of a place reads as, and where in that it is.
+    fn tree(&self, place: [usize; 3]) -> Option<(&Ast, u32)> {
+        let trees = self.trees.get_or_init(|| self.contents.iter().map(|text| parse(text).ok()).collect());
+        Some((trees[place[0]].as_ref()?, (self.contents[place[0]].len() - self.from(place).len()) as u32))
+    }
+
+    /// The statement or the declaration that a place is in, the innermost.
+    fn around(&self, place: [usize; 3]) -> Option<(usize, Span)> {
+        let (ast, at) = self.tree(place)?;
+        let spans = ast.stmts.iter().map(|stmt| stmt.span).chain(ast.decls.iter().map(|decl| decl.span));
+        Some((place[0], spans.filter(|span| span.start <= at && at < span.end).min_by_key(|span| span.end - span.start)?))
+    }
+
+    /// The name of the `def` that a place is in.
+    fn def(&self, place: [usize; 3]) -> Option<&str> {
+        let (ast, at) = self.tree(place)?;
+        ast.decls.iter().filter(|decl| decl.span.start <= at && at < decl.span.end).find_map(|decl| match &decl.kind {
+            DeclKind::Def { name, .. } => Some(name.text.as_str()),
+            DeclKind::Export { item, .. } => match &item.kind {
+                DeclKind::Def { name, .. } => Some(name.text.as_str()),
+                _ => None,
+            },
+            _ => None,
+        })
     }
 
     /// The source from a place to the end of its line.
@@ -245,24 +275,29 @@ pub fn check<'a>(cases: impl Iterator<Item = &'a Case>, modes: usize, oracle: Op
     tally
 }
 
-/// The words a statement starts with that is not itself what traps in it.
-const STATEMENTS: [&str; 10] = ["let", "set", "if", "elif", "else", "while", "return", "defer", "assert", "func"];
-
 /// The calls of a module, as the compiler writes it, that are not at a name
-/// that is called in the source, and what can trap that is at the statement
-/// it is in and not at its own place. Not those of a function that the
-/// host's edge puts around another.
+/// that is called in the source, and what can trap that is not at the
+/// operator that does. Not those of a function that the host's edge puts
+/// around another.
 fn stray(wasm: &[u8], map: &str, names: &[Option<String>]) -> Vec<String> {
     let (Ok(map), Ok(code)) = (read(map), functions(wasm)) else { return Vec::new() };
     let (printed, imports) = (printed(wasm), names.len() - code.len().min(names.len()));
     let name = |n: usize| names.get(n).and_then(Option::as_deref).unwrap_or("");
     let own = code.iter().zip(imports..).filter(|(_, n)| !name(*n).ends_with("%entry"));
-    let own = own.flat_map(|(function, n)| function.named().map(move |i| (i.at, n)));
-    let strays = own.filter_map(|(at, n)| {
+    let own = own.flat_map(|(function, n)| {
+        let before = std::iter::once(None).chain(function.named().map(|i| printed.get(&i.at)));
+        function.named().zip(before).map(move |(i, before)| (i.at, before, n))
+    });
+    let strays = own.filter_map(|(at, before, n)| {
         let line = printed.get(&at)?;
-        if trap_of(line).is_some() {
-            let word = map.place(at).map_or("", |place| map.name(place).0);
-            return STATEMENTS.contains(&word).then(|| format!("{} has {line} at the {word} it is in", name(n)));
+        if let Some(op) = trap_of(line) {
+            // (a division by a constant that is not 0 or -1 never does)
+            let by = before.and_then(|line| line.split_once(".const ")).map(|(_, by)| by);
+            let never = !op.starts_with("load") && by.is_some_and(|by| !["0", "-1"].contains(&by));
+            let place = map.place(at);
+            let right = never || place.is_some_and(|place| traps_there(op, &map, place));
+            let text = place.map_or("nowhere", |place| map.text(place));
+            return (!right).then(|| format!("{} has {line} at {text}", name(n)));
         }
         let called = name(line.strip_prefix("call ")?.parse().ok()?);
         let said = map.place(at).map(|place| (map.name(place), map.text(place)));
@@ -319,7 +354,6 @@ fn compared(tally: &mut Tally, id: &str, (wasm, ours, build): (&[u8], &Mapped, &
             }
             let printed = printed(wasm);
             let names = function_names(build).unwrap_or_default();
-            let trees: Vec<Option<Ast>> = ours.contents.iter().map(|text| parse(text).ok()).collect();
             let imports = names.len() - code.len().min(names.len());
             for (n, function) in code.iter().enumerate() {
                 for at in std::iter::once(function.start).chain(function.named().map(|i| i.at)) {
@@ -329,8 +363,8 @@ fn compared(tally: &mut Tally, id: &str, (wasm, ours, build): (&[u8], &Mapped, &
                     }
                     let what = if at == function.start { "the function" } else { printed.get(&at).map_or("", String::as_str) };
                     let both = ours.place(at).zip(theirs.place(at));
-                    let there = |own| is_there(what, &names, &ours, own).unwrap_or(right.contains(&own));
-                    if both.is_some_and(|(own, their)| known((&ours, own), (&theirs, their), &trees, there(own))) {
+                    let there = |own| is_there(what, &names, &ours, own);
+                    if both.is_some_and(|(own, their)| known((&ours, own), (&theirs, their), there(own), right)) {
                         excused += 1;
                     } else {
                         let name = names.get(imports + n).cloned().flatten().unwrap_or_default();
@@ -369,22 +403,21 @@ pub fn printed(wasm: &[u8]) -> HashMap<usize, String> {
 ///   it, where the released command may give it that of what it is in: a
 ///   call with no arguments always, and others where the value is an operand
 ///   of `min`, is not used, or is a constant. So the two places are in one
-///   statement, and `there` is that ours is the instruction's: what it is
-///   stands there (`is_there`), or, of any other, one of the places that
-///   are right by that does (`right_places`).
+///   statement, and ours is the instruction's: what it is stands there
+///   (`is_there`), or, of any other, it is one of the places that are right
+///   by that (`right_places`).
 /// - What a `def` computes where the program runs is where its name stands,
 ///   and not where the `def` is.
-fn known(ours: (&Read, [usize; 3]), theirs: (&Read, [usize; 3]), trees: &[Option<Ast>], there: bool) -> bool {
-    let of_def =
-        |(read, [source, line, _]): (&Read, [usize; 3])| read.text([source, line, 0]).split_whitespace().take(2).any(|word| word == "def");
-    // (the statement or the declaration that a place is in, the innermost)
-    let around = |(read, place): (&Read, [usize; 3])| {
-        let ast = trees[place[0]].as_ref()?;
-        let at = (read.contents[place[0]].len() - read.from(place).len()) as u32;
-        let spans = ast.stmts.iter().map(|stmt| stmt.span).chain(ast.decls.iter().map(|decl| decl.span));
-        Some((place[0], spans.filter(|span| span.start <= at && at < span.end).min_by_key(|span| span.end - span.start)?))
+fn known(ours: (&Read, [usize; 3]), theirs: (&Read, [usize; 3]), there: Option<bool>, right: &HashSet<[usize; 3]>) -> bool {
+    let (own, their) = (ours.0.around(ours.1), theirs.0.around(theirs.1));
+    let names = |def: &str| {
+        let words = |text: &str| text.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word == def);
+        let end = own.map_or(0, |(_, span)| span.end as usize);
+        let source = &ours.0.contents[ours.1[0]];
+        source.get(source.len() - ours.0.from(ours.1).len()..end).is_some_and(words)
     };
-    there && around(ours).is_some_and(|own| around(theirs) == Some(own)) || of_def(theirs) && !of_def(ours)
+    let of_def = || ours.0.def(ours.1).is_none() && theirs.0.def(theirs.1).is_some_and(names);
+    there.unwrap_or(right.contains(&ours.1)) && own.is_some() && own == their || there.is_none() && of_def()
 }
 
 /// What of an instruction can trap, as its text has it: none where it
@@ -394,20 +427,31 @@ fn trap_of(line: &str) -> Option<&str> {
     ["load", "div_", "rem_", "trunc_f"].iter().any(|trap| op.starts_with(trap)).then_some(op)
 }
 
-/// Whether an instruction that can trap is at what it is for in the source:
-/// a load at a name after a dot, a `*` or an index, a division at its
-/// operator, and a float made an integer at its cast.
+/// Whether an instruction that can trap is at the operator that does: a load
+/// at a name after a dot, a `*` or an index, a division at its `/`, and a
+/// float made an integer at its `to`. Or at what has no operator for it: a
+/// `for`, which loads each element, an assignment as `a /= b`, a `??`, which
+/// starts where its value does, and `cstr`, which looks for an end.
 fn traps_there(op: &str, read: &Read, place: [usize; 3]) -> bool {
-    let text = read.text(place);
-    match op {
-        _ if op.starts_with("load") => {
-            let [source, line, column] = place;
-            let after_dot = column > 0 && read.text([source, line, column - 1]).starts_with('.');
-            // (an element that `??` tests is where it starts, as the choice)
-            after_dot || text.starts_with(['[', '*']) || text.contains("??")
+    let text = read.from(place);
+    let (by, operator) = match op {
+        _ if op.starts_with("trunc_f") => return read.name(place).0 == "to",
+        _ if op.starts_with("div") => (Some(BinOp::Div), text.starts_with('/')),
+        _ if op.starts_with("rem") => (Some(BinOp::Rem), text.starts_with('%')),
+        _ => {
+            let source = &read.contents[place[0]];
+            let after_dot = source[..source.len() - text.len()].trim_end().ends_with('.');
+            (None, after_dot || text.starts_with(['[', '*']) || text.starts_with("cstr"))
         }
-        _ if op.starts_with("div") => text.starts_with('/'),
-        _ if op.starts_with("rem") => text.starts_with('%'),
-        _ => text.starts_with("to"),
-    }
+    };
+    operator
+        || read.tree(place).is_some_and(|(ast, at)| {
+            let statement = ast.stmts.iter().filter(|stmt| stmt.span.start == at).any(|stmt| match &stmt.kind {
+                StmtKind::For { .. } => by.is_none(),
+                StmtKind::Assign { op: AssignOp::Op(op), .. } => by.is_none_or(|by| by == *op),
+                _ => false,
+            });
+            let choice = |kind: &ExprKind| matches!(kind, ExprKind::Binary { op: BinOp::Coalesce, .. });
+            statement || by.is_none() && ast.exprs.iter().any(|e| e.span.start == at && choice(&e.kind))
+        })
 }

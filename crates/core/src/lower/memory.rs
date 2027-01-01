@@ -181,7 +181,7 @@ pub(super) fn alters(code: &[Instr], read: &Instr) -> bool {
 fn is_slice_in_memory(ptr: &Instr, len: &Instr) -> bool {
     match (ptr.bare(), len.bare()) {
         (Instr::Mem(MemOp::I32Load, at, a), Instr::Mem(MemOp::I32Load, next, b)) => {
-            *next == at.wrapping_add(4) && a.len() == 1 && b.len() == 1 && is_repeatable(&a[0]) && as_written(&a[0]) == as_written(&b[0])
+            *next == at.wrapping_add(4) && a.len() == 1 && b.len() == 1 && is_repeatable(&a[0]) && a[0].is_same(&b[0])
         }
         _ => false,
     }
@@ -326,20 +326,9 @@ pub(super) fn is_simple(code: &Instr) -> bool {
     matches!(code, Instr::LocalGet(_) | Instr::I32Const(_))
 }
 
-/// A piece of code as text: two that are the same have the same text,
-/// wherever in the source each is from.
-fn as_written(code: &Instr) -> String {
-    format!("{:?}", code.clone().without_places())
-}
-
 /// Whether two pieces of code are the same as they are written.
 pub(super) fn same_code(a: &Instr, b: &Instr) -> bool {
-    match (a, b) {
-        (Instr::LocalGet(a), Instr::LocalGet(b)) => a == b,
-        (Instr::I32Const(a), Instr::I32Const(b)) => a == b,
-        (Instr::LocalGet(_) | Instr::I32Const(_), _) | (_, Instr::LocalGet(_) | Instr::I32Const(_)) => false,
-        _ => as_written(a) == as_written(b),
-    }
+    a.is_same(b)
 }
 
 /// An index tested against a length (`FuncLower::checked_index`): what

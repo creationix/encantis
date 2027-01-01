@@ -203,6 +203,7 @@ fn find(marks: HashSet<Mark>, sources: &Sources) -> HashMap<Mark, Place> {
         Mark::Expr(span) => from(*span)[0],
         Mark::Within(span) => from(*span)[1],
         Mark::Call(span) => from(*span)[2],
+        Mark::After(at) => From::After(*at),
     };
     let offset = |mark: &Mark| match offset(mark) {
         From::At(at) => at,
