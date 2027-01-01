@@ -132,6 +132,14 @@ fn a_parenthesis_in_a_comment_closes_nothing() {
     }
 }
 
+/// A constant that is added is a step, on either side.
+#[test]
+fn a_step_loses_nothing() {
+    for body in ["a + 1", "1 + a"] {
+        assert_eq!(warned(&format!("export func f(a: u8) -> u32 => {body}"), true), []);
+    }
+}
+
 /// What only a test uses is used, whether or not the tests are checked.
 #[test]
 fn what_nothing_uses() {
@@ -172,6 +180,11 @@ test \"outer\" {
     let expected: Vec<(String, String)> = expected.map(|(said, at)| (said.to_string(), at.to_string())).into();
     for tests in [true, false] {
         assert_eq!(warned(source, tests), expected, "with the tests: {tests}");
+    }
+    // (a field that a test reads is no function of its name)
+    let source = "type P = (x: u32)\nfunc x() -> u32 => 1\ntest \"a\" { let p = P(1)  assert p.x == 1 }\n";
+    for tests in [true, false] {
+        assert_eq!(warned(source, tests), [("'x' is never used".to_string(), "func x() -> ".to_string())], "with the tests: {tests}");
     }
     // (an import is told at its declaration, by the name it is known by)
     let source = "import \"env\" (

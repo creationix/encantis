@@ -201,6 +201,11 @@ fn a_diagnostic_covers_a_word() {
     assert_eq!(found("export func f() -> u32 => missing_name\n"), ["0:26-0:38"]);
     assert_eq!(found("func f() -> u32 => 1 é\n"), ["0:21-0:22"]);
     assert_eq!(found("func f() -> u32 {\n  return 12a + 1\n}\n"), ["1:9-1:12"]);
+    // A name that nothing uses is greyed. Of two functions of a name that is
+    // the first, and the second is refused
+    let found = Client::with("func f() { }\nfunc f() { }\n").0.idle().unwrap()["params"]["diagnostics"].take();
+    let tags: Vec<_> = found.as_array().unwrap().iter().map(|one| (place(&one["range"]), one["tags"].clone())).collect();
+    assert_eq!(tags, [("1:0-1:4".to_string(), Value::Null), ("0:0-0:4".to_string(), json!([1]))]);
 }
 
 // ------------------------------------------------- what it asks of the outside
@@ -500,23 +505,18 @@ fn a_name_is_followed_where_the_text_does_not_parse() {
     assert_eq!((found["uri"].as_str(), place(&found["range"])), (Some(URI), "0:7-0:8".to_string()));
     let all = json!({ "context": { "includeDeclaration": true } });
     assert_eq!(places(&asked(text, "references", all).unwrap()), ["0:7-0:8", "1:10-1:11"]);
+    assert_eq!(places(&asked(text, "references", json!({})).unwrap()), ["1:10-1:11"]);
     // Where the name stands in the lines that are lost, not all of its
     // places are known
     let text = "func a(n: u32) -> u32 {\n  let m = $n + 1\n  let = n.\n  return m\n}\n";
     assert_eq!(asked(text, "references", json!({})), Ok(Value::Null));
     assert_eq!(renamed(text, "k"), Err("'n' is also written where the text does not parse yet, or is refused".to_string()));
-    assert_eq!(places(&asked(text, "references", json!({})).unwrap()), ["1:10-1:11"]);
     // (the word that starts a test is no name, and a pattern's field is none
     // that it declares)
     let text = "func pick($test: u32) -> u32 => test\ntest \"a\" { assert pick(1) == 1 }\n";
     assert_eq!(renamed(text, "k").unwrap(), ["0:10-0:14 \"k\"", "0:31-0:35 \"k\""]);
     let text = "type P = (x: u32, y: u32)\nfunc f(p: P) -> u32 {\n  let (x: a, y: b) = p\n  return a + b + p.$y\n}\n";
     assert_eq!(renamed(text, "z").unwrap(), ["0:18-0:19 \"z\"", "2:13-2:14 \"z\"", "3:19-3:20 \"z\""]);
-    // (`x:` alone is the variable of the name too)
-    for (written, reads) in [("(x:)", false), ("(1, x: , y: 2)", false), ("(x: 1)", true), ("p.x", true)] {
-        let text = format!("func f($x: u32) -> u32 {{\n  let = {written}\n  return x\n}}\n");
-        assert_eq!(renamed(&text, "k").is_ok(), reads, "{written}");
-    }
     // Nor are they behind a quote or a comment that is open, whose end is not
     // written yet
     for open in ["text: \"abc", "c: 'a", "/* c: bool", "c: u8 = \"a\"b\""] {
@@ -526,6 +526,11 @@ fn a_name_is_followed_where_the_text_does_not_parse() {
     }
     let text = "func $add(a: u32) -> u32 => a\nfunc f() {\n  let s = \"half of it\n}\nfunc g(x: u32) -> u32 => add(x)\n";
     assert_eq!(renamed(text, "k").unwrap(), ["0:5-0:8 \"k\"", "4:25-4:28 \"k\""]);
+    // (`x:` alone is the variable of the name too)
+    for (written, reads) in [("(x:)", false), ("(1, x: , y: 2)", false), ("(x: 1)", true), ("p.x", true)] {
+        let text = format!("func f($x: u32) -> u32 {{\n  let = {written}\n  return x\n}}\n");
+        assert_eq!(renamed(&text, "k").is_ok(), reads, "{written}");
+    }
 }
 
 #[test]
@@ -534,6 +539,13 @@ fn a_loop_is_highlighted_with_what_goes_to_it() {
     let found = asked(text, "documentHighlight", json!({})).unwrap();
     assert_eq!(places(&found), ["1:2-1:6 1", "1:7-1:8 1", "4:2-4:3 1", "2:11-2:16 1", "2:17-2:18 1", "3:4-3:12 1"]);
     assert_eq!(hover(text), "next pass of `loop a` (line 2)");
+    // (a loop around a function is none of the function's)
+    let text = "func f() {\n  loop {\n    func g() { $break }\n    g()\n  }\n}\n";
+    assert_eq!(asked(text, "documentHighlight", json!({})), Ok(Value::Null));
+    // (with no label, a `do` is left, and only a loop has another pass)
+    for (word, said) in [("break", "leaves `do` (line 3)"), ("continue", "next pass of `loop` (line 2)")] {
+        assert_eq!(hover(&format!("func f() {{\n  loop {{\n    do {{ ${word} }}\n  }}\n}}\n")), said);
+    }
     // What an assignment writes
     let text = "func f() -> u32 {\n  let $a = 1:u32\n  let b = 2:u32\n  (a, b) = (b, a)\n  return a\n}\n";
     let found = asked(text, "documentHighlight", json!({})).unwrap();
@@ -670,6 +682,21 @@ fn what_a_name_is_shown_as() {
     assert_eq!(at("z = "), "let z: f64");
     assert_eq!(at("ord"), "");
 
+    // What the comments right above it say, but one that heads a section, one
+    // behind something else, and what is said above a field
+    for (above, said) in [
+        ("// One.\n  // Two.\n", " / One.\nTwo."),
+        ("/* One.\n   Two. */\n", " / One.\nTwo."),
+        ("/* One. */\n// Two.\n", " / One.\nTwo."),
+        ("// --- Numbers\n// One.\n", " / One."),
+        ("/* --- Numbers */\n", ""),
+        ("// One.\n\n", ""),
+        ("type C = u32 // of C\n", ""),
+        ("type C = u32 /* of\n C */\n", ""),
+    ] {
+        assert_eq!(hover(&format!("{above}type $D = u32\n")), format!("type D = u32{said}"), "{above}");
+    }
+    assert_eq!(hover("type P = (\n  // The first.\n  x: u32\n)\nfunc f(p: P) -> u32 => p.$x\n"), "x: u32");
     // (what is refused has no type)
     assert_eq!(hover("func f() { let $n = nope(1) }\n"), "let n");
     // (and its own, whatever its place makes of it)
@@ -732,6 +759,8 @@ fn what_a_value_with_no_name_is_shown_as() {
     assert_eq!(of("a[0$] = 1"), "a[0]: u16");
     assert_eq!(of("let x = a[1..3$]"), "a[1..3]: []mut u16");
     assert_eq!(of("let x = a.$*"), "a.*: [4]u16");
+    // (behind a bracket nothing is)
+    assert_eq!(hover("data t = [1:u8]$\n"), "");
     // What starts at a place goes before the word that ends there
     assert_eq!(of("let x = a[$i] ?? 0"), "input i: u32");
     assert_eq!(of("let x = f(a, i$, o)"), "input i: u32");
@@ -744,21 +773,6 @@ fn what_a_value_with_no_name_is_shown_as() {
     // instance
     let text = "func one(comptime T: int, x: T) -> T => x + $1\nfunc f(x: u8) -> u64 { return one(x, 1) as u64 }\n";
     assert_eq!(hover(&text.replace("one(x, 1)", "one(x)")), "1: T / - in `one(T = u8)`: `u8`");
-    // What the comments right above it say, but one that heads a section, one
-    // behind something else, and what is said above a field
-    for (above, said) in [
-        ("// One.\n  // Two.\n", " / One.\nTwo."),
-        ("/* One.\n   Two. */\n", " / One.\nTwo."),
-        ("/* One. */\n// Two.\n", " / One.\nTwo."),
-        ("// --- Numbers\n// One.\n", " / One."),
-        ("/* --- Numbers */\n", ""),
-        ("// One.\n\n", ""),
-        ("type C = u32 // of C\n", ""),
-        ("type C = u32 /* of\n C */\n", ""),
-    ] {
-        assert_eq!(hover(&format!("{above}type $D = u32\n")), format!("type D = u32{said}"), "{above}");
-    }
-    assert_eq!(hover("type P = (\n  // The first.\n  x: u32\n)\nfunc f(p: P) -> u32 => p.$x\n"), "x: u32");
 }
 
 #[test]
@@ -779,6 +793,9 @@ fn the_signature_of_the_call_that_is_written() {
     assert_eq!(of("x.add($"), "add(a: u32, b: u32) -> u32 [b: u32]");
     assert_eq!(of("min(x, $)"), "min(a: T, b: T) -> T [b: T]");
     assert_eq!(of("add(1, 2)$"), " []");
+    assert_eq!(of("let y = [add(1, 2), $"), " []");
+    assert_eq!(of("add(1, if x == 0 { $"), " []");
+    assert_eq!(help("func f($a: u32) -> u32 => a\n"), " []");
     // The types that a generic is given are written or not
     let text = "func most(comptime T: ord, xs: []T) -> T => xs[0]\nfunc f(xs: []u8) -> u8 => most(";
     assert_eq!(help(&format!("{text}$xs)\n")), "most(xs: []T) -> T [xs: []T]");
@@ -916,6 +933,18 @@ fn a_warning_is_mended() {
     assert_eq!(actions[0], ("Widen to u32 first".to_string(), "0:31-0:31 \"(\", 0:32-0:32 \" as u32)\"".to_string()));
     assert_eq!(actions[1], ("Keep the wrap, as u8".to_string(), "0:31-0:31 \"(\", 0:36-0:36 \") as u8\"".to_string()));
     assert_eq!(asked("$export func f(a: u8) -> u8 => a * a\n", "codeAction", more), Ok(json!([])));
+    // The first is the one that is meant, each gives back what the client
+    // shows, and a client may ask for another kind alone
+    let mut client = Client::with(&text.replacen('$', "", 1));
+    let said = client.0.idle().unwrap()["params"]["diagnostics"].take();
+    let mut ask = |context: Value| {
+        let params = json!({ "textDocument": { "uri": URI }, "range": at, "context": context });
+        client.request("textDocument/codeAction", params)[0]["result"].take()
+    };
+    let actions = ask(json!({ "diagnostics": said }));
+    assert_eq!((&actions[0]["isPreferred"], &actions[1]["isPreferred"]), (&json!(true), &Value::Null));
+    assert_eq!((&actions[0]["diagnostics"], &actions[1]["diagnostics"]), (&said, &said));
+    assert_eq!(ask(json!({ "diagnostics": said, "only": ["refactor"] })), json!([]));
     // A mend that the program is refused with is none
     let text = "export func f(xs: *[256]u32, a: u8, b: u8) -> u32 { let i: u32 = $a + b  return xs[i] }\n";
     let at = text.find('$').unwrap();
@@ -923,6 +952,10 @@ fn a_warning_is_mended() {
     let actions = asked(text, "codeAction", json!({ "range": at, "context": { "diagnostics": [] } })).unwrap();
     let titles: Vec<&str> = actions.as_array().unwrap().iter().map(|action| action["title"].as_str().unwrap()).collect();
     assert_eq!(titles, ["Keep the wrap, as u8"]);
+    // (behind another statement on its line, a `(` would call that)
+    let text = "export func f(a: u8, c: bool) -> u32 =>\n  if c { let y = a  $a * y } else { 0 }\n";
+    let at = json!({ "start": { "line": 1, "character": 22 }, "end": { "line": 1, "character": 22 } });
+    assert_eq!(asked(text, "codeAction", json!({ "range": at, "context": { "diagnostics": [] } })), Ok(json!([])));
 }
 
 /// The names that are offered at the `$` of a text, by their `sortText`.
@@ -970,6 +1003,8 @@ fn what_can_be_written_where_a_name_starts() {
     assert_eq!(names("$"), ["early", "p", "f", "g", "wide"]);
     assert_eq!(names("let a = ear$"), ["early", "p", "f", "g", "wide"]);
     assert_eq!(names("break $"), ["early", "out", "p", "f", "g", "wide"]);
+    assert_eq!(names("do once { break $ }"), ["early", "once", "out", "p", "f", "g", "wide"]);
+    assert_eq!(names("do once { continue $ }"), ["early", "out", "p", "f", "g", "wide"]);
     // After a value come the words that convert it
     assert_eq!(names("p = p $"), ["as", "asbits", "early", "p", "to", "within", "f", "g", "wide"]);
     // In a comment and in a string there are no names
