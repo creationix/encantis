@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use num_bigint::BigInt;
 
-use super::amount::{Amount, Ends, Side, Step};
+use super::amount::{Amount, Ends, FloatStep, Side, Step};
 use super::consts::LitSet;
 use super::count::{Answer, Count};
 use super::hir::FuncId;
@@ -560,7 +560,7 @@ impl Types {
                     let least = fields.iter().map(|field| self.size(field.ty).ends().least).sum::<Option<BigInt>>();
                     Count::Open(Amount::size(None, of.collect(), least))
                 }
-                _ => Count::Open(Amount::other()),
+                _ => Count::Open(Amount::size(None, Vec::new(), None)),
             };
             self.sizes.insert(id, size);
         }
@@ -2141,6 +2141,23 @@ impl Types {
     /// An integer, or a value of a type parameter that is one.
     pub fn is_whole(&self, ty: TyId) -> bool {
         self.is_int(ty) || self.in_class(ty, Class::Int)
+    }
+    /// A step on numbers as it is made in a type: the one on floats is another
+    /// than the one on whole numbers, and another in each float type.
+    pub fn step_in(&self, step: Step, ty: TyId) -> Step {
+        let ty = self.plain(self.unbranded(ty));
+        if !self.is_float(ty) && !self.in_class(ty, Class::Float) {
+            return step;
+        }
+        let float = match step {
+            Step::Op(op) => FloatStep::Op(op),
+            Step::Neg => FloatStep::Neg,
+            Step::Abs => FloatStep::Abs,
+            Step::Min => FloatStep::Min,
+            Step::Max => FloatStep::Max,
+            Step::Complement(_) | Step::Float(..) | Step::Cast(..) | Step::Within => return step,
+        };
+        Step::Float(float, ty)
     }
     pub fn is_float(&self, ty: TyId) -> bool {
         matches!(self.kind(ty), TyKind::F32 | TyKind::F64)

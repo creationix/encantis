@@ -24,7 +24,7 @@ use std::rc::Rc;
 
 use num_traits::ToPrimitive;
 
-use super::amount::{Amount, Ends, Side as Number, Step};
+use super::amount::{Amount, Ends, Side as Number, Step, Unknown};
 use super::check::Checker;
 use super::consts::Const;
 use super::count::Count;
@@ -185,14 +185,28 @@ pub struct Sums {
     /// The values that are another in each instance and of which nothing is
     /// known, `v[n]` or the length of a view of elements of a type
     /// parameter: a question about one is answered `Some`. Each with the
-    /// values it is computed from, where it may be no others: `x * n`
-    open: HashMap<Value, Option<Vec<Value>>>,
+    /// values it is computed from, where it may be no others, `x * n`. (Of
+    /// those the open ones and the numbers that each instance has otherwise
+    /// are left out: each says for itself that it is one.)
+    open: HashMap<Value, Option<Rc<HashSet<Value>>>>,
+    /// The product of two sums one of which is open, by their numbers
+    products: HashMap<[Value; 2], Value>,
+    /// The number that a value is, and the most that it is for some number,
+    /// where no more is known of it than that there is one
+    numbers: Unknown<(Value, Asked)>,
     /// The registers that a `let` or an assignment gave a value, each with
     /// that value: a register that holds another holds one that a write of
     /// it made. It says which, and nothing of the number
     gave: HashSet<(u32, Value)>,
     /// What is known of the optionals that registers hold
     pub(super) present: super::optionals::Presence,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Asked {
+    Number,
+    /// The most, which is this at least
+    Most(Count),
 }
 
 /// In the check of a generic's declaration: the value that stands in a sum
@@ -293,16 +307,30 @@ impl Sums {
 
     /// The same of what is computed from these sums alone.
     pub fn is_open_of(&mut self, value: Value, sums: &[&Sum]) {
-        let mut of: Vec<Value> = Vec::new();
+        // (most of a chain is computed from the same values: it has one set)
+        let mut of: Rc<HashSet<Value>> = Rc::default();
         for of_sum in sums.iter().flat_map(|sum| sum.values()) {
             match self.open.get(&of_sum) {
                 Some(None) => return self.is_open(value),
-                Some(Some(own)) => of.extend(own),
-                None => {}
+                Some(Some(own)) if of.is_empty() => of = own.clone(),
+                Some(Some(own)) => {
+                    let more: Vec<Value> = own.difference(&of).copied().collect();
+                    if !more.is_empty() {
+                        Rc::make_mut(&mut of).extend(more);
+                    }
+                }
+                None if of.contains(&of_sum) || self.amounts.has(of_sum) => {}
+                None => {
+                    Rc::make_mut(&mut of).insert(of_sum);
+                }
             }
-            of.push(of_sum);
         }
         self.open.insert(value, Some(of));
+    }
+
+    /// A number that nothing is known of but what it is of.
+    pub fn unknown(&self, value: Value, asked: Asked) -> Count {
+        Count::Open(self.numbers.of((value, asked)))
     }
 
     /// The number a sum is, where it is one: also one that each instance
@@ -368,7 +396,7 @@ impl Sums {
             Some(Ends { least: Some(least), most: Some(most) }) => (most >> 32u32) << 32u32 >= least,
             Some(_) => true,
             None => {
-                let open: Vec<&Option<Vec<Value>>> = apart.values().filter_map(|value| self.open.get(&value)).collect();
+                let open: Vec<&Option<Rc<HashSet<Value>>>> = apart.values().filter_map(|value| self.open.get(&value)).collect();
                 let of = |value: Value| open.iter().any(|of| of.as_ref().is_none_or(|of| of.contains(&value)));
                 apart.values().all(|value| self.open.contains_key(&value) || self.amounts.has(value) || of(value))
             }
@@ -638,9 +666,20 @@ impl<'a> Checker<'a> {
                     (Some(Count::Known(by)), _) => Sum::default().add(&b, by.get() as u32),
                     // (an instance has as many times the other)
                     (None, None) if !self.sums.open(&a) && !self.sums.open(&b) => None,
+                    // (one for the same two: a register that is written
+                    // holds another value, and so does a place in memory)
                     _ => {
-                        let value = self.make();
-                        self.sums.is_open_of(value, &[&a, &b]);
+                        let mut of = [self.sum_id(&a), self.sum_id(&b)];
+                        of.sort_unstable();
+                        let value = match self.sums.products.get(&of) {
+                            Some(&value) => value,
+                            None => {
+                                let value = self.make();
+                                self.sums.is_open_of(value, &[&a, &b]);
+                                self.sums.products.insert(of, value);
+                                value
+                            }
+                        };
                         Some(Sum::value(value))
                     }
                 }
@@ -833,7 +872,9 @@ impl<'a> Checker<'a> {
             // (`side_asked`): no comparison of signed numbers says any)
             // (one below 0 is no side of a question of unsigned ones)
             if self.number_open(e) {
-                return Some(self.side_of_len(Count::Open(Amount::other())));
+                let value = self.value_read(e).unwrap_or_else(|| self.make());
+                let number = self.sums.unknown(value, Asked::Number);
+                return Some(self.side_of_len(number));
             }
             let n = self.signed_number(e).and_then(|n| u64::try_from(n).ok())?;
             return Some(match self.value_read(e) {
@@ -948,6 +989,29 @@ mod tests {
         // A product with a constant
         let twice = Sum::default().add(&n.add(&one, 1).unwrap(), 2).unwrap();
         assert_eq!(twice, n.add(&n, 1).unwrap().add(&Sum::number(2), 1).unwrap());
+    }
+
+    /// What an open value is computed from is kept once, however often it is
+    /// used on the way, and what is open itself is not kept: `b * b` of
+    /// `b = a * a` of `a = x * n` is computed from `x`.
+    #[test]
+    fn a_chain_of_open_values_keeps_what_they_run_on_once() {
+        let mut sums = Sums::default();
+        let (x, y) = (1, 2);
+        sums.is_open_of(10, &[&Sum::value(x)]);
+        for value in 11..60 {
+            sums.is_open_of(value, &[&Sum::value(value - 1), &Sum::value(value - 1)]);
+        }
+        let of = |sums: &Sums, value: Value| sums.open[&value].clone().expect("what it is computed from");
+        assert_eq!(*of(&sums, 59), HashSet::from([x]));
+        assert!(Rc::ptr_eq(&of(&sums, 59), &of(&sums, 10)));
+        sums.is_open_of(60, &[&Sum::value(59), &Sum::value(y)]);
+        assert_eq!((*of(&sums, 60)).clone(), HashSet::from([x, y]));
+        assert_eq!(*of(&sums, 59), HashSet::from([x]));
+        // (one that may be computed from anything is no better for a step)
+        sums.is_open(70);
+        sums.is_open_of(71, &[&Sum::value(60), &Sum::value(70)]);
+        assert_eq!(sums.open[&71], None);
     }
 
     #[test]

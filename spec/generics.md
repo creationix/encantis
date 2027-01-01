@@ -5301,6 +5301,47 @@ func f(p: *[44]u16) -> u32 => size(u16, p)
 argument 2: cannot assign *[44]u16 to *[300]u16
 ```
 
+Cast to two type parameters it is two numbers, which a call may make one. A generic type that is given one is the same type at each use.
+
+```ents known-bug=#973
+func Two(comptime T: int, comptime U: int) -> type => (a: *[300 as T]u8, b: *[300 as U]u8)
+func lengths(comptime T: int, comptime U: int, t: *Two(T, U)) -> u32 => t.a.len * 1000 + t.b.len
+func more(comptime T: int, comptime U: int, p: *[((300 as T) to u32) + 256]u8) -> *[(300 as U) to u32]u8 => p
+data small: *[44]u8 = [0; 44]
+data large: *[300]u8 = [0; 300]
+data first: *Two(u8, u16) = (small, large)
+data second: *Two(i64, i64) = (large, large)
+test "each is its own" {
+  assert lengths(u8, u16, first) == 44300 && lengths(i64, i64, second) == 300300
+  assert more(u8, u16, large).len == 300
+}
+```
+
+```ents known-bug=#973
+func more(comptime T: int, comptime U: int, p: *[((300 as T) to u32) + 256]u8) -> *[(300 as U) to u32]u8 => p
+func f(p: *[556]u8) -> *[300]u8 => more(u16, u16, p)
+```
+
+```errors
+cannot assign *[556]u8 to *[300]u8, in more(T = u16, U = u16)
+```
+
+```ents known-bug=#973
+func Box(comptime T: type) -> type => (item: T)
+func Wide(comptime T: int) -> type => (b: Box([300 as T]u8))
+func size(comptime T: int, p: *Wide(T)) -> u32 => sizeof(Wide(T))
+data box: *Wide(u8) = (b: (item: [0; 44]))
+test "it is the same type" { assert size(u8, box) == 44 }
+```
+
+So is a constant cast to a float type.
+
+```ents known-bug=#973
+func tenth(comptime F: float, p: *[((1.1 to F) * (10 to F)) to u32]u8) -> u32 => p.len
+func odd(comptime F: float, p: *[((16777217 to F) - 16777216.0) to u32]u8) -> u32 => p.len
+test "each has its own" { assert tenth(f64, "0123456789a") == 11 && odd(f32, "") == 0 && odd(f64, "0") == 1 }
+```
+
 A bound that a cast widens keeps what its narrow type says, and some `n - 1` is as much.
 
 ```ents known-bug=#963
@@ -5328,6 +5369,34 @@ test "the numbers that are right" {
   assert picked(2, 3, 8, &[1, 2, 3, 4]) == 4
   assert one(2, [9, 3], &[1, 2, 3, 4]) == 4
 }
+```
+
+What a cast or a `~` gives depends on the type it is computed in: `~(n as u16)` is not `(~n) as u16`. An address is 0 only where it is 0 for every number.
+
+```ents
+func apart(comptime n: u8, p: *[(~(n as u16)) - ((~n) as u16)]u8) -> u32 => p.len
+func address(comptime n: i32) -> *u8 => min(n, 0) as *u8
+export func f(p: *[65280]u8) -> u32 => apart(3, p)
+export func last() -> *u8 => address(-1)
+```
+
+```ents
+func address(comptime n: i32) -> *u8 => min(n, 0) as *u8
+func none_of(comptime n: i32) -> *u8 => (n * 0) as *u8
+export func first() -> *u8 => address(3)
+```
+
+```errors
+cannot cast (n * 0) to *u8: a plain pointer is never 0
+cannot cast min(n, 0) to *u8: a plain pointer is never 0: use ?*u8 with none, or a real address such as a data cell, in address(n = 3)
+```
+
+A float computed from a number is one number where it is written twice, and a constant.
+
+```ents
+func same(comptime n: u32, p: *[((n to f64) * 2.5) to u32]u8) -> *[((n to f64) * 2.5) to u32]u8 => p
+func zero(comptime n: u32, p: *[((n to f64) - (n to f64)) to u32]u8) -> *[0]u8 => p
+func f(p: *[7]u8, q: *[0]u8) -> u32 => same(3, p).len + zero(3, q).len
 ```
 
 Such an error is each instance's own.
@@ -5415,6 +5484,25 @@ func f() -> u32 => row("abc", "ab") + row(3, 2, "abc", "ab") + sized("abc", 1:u1
 cannot infer m for 'row': the argument gives 3, which is not a u32#2
 argument 1: cannot assign int(3) to u32#2
 cannot infer m for 'sized': the argument gives 3, which is not a u32#2
+```
+
+The name may stand anywhere in what the type is computed from.
+
+```ents
+func picked(comptime i: u32#((n, 1).0), comptime n: u32) -> u32 => i
+func named(comptime i: u32#((a: 1, b: n).b), comptime n: u32) -> u32 => i
+func typed(comptime i: u32#((1:u32#n) + 1), comptime n: u32) -> u32 => i
+func sized(comptime i: u32#(sizeof([n]u8)), comptime n: u32) -> u32 => i
+test "each waits for n" { assert picked(1, 4) + named(3, 4) + typed(1, 2) + sized(3, 4) == 8 }
+```
+
+```ents
+func picked(comptime i: u32#((n, 1).0), comptime n: u32) -> u32 => i
+func f() -> u32 => picked(4, 4)
+```
+
+```errors
+argument 1: cannot assign int(4) to u32#4
 ```
 
 A number may be the receiver of a method call: of a function all of whose parameters are comptime ones it is the first, and else it is the first that is not.
@@ -5522,6 +5610,21 @@ cannot infer n for 'f': [n + 0] does not decide n, only a length that is n alone
 cannot infer n for 'h': 'R(n + 0)' has no length that is n alone; write the value argument
 ```
 
+So it does in an argument of a generic type that is given that generic type itself, or comes back to it.
+
+```ents
+func Box(comptime T: type) -> type => (item: T)
+func Two(comptime T: type) -> type => (a: Box(T), b: *Box(Box(T)))
+func There(comptime T: type) -> type => (v: T, back: ?*Back(T))
+func Back(comptime T: type) -> type => (there: *There(T))
+func twice(comptime n: u32, p: *Box(Box([n]u8))) -> u32 => n
+func both(comptime n: u32, comptime m: u32, p: *Two(Two([n]u8)), q: *[m]u8) -> u32 => n * 10 + m
+func round(comptime n: u32, p: *Back([n]u8)) -> u32 => n
+data box = (item: (item: [1:u8, 2, 3, 4]))
+func f(p: *Two(Two([2]u8)), q: *Back([5]u8)) -> u32 => both(p, "abc") + round(q)
+test "the length is found" { assert twice(box) == 4 }
+```
+
 A sum is the same number each time it is written, whatever else is made with it, so a generic type that is given one is the same type at each use.
 
 ```ents
@@ -5585,6 +5688,57 @@ test "sum" {
   let w = &[1:u8, 2, 3, 4, 5, 6, 7, 8]
   assert sum(8, w) == 4 + 2 + 35 && middle(3, w) == 6
 }
+```
+
+What is known of `x * n` is known of it wherever it is written, for as long as `x` holds what it held.
+
+```ents
+func read(comptime n: u32, xs: *[16]u8, x: u32) -> u8 {
+  let a = x * n
+  if a < 16 { return xs[x * n] + xs[n * x] }
+  return 0
+}
+test "it is one number" { assert read(3, "0123456789abcdef", 2) == 108 }
+```
+
+```ents
+func assigned(comptime n: u32, xs: *[16]u8, x: u32) -> u8 {
+  let a = x * n
+  x += 1
+  if a < 16 { return xs[x * n] }
+  return 0
+}
+func in_a_loop(comptime n: u32, xs: *[16]u8, x: u32) -> u8 {
+  let sum: u8 = 0
+  if x * n < 16 {
+    for _ in 4 { sum += xs[x * n]  x += 1 }
+  }
+  return sum
+}
+func in_a_pass(comptime n: u32, xs: *[16]u8, x: u32) -> u8 {
+  let sum: u8 = 0
+  for _ in 4 {
+    let a = x * n
+    x += 1
+    if a < 16 { sum += xs[x * n] }
+  }
+  return sum
+}
+func by_a_function(comptime n: u32, xs: *[16]u8, x: u32) -> u8 {
+  func next() { x += 1 }
+  let a = x * n
+  next()
+  if a < 16 { return xs[x * n] }
+  return 0
+}
+func f(xs: *[16]u8, x: u32) -> u8 => assigned(3, xs, x) + in_a_loop(3, xs, x) + in_a_pass(3, xs, x) + by_a_function(3, xs, x)
+```
+
+```errors
+runtime index on *[16]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }), in assigned(n = 3)
+'x * n' and '16' were compared, but the loop on line 10 assigns 'x': compare them again before this index, in in_a_loop(n = 3)
+runtime index on *[16]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }), in in_a_pass(n = 3)
+runtime index on *[16]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }), in by_a_function(n = 3)
 ```
 
 A comparison with a number leaves what the type of the value holds: a byte is an index of 300 elements whatever it was compared with.
@@ -5735,6 +5889,22 @@ func f(comptime n: u32, x: u32#(2 / 3)) -> u32 => x + n
 
 ```errors
 range bound must be at least 1: u32#0 has no values
+```
+
+A bound that no number brings into its type, and a length that is never one.
+
+```ents known-bug=#974
+func f(comptime n: u32, x: u8#(n + 257)) {}
+func g(comptime n: u32, x: u8#(n - n)) {}
+func h(comptime n: i32, p: *[min(n, -1)]u8) {}
+func k(comptime n: u32, p: *[(n as u64) + 4294967296]u8) {}
+```
+
+```errors
+range bound is too large for u8, which has 256 values: it is at least 257 for every number it can be given
+range bound must be at least 1: u8#0 has no values
+array length cannot be negative: it is at most -1 for every number it can be given
+array length is too large: an array has at most 4294967295 elements: it is at least 4294967296 for every number it can be given
 ```
 
 More registers than a function takes, whatever each holds.

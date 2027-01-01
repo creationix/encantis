@@ -16,7 +16,7 @@
 use num_bigint::BigInt;
 use num_traits::{FromPrimitive, One, Signed, ToPrimitive, Zero};
 
-use super::amount::{Amount, Ends, Side, Step};
+use super::amount::{Ends, FloatStep, Side, Step};
 use super::check::{Assigned, Checker, Symbol, Take};
 use super::consts::{self, Const, Float, LitSet, Refused, MAX_VALUES};
 use super::count::{Answer, Count};
@@ -1141,7 +1141,17 @@ impl<'a> Checker<'a> {
 
     /// The number of an expression of constants (`consts::constant_value`).
     pub fn constant_value(&self, value: &Expr) -> Option<Const> {
-        consts::constant_value(value, &|how, c, from, to| self.convert_const(how, c, from, to))
+        consts::constant_value(value, self.types(), &|how, c, from, to| self.convert_const(how, c, from, to))
+    }
+
+    /// What a step on a number gives in the type parameter that the step has
+    /// (`Const::stepped_in`).
+    pub(super) fn in_param(&self, step: Step, number: &Const) -> Option<Const> {
+        let (Step::Cast(_, ty) | Step::Complement(ty)) = step else { return None };
+        match self.types().size(ty) {
+            Count::Open(size) => Some(Const::stepped_in(step, number, &size)),
+            Count::Known(_) => None,
+        }
     }
 
     /// What a constant is as another type. None where the conversion is
@@ -1162,7 +1172,7 @@ impl<'a> Checker<'a> {
             // (what a type is given it holds)
             (Conversion::Widen, Const::Open(n)) if types.is_int(to) => Some(Const::Open(n.fitting(&types.ends(to)))),
             (Conversion::Widen, Const::Open(_)) => Some(c.clone()),
-            (_, Const::Open(_)) => Some(Const::stepped(Step::Cast(how, to), c, None)),
+            (_, Const::Open(_)) => Some(Const::stepped(Step::Cast(how, types.plain(to)), c, None)),
             (Conversion::Widen | Conversion::Convert, Const::Int(v)) if types.is_int(to) => {
                 let (bits, signed) = types.int(to)?;
                 // (what is widened to a range is in it, and a cast to one is
@@ -1302,7 +1312,7 @@ impl<'a> Checker<'a> {
         // (what is computed from a number that each instance has otherwise
         // is another of those, where an instance computes it here)
         let open = numbers.iter().any(|(number, _)| number.is_open());
-        let stepped = |step: Step| open.then(|| Ok(Const::stepped(step, first, second)));
+        let stepped = |step: Step| open.then(|| Ok(Const::stepped(types.step_in(step, ty), first, second)));
         // The number, or the exact one that does not fit and the operator
         let folded: Option<Result<Const, (BigInt, &str)>> = match &value.kind {
             ExprKind::Neg(_) => match first {
@@ -1315,8 +1325,8 @@ impl<'a> Checker<'a> {
             ExprKind::Complement(_) => match (first, types.int(ty)) {
                 (Const::Int(v), Some((bits, signed))) => Some(Ok(Const::Int(wrap(&(-v - BigInt::one()), bits, signed)))),
                 // (the bits of a type parameter's are of its instance's type)
-                (Const::Int(_), None) => Some(Ok(Const::stepped(Step::Complement, first, None))),
-                _ => stepped(Step::Complement),
+                (Const::Int(_), None) => self.in_param(Step::Complement(types.plain(ty)), first).map(Ok),
+                _ => stepped(Step::Complement(types.plain(ty))),
             },
             ExprKind::ShrExact(..) => match (first, second) {
                 (Const::Int(x), Some(Const::Int(y))) => consts::int_op(BinOp::Shr, x, y).ok().map(|v| self.int_result(v, ty, ">>")),
@@ -1369,7 +1379,7 @@ impl<'a> Checker<'a> {
                 picks = true;
                 match (first, second) {
                     (Const::Float(x), Some(Const::Float(y))) => Some(Ok(Const::Float(Float::exact(x.value.copysign(y.value))))),
-                    _ => open.then(|| Ok(Const::Open(Amount::other()))),
+                    _ => stepped(Step::Float(FloatStep::Copysign, ty)),
                 }
             }
             _ => None,
@@ -3150,7 +3160,7 @@ impl<'a> Checker<'a> {
                 Some((Const::Bool(b), _)) => !b,
                 Some((Const::Float(f), _)) => f.value.trunc() == 0.0,
                 // (0 for every number of a generic: `n % 1`)
-                Some((Const::Open(n), _)) => n.ends().most.is_some_and(|most| most == 0.into()),
+                Some((Const::Open(n), _)) => n.ends() == Ends::from(BigInt::zero()),
                 None => false,
             };
         let nulled = |checker: &mut Self| {

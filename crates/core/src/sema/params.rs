@@ -475,9 +475,9 @@ impl<'a> Checker<'a> {
             return Expr::error(span);
         }
         // A number is known where it is the same for every type it is cast
-        // from and to. Else an integer is another in each instance
+        // from and to. Else it is another in each instance
         let known = self.constant_value(&value).filter(|number| !matches!(number, Const::Bool(_)));
-        let whole = self.types().in_class(to, Class::Int).then(|| known.clone()).flatten();
+        let other = known.clone().filter(|_| self.types().in_class(to, Class::Int) || self.types().in_class(to, Class::Float));
         let each = |ty: TyId, numbers: Option<Option<&'static [TyId]>>| numbers.flatten().map_or(vec![ty], <[TyId]>::to_vec);
         let number = known.and_then(|number| {
             let pairs = each(from, of_from).into_iter().flat_map(|a| each(to, of_to).into_iter().map(move |b| (a, b)));
@@ -488,9 +488,15 @@ impl<'a> Checker<'a> {
             let first = all.next()??;
             all.all(|other| other.as_ref() == Some(&first)).then_some(first)
         });
-        let number = number.or_else(|| Some(Const::stepped(Step::Cast(Conversion::Convert, to), &whole?, None)));
+        let number = number.or_else(|| {
+            let step = Step::Cast(Conversion::Convert, self.types().plain(to));
+            match other? {
+                number @ Const::Open(_) => Some(Const::stepped(step, &number, None)),
+                number => self.in_param(step, &number),
+            }
+        });
         match number {
-            Some(number @ (Const::Int(_) | Const::Open(_))) => Expr { kind: ExprKind::Const(number), ty: is(to), span },
+            Some(number) => Expr { kind: ExprKind::Const(number), ty: is(to), span },
             _ => Expr { kind: ExprKind::Convert(Conversion::Convert, Box::new(value)), ty: is(to), span },
         }
     }

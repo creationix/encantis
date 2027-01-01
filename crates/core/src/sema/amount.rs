@@ -5,9 +5,12 @@
 //! the number: as a length, a bound or a size of a type (`Count`), and as a
 //! constant (`Const`).
 //!
-//! An amount is itself alone (`==`). One operation on the same amounts is one
-//! amount (`Amount::computed`), so that `[n * 2]u8` is one type wherever it
-//! is written, and a generic type applied to `n + 1` in two places is one.
+//! An amount is itself alone (`==`), and each is found again by what it is of,
+//! so that nothing that is asked twice is two: a parameter and the size of a
+//! type have one, one step on the same amounts gives one (`Amount::computed`),
+//! and one of which nothing is known is that of something (`Unknown`). So
+//! `[n * 2]u8` is one type wherever it is written, and a generic type applied
+//! to `n + 1` in two places is one.
 //!
 //! What is known of one is the least and the most it may be (`ends`), and,
 //! for what is computed from parameters alone, the sum it is (`Form`), in
@@ -59,6 +62,7 @@ type Computed = (Step, [Operand; 2]);
 #[derive(PartialEq, Eq, Hash)]
 enum Operand {
     Known(BigInt),
+    Real(u64, u32),
     Open(Place),
     None,
 }
@@ -83,6 +87,7 @@ impl From<&Side> for Operand {
     fn from(side: &Side) -> Operand {
         match side {
             Side::Known(n) => Operand::Known(n.clone()),
+            Side::Real(bits, as_f32) => Operand::Real(*bits, *as_f32),
             Side::Open(amount) => Operand::Open(Place(Rc::downgrade(&amount.0))),
             Side::None => Operand::None,
         }
@@ -94,7 +99,8 @@ enum What {
     Given,
     /// The size of a type: one number, with the sizes it is made of
     Size(Vec<Amount>),
-    /// Any number between its ends, and another each time it is asked for
+    /// Any number between its ends. It may stand for more than one, so it is
+    /// not known to be the number that it is itself
     Any,
     /// The sum that a step gives, which is held by what it was added from:
     /// `a + b + c` is the same one again only while `a + b` is
@@ -123,15 +129,22 @@ pub struct Ends {
     pub most: Option<BigInt>,
 }
 
-/// What a number is computed by.
+/// What a number is computed by. It has the type it is computed in where
+/// another would give another number: `~n` is one in a `u8` and one in a `u16`.
+/// On whole numbers the others have none, as they are computed exactly in every
+/// type: a constant does not wrap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Step {
     Op(BinOp),
     Neg,
-    Complement,
+    Complement(TyId),
     Abs,
     Min,
     Max,
+    /// A step on floats: the same one on the same floats gives the same float,
+    /// and nothing else is known of that. `x - x` is no 0 for a NaN, and no
+    /// sum is another in another order
+    Float(FloatStep, TyId),
     /// A cast that gives another number: of the low bits, or of a float
     Cast(Conversion, TyId),
     /// What is left where a type holds no other (`Amount::fitting`): between
@@ -139,17 +152,51 @@ pub enum Step {
     Within,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FloatStep {
+    Op(BinOp),
+    Neg,
+    Abs,
+    Min,
+    Max,
+    Copysign,
+}
+
 /// A number that something is computed from.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Side {
     Known(BigInt),
+    /// A float constant, by its bits as an `f64` and as an `f32`: 0.0 and -0.0
+    /// are two
+    Real(u64, u32),
     Open(Amount),
     /// There is none: the step has one operand
     None,
 }
 
+/// Numbers of which nothing is known, each by what it is the number of. (One
+/// that is made where it is asked for would be another each time, and so would
+/// be each type that has it.)
+#[derive(Debug)]
+pub struct Unknown<K>(RefCell<HashMap<K, Amount>>);
+
+impl<K> Default for Unknown<K> {
+    fn default() -> Unknown<K> {
+        Unknown(RefCell::default())
+    }
+}
+
+impl<K: Eq + Hash> Unknown<K> {
+    pub fn of(&self, what: K) -> Amount {
+        self.0.borrow_mut().entry(what).or_insert_with(|| Amount::new(None, What::Any, Ends::default())).clone()
+    }
+}
+
 /// How many characters an amount is shown in at most
 const SHOWN: usize = 24;
+/// And one that a type writes, in what is computed from it: `n + n` of the
+/// `n + n` of another is twice as long at each
+const WRITTEN: usize = 120;
 /// Past every number that a type can have in it: an end this far out is none
 const FAR: u64 = 1024;
 
@@ -186,11 +233,6 @@ impl Amount {
         Amount::new(written, What::Size(of), Ends { least, most })
     }
 
-    /// One of which nothing is known.
-    pub fn other() -> Amount {
-        Amount::new(None, What::Any, Ends::default())
-    }
-
     /// Takes a parameter to be given a number of these alone.
     pub fn between(&self, ends: Ends) {
         *self.0.own.borrow_mut() = ends;
@@ -218,7 +260,7 @@ impl Amount {
             let what = match sum {
                 Some(Some(form)) => What::Sum { form, step, sides },
                 // (what a cast gives may be any number, reference 8.7)
-                sum => What::Step { step, sides, whole: sum.is_some() && !matches!(step, Step::Cast(..)) },
+                sum => What::Step { step, sides, whole: sum.is_some() && !matches!(step, Step::Cast(..) | Step::Float(..)) },
             };
             Amount::new(shown, what, own)
         }))
@@ -406,7 +448,7 @@ impl Amount {
     /// nothing is known of it, not even what it depends on: the range says
     /// nothing.
     pub fn as_bound(&self) -> Option<String> {
-        match (self.0.written.get(), &self.0.shown) {
+        match (self.0.written.get().filter(|written| written.len() <= WRITTEN), &self.0.shown) {
             (Some(written), _) => Some(format!("({written})")),
             (None, Some(shown)) => Some(shown.clone()),
             (None, None) => self.made_of().iter().any(|of| matches!(of.0.what, What::Given | What::Size(_))).then(|| self.unnamed()),
@@ -584,7 +626,7 @@ impl Side {
         match self {
             Side::Known(n) => n.to_u128().map(Count::from),
             Side::Open(amount) => Some(Count::Open(amount)),
-            Side::None => None,
+            Side::Real(..) | Side::None => None,
         }
     }
 
@@ -592,7 +634,7 @@ impl Side {
         match self {
             Side::Known(n) => Ends::from(n.clone()),
             Side::Open(amount) => amount.ends(),
-            Side::None => Ends::default(),
+            Side::Real(..) | Side::None => Ends::default(),
         }
     }
 
@@ -600,6 +642,7 @@ impl Side {
         match self {
             Side::Known(n) => Some(Form::known(n.clone())),
             Side::Open(amount) => amount.form(),
+            Side::Real(..) => None,
             Side::None => Some(Form::known(BigInt::zero())),
         }
     }
@@ -703,7 +746,7 @@ impl Step {
             }
             Step::Min => Ends { least: both(&a.least, &b.least, |a, b| a.min(b).clone()), most: a.clone().and(b.clone()).most },
             Step::Max => Ends { least: a.least.clone().max(b.least.clone()), most: both(&a.most, &b.most, |a, b| a.max(b).clone()) },
-            Step::Op(_) | Step::Complement | Step::Cast(..) | Step::Within => Ends::default(),
+            Step::Op(_) | Step::Complement(_) | Step::Float(..) | Step::Cast(..) | Step::Within => Ends::default(),
         };
         ends.near()
     }
@@ -713,6 +756,7 @@ impl Step {
             Side::Known(n) if n.is_negative() => Some(format!("({n})")),
             Side::Known(n) => Some(n.to_string()),
             Side::Open(amount) => amount.0.shown.clone(),
+            Side::Real(..) => None,
             Side::None => Some(String::new()),
         };
         let (a, b) = (shown(a)?, shown(b)?);
@@ -722,7 +766,7 @@ impl Step {
             Step::Abs => format!("abs({a})"),
             Step::Min => format!("min({a}, {b})"),
             Step::Max => format!("max({a}, {b})"),
-            Step::Complement | Step::Cast(..) | Step::Within => return None,
+            Step::Complement(_) | Step::Float(..) | Step::Cast(..) | Step::Within => return None,
         };
         (text.len() <= SHOWN).then_some(text)
     }
@@ -773,6 +817,7 @@ impl fmt::Debug for Amount {
 
 #[cfg(test)]
 mod tests {
+    use super::super::types::{Class, TyKind, Types};
     use super::*;
 
     fn step(op: BinOp, a: &Amount, by: impl Into<Side>) -> Amount {
@@ -834,6 +879,120 @@ mod tests {
         assert_eq!((long.to_string().as_str(), long.as_bound().as_deref(), long.text()), ("n + size", Some("(n + size)"), None));
     }
 
+    /// Every step there is, each in the types that make it another. (One that
+    /// is left out is an error of the matches.)
+    fn steps() -> Vec<Step> {
+        const TYPES: [TyId; 6] = [TyId::U8, TyId::I8, TyId::U16, TyId::F32, TyId::F64, TyId::NONE];
+        use BinOp::*;
+        let ops = [Add, Sub, Mul, Div, Rem, BitAnd, BitOr, BitXor, Shl, Shr, Rotl, Rotr, Eq, Ne, Lt, Le, Gt, Ge, And, Or, Coalesce];
+        let hows = [Conversion::Widen, Conversion::Convert, Conversion::Bits, Conversion::Within];
+        let floats = [FloatStep::Neg, FloatStep::Abs, FloatStep::Min, FloatStep::Max, FloatStep::Copysign];
+        let _all = |step: Step| match step {
+            Step::Neg | Step::Abs | Step::Min | Step::Max | Step::Complement(_) | Step::Within => {}
+            Step::Cast(Conversion::Widen | Conversion::Convert | Conversion::Bits | Conversion::Within, _) => {}
+            Step::Float(FloatStep::Neg | FloatStep::Abs | FloatStep::Min | FloatStep::Max | FloatStep::Copysign, _) => {}
+            Step::Op(op) | Step::Float(FloatStep::Op(op), _) => match op {
+                Add | Sub | Mul | Div | Rem | BitAnd | BitOr | BitXor | Shl | Shr | Rotl | Rotr => {}
+                Eq | Ne | Lt | Le | Gt | Ge | And | Or | Coalesce => {}
+            },
+        };
+        let mut all = vec![Step::Neg, Step::Abs, Step::Min, Step::Max, Step::Within];
+        all.extend(ops.map(Step::Op));
+        for ty in TYPES {
+            all.push(Step::Complement(ty));
+            all.extend(hows.map(|how| Step::Cast(how, ty)));
+            all.extend(floats.into_iter().chain(ops.map(FloatStep::Op)).map(|step| Step::Float(step, ty)));
+        }
+        all
+    }
+
+    /// Each that is computed is found again by what it is computed from, and
+    /// by nothing else: a step in another type is another number, and so is
+    /// one on another constant, 0.0 and -0.0 among them.
+    #[test]
+    fn what_is_asked_twice_is_one_amount() {
+        let (n, m) = (below("n", 9), below("m", 9));
+        let real = |value: f64| Side::Real(value.to_bits(), (value as f32).to_bits());
+        let others = [Side::None, 3.into(), (-3).into(), real(0.0), real(-0.0), real(f64::NAN), (&m).into(), (&n).into()];
+        // (by its place in memory, and the amount, which is there for so long)
+        let mut met = HashMap::new();
+        for step in steps() {
+            for other in &others {
+                for sides in [[Side::from(&n), other.clone()], [other.clone(), Side::from(&n)]] {
+                    let once = Amount::computed(step, sides.clone());
+                    assert_eq!(once, Amount::computed(step, sides.clone()), "{step:?} {sides:?}");
+                    let Side::Open(once) = once else { continue };
+                    if once == n || once == m {
+                        continue;
+                    }
+                    let place = Rc::as_ptr(&once.0);
+                    if let Some((_, before)) = met.insert(place, (once, (step, sides.clone()))) {
+                        // (`n + n` has one way to be written, with n on either side)
+                        assert_eq!(before, (step, sides));
+                    }
+                }
+            }
+        }
+        assert!(met.len() > 2000, "{}", met.len());
+    }
+
+    /// Every kind of amount is found again by who asks for it again: that of a
+    /// parameter in what its name stands for, a size with its type, one of
+    /// which nothing is known in an `Unknown`, and each that is computed in
+    /// what it is computed from. (One that is left out is an error of the
+    /// match.)
+    #[test]
+    fn each_kind_of_amount_is_found_again() {
+        let mut types = Types::default();
+        let [t, u] = ["T", "U"].map(|name| types.intern(TyKind::Param { name: name.into(), class: Some(Class::Int), of: 0 }));
+        let size = |ty: TyId| match types.size(ty) {
+            Count::Open(size) => size,
+            Count::Known(size) => panic!("{size:?}"),
+        };
+        let (n, unknown) = (below("n", 9), Unknown::default());
+        let kinds: [&dyn Fn() -> Amount; 6] =
+            [&|| n.clone(), &|| size(t), &|| unknown.of(t), &|| step(BinOp::Add, &size(t), &n), &|| step(BinOp::Rem, &size(t), 2), &|| {
+                size(t).fitting(&ends(0, 5))
+            }];
+        for (kind, asked) in kinds.into_iter().enumerate() {
+            let (once, again) = (asked(), asked());
+            assert_eq!(once, again);
+            let of = match &once.0.what {
+                What::Given => 0,
+                What::Size(_) => 1,
+                What::Any => 2,
+                What::Sum { .. } => 3,
+                What::Step { .. } => 4,
+                What::Within(_) => 5,
+            };
+            assert_eq!(of, kind);
+        }
+        assert!(size(t) != size(u) && unknown.of(t) != unknown.of(u));
+        // (a cast to either type is in that type, and not in one of its size)
+        let cast = |ty: TyId| Amount::computed(Step::Cast(Conversion::Convert, ty), [300.into(), (&size(t)).into()]);
+        assert!(cast(t) == cast(t) && cast(t) != cast(u));
+    }
+
+    /// What is computed of floats is one amount, and nothing is worked out of
+    /// it: what it is less itself is no 0 for a NaN, and no sum is another in
+    /// another order.
+    #[test]
+    fn nothing_cancels_in_what_is_computed_of_floats() {
+        let (n, m) = (below("n", 9), below("m", 9));
+        for step in steps().into_iter().filter(|step| matches!(step, Step::Float(..))) {
+            let Side::Open(x) = Amount::computed(step, [(&n).into(), (&m).into()]) else { panic!("{step:?}") };
+            assert_eq!((more(&x, &x), x.ends()), (None, Ends::default()), "{step:?}");
+            let less = Amount::computed(Step::Float(FloatStep::Op(BinOp::Sub), TyId::F64), [(&x).into(), (&x).into()]);
+            assert!(matches!(less, Side::Open(_)));
+        }
+        let plus = |a: &Amount, b: &Amount| match Amount::computed(Step::Float(FloatStep::Op(BinOp::Add), TyId::F32), [a.into(), b.into()])
+        {
+            Side::Open(sum) => sum,
+            side => panic!("{side:?}"),
+        };
+        assert!(plus(&plus(&n, &m), &n) != plus(&n, &plus(&m, &n)) && plus(&n, &m) != plus(&m, &n));
+    }
+
     #[test]
     fn two_amounts_are_compared_by_their_difference() {
         let (n, m) = (below("n", 255), below("m", 255));
@@ -847,9 +1006,9 @@ mod tests {
         // What is no sum is a number of its own, the same wherever it is
         let half = step(BinOp::Div, &n, 2);
         assert_eq!((half.ends(), more(&step(BinOp::Add, &half, 1), &half), more(&half, &n)), (ends(0, 127), Some(1), Some(-255)));
-        // The size of a type is one number, and any number is another each
-        // time
-        let (size, other) = (Amount::size(None, Vec::new(), Some(1.into())), Amount::other());
+        // The size of a type is one number, and what nothing is known of may
+        // stand for more than one
+        let (size, other) = (Amount::size(None, Vec::new(), Some(1.into())), Unknown::default().of("x"));
         assert_eq!((more(&size, &size), more(&size, 0), more(&other, &other)), (Some(0), Some(1), None));
         // The less of two, where one is whatever they are
         let less = |a: &Amount, b: &Amount| Amount::computed(Step::Min, [a.into(), b.into()]);

@@ -44,6 +44,24 @@ fn a_type_for_a_length_is_named_as_it_is_written() {
     assert_eq!(said(source), ["'T' is a type; a type can only be passed for a comptime parameter, in Rows(u32)"]);
 }
 
+/// The type of a parameter may ask for the type that is given it, by itself
+/// or through another, and no number is there to find it with. The TypeScript
+/// compiler runs out of stack.
+#[test]
+fn a_parameter_whose_type_applies_its_own_generic_type_is_one_error() {
+    let itself = |name: &str, own: &str| format!("generic type '{name}' contains itself: the type of its parameter '{own}' applies it");
+    let source = "func Box(comptime n: u32#(sizeof(Box(1)))) -> type => (value: u32)\nfunc f(p: *Box(1)) -> u32 => p.value\n";
+    assert_eq!(said(source), [itself("Box", "n")]);
+    let source = "func Box(comptime n: u32#(sizeof(Jar(1)))) -> type => (value: u32)\n\
+        func Jar(comptime m: u32) -> type => (value: u32#(sizeof(Box(1))))\n\
+        func f(p: *Jar(1)) -> u32 => p.value\n";
+    assert_eq!(said(source).len(), 1, "{:?}", said(source));
+    let source = "func given(x: *u8) -> u32 => 1\n\
+        func Box(comptime n: u32, comptime h: (*Box(1, given)) -> u32) -> type => (value: u32)\n\
+        func f(p: *Box(1, given)) -> u32 => p.value\n";
+    assert_eq!(said(source), [itself("Box", "h")]);
+}
+
 /// Types whose lengths ask for each other's sizes in a ring are one error,
 /// in the first that is written.
 #[test]

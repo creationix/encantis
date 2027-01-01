@@ -26,14 +26,14 @@
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive};
 
-use super::amount::{Amount, Ends};
+use super::amount::Ends;
 use super::check::Checker;
 use super::consts::{Const, LitSet};
 use super::count::{Answer, Count};
 use super::flow::{Facts, Flow, Value, When};
 use super::hints::{Fact, Shown};
 use super::hir::{Expr, ExprKind, LocalId, Ty};
-use super::sums::{Compares, Side, Sum};
+use super::sums::{Asked, Compares, Side, Sum};
 use super::types::{TyId, TyKind};
 use super::writes::Part;
 use crate::span::Span;
@@ -300,7 +300,7 @@ impl<'a> Checker<'a> {
         let mosts = alike.iter().filter_map(|sum| facts.most(self.sums.id(sum)?));
         let least = Count::least_of(mosts.chain(self.most_alike_at_start(&sum)).chain(any))?;
         let less = known.is_none_or(|known| known.at_most(&least) != Answer::Yes);
-        less.then(|| Count::Open(Amount::other()).max(least))
+        less.then(|| self.sums.unknown(held, Asked::Most(least.clone())).max(least))
     }
 
     // ------------------------------------------------------ what is known
@@ -456,7 +456,7 @@ impl<'a> Checker<'a> {
     pub(super) fn number_given(&self, id: Value) -> Option<Count> {
         let sum = self.value_sum(id);
         let given = self.sums.with_given(&sum).unwrap_or(sum);
-        let open = self.sums.open(&given).then(|| Count::Open(Amount::other()));
+        let open = self.sums.open(&given).then(|| self.sums.unknown(id, Asked::Number));
         self.sums.number_of(&given).or(open)
     }
 

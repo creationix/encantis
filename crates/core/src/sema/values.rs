@@ -18,6 +18,7 @@ use std::rc::Rc;
 use num_bigint::BigInt;
 use num_traits::{One, Signed, ToPrimitive};
 
+use super::amount::Ends;
 use super::applied::{no_constructor, Lead};
 use super::check::{Checker, Symbol, TypeSource, TypeState};
 use super::consts::{Const, LitSet};
@@ -770,6 +771,15 @@ impl<'a> Checker<'a> {
                 return TyId::ERROR;
             }
             Some(Const::Open(n)) if self.types().is_whole(value.ty()) => {
+                let all = Ends { least: Some(BigInt::ZERO), most: Some(u32::MAX.into()) };
+                if let Some(is) = n.ends().outside(&all) {
+                    let why = match n.ends().most.is_some_and(|most| most.is_negative()) {
+                        true => "cannot be negative",
+                        false => "is too large: an array has at most 4294967295 elements",
+                    };
+                    self.error(at, format!("array length {why}: it is {is} for every number it can be given"));
+                    return TyId::ERROR;
+                }
                 n.write(|| self.number_text(written));
                 Count::Open(n)
             }
@@ -841,8 +851,17 @@ impl<'a> Checker<'a> {
                 // (one of more than the type has is refused where it is
                 // known, and so is 0)
                 let all = BigInt::from(1u128 << bits);
+                let holds = Ends { least: Some(1.into()), most: Some(all.clone()) };
+                if let Some(is) = n.ends().outside(&holds) {
+                    let why = match n.ends().most.is_some_and(|most| most < 1.into()) {
+                        true => "must be at least 1".to_string(),
+                        false => format!("is too large for {name}, which has {all} values"),
+                    };
+                    self.error(at, format!("range bound {why}: it is {is} for every number it can be given"));
+                    return TyId::ERROR;
+                }
                 n.limit(&all);
-                let n = n.fitting(&super::amount::Ends { least: Some(1.into()), most: Some(all) });
+                let n = n.fitting(&holds);
                 if let ast::Bound::Expr(e) = bound {
                     n.write(|| self.number_text(*e));
                 }
