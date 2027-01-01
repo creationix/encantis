@@ -72,18 +72,20 @@ pub fn serve() -> ExitCode {
 }
 
 /// The next message of the client: its headers, an empty line, and as many
-/// bytes as they say. None where there is none, or no length.
+/// bytes as they say. None where the client is gone. An empty line before
+/// them, or a header that is no text, is passed.
 fn message(input: &mut impl BufRead) -> Option<String> {
     let mut length: Option<u64> = None;
-    loop {
-        let mut line = String::new();
-        input.read_line(&mut line).ok().filter(|&read| read > 0)?;
-        let Some((name, value)) = line.trim_end().split_once(':') else { break };
-        if name.eq_ignore_ascii_case("content-length") {
-            length = value.trim().parse().ok();
+    let length = loop {
+        let mut line = Vec::new();
+        input.read_until(b'\n', &mut line).ok().filter(|&read| read > 0)?;
+        let line = String::from_utf8_lossy(&line);
+        match (line.trim_end().split_once(':'), length) {
+            (Some((name, value)), _) if name.eq_ignore_ascii_case("content-length") => length = value.trim().parse().ok(),
+            (None, Some(length)) => break length,
+            _ => {}
         }
-    }
-    let length = length?;
+    };
     let mut body = Vec::new();
     let read = input.take(length).read_to_end(&mut body).ok()?;
     (read as u64 == length).then(|| String::from_utf8_lossy(&body).into_owned())
