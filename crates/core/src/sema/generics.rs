@@ -446,9 +446,9 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        let wrong = self.diagnostics[said..].iter().any(|d| d.severity == Severity::Error);
-        if wrong {
-            self.generics[g].valid = false;
+        let wrong = self.diagnostics[said..].iter().find(|d| d.severity == Severity::Error).map(Wrong::of);
+        if wrong.is_some() {
+            (self.generics[g].valid, self.generics[g].refused) = (false, wrong);
         } else if let Some(span) = unsupported {
             self.unsupported(span, "a comptime parameter that is a number");
             self.generics[g].valid = false;
@@ -711,7 +711,7 @@ impl<'a> Checker<'a> {
             return;
         }
         let (decl, f) = (generic.decl, generic.f);
-        let since = self.so_far();
+        let (since, cells) = (self.so_far(), self.cells_outside.len());
         let mut said = std::mem::take(&mut self.generics[g].said);
         self.diagnostics.append(&mut said);
         let mark = self.mark();
@@ -736,7 +736,8 @@ impl<'a> Checker<'a> {
         self.take_back(mark);
         let first = self.diagnostics[since.said..].iter().find(|d| d.severity == Severity::Error).map(Wrong::of);
         let refused_for = self.generics[g].refused_for.take().or_else(|| self.refused_for(since));
-        self.generics[g].refused = first.or(refused_for.map(Wrong::named));
+        let cell = self.cells_outside.get(cells).map(|(at, message)| Wrong { at: *at, message: message.clone(), within: None });
+        self.generics[g].refused = first.or(refused_for.map(Wrong::named)).or(cell);
     }
 
     /// What a look said after it asked for the size of a type parameter may
@@ -900,6 +901,7 @@ impl<'a> Checker<'a> {
             Expr::error(span)
         };
         if !self.generics[g].valid {
+            self.refused_elsewhere(g, span.start);
             self.heard.1 += 1;
             return values(self);
         }

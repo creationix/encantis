@@ -1406,6 +1406,57 @@ Ring(u8) cannot be applied: -1 does not fit u32: a constant does not wrap (rings
 last is refused where it is declared (bytes.ents:5:46): Vec expects 1 type argument, got 2
 ```
 
+What is wrong with the parameters of a generic is told like what is wrong in its body, and so is a literal that would be a writable cell.
+
+```ents
+// params.ents
+def n = 3
+export func one(comptime T: type, n: T) -> T => n
+export func two(comptime T: type, x: T) -> *mut [2]T => mut [x, x]
+export func three(comptime t: type, x: u8) -> u8 => x
+```
+
+```errors
+'n' is already declared: a parameter cannot reuse the name of a def (first declared at 2:5)
+a type parameter's name starts with an upper-case letter: write 'comptime T: type'
+`mut [x, x]` would be a writable cell, which only `data` declares: declare a `data` cell, store the values into it and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+```
+
+```ents known-bug=#991
+import "./params" ("one" "two" "three")
+func f(x: u8) -> u8 => one(x)
+func g(x: u8) -> *mut [2]u8 => two(x)
+func h(x: u8) -> u8 => three(x)
+```
+
+```errors
+'n' is already declared: a parameter cannot reuse the name of a def (first declared at 2:5)
+a type parameter's name starts with an upper-case letter: write 'comptime T: type'
+`mut [x, x]` would be a writable cell, which only `data` declares: declare a `data` cell, store the values into it and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+one is refused where it is declared (params.ents:3:35): 'n' is already declared: a parameter cannot reuse the name of a def (first declared at params.ents:2:5)
+two is refused where it is declared (params.ents:4:61): `mut [x, x]` would be a writable cell, which only `data` declares: declare a `data` cell, store the values into it and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+three is refused where it is declared (params.ents:5:19): a type parameter's name starts with an upper-case letter: write 'comptime T: type'
+```
+
+A type that is imported under two names is one type, and a message has the name that is written there.
+
+```ents
+// cells.ents
+export func Cell(comptime T: type) -> type => (v: T)
+```
+
+```ents
+import "./cells" ("Cell" "Cell" func Case(comptime T: type) -> type)
+func f(p: *Cell(u32), q: *Case(u32)) -> *Cell(u32) => if p.v == 0 { p } else { q }
+func g(p: *Cell(u32)) -> u8 => p
+func h(q: *Case(u32)) -> u8 => q
+```
+
+```errors
+cannot assign *Cell(u32) to u8
+cannot assign *Case(u32) to u8
+```
+
 A function that a type is made with has its own name in a message, also where another file reads the type.
 
 ```ents

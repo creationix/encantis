@@ -1259,6 +1259,19 @@ func f(comptime t: type) -> u32 => 0
 a type parameter's name starts with an upper-case letter: write 'comptime T: type'
 ```
 
+Two parameters of one name, whether or not it is called.
+
+```ents known-bug=#1012
+func f(comptime T: type, xs: []mut T, n: u32, xs: []T) -> u32 => n
+func g(comptime T: type, x: T, x: T) -> T => x
+func h(a: u8) -> u8 => g(a, a)
+```
+
+```errors
+parameter 'xs' is declared twice
+parameter 'x' is declared twice
+```
+
 A type parameter without `comptime`.
 
 ```ents
