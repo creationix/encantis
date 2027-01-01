@@ -1685,7 +1685,7 @@ impl<'a> Checker<'a> {
         match self.visible_symbol(name) {
             Some(Symbol::Type(_) | Symbol::Given) => return self.type_as_value(name, span),
             Some(Symbol::TypeFunc(id)) => {
-                self.type_func_alone(id, span.start);
+                self.type_func_alone(id, name);
                 return Expr::error(span);
             }
             Some(Symbol::Variant(of, index)) => return self.variant_value(of, index, span),
@@ -2083,7 +2083,7 @@ impl<'a> Checker<'a> {
             // function is: the type that reads it says so. (In a body a
             // global has its type, and the length of an array it holds is
             // a constant: `[g.len]u8`.)
-            Some(Symbol::Global(_)) if self.of_type() && (self.declaring || self.constant) => {
+            Some(Symbol::Global(_)) if self.of_type() && (self.of_declaration || self.constant) => {
                 self.unsaid = true;
                 Expr::error(span)
             }
@@ -2126,15 +2126,15 @@ impl<'a> Checker<'a> {
                 self.error(span.start, format!("'{}' is {message}", name.text));
                 Expr::error(span)
             }
-            Some(Symbol::Generic(generic)) => {
-                if !self.generics[generic].contested {
+            Some(Symbol::Generic(_)) => {
+                if !self.module_at(name.span.start).contested.contains(&name.text) {
                     self.error(span.start, format!("generic function '{}' must be called", name.text));
                 }
                 Expr::error(span)
             }
             Some(Symbol::Type(_) | Symbol::Given) => self.type_as_value(name, span),
             Some(Symbol::TypeFunc(id)) => {
-                self.type_func_alone(id, span.start);
+                self.type_func_alone(id, name);
                 Expr::error(span)
             }
             Some(Symbol::Variant(of, index)) => self.variant_value(of, index, span),
@@ -2155,6 +2155,12 @@ impl<'a> Checker<'a> {
                 Expr::error(span)
             }
         }
+    }
+
+    /// Whether a constant is read before every name is declared and functions
+    /// have signatures: a length, or the `def` or `data` that one names.
+    fn early_constant(&self) -> bool {
+        self.declaring && (self.of_type() || self.constant)
     }
 
     /// A call of a name that is a value: no value is a function.
@@ -2235,10 +2241,11 @@ impl<'a> Checker<'a> {
     /// The message for a name nothing declares: a variable of a block that
     /// has ended, or the nearest name there is.
     pub fn unknown_identifier(&self, name: &str, at: u32) -> String {
-        // (a type is read before anything has a name to offer, and a
-        // signature is offered what is declared above its function)
-        let declaring = self.declaring && self.of_type();
-        if declaring && self.applied.typing {
+        // (a type is read before anything has a name to offer, and so is a
+        // def that one names; a signature, and a def that it names, is
+        // offered what is declared above its function)
+        let declaring = self.early_constant();
+        if self.declaring && self.applied.typing {
             return format!("unknown identifier '{name}'");
         }
         if let Some(unseen) = self.unseen_name(name, at) {
@@ -3489,13 +3496,13 @@ impl<'a> Checker<'a> {
         }
         match self.visible_symbol(name) {
             // (no function has its signature yet: the call is no constant,
-            // which the length says)
-            Some(Symbol::Func(_) | Symbol::Generic(_)) if self.declaring && self.of_type() => {
+            // which the length says, or the def)
+            Some(Symbol::Func(_) | Symbol::Generic(_)) if self.early_constant() => {
                 self.unsaid = true;
                 Expr::error(span)
             }
             Some(Symbol::Func(id)) => self.call_func(id, name, None, args, span),
-            Some(Symbol::Generic(generic)) => self.generic_call(generic, None, args, span, None),
+            Some(Symbol::Generic(generic)) => self.generic_call(generic, name, None, args, span, None),
             Some(Symbol::Type(_) | Symbol::Given) => {
                 let ty = self.named_type(name);
                 self.constructor(&name.text, name.span, ty, args, span)
@@ -3700,7 +3707,7 @@ impl<'a> Checker<'a> {
         // refused says no more)
         if let Some(Symbol::Generic(generic)) = symbol {
             if self.given_by_name(generic, receiver) {
-                let call = self.generic_call(generic, Some(Receiver::Name(receiver)), args, Span::new(at, span.end), None);
+                let call = self.generic_call(generic, name, Some(Receiver::Name(receiver)), args, Span::new(at, span.end), None);
                 return Expr { span, ..call };
             }
         }
@@ -3718,7 +3725,7 @@ impl<'a> Checker<'a> {
             Some(Symbol::Func(id)) if !is_primitive(&name.text) => (self.funcs[id.0 as usize].params.first().copied(), "argument 1: "),
             // (a generic's is known where its types are written, or name none)
             Some(Symbol::Generic(generic)) if set || none.is_some() => {
-                (self.receiver_type(generic, None, args, at, &mut comptime), "receiver: ")
+                (self.receiver_type(generic, name, None, args, at, &mut comptime), "receiver: ")
             }
             _ => (None, ""),
         };
@@ -3835,7 +3842,7 @@ impl<'a> Checker<'a> {
         // A value has no address, and none is taken for it
         let first = match (func, generic) {
             (Some(id), _) => self.funcs[id.0 as usize].params.first().copied(),
-            (_, Some(generic)) => self.receiver_type(generic, Some(&value), args, at, &mut comptime),
+            (_, Some(generic)) => self.receiver_type(generic, name, Some(&value), args, at, &mut comptime),
             _ => None,
         };
         if let Some(message) = first.and_then(|first| self.receiver_by_value(&name.text, &value, first)) {
@@ -3852,7 +3859,7 @@ impl<'a> Checker<'a> {
         let written = Span::new(at, span.end);
         let mut call = match (func, generic) {
             (Some(id), _) => self.call_func(id, name, Some((receiver, value)), args, written),
-            (_, Some(generic)) => self.generic_call(generic, Some(Receiver::Value(receiver, value)), args, written, comptime),
+            (_, Some(generic)) => self.generic_call(generic, name, Some(Receiver::Value(receiver, value)), args, written, comptime),
             _ => {
                 if !args.iter().all(|a| a.name.is_none() && a.value.is_some()) {
                     self.error(at, format!("'{}' takes positional arguments", name.text));

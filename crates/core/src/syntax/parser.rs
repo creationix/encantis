@@ -228,14 +228,10 @@ pub(crate) fn reads(text: &str, part: Part) -> bool {
         return false;
     }
     let mut p = Parser::new(text);
-    // (the sign of a number is part of it: -1 is one value)
-    if matches!(part, Part::Postfix) && p.at(P::Minus) && matches!(p.kind_at(1), Tok::Int | Tok::Float) && p.tok_at(1).joined {
-        p.bump();
-    }
     let parsed = match part {
         Part::Expr => p.expr().map(|_| ()),
         Part::Pattern => p.pattern().map(|_| ()),
-        Part::Postfix => p.postfix().map(|_| ()),
+        Part::Postfix => p.signed_postfix().map(|_| ()),
         Part::LValue => p.lvalue().map(|_| ()),
     };
     parsed.is_ok() && p.kind() == Tok::Eof && p.fatal.is_none()
@@ -2378,14 +2374,13 @@ impl<'a> Parser<'a> {
             self.miss("\"??\"");
             return Ok(lhs);
         }
-        // Only what `postfix` alone reads from the same place may stand before ??.
+        // Only what `postfix` alone reads from the same place may stand
+        // before ??, and it is what that reads: -1.f() ?? 0 is (-1).f() ?? 0.
         let end = self.pos;
         self.pos = start;
-        let is_postfix = self.attempt(|p| p.postfix()).is_some() && self.pos == end;
+        let postfix = self.attempt(|p| p.signed_postfix()).filter(|_| self.pos == end);
         self.pos = end;
-        if !is_postfix {
-            return Ok(lhs);
-        }
+        let Some(lhs) = postfix else { return Ok(lhs) };
         self.bump();
         let rhs = self.or()?;
         self.binary(BinOp::Coalesce, lhs, rhs)
@@ -2701,23 +2696,7 @@ impl<'a> Parser<'a> {
                 _ => operand,
             };
             let whole = self.since(start);
-            let lit = &mut self.ast.exprs[literal.index()];
-            let negated = match &mut lit.kind {
-                ExprKind::Int { negative, .. } => {
-                    *negative = !*negative;
-                    true
-                }
-                ExprKind::Float(text) => {
-                    *text = match text.strip_prefix('-') {
-                        Some(rest) => rest.to_string(),
-                        None => format!("-{text}"),
-                    };
-                    true
-                }
-                _ => false,
-            };
-            if negated {
-                lit.span = Span::new(start.start, lit.span.end);
+            if self.negate(literal, start) {
                 self.ast.exprs[operand.index()].span = whole;
                 return Ok(operand);
             }
@@ -2727,6 +2706,23 @@ impl<'a> Parser<'a> {
             self.check_mut(whole, operand);
         }
         self.new_expr(ExprKind::Unary { op, operand }, whole, &[operand])
+    }
+
+    /// Puts the sign that is written at `sign` into a number, if it is one.
+    fn negate(&mut self, literal: ExprId, sign: Span) -> bool {
+        let lit = &mut self.ast.exprs[literal.index()];
+        match &mut lit.kind {
+            ExprKind::Int { negative, .. } => *negative = !*negative,
+            ExprKind::Float(text) => {
+                *text = match text.strip_prefix('-') {
+                    Some(rest) => rest.to_string(),
+                    None => format!("-{text}"),
+                }
+            }
+            _ => return false,
+        }
+        lit.span = Span::new(sign.start, lit.span.end);
+        true
     }
 
     fn cast(&mut self) -> PResult<ExprId> {
@@ -2758,7 +2754,24 @@ impl<'a> Parser<'a> {
 
     fn postfix(&mut self) -> PResult<ExprId> {
         let start = self.span();
-        let mut e = self.primary()?;
+        let of = self.primary()?;
+        self.suffixes(start, of)
+    }
+
+    /// The same where a number may have its sign, with nothing between them.
+    fn signed_postfix(&mut self) -> PResult<ExprId> {
+        let sign = self.span();
+        if !(self.at(P::Minus) && matches!(self.kind_at(1), Tok::Int | Tok::Float) && self.tok_at(1).joined) {
+            return self.postfix();
+        }
+        self.bump();
+        let number = self.primary()?;
+        self.negate(number, sign);
+        self.suffixes(sign, number)
+    }
+
+    /// What comes after the value `e`, which starts at `start`.
+    fn suffixes(&mut self, start: Span, mut e: ExprId) -> PResult<ExprId> {
         loop {
             if self.at(P::LParen) {
                 // A ( that starts a line starts a statement

@@ -1289,6 +1289,19 @@ func f(comptime t: type) -> u32 => 0
 a type parameter's name starts with an upper-case letter: write 'comptime T: type'
 ```
 
+Two parameters of one name, whether or not it is called.
+
+```ents known-bug=#1012
+func f(comptime T: type, xs: []mut T, n: u32, xs: []T) -> u32 => n
+func g(comptime T: type, x: T, x: T) -> T => x
+func h(a: u8) -> u8 => g(a, a)
+```
+
+```errors
+parameter 'xs' is declared twice
+parameter 'x' is declared twice
+```
+
 A type parameter without `comptime`.
 
 ```ents
@@ -3579,6 +3592,32 @@ func f(a: B(u16)) -> u32 => size(a)
 test "a struct is known by its fields" { assert f((3, none)) == 5 }
 ```
 
+A `def`, `data` or function that the body of a generic type names is what it is anywhere else, also where the body is the first to ask for it: it may use a generic type itself.
+
+```ents
+func Two(comptime T: type) -> type => [2]T
+def size = sizeof(Two(u8))
+data wide = mut [sizeof(Two(u16)), 5:u32, 6]
+def most = size * 2
+func Ring(comptime T: type) -> type => (last: Two(T), at: u32#most, v: [most]T, w: [wide.len]T)
+func push(comptime T: type, r: *mut Ring(T), x: T) { r.v[r.at] = x }
+data ring: *mut Ring(u8) = mut ([1, 2], 3, [0; most], [7, 8, 9])
+test "a ring" {
+  ring.push(4)
+  assert ring.v[3] == 4 && ring.w[2] == 9 && wide[0] == 4
+}
+```
+
+```ents
+func Two(comptime T: type) -> type => [2]T
+func sum(p: *Two(u8)) -> u32 => (p[0] as u32) + p[1]
+func Box(comptime K: type, comptime f: (*Two(K)) -> u32) -> type => (key: K, two: Two(K))
+func Arr(comptime T: type) -> type => (box: Box(T, sum), more: Two(T))
+func f(p: *Arr(u8)) -> u32 => p.more[1]
+data arr: *Arr(u8) = ((1, [2, 3]), [4, 5])
+test "a function" { assert f(arr) == 5 }
+```
+
 ### Rejected where it is declared
 
 Each of these is one mistake and one error.
@@ -3910,6 +3949,145 @@ func f(w: Whole(u32)) -> u32 => w.v
 
 ```errors
 sizeof: cannot compute size of dynamically sized type, in Head(u32)
+```
+
+A length that the declaration writes names no global, wherever the type is applied. In the body of a function the length of a global is a constant ([values](values.md)), and it is one in an argument written there.
+
+```ents
+global g = [1:u32, 2]
+func Row(comptime T: type) -> type => [g.len]T
+type R = Row(u8)
+func a(p: *Row(u16)) -> u32 => 1
+func b() -> u32 => sizeof(Row(u32))
+def size = sizeof(Row(u64))
+```
+
+```errors
+array length must be a compile-time constant, in Row(u8)
+array length must be a compile-time constant, in Row(u16)
+array length must be a compile-time constant, in Row(u64)
+array length must be a compile-time constant, in Row(u32)
+```
+
+What a terminated array is of is looked at once the types are known, and what is wrong is of the application all the same.
+
+```ents
+func End(comptime T: type) -> type => (at: *[!]T)
+type Bad = End(Later)
+type Later = (x: u32)
+func a(p: *End(f32)) -> u32 => 1
+```
+
+```errors
+*[!]Later: the elements of a terminated array are integers or pointers, which end it where they are zero, in End(Later)
+*[!]f32: the elements of a terminated array are integers or pointers, which end it where they are zero, in End(f32)
+```
+
+What is wrong with the type that a literal is given is said where a pointer is laid out for the literal too, which asks for the type first.
+
+```ents
+type P = (v: u32, at: u32)
+func Row(comptime T: type, comptime n: u32) -> type => (v: T, at: u32#n)
+data one: *P = ((v: 1, at: 0): Row(u8, 0))
+data two: *[2]*P = [&((v: 1, at: 0): Row(u16, 0)), &(v: 1, at: 1)]
+func f() -> u32 {
+  let p: *P = &((v: 1, at: 0): Row(u32, 0))
+  return p.v
+}
+```
+
+```errors
+range bound must be at least 1: u32#0 has no values, in Row(u8, 0)
+range bound must be at least 1: u32#0 has no values, in Row(u16, 0)
+range bound must be at least 1: u32#0 has no values, in Row(u32, 0)
+```
+
+The type is written as it is in the body, with what each parameter is given: a number with its type. A field that has a parameter's name is not one.
+
+```ents
+func End(comptime n: u32) -> type => (at: *[!][n + 1]u8)
+func Through(comptime k: u32) -> type => (v: *End(k * 2))
+func Few(comptime T: type, comptime n: u32) -> type => (v: [n]T)
+func Many(comptime T: type, comptime n: u32) -> type => (v: []Few(T, n), w: [](n: [n]u8, m: [n * 2]T))
+func a(p: *End(3)) -> u32 => 1
+func b(p: *Through(3)) -> u32 => 1
+func c(p: *Many(u16, 0)) -> u32 => 1
+```
+
+```errors
+*[!][3:u32 + 1]u8: the elements of a terminated array are integers or pointers, which end it where they are zero, in End(3)
+*[!][6:u32 + 1]u8: the elements of a terminated array are integers or pointers, which end it where they are zero, in End(6)
+[]Few(u16, 0:u32) is a sequence in memory of Few(u16, 0), which has no size: its elements would have no addresses of their own, in Many(u16, 0)
+[](n: [0:u32]u8, m: [0:u32 * 2]u16) is a sequence in memory of (n: [0]u8, m: [0]u16), which has no size: its elements would have no addresses of their own, in Many(u16, 0)
+```
+
+What is wrong in a `def` is the `def`'s, also where a type's length is the first to read it.
+
+```ents
+def small = 300:u8
+func Row(comptime T: type) -> type => [small]T
+func use(comptime h: (*[small]u8) -> u8) -> u32 => 1
+func a() -> u32 => sizeof(Row(u8))
+```
+
+```errors
+cannot assign int(300) to u8
+```
+
+It says so once, whatever else the type waits for.
+
+```ents
+func Two(comptime T: type) -> type => [2]T
+func Arr(comptime T: type) -> type => (a: Two(T), b: [size]T, c: [table.len]T)
+def small = nope + 1
+def size = small * 2
+data table = [small, 2]
+func f(p: *Arr(u8)) -> u32 => 1
+```
+
+```errors
+unknown identifier 'nope'
+```
+
+It sees what its module declares, and nothing of the type or of the signature that asks for it.
+
+```ents
+func Arr(comptime T: type) -> type => [size]T
+def size = sizeof(T)
+def count = n + 1
+func f(n: u32, p: *Arr(u8), q: *[count]u8) -> u32 => n
+```
+
+```errors
+unknown type 'T'
+unknown identifier 'n'
+```
+
+A type whose size it asks for, and that has it as a length, has none.
+
+```ents
+func Two(comptime T: type) -> type => [2]T
+func Arr(comptime T: type) -> type => (a: Two(T), b: [size]T)
+def size = sizeof(Arr(u8))
+func f(p: *Arr(u16)) -> u32 => 1
+```
+
+```errors
+unknown identifier 'size', in Arr(u8)
+```
+
+An application that is refused is said once, and nothing more of what else uses it:
+
+```ents
+func Huge(comptime T: type) -> type => [1073741824]T
+func a() -> u32 => sizeof(Huge(u32))
+func b(p: *u32) -> *Huge(u32) => (p as u32) as *Huge(u32)
+func size(comptime T: type, x: T) -> u32 => sizeof(Huge(T))
+func c() -> u32 => size(1:u32) + sizeof(Huge(u32))
+```
+
+```errors
+array [1073741824]u32 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses, in Huge(u32)
 ```
 
 ## Comptime function parameters
@@ -6057,6 +6235,20 @@ data u = [1:u8, 2, 3, 4, 5, 6, 7, 8]
 test "the length that is the name alone decides" { assert d(u as *U([4]u8, 4)) + e(u as *U([4]u8, 4)) + h(k4) == 12 }
 ```
 
+The literals of a declaration are measured by the number too, also those of an array that one is picked from.
+
+```ents
+func only(comptime n: u32, c: i16) -> *[n]i16 => &[c]
+func either(comptime n: u32, c: i16) -> [n]i16 => [[c], [1]][1]
+test "one" { assert only(1, 7).*[0] == 7 && either(1, 7)[0] == 1 }
+```
+
+```ents known-bug=#1068
+func pick(comptime n: u32, c: i16) -> *[n]i16 => [&[c], &[1]][1]
+func among(comptime n: u32, c: i16) -> *[1]*[n]i16 => [&[(&[c], "ab").0], &[&[1]]][1]
+test "one" { assert pick(1, 7).*[0] == 1 && among(1, 7).*[0].*[0] == 1 }
+```
+
 ### Rejected at the declaration
 
 Each of these is one mistake and one error.
@@ -6728,6 +6920,43 @@ export func c(p: *[1]u64) -> u32 => wide(536870912, p)
 array length cannot be negative: it is -1, in neg(k = -1)
 array length 4294967296 is too large: an array has at most 4294967295 elements, in long(n = 4294967296)
 array [536870912]u64 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses, in wide(n = 536870912)
+```
+
+What is wrong for one number hides nothing of another: each is read by itself, in a signature, in the type of another parameter and in a generic type.
+
+```ents
+func Ring(comptime n: u32) -> type => (v: [n - 1]u8, at: u32)
+func ring(comptime n: u32, r: *Ring(n)) -> u32 => n
+func at(comptime n: u32, r: *[n - 1]u8) -> u32 => n
+func pick(comptime n: u32, comptime m: u32#(n - 1), x: u32) -> u32 => x + m
+
+func a(r: *Ring(0), x: u32) -> u32 => pick(0, 0, x)
+func b(r: *Ring(4294967294), s: *Ring(2), x: u32) -> u32 => ring(3, s) + pick(3, 2, x)
+func c(p: *[2]u8) -> u32 => at(0, p) + at(5, p)
+```
+
+```errors
+-1 does not fit u32: a constant does not wrap. To wrap, compute it in i64 and write to u32 after it, in Ring(0)
+type (v: [4294967293]u8, at: u32) is too large: 4294967297 bytes, more than the 4294967295 a 32-bit memory addresses, in Ring(4294967294)
+-1 does not fit u32: a constant does not wrap. To wrap, compute it in i64 and write to u32 after it, in pick(n = 0)
+argument 2: cannot assign *Ring(2) to *Ring(3)
+argument 2: cannot assign int(2) to u32#2
+-1 does not fit u32: a constant does not wrap. To wrap, compute it in i64 and write to u32 after it, in at(n = 0)
+argument 2: cannot assign *[2]u8 to *[4]u8
+```
+
+The signature of an instance that another one calls is its own: the error has its name, and the calls that led there.
+
+```ents
+func below(comptime n: u32, x: u32) -> u32#n => x % n
+func both(comptime n: u32, x: u32) -> u32 => below(n + 1, x) + below(n, x)
+func last(comptime n: u32, x: u32) -> u32 => both(n, x)
+
+export func f(x: u32) -> u32 => both(3, x) + last(0, x)
+```
+
+```errors
+range bound must be at least 1: u32#0 has no values, in below(n = 0)
 ```
 
 `n` is no variable: it cannot be assigned to, and its name cannot be bound again.

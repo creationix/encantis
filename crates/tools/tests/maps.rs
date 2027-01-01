@@ -20,6 +20,7 @@ use wasmtime::{Config, Engine, Linker, Module, OptLevel, Store, Val, WasmBacktra
 const MAIN: &str = r#"// Ünïcödé 🐙
 import "./lib/shapes" (
   "ratio" func ratio(a: i32, b: i32) -> i32
+  "shared" "scaled"
 )
 import "env" "unused" func unused(x: i32)
 export memory 1
@@ -72,6 +73,8 @@ func at(comptime T: type, p: [*]T, i: u32) -> T {
 export func at8(p: u32, i: u32) -> u32 => /*@at8*/at(u8, p as [*]u8, i) as u32
 export func at64(p: u32, i: u32) -> u64 => /*@at64*/at(u64, p as [*]u64, i)
 export func other(a: i32, b: i32) -> i32 => 1 + /*@other*/ratio(a, b)
+export func in_shared(a: i32, b: i32) -> i32 => 1 + /*@in_shared*/shared(i32, 3, a, b)
+export func in_scaled(a: i32, b: i32) -> i32 => 2 + scaled(i32, 5, a, b)
 export func truncated(x: f64) -> i32 => x /*@truncated*/to i32
 export func never(a: i32) -> i32 {
   if a == 3 { return 1 }
@@ -114,6 +117,11 @@ export func ratio(a: i32, b: i32) -> i32 {
   let t = a ^ 21
   return t /*@ratio*// b
 }
+export func shared(comptime T: int, comptime n: u32, a: T, b: T) -> T => a /*@shared*// (b * (n as T))
+export inline func scaled(comptime T: int, comptime n: u32, a: T, b: T) -> T {
+  let by = b * (n as T)
+  return a /*@scaled*// by
+}
 "#;
 
 const FAR: Val = Val::I32(-16);
@@ -133,6 +141,8 @@ const TRAPS: &[(&str, &[Val], &[&str])] = &[
     ("at8", &[FAR, Val::I32(1)], &["at", "at8"]),
     ("at64", &[FAR, Val::I32(1)], &["at", "at64"]),
     ("other", &[Val::I32(1), Val::I32(0)], &["ratio", "other"]),
+    ("in_shared", &[Val::I32(1), Val::I32(0)], &["shared", "in_shared"]),
+    ("in_scaled", &[Val::I32(1), Val::I32(0)], &["scaled"]),
     ("truncated", &[Val::F64(0x7e37_e43c_8800_759c)], &["truncated"]), // 1e300
     ("never", &[Val::I32(1)], &["never"]),
     ("counted", &[Val::I32(1), Val::I32(0)], &["add", "counted"]),
@@ -225,7 +235,7 @@ fn a_trap_is_at_its_place_in_the_source() {
             let names: Vec<&str> = stack.iter().map(|frame| frame.func_name().unwrap()).collect();
             assert_eq!(names.last(), Some(name), "{mode:?}");
             if names.len() > 1 {
-                let inner = ["inner", "at<", "shapes$ratio", "counted.add"];
+                let inner = ["inner", "at<", "shapes$ratio", "shapes$shared<", "counted.add"];
                 assert!(inner.iter().any(|inner| names[0].starts_with(inner)), "{names:?} {mode:?}");
             }
         }

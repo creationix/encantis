@@ -20,6 +20,7 @@ use super::amount::{Side, Unknown};
 use super::check::{Checker, Symbol, TypeSource, TypeState};
 use super::generics::{joined_class, Given, GivenName};
 use super::hir::{Builtin, Expr, FuncId};
+use super::modules::Wrong;
 use super::numbers::ForNumber;
 use super::types::{BrandArg, Class, Itself, TyId, TyKind, MAX_PARTS};
 use super::values::{need_between, Need};
@@ -124,6 +125,8 @@ struct Application {
     asked: u32,
     /// The instance whose check first asked for it, where no application did
     instance: Option<usize>,
+    /// The call whose signature did
+    call: Option<u32>,
     /// How deep it is in the one that is written
     depth: u32,
     /// Those that it was seen to need, for more than an address of one
@@ -132,6 +135,23 @@ struct Application {
     rec: Option<TyId>,
     /// What is wrong in its body, which is said once, where it is first used
     said: Vec<Diagnostic>,
+    /// Why it is refused, for what comes to it: the first error of its body,
+    /// or what the first is refused for that the body names
+    wrong: Option<Wrong>,
+    /// The files whose modules were told
+    told: Vec<usize>,
+    /// The others whose errors are said with its own, each with the file
+    told_with: Vec<(usize, usize)>,
+}
+
+/// Where an application was come to that may yet turn out to be refused, and
+/// the application in whose body that is.
+#[derive(Clone, Copy)]
+struct Use {
+    of: usize,
+    at: u32,
+    within: Option<usize>,
+    /// It was refused since, and that was told there
     told: bool,
 }
 
@@ -180,11 +200,22 @@ enum Asked {
 #[derive(Default)]
 pub(super) struct Applied<'a> {
     all: Vec<Application>,
-    known: HashMap<(usize, Vec<Given>), usize>,
+    /// Each by its generic type, the name that it is applied by, and what
+    /// it is given
+    known: HashMap<(usize, &'a str, Vec<Given>), usize>,
     attempt: Option<Attempt>,
-    /// The applications whose errors were said, in the order they were
-    told: Vec<usize>,
-    late: Vec<Late>,
+    /// How many applications a declaration is inside of that is come to in
+    /// the body of one
+    around: u32,
+    /// The applications whose errors were said, each with the file it was
+    /// said to
+    told: Journal<(usize, usize)>,
+    /// Why each that was come to is refused, as the module there says it:
+    /// also where all of that was said before
+    met: Vec<Wrong>,
+    late: Journal<Late>,
+    /// While something waits: what was come to, in that order
+    uses: Journal<Use>,
     /// The types of the module are being resolved
     pub typing: bool,
     /// The functions of the module whose signature is not resolved yet, and
@@ -204,6 +235,52 @@ pub(super) struct Applied<'a> {
     quiet: u32,
     /// The errors of declarations, which are said once, that were found in one
     declared: Vec<Diagnostic>,
+}
+
+/// What is noted while something is looked at that may be dropped and looked
+/// at again. It is dropped with it then, but for what stays: that is of a
+/// declaration or of an application which was come to and is known since, so
+/// that nothing comes to it again.
+pub(super) struct Journal<T>(Vec<(T, bool)>);
+
+impl<T> Default for Journal<T> {
+    fn default() -> Self {
+        Journal(Vec::new())
+    }
+}
+
+impl<T> Journal<T> {
+    pub(super) fn push(&mut self, of: T) {
+        self.0.push((of, false));
+    }
+
+    fn stays(&mut self, since: usize) {
+        self.0[since..].iter_mut().for_each(|noted| noted.1 = true);
+    }
+
+    fn dropped(&mut self, since: usize) -> Vec<T> {
+        let (stay, dropped): (Vec<_>, Vec<_>) = self.0.drain(since..).partition(|noted| noted.1);
+        self.0.extend(stay);
+        dropped.into_iter().map(|noted| noted.0).collect()
+    }
+
+    /// All that was noted since, whether it stays or not.
+    pub(super) fn taken(&mut self, since: usize) -> Vec<T> {
+        self.0.drain(since..).map(|noted| noted.0).collect()
+    }
+}
+
+/// How much was said so far, and of what, and how much waits, to tell what
+/// comes after.
+#[derive(Clone, Copy)]
+pub(super) struct SoFar {
+    pub said: usize,
+    told: usize,
+    met: usize,
+    late: usize,
+    sized: usize,
+    sequences: usize,
+    uses: usize,
 }
 
 /// What is resolved where it is asked for, and so may be asked for by itself.
@@ -277,10 +354,10 @@ impl<'a> TypeFunc<'a> {
         (0..self.params.len()).any(|i| self.param_name(i) == name)
     }
 
-    /// How it is applied, for a message: `Pair(A, B)`
-    fn form(&self) -> String {
+    /// What it is applied to, for a message: `A, B`
+    fn params_written(&self) -> String {
         let params: Vec<&str> = (0..self.params.len()).map(|i| self.param_name(i)).collect();
-        format!("{}({})", self.name(), params.join(", "))
+        params.join(", ")
     }
 }
 
@@ -544,7 +621,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The names a written type holds, in the order written.
-    fn names_used(&self, ty: ast::TypeId, out: &mut Vec<Used<'a>>) {
+    pub(super) fn names_used(&self, ty: ast::TypeId, out: &mut Vec<Used<'a>>) {
         let ast = self.ast;
         let written = ast.ty(ty);
         match &written.kind {
@@ -860,7 +937,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 TypeKind::Apply { name, args } => {
-                    let Some(Symbol::TypeFunc(id)) = self.module_symbol(name) else { return Lead::Nothing };
+                    let Some(Symbol::TypeFunc(id)) = self.lookup_symbol(name) else { return Lead::Nothing };
                     let generic = &self.type_funcs[id];
                     let given = args.iter().zip(&generic.f.params).filter_map(|(arg, param)| match (arg, &param.kind) {
                         (TypeArg::Type(ty), ParamKind::Type { name, .. }) => Some((name.text.as_str(), *ty)),
@@ -923,11 +1000,11 @@ impl<'a> Checker<'a> {
 
     /// A generic type's name where a type or a value is written, without its
     /// arguments.
-    pub(super) fn type_func_alone(&mut self, id: usize, at: u32) {
+    pub(super) fn type_func_alone(&mut self, id: usize, name: &ast::Name) {
         let generic = &self.type_funcs[id];
-        if generic.valid && !self.module_at(generic.at).contested_types.contains(generic.name()) {
-            let message = format!("'{}' is a generic type: write {}", generic.name(), generic.form());
-            self.error(at, message);
+        if generic.valid && !self.module_at(name.span.start).contested.contains(&name.text) {
+            let message = format!("'{0}' is a generic type: write {0}({1})", name.text, generic.params_written());
+            self.error(name.span.start, message);
         }
     }
 
@@ -937,7 +1014,7 @@ impl<'a> Checker<'a> {
             let written = self.type_text(span);
             self.error(span.start, format!("'{written}' is a type; a type can only be passed for a comptime parameter"));
         } else {
-            self.type_func_alone(id, span.start);
+            self.type_func_alone(id, name);
             self.arguments_alone(args);
         }
         Expr::error(span)
@@ -1009,14 +1086,15 @@ impl<'a> Checker<'a> {
             self.error(span.start, "a type parameter cannot be applied");
             return TyId::ERROR;
         }
-        let symbol = self.module_symbol(name);
+        // (a test may import one for itself)
+        let symbol = self.lookup_symbol(name);
         let generic = if let Some(Symbol::TypeFunc(id)) = symbol { Some(id) } else { None };
         if let Some(id) = generic {
             self.names_declared(id);
             self.say_declared();
         }
         let given = match generic.filter(|&id| self.type_funcs[id].valid) {
-            Some(id) if self.type_funcs[id].params.len() == args.len() => self.arguments_given(id, args),
+            Some(id) if self.type_funcs[id].params.len() == args.len() => self.arguments_given(id, name, args),
             // Which parameter each is meant for is not known: each is looked
             // at as what it is
             valid => {
@@ -1039,8 +1117,8 @@ impl<'a> Checker<'a> {
             }
             return TyId::ERROR;
         };
-        let Some(app) = self.application_of(id, given, span) else { return TyId::ERROR };
-        self.type_of_application(app)
+        let Some(app) = self.application_of(id, &name.text, given, span) else { return TyId::ERROR };
+        self.type_of_application(app, span.start)
     }
 
     /// Says what is wrong with the declarations that were come to, where it
@@ -1059,6 +1137,14 @@ impl<'a> Checker<'a> {
         self.applied.declared.push(error);
     }
 
+    /// What was said since `from` is of a declaration, whatever came to it.
+    pub(super) fn said_of_declaration(&mut self, from: usize) {
+        if self.applied.quiet > 0 {
+            let own = self.diagnostics.split_off(from);
+            self.applied.declared.extend(own.into_iter().map(|error| Diagnostic { whole: true, ..error }));
+        }
+    }
+
     /// What was said since `from` is of the type declared at `at`. (It is said
     /// once, also where the look that came to the type is dropped.)
     pub(super) fn said_by_type(&mut self, at: u32, from: usize) {
@@ -1069,10 +1155,17 @@ impl<'a> Checker<'a> {
     }
 
     /// What `check` finds of a declaration that is come to in the middle of
-    /// something else.
+    /// something else. It is no part of that: it sees nothing that is given
+    /// there, and stays found where that is dropped.
     pub(super) fn declared_alone<T>(&mut self, check: impl FnOnce(&mut Self) -> T) -> T {
+        let deep = self.within().map_or(self.applied.around, |app| self.applied.all[app].depth);
         let around = (std::mem::take(&mut self.given), self.applied.attempt.take(), std::mem::replace(&mut self.needs, Need::Whole));
+        let before = std::mem::replace(&mut self.applied.around, deep);
+        let since = self.so_far();
         let found = check(self);
+        self.stays(since);
+        self.applied.told.stays(since.told);
+        self.applied.around = before;
         (self.given, self.applied.attempt, self.needs) = around;
         found
     }
@@ -1089,7 +1182,7 @@ impl<'a> Checker<'a> {
                 Some(format!("{name} expects {count} {kind}{}, got {got}", if count == 1 { "" } else { "s" }))
             }
             Some(Symbol::Other) => None,
-            _ if self.module_at(written.span.start).contested_types.contains(name.as_str()) => None,
+            _ if self.module_at(written.span.start).contested.contains(name.as_str()) => None,
             // (one that a body declares, and is refused there)
             None if self.lookup_nested(written).is_some() => None,
             Some(Symbol::Type(_)) => Some(format!("'{name}' is not a generic type")),
@@ -1117,9 +1210,9 @@ impl<'a> Checker<'a> {
     /// What the arguments are, each for its parameter: the types and the
     /// numbers first, then the functions, whose types they say. None where one
     /// is refused.
-    fn arguments_given(&mut self, id: usize, args: &[Written]) -> Option<Vec<Given>> {
+    fn arguments_given(&mut self, id: usize, name: &ast::Name, args: &[Written]) -> Option<Vec<Given>> {
         let ast = self.ast;
-        let callee = self.type_funcs[id].name();
+        let callee = name.text.as_str();
         let params = self.type_funcs[id].params.clone();
         let mut given: Vec<Option<Given>> = vec![None; args.len()];
         let mut wrong = false;
@@ -1139,7 +1232,8 @@ impl<'a> Checker<'a> {
                         of_type: true,
                     };
                     let named = self.params_named(id, &given, Some(i));
-                    let declared = |checker: &mut Self| checker.param_type(id, i, |checker| checker.number_type(callee, ty, named, at));
+                    let declared =
+                        |checker: &mut Self| checker.param_type(id, i, |checker| checker.number_type(callee, "applied", ty, named, at));
                     let number = self.number_written(of, e, declared);
                     wrong |= number.is_none();
                     given[i] = number.map(|number| self.given_inside(id, number));
@@ -1178,9 +1272,7 @@ impl<'a> Checker<'a> {
             let name = self.type_funcs[id].param_name(i);
             let func = self.function_written(callee, name, &format!("argument {}", i + 1), Some(e), ast.expr(e).span)?;
             let named = self.params_named(id, &found, Some(i));
-            let around = std::mem::replace(&mut self.given, named.into());
-            let want = self.param_type(id, i, |checker| checker.in_module(None, |checker| checker.resolve_type(*ty)));
-            self.given = around;
+            let want = self.param_type(id, i, |checker| checker.in_type_func(id, named, |checker| checker.resolve_type(*ty)));
             if want.is_error() {
                 return None;
             }
@@ -1195,6 +1287,12 @@ impl<'a> Checker<'a> {
             self.asks(LateCheck::Class { callee: callee.to_string(), param, class: *class, ty }, at)?;
         }
         given.into_iter().collect()
+    }
+
+    /// What `check` finds of the text of a generic type, in its module, with
+    /// these of its parameters meaning what they are given.
+    fn in_type_func<T>(&mut self, id: usize, named: Vec<GivenName>, check: impl FnOnce(&mut Self) -> T) -> T {
+        self.read_with(named, self.type_funcs[id].at, |checker| checker.in_module(None, check))
     }
 
     /// The type that a parameter of a generic type declares. One that applies
@@ -1266,7 +1364,7 @@ impl<'a> Checker<'a> {
                 None
             }
             Asked::Later => {
-                let within = self.applied.attempt.as_ref().map(|attempt| attempt.app);
+                let within = self.within();
                 self.applied.late.push(Late { at, within, what: check });
                 Some(())
             }
@@ -1325,35 +1423,114 @@ impl<'a> Checker<'a> {
     /// Asks what waited since `from` for a type to be known. What is wrong in
     /// the body of an application is that one's, and so said with it.
     pub(super) fn late_type_checks(&mut self, from: usize) {
-        for late in self.applied.late.split_off(from) {
+        for late in self.applied.late.taken(from) {
             match self.late_problem(&late.what, late.at) {
                 Asked::Fits => {}
                 Asked::Later => self.applied.late.push(late),
-                Asked::Wrong(problem) => {
-                    let said = self.diagnostics.len();
-                    self.error(late.at, problem);
-                    if let Some(app) = late.within {
-                        self.label(app, said);
-                        self.applied.all[app].said.extend_from_slice(&self.diagnostics[said..]);
-                    }
-                }
+                Asked::Wrong(problem) => self.said_late(late.within, |checker| checker.error(late.at, problem)),
+            }
+        }
+        // (nothing waits, nor is anything looked at that this is part of)
+        if self.applied.quiet == 0 && !self.types_wait() {
+            self.applied.uses.taken(0);
+        }
+    }
+
+    /// The application whose body is being resolved.
+    pub(super) fn within(&self) -> Option<usize> {
+        self.applied.attempt.as_ref().map(|attempt| attempt.app)
+    }
+
+    /// Whether something waits for a type to be known, or for an application
+    /// to be made: one that was come to may turn out to be refused.
+    fn types_wait(&self) -> bool {
+        let SoFar { late, sized, sequences, .. } = self.so_far();
+        late + sized + sequences > 0 || self.within().is_some()
+    }
+
+    /// Notes that an application is come to, where it may yet be refused.
+    fn come_to(&mut self, of: usize, at: u32) {
+        let within = self.within();
+        if self.applied.all[of].wrong.is_none() && self.types_wait() {
+            self.applied.uses.push(Use { of, at, within, told: false });
+        }
+    }
+
+    /// Makes a check that waited, in the body of an application or in none.
+    /// What is wrong in such a body is said of the application, and whoever
+    /// came to that since is told, as if it had been known there.
+    pub(super) fn said_late(&mut self, within: Option<usize>, check: impl FnOnce(&mut Self)) {
+        let found = self.so_far();
+        check(self);
+        let Some(app) = within.filter(|_| self.diagnostics.len() > found.said) else { return };
+        self.said_in_body(app, found);
+        self.said_with(app, found);
+        self.users_refused();
+        for Use { of, at, .. } in self.uses_refused(|_| true) {
+            self.tell(of, at);
+        }
+        self.forget_met(found);
+    }
+
+    /// An application that came to one which is refused since is refused too,
+    /// and so is what came to that.
+    fn users_refused(&mut self) {
+        loop {
+            let refused = self.uses_refused(|of| of.within.is_some());
+            if refused.is_empty() {
+                return;
+            }
+            for Use { of, at, within, .. } in refused {
+                let Some(user) = within else { continue };
+                let since = self.so_far();
+                self.tell(of, at);
+                self.said_in_body(user, since);
+                self.said_with(user, since);
             }
         }
     }
 
+    /// What was said since, and to whom, is said where the application is come
+    /// to.
+    fn said_with(&mut self, app: usize, since: SoFar) {
+        let Applied { all, told, .. } = &mut self.applied;
+        all[app].said.extend_from_slice(&self.diagnostics[since.said..]);
+        all[app].told_with.extend(told.0[since.told..].iter().map(|(told, _)| *told));
+    }
+
+    /// The uses of what is refused by now, of those asked for: they are told
+    /// once.
+    fn uses_refused(&mut self, asked: impl Fn(&Use) -> bool) -> Vec<Use> {
+        let Applied { all, uses, .. } = &mut self.applied;
+        let refused = uses.0.iter_mut().map(|(of, _)| of).filter(|of| !of.told && asked(of) && all[of.of].wrong.is_some());
+        refused.map(|of| std::mem::replace(of, Use { told: true, ..*of })).collect()
+    }
+
+    /// What was said since in the body of an application is said of that, and
+    /// is why it is refused; or what its body came to is.
+    fn said_in_body(&mut self, app: usize, since: SoFar) {
+        self.label(app, since.said);
+        let refused_for = self.refused_for(since);
+        self.forget_met(since);
+        let Application { wrong, shown, .. } = &mut self.applied.all[app];
+        let here = |of: Wrong| Wrong { within: of.within.or_else(|| Some(shown.clone())), ..of };
+        *wrong = wrong.take().or(refused_for.map(here));
+    }
+
     /// The application of a generic type to what it is given: one for each
-    /// list of arguments. None where it is too large to be written.
-    fn application_of(&mut self, of: usize, args: Vec<Given>, span: Span) -> Option<usize> {
-        let key = (of, args);
+    /// list of arguments, and for each name that it has. None where it is too
+    /// large to be written.
+    fn application_of(&mut self, of: usize, name: &'a str, args: Vec<Given>, span: Span) -> Option<usize> {
+        let key = (of, name, args);
         if let Some(&known) = self.applied.known.get(&key) {
             return Some(known);
         }
-        let args = key.1.clone();
+        let args = key.2.clone();
         let shown = args.iter().map(|arg| match *arg {
             Given::Type(ty) => self.show(ty),
             _ => self.given_shown(arg),
         });
-        let shown = format!("{}({})", self.type_funcs[of].name(), shown.collect::<Vec<_>>().join(", "));
+        let shown = format!("{name}({})", shown.collect::<Vec<_>>().join(", "));
         if shown.len() > MAX_SHOWN {
             let written = self.type_text(span);
             self.error(span.start, too_large(&written));
@@ -1369,11 +1546,14 @@ impl<'a> Checker<'a> {
             from,
             asked: span.start,
             instance: self.instance_checked(),
+            call: self.call_resolved(),
             depth: 1,
             named: Vec::new(),
             rec: None,
             said: Vec::new(),
-            told: false,
+            wrong: None,
+            told: Vec::new(),
+            told_with: Vec::new(),
         });
         self.applied.known.insert(key, number);
         Some(number)
@@ -1381,16 +1561,18 @@ impl<'a> Checker<'a> {
 
     /// The type an application is. Inside the body of another, one that is not
     /// made yet is none for now: that body is resolved again (`make_application`).
-    fn type_of_application(&mut self, app: usize) -> TyId {
+    /// `at`: where it is written.
+    fn type_of_application(&mut self, app: usize, at: u32) -> TyId {
         if let State::Done(ty) = self.applied.all[app].state {
-            self.tell(app);
+            self.tell(app, at);
+            self.refused_there(ty);
             if let (TyId::ERROR, Some(attempt)) = (ty, &mut self.applied.attempt) {
                 attempt.failed |= attempt.missing.is_empty();
             }
             return ty;
         }
         let Some(top) = self.applied.attempt.as_ref().map(|attempt| attempt.app) else {
-            return self.make_application(app);
+            return self.make_application(app, at);
         };
         if self.needs != Need::Behind && !self.applied.all[top].named.contains(&(app, self.needs)) {
             self.applied.all[top].named.push((app, self.needs));
@@ -1399,7 +1581,10 @@ impl<'a> Checker<'a> {
             let all = &self.applied.all;
             match (self.needs, need_between(app, top, |app| all[app].named.clone())) {
                 // (in a `sizeof`, which says that it has no size yet)
-                (Need::Behind, _) | (Need::Size, Some(_)) => return self.application_itself(app),
+                (Need::Behind, _) | (Need::Size, Some(_)) => {
+                    self.come_to(app, at);
+                    return self.application_itself(app);
+                }
                 (Need::Whole, Some(Need::Whole)) => {
                     self.contains_application(app);
                     return TyId::ERROR;
@@ -1446,38 +1631,120 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Says what is wrong in an application, where it is first used.
-    fn tell(&mut self, app: usize) {
+    /// Says what is wrong in an application, where it is first used. Another
+    /// module than the one of the generic type is told too, at its own first
+    /// use, `at`. Whatever comes to it is refused for it, the first or not.
+    fn tell(&mut self, app: usize, at: u32) {
+        self.come_to(app, at);
+        let file = self.sources.file_at(at);
+        let application = &self.applied.all[app];
+        let elsewhere = application.wrong.as_ref().filter(|wrong| self.sources.file_at(wrong.at) != file).map(|wrong| {
+            let (message, place) = self.said_elsewhere(wrong);
+            format!("{} cannot be applied: {message} {place}", application.shown)
+        });
+        let wrong = match &elsewhere {
+            Some(message) => Some(Wrong::here(at, message.clone())),
+            None => application.wrong.clone(),
+        };
         let application = &mut self.applied.all[app];
-        if application.said.is_empty() || std::mem::replace(&mut application.told, true) {
+        let unsaid = !application.told.contains(&file) && (wrong.is_some() || !application.said.is_empty());
+        self.applied.met.extend(wrong);
+        if !unsaid {
             return;
         }
-        self.diagnostics.extend(application.said.iter().cloned());
-        self.applied.told.push(app);
+        let mut told = vec![(app, file)];
+        if application.told.is_empty() {
+            self.diagnostics.extend(application.said.iter().cloned());
+            told.extend(application.told_with.iter().copied());
+        }
+        for (app, file) in told {
+            let application = &mut self.applied.all[app];
+            if !application.told.contains(&file) {
+                application.told.push(file);
+                self.applied.told.push((app, file));
+            }
+        }
+        if let Some(message) = elsewhere {
+            self.error(at, message);
+        }
+    }
+
+    pub(super) fn so_far(&self) -> SoFar {
+        let Applied { told, met, late, uses, .. } = &self.applied;
+        SoFar {
+            said: self.diagnostics.len(),
+            told: told.0.len(),
+            met: met.len(),
+            late: late.0.len(),
+            sized: self.sized_checks.0.len(),
+            sequences: self.sequence_checks.as_ref().map_or(0, |checks| checks.0.len()),
+            uses: uses.0.len(),
+        }
+    }
+
+    /// Why what was checked since is refused, where that is for an application
+    /// that it came to.
+    pub(super) fn refused_for(&self, since: SoFar) -> Option<Wrong> {
+        self.applied.met.get(since.met).cloned()
     }
 
     /// What `check` finds, with nothing said of what is wrong in it: that is
     /// said where it is come to again.
     pub(super) fn silently<T>(&mut self, check: impl FnOnce(&mut Self) -> T) -> T {
-        let (said, told, late) = (self.diagnostics.len(), self.applied.told.len(), self.applied.late.len());
+        let since = self.so_far();
         self.applied.quiet += 1;
         let found = check(self);
         self.applied.quiet -= 1;
-        self.unsay(said, told, late);
+        self.unsay(since);
+        self.say_declared();
         found
     }
 
-    fn unsay(&mut self, said: usize, told: usize, late: usize) {
-        self.diagnostics.truncate(said);
-        // (what waits in the body of an application that is made is not
-        // come to again)
-        for late in self.applied.late.split_off(late) {
-            if late.within.is_some_and(|app| matches!(self.applied.all[app].state, State::Done(_))) {
-                self.applied.late.push(late);
-            }
+    /// An error at a place of this module for what was found wrong in another
+    /// since: it is what this one is refused for.
+    pub(super) fn refused_here(&mut self, since: SoFar, at: u32, message: String) {
+        self.forget_met(since);
+        self.applied.met.push(Wrong::here(at, message.clone()));
+        self.error(at, message);
+    }
+
+    pub(super) fn forget_met(&mut self, since: SoFar) {
+        self.applied.met.truncate(since.met);
+    }
+
+    /// Takes back what was said since, and that it is refused for anything.
+    pub(super) fn take_back_said(&mut self, since: SoFar) {
+        self.diagnostics.truncate(since.said);
+        self.forget_met(since);
+    }
+
+    /// Takes back all that was found since: it is found again.
+    fn unsay(&mut self, since: SoFar) {
+        self.take_back_said(since);
+        self.untold(since);
+        self.applied.late.dropped(since.late);
+        self.applied.uses.dropped(since.uses);
+        self.sized_checks.dropped(since.sized);
+        if let Some(checks) = &mut self.sequence_checks {
+            checks.dropped(since.sequences);
         }
-        for app in self.applied.told.split_off(told) {
-            self.applied.all[app].told = false;
+    }
+
+    /// What waits since is of what is known now, and waits whatever comes of
+    /// what asked for that.
+    fn stays(&mut self, since: SoFar) {
+        self.applied.late.stays(since.late);
+        self.applied.uses.stays(since.uses);
+        self.sized_checks.stays(since.sized);
+        if let Some(checks) = &mut self.sequence_checks {
+            checks.stays(since.sequences);
+        }
+    }
+
+    /// Who was told since is told again.
+    fn untold(&mut self, since: SoFar) {
+        for (app, file) in self.applied.told.dropped(since.told) {
+            self.applied.all[app].told.retain(|&told| told != file);
         }
     }
 
@@ -1487,8 +1754,10 @@ impl<'a> Checker<'a> {
         use std::mem::{replace, take};
         let around = (take(&mut self.scopes), take(&mut self.outer), take(&mut self.cx), replace(&mut self.signature, signature));
         let place = (replace(&mut self.constant, false), self.number_at.take(), replace(&mut self.needs, Need::Whole));
+        let (declaration, unsaid) = (replace(&mut self.of_declaration, true), take(&mut self.unsaid));
         self.scopes.push(Default::default());
         let found = check(self);
+        (self.of_declaration, self.unsaid) = (declaration, unsaid);
         (self.constant, self.number_at, self.needs) = place;
         (self.scopes, self.outer, self.cx, self.signature) = around;
         found
@@ -1496,23 +1765,23 @@ impl<'a> Checker<'a> {
 
     /// Makes an application, and those that its body comes to, each once those
     /// it needs are made.
-    fn make_application(&mut self, first: usize) -> TyId {
+    fn make_application(&mut self, first: usize, at: u32) -> TyId {
         let attempt = self.applied.attempt.take();
         self.applied.quiet += 1;
         let made = self.applied.all.len();
-        self.applied.all[first].depth = 1;
+        self.applied.all[first].depth = self.applied.around + 1;
         // (the elements of a sequence that is one of itself are looked at
         // once they are known)
         let alone = self.sequence_checks.is_none();
         if alone {
-            self.sequence_checks = Some(Vec::new());
+            self.sequence_checks = Some(Journal::default());
         }
-        let waiting = (self.sized_checks.len(), self.applied.late.len());
+        let waiting = self.so_far();
         let mut over = None;
         // Once one is refused, the whole is, and nothing else of it is made:
         // `T(n * 2)` and `T(n * 2 + 1)` in `T(n)` would refuse as many as
         // there are numbers
-        let mut cut = false;
+        let mut cut: Option<usize> = None;
         let mut todo = vec![(first, self.needs)];
         while let Some(&(top, need)) = todo.last() {
             if matches!(self.applied.all[top].state, State::Done(_)) {
@@ -1527,24 +1796,17 @@ impl<'a> Checker<'a> {
                 over = Some(Over::Large);
                 break;
             }
-            let (said, told, late) = (self.diagnostics.len(), self.applied.told.len(), self.applied.late.len());
-            let checks = (self.sized_checks.len(), self.sequence_checks.as_ref().map_or(0, Vec::len));
+            let since = self.so_far();
             let of = self.applied.all[top].of;
             self.applied.all[top].state = State::Busy;
             self.applied.attempt = Some(Attempt { app: top, need, missing: Vec::new(), failed: false });
             let given: Vec<Option<Given>> = self.applied.all[top].args.iter().cloned().map(Some).collect();
             let named = self.params_named(of, &given, None);
-            let around = std::mem::replace(&mut self.given, named.into());
             let body = self.type_funcs[of].f.body;
-            let ty = self.in_module(None, |checker| checker.type_part(body));
-            self.given = around;
+            let ty = self.in_type_func(of, named, |checker| checker.type_part(body));
             let attempt = self.applied.attempt.take().expect("a body is being resolved");
-            if !attempt.missing.is_empty() && !cut {
-                self.unsay(said, told, late);
-                self.sized_checks.truncate(checks.0);
-                if let Some(sequences) = &mut self.sequence_checks {
-                    sequences.truncate(checks.1);
-                }
+            if !attempt.missing.is_empty() && cut.is_none() {
+                self.unsay(since);
                 (self.sizeless, self.unsaid) = (false, false);
                 // (the first that is written is made first. One that waits
                 // itself needs this one behind an address alone: it goes first)
@@ -1555,17 +1817,25 @@ impl<'a> Checker<'a> {
                 continue;
             }
             todo.pop();
-            self.label(top, said);
-            // (what it was told of others is its own to say now: they say it
-            // again where they are asked for by themselves)
-            let own = self.diagnostics.split_off(said);
-            for app in self.applied.told.split_off(told) {
-                self.applied.all[app].told = false;
-            }
+            self.stays(since);
+            self.said_in_body(top, since);
+            // (what it was told of others is its own to say now)
+            self.applied.all[top].said.clear();
+            self.said_with(top, since);
+            let own = self.diagnostics.split_off(since.said);
+            self.untold(since);
             let failed =
                 attempt.failed || !attempt.missing.is_empty() || ty.is_error() || own.iter().any(|d| d.severity == Severity::Error);
-            if failed && !std::mem::replace(&mut cut, true) {
-                todo.retain(|&(app, _)| app == first || matches!(self.applied.all[app].state, State::Busy));
+            if failed {
+                // (one that is left as it is, since another is refused, is
+                // refused for that one)
+                let first_refused = *cut.get_or_insert(top);
+                if self.applied.all[top].wrong.is_none() {
+                    self.applied.all[top].wrong = self.applied.all[first_refused].wrong.clone();
+                }
+                if first_refused == top {
+                    todo.retain(|&(app, _)| app == first || matches!(self.applied.all[app].state, State::Busy));
+                }
             }
             let ty = if failed { TyId::ERROR } else { self.application_type(top, ty) };
             if self.types().parts(ty, false) > MAX_PARTS {
@@ -1577,7 +1847,13 @@ impl<'a> Checker<'a> {
                 self.program.types.close(rec, ty);
             }
             let application = &mut self.applied.all[top];
-            (application.said, application.state) = (own, State::Done(ty));
+            application.state = State::Done(ty);
+            // (what it came to may have come to it, before it was known)
+            if application.wrong.is_some() {
+                let since = self.so_far();
+                self.users_refused();
+                self.unsay(since);
+            }
         }
         self.applied.attempt = attempt;
         self.applied.quiet -= 1;
@@ -1588,23 +1864,22 @@ impl<'a> Checker<'a> {
                 self.applied.all[app].state = State::Pending;
             }
         }
+        let since = self.so_far();
         if alone {
-            for (at, written, elem, terminated) in self.sequence_checks.take().unwrap_or_default() {
-                self.sequence_check(at, &written, elem, terminated);
-            }
+            let sequences = self.sequence_checks.take().unwrap_or_default().taken(0);
+            sequences.into_iter().for_each(|sequence| self.sequence_late(sequence));
         }
         // (and so are a size, a class and a function's type: those of the
         // module's own types with them)
         if !self.applied.typing {
-            let said = self.diagnostics.len();
-            for (ty, span) in self.sized_checks.split_off(waiting.0) {
-                self.sized(ty, span);
+            for (within, ty, span) in self.sized_checks.taken(waiting.sized) {
+                self.said_late(within, |checker| _ = checker.sized(ty, span));
             }
-            self.label(first, said);
-            self.late_type_checks(waiting.1);
-            let own = self.diagnostics.split_off(said);
-            self.applied.all[first].said.extend(own);
+            self.late_type_checks(waiting.late);
         }
+        self.said_with(first, since);
+        self.diagnostics.truncate(since.said);
+        self.untold(since);
         if let Some(over) = over {
             let shown = &self.applied.all[first].shown;
             let message = match over {
@@ -1614,7 +1889,7 @@ impl<'a> Checker<'a> {
             self.error(self.applied.all[first].asked, message);
             return TyId::ERROR;
         }
-        self.type_of_application(first)
+        self.type_of_application(first, at)
     }
 
     /// The type of an application by its body's: under its name, with the
@@ -1646,14 +1921,18 @@ impl<'a> Checker<'a> {
         }
         let of = &self.applied.all[app];
         let mut uses: Vec<u32> = Vec::new();
-        let mut instance = of.instance;
+        let (mut call, mut instance) = (of.call, of.instance);
         for use_of in std::iter::successors(Some(of), |of| of.from.map(|from| &self.applied.all[from])).take(SHOWN_USES) {
             uses.push(use_of.asked);
-            instance = use_of.instance;
+            (call, instance) = (use_of.call, use_of.instance);
         }
-        uses.extend(self.asked_for(instance).into_iter().take(SHOWN_USES - uses.len()));
+        uses.extend(call);
+        uses.extend(self.asked_for(instance));
+        uses.truncate(SHOWN_USES);
+        let of = &mut self.applied.all[app];
         for diagnostic in &mut self.diagnostics[from..] {
             if diagnostic.severity == Severity::Error && !diagnostic.whole {
+                of.wrong.get_or_insert_with(|| Wrong { within: Some(of.shown.clone()), ..Wrong::of(diagnostic) });
                 diagnostic.of(&of.shown);
                 diagnostic.required_from.clone_from(&uses);
                 diagnostic.whole = true;
@@ -1668,6 +1947,18 @@ impl<'a> Checker<'a> {
         if !generic.valid || std::mem::replace(&mut generic.named, true) {
             return;
         }
+        // (as its own module sees it, and not the code that applies it)
+        let unknown = self.in_type_func(id, Vec::new(), |checker| checker.names_unknown(id));
+        if unknown.is_empty() {
+            return;
+        }
+        self.type_funcs[id].valid = false;
+        for (at, message) in unknown {
+            self.declaration_error(at, message);
+        }
+    }
+
+    fn names_unknown(&self, id: usize) -> Vec<(u32, String)> {
         let generic = &self.type_funcs[id];
         let mut used = Vec::new();
         self.names_used(generic.f.body, &mut used);
@@ -1685,13 +1976,7 @@ impl<'a> Checker<'a> {
                 _ => {}
             }
         }
-        if unknown.is_empty() {
-            return;
-        }
-        self.type_funcs[id].valid = false;
-        for (at, message) in unknown {
-            self.declaration_error(at, message);
-        }
+        unknown
     }
 
     /// Whether an error was said since.

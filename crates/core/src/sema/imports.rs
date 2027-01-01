@@ -368,7 +368,15 @@ impl<'a> Checker<'a> {
     /// Whether the name of an import in a test is something else's already,
     /// which is said at `at`.
     pub(super) fn taken_in_test(&mut self, name: &ast::Name, at: u32) -> bool {
-        let Some((kind, first)) = self.taken(name) else { return false };
+        // (a capitalised name is no variable's, which `taken` is asked of)
+        let capital = || match self.lookup_symbol(name)? {
+            Symbol::Type(_) | Symbol::TypeFunc(_) | Symbol::Variant(..) => {
+                let own = self.scoped(name).map(|(.., at)| at);
+                Some(("a name in scope", own.or_else(|| self.names().declared(&name.text).map(|first| first.at))))
+            }
+            _ => None,
+        };
+        let Some((kind, first)) = self.taken(name).or_else(capital) else { return false };
         let kind = self.kind_declared(kind, first);
         let first = first.map_or(String::new(), |first| format!(" (first declared at {})", self.line_col(first)));
         let shown = name.text.trim_start_matches('%');

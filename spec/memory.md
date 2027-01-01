@@ -12679,6 +12679,7 @@ The type of a `data` says what each element is, a row of any length or a cell of
 data a: *[1.0][]u8 = [[1, 2], [3]]
 data b: Nope = (1, [1, true], [nope])
 data c: *[2]Nope = [mut [1], mut [2, 3]]
+data d: Nope = (missing:, other: [1, true])
 ```
 
 ```errors
@@ -12686,6 +12687,8 @@ array length must be an integer: it is float(1)
 unknown type 'Nope'
 unknown identifier 'nope'
 unknown type 'Nope'
+unknown type 'Nope'
+unknown identifier 'missing'
 ```
 
 ## An array among other parts that does not fit

@@ -618,7 +618,7 @@ impl<'a> Checker<'a> {
         if let Some(given) = self.given_type(name) {
             return given;
         }
-        match self.module_symbol(name) {
+        match self.lookup_symbol(name) {
             Some(Symbol::Type(id)) => match self.type_decls[id] {
                 TypeState::Done(ty) => ty,
                 TypeState::Pending(..) => self.type_decl(id),
@@ -642,7 +642,7 @@ impl<'a> Checker<'a> {
             },
             Some(Symbol::Other) => TyId::ERROR,
             Some(Symbol::TypeFunc(id)) => {
-                self.type_func_alone(id, name.span.start);
+                self.type_func_alone(id, name);
                 TyId::ERROR
             }
             Some(Symbol::Variant(of, _)) => {
@@ -783,10 +783,11 @@ impl<'a> Checker<'a> {
     }
 
     /// `[N]T`: the length is a constant.
-    pub fn array_type(&mut self, len: &ast::ArrayLen, mutable: bool, of: ast::TypeId, span: Span) -> TyId {
+    pub fn array_type(&mut self, len: &ast::ArrayLen, mutable: bool, of: ast::TypeId, whole: ast::TypeId) -> TyId {
         let ast::ArrayLen::Expr(len) = len else {
-            return self.terminated_type(of, span);
+            return self.terminated_type(of, whole);
         };
+        let span = self.ast.ty(whole).span;
         let written = *len;
         let at = self.ast.expr(written).span.start;
         // A type between the brackets indexes a table, where it is a brand
@@ -884,7 +885,7 @@ impl<'a> Checker<'a> {
 
     /// `x:`, the value of the name `x`. What it is refused for is said where
     /// it is declared, as of a name that is an expression (`reason_given`).
-    fn shorthand(&mut self, name: &ast::Name) -> Expr {
+    pub(super) fn shorthand(&mut self, name: &ast::Name) -> Expr {
         let value = self.name(name);
         self.heard.1 += value.is_error() as u32;
         value
@@ -992,7 +993,7 @@ impl<'a> Checker<'a> {
     pub(super) fn sized(&mut self, ty: TyId, span: Span) -> TyId {
         // (one that holds a type being resolved is looked at once that is)
         if self.types().open(ty) {
-            self.sized_checks.push((ty, span));
+            self.sized_checks.push((self.within(), ty, span));
             return ty;
         }
         let bytes = self.types().size(ty);
@@ -1963,7 +1964,7 @@ impl<'a> Checker<'a> {
         // no constant)
         // (the address of data is one, and so is the length of what lies
         // there)
-        let module = self.constant || self.declaring;
+        let module = self.constant || self.of_declaration;
         let placed = |len: Expr, of_global: bool| Expr {
             kind: ExprKind::Known { number, idle: !(module && of_global), placed: true, of: Box::new(len) },
             ty: is(TyId::U32),
