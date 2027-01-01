@@ -5774,6 +5774,37 @@ export func main(q: *mut [300]u8, r: *mut [70000]u8, e: u8) -> u32 {
 }
 ```
 
+A generic may be named in its own signature where it does not need itself: a generic type behind a pointer in its own body, a comptime function parameter whose type names another application, and two generics whose signatures name the same types and that call each other.
+
+```ents
+func Node(comptime T: type) -> type => (value: T, next: ?*Node(T))
+func Pair(comptime n: u32) -> type => (a: [n]u8, b: ?*Pair(n))
+func Bag(comptime K: type, comptime hash: (*Node(K), K) -> u32) -> type => (n: u32, first: ?*Node(K))
+func hash_node(s: *Node(u32), k: u32) -> u32 => k + s.value
+func len(comptime T: type, p: *Node(T)) -> (n: u32) {
+  n = 1
+  if let next = p.next { n += len(next) }
+}
+func a(comptime n: u32, p: *Pair(n), q: ?*Pair(n)) -> u32 => if let r = q { b(r, p) } else { n }
+func b(comptime n: u32, p: *Pair(n), q: *Pair(n)) -> u32 => a(q, p.b)
+func size(comptime K: type, comptime hash: (*Node(K), K) -> u32, s: *Bag(K, hash), k: K) -> u32 {
+  if let first = s.first { return hash(first, k) }
+  return 0
+}
+export func main(p: *Node(u8), q: *Pair(3), s: *Bag(u32, hash_node)) -> u32 => len(p) + a(q, none) + size(s, 7)
+```
+
+A method call with its number written: the receiver is a name, an element of an array written out, or an array written out, which has the type that the number gives the parameter.
+
+```ents
+func f(comptime n: u32, p: *[n]u8) -> u32 => n
+func w(comptime n: u32, p: [n]u8) -> u32 => n + p[0]
+export func at(p: *[1]u8) -> u32 => p.f(1) + [p, p][0].f(1)
+func sum() -> u32 => [7, 8].w(2) + [9].w(1)
+
+test "the array is the parameter's" { assert sum() == 19 }
+```
+
 ### Rejected at the declaration
 
 Each of these is one mistake and one error.
@@ -6119,6 +6150,29 @@ func product(comptime n: u32, p: *[4]u8, x: u32, y: u32) -> u8 {
 runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
+A signature that needs itself. A call is no constant in a type, so a generic named in its own signature is refused there like any call: in a bound of its result, in the type of a parameter, as a method, with numbers that grow, and through another generic. Nothing is asked for again without end.
+
+```ents known-bug=#1013
+func a(comptime n: u32) -> u32#((1).a()) => 0
+func b(comptime n: u32#(b(1))) -> u32 => 0
+func c(comptime n: u32) -> u32#(c(n + 1)) => 0
+func d(comptime n: u32) -> u32#(e(n)) => 0
+func e(comptime n: u32) -> u32#((n).d()) => 0
+func t(comptime T: type, x: T) -> u32#(t(1:u8)) => 0
+func s(comptime n: u32, p: *[s(n, p)]u8) -> u32 => n
+export func g() -> u32 => c(3) + d(2) + t(2:u8)
+```
+
+```errors
+range bound must be a compile-time constant
+range bound must be a compile-time constant
+range bound must be a compile-time constant
+range bound must be a compile-time constant
+range bound must be a compile-time constant
+range bound must be a compile-time constant
+array length must be a compile-time constant
+```
+
 ### Rejected at the call
 
 A value that is not known at compile time, for a value parameter.
@@ -6283,6 +6337,26 @@ func c(x: u32, r: *Ring(x, u8)) -> u32 => 0
 argument 1 of 'Ring' must be a compile-time constant: n is a comptime value parameter
 argument 1 of 'Small': cannot assign int(300) to u8
 argument 1 of 'Ring' must be a compile-time constant: n is a comptime value parameter
+```
+
+A number written in a method call is read once, whatever the receiver is: a name, an element of an array written out, an array written out that takes its type from the parameter, and a value where the function takes an address. Each is one error.
+
+```ents
+func f(comptime n: u32, p: *[n]u8) -> u32 => n
+func S(comptime n: u32) -> type => (a: [n]u8)
+func s(comptime n: u32, p: *S(n)) -> u32 => n
+func w(comptime n: u32, p: [n]u8) -> u32 => n
+export func nested(p: *[1]u8) -> u32 => p.f(p.f(1))
+export func of_a_set(p: *[1]u8, y: u32) -> u32 => [p, p][0].f(y)
+export func written_out(y: u32) -> u32 => [7].w(y + 1)
+export func by_value(x: S(1), y: u32) -> u32 => x.s(y)
+```
+
+```errors
+argument 1 of 'f' must be a compile-time constant: n is a comptime value parameter
+argument 1 of 'f' must be a compile-time constant: n is a comptime value parameter
+argument 1 of 'w' must be a compile-time constant: n is a comptime value parameter
+argument 1 of 's' must be a compile-time constant: n is a comptime value parameter
 ```
 
 ### Rejected in an instance

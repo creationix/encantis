@@ -153,8 +153,8 @@ pub(super) struct Applied<'a> {
     /// What is wrong with the types that the module declares, each by where
     /// its declaration is
     pub said_by_type: Vec<(u32, Diagnostic)>,
-    /// The parameters whose types are being resolved, each with its generic type
-    resolving: Vec<(usize, usize)>,
+    /// What is being resolved because something asked for it (`under_way`)
+    resolving: Vec<Work>,
     /// For each generic type any number at all: what it is given for a
     /// parameter inside itself, where that is computed from what it was given
     /// (`given_inside`)
@@ -164,6 +164,16 @@ pub(super) struct Applied<'a> {
     quiet: u32,
     /// The errors of declarations, which are said once, that were found in one
     declared: Vec<Diagnostic>,
+}
+
+/// What is resolved where it is asked for, and so may be asked for by itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Work {
+    /// The type that a parameter of a generic type declares
+    Param(usize, usize),
+    /// The types that a generic function declares, whatever it is given: those
+    /// of its comptime parameters, and its signature
+    Generic(usize),
 }
 
 /// Why a type cannot be made at all.
@@ -1007,15 +1017,25 @@ impl<'a> Checker<'a> {
     /// the generic type itself would be asked for again to find it, without
     /// end.
     fn param_type(&mut self, id: usize, param: usize, resolve: impl FnOnce(&mut Self) -> TyId) -> TyId {
-        if self.applied.resolving.contains(&(id, param)) {
+        self.under_way(Work::Param(id, param), resolve).unwrap_or_else(|| {
             let name = self.type_funcs[id].param_name(param);
             self.generic_contains_itself(id, &format!("the type of its parameter '{name}' applies it"));
-            return TyId::ERROR;
+            TyId::ERROR
+        })
+    }
+
+    /// What `resolve` finds of something that is resolved where it is asked
+    /// for. None where it is being resolved already: it needs itself, and
+    /// would be asked for again without end. Each such thing is resolved
+    /// through here, so that none has a way round.
+    pub(super) fn under_way<T>(&mut self, work: Work, resolve: impl FnOnce(&mut Self) -> T) -> Option<T> {
+        if self.applied.resolving.contains(&work) {
+            return None;
         }
-        self.applied.resolving.push((id, param));
-        let ty = resolve(self);
+        self.applied.resolving.push(work);
+        let found = resolve(self);
         self.applied.resolving.pop();
-        ty
+        Some(found)
     }
 
     /// The type and the number parameters of a generic type by what they are

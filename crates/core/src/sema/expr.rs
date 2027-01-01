@@ -1968,6 +1968,14 @@ impl<'a> Checker<'a> {
         args.iter().filter_map(|arg| arg.value).filter(|&arg| !generic || !self.names_no_value(arg)).collect()
     }
 
+    /// The same of a call that is refused before it is checked, but for the
+    /// comptime arguments that were read for it (`receiver_type`): what
+    /// they are refused for is said, and none is read again.
+    fn values_unread(&mut self, args: &[ast::Arg], generic: bool, comptime: Option<super::generics::Written>) -> Vec<ExprId> {
+        let read = self.read_for_call(comptime);
+        self.values_given(args, generic).into_iter().filter(|arg| !read.contains(arg)).collect()
+    }
+
     /// An operator with a function's name for an operand.
     #[inline(never)]
     fn function_operand(&mut self, op: BinOp, lhs: ExprId, rhs: ExprId, span: Span) -> Expr {
@@ -3448,7 +3456,7 @@ impl<'a> Checker<'a> {
                 Expr::error(span)
             }
             Some(Symbol::Func(id)) => self.call_func(id, name, None, args, span),
-            Some(Symbol::Generic(generic)) => self.generic_call(generic, None, args, span),
+            Some(Symbol::Generic(generic)) => self.generic_call(generic, None, args, span, None),
             Some(Symbol::Type(_) | Symbol::Given) => {
                 let ty = self.named_type(name);
                 self.constructor(&name.text, name.span, ty, args, span)
@@ -3642,12 +3650,18 @@ impl<'a> Checker<'a> {
             None if local.is_some() => None,
             None => self.visible_symbol(&name.text),
         };
+        // (no function has its signature yet: the call is no constant,
+        // which the length says)
+        if self.declaring && self.of_type() && matches!(symbol, Some(Symbol::Func(_) | Symbol::Generic(_))) {
+            self.unsaid = true;
+            return Expr::error(span);
+        }
         // A type is no value, and has no members, and neither is a function:
         // it is what a generic is given for a comptime parameter (and one
         // refused says no more)
         if let Some(Symbol::Generic(generic)) = symbol {
             if self.given_by_name(generic, receiver) {
-                let call = self.generic_call(generic, Some(Receiver::Name(receiver)), args, Span::new(at, span.end));
+                let call = self.generic_call(generic, Some(Receiver::Name(receiver)), args, Span::new(at, span.end), None);
                 return Expr { span, ..call };
             }
         }
@@ -3659,10 +3673,14 @@ impl<'a> Checker<'a> {
         // (an array has a member of its own, whatever takes it)
         let array = matches!(self.ast.expr(self.ungrouped(receiver)).kind, ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. });
         let set = self.written_set(receiver) && !(array && name.text == "len");
+        // (the comptime arguments of a generic, once they are read)
+        let mut comptime = None;
         let (param, place) = match symbol {
             Some(Symbol::Func(id)) if !is_primitive(&name.text) => (self.funcs[id.0 as usize].params.first().copied(), "argument 1: "),
             // (a generic's is known where its types are written, or name none)
-            Some(Symbol::Generic(generic)) if set || none.is_some() => (self.receiver_type(generic, None, args), "receiver: "),
+            Some(Symbol::Generic(generic)) if set || none.is_some() => {
+                (self.receiver_type(generic, None, args, at, &mut comptime), "receiver: ")
+            }
             _ => (None, ""),
         };
         let first = param.filter(|_| set);
@@ -3730,7 +3748,7 @@ impl<'a> Checker<'a> {
                             name.text
                         ),
                     );
-                    for arg in self.values_given(args, generic.is_some()) {
+                    for arg in self.values_unread(args, generic.is_some(), comptime) {
                         self.infer(arg);
                     }
                 } else {
@@ -3759,7 +3777,7 @@ impl<'a> Checker<'a> {
         if refused || matches!(symbol, Some(Symbol::Other)) || (func.is_none() && generic.is_none() && builtin.is_none()) {
             self.heard.1 += matches!(symbol, Some(Symbol::Other)) as u32;
             let mut shown = vec![self.show_ty(&value.ty)];
-            for arg in self.values_given(args, generic.is_some()) {
+            for arg in self.values_unread(args, generic.is_some(), comptime) {
                 let arg = self.infer(arg);
                 shown.push(self.show_ty(&arg.ty));
             }
@@ -3778,12 +3796,16 @@ impl<'a> Checker<'a> {
         // A value has no address, and none is taken for it
         let first = match (func, generic) {
             (Some(id), _) => self.funcs[id.0 as usize].params.first().copied(),
-            (_, Some(generic)) => self.receiver_type(generic, Some(&value), args),
+            (_, Some(generic)) => self.receiver_type(generic, Some(&value), args, at, &mut comptime),
             _ => None,
         };
         if let Some(message) = first.and_then(|first| self.receiver_by_value(&name.text, &value, first)) {
             self.requirement(at, message);
-            self.arguments_alone(args);
+            for arg in self.values_unread(args, false, comptime) {
+                if !self.reads_as_type(arg) {
+                    self.infer(arg);
+                }
+            }
             return Expr::error(span);
         }
         // The call has a place of its own, where the method's name is: the
@@ -3791,7 +3813,7 @@ impl<'a> Checker<'a> {
         let written = Span::new(at, span.end);
         let mut call = match (func, generic) {
             (Some(id), _) => self.call_func(id, name, Some((receiver, value)), args, written),
-            (_, Some(generic)) => self.generic_call(generic, Some(Receiver::Value(receiver, value)), args, written),
+            (_, Some(generic)) => self.generic_call(generic, Some(Receiver::Value(receiver, value)), args, written, comptime),
             _ => {
                 if !args.iter().all(|a| a.name.is_none() && a.value.is_some()) {
                     self.error(at, format!("'{}' takes positional arguments", name.text));

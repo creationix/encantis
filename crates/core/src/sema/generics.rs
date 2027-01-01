@@ -21,6 +21,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use super::amount::{Amount, Side};
+use super::applied::Work;
 use super::check::{Assigned, Checker, FuncInfo, Named, Symbol, Take, Use};
 use super::consts::LitSet;
 use super::count::Count;
@@ -222,6 +223,19 @@ impl Arg {
     fn unread(&self) -> Option<ExprId> {
         (!self.read).then_some(self.written)
     }
+}
+
+/// The comptime arguments that a call writes, as they were read.
+pub(super) struct Written {
+    /// The functions, where nothing written is refused
+    funcs: Option<Vec<FuncArg>>,
+    /// What each parameter is given, as far as it was read
+    given: Vec<Option<Given>>,
+    /// What was said of them
+    said: Vec<Diagnostic>,
+    /// The numbers among them that were read: values, which nothing reads
+    /// again
+    read: Vec<ExprId>,
 }
 
 /// The function given for a comptime function parameter: by its name, or in
@@ -497,8 +511,9 @@ impl<'a> Checker<'a> {
         for own in self.generics[g].order.clone() {
             let ParamKind::Value { ty, .. } = f.sig.params[own].kind else { continue };
             let given = self.own(g);
-            let of = self
-                .silently(|checker| checker.with_given(g, &given, |checker| checker.in_module(None, |checker| checker.resolve_type(ty))));
+            let resolve =
+                |checker: &mut Self| checker.with_given(g, &given, |checker| checker.in_module(None, |checker| checker.resolve_type(ty)));
+            let of = self.declared_by(g, |checker| checker.silently(resolve)).unwrap_or(TyId::ERROR);
             match self.generics[g].params[own].kind.clone() {
                 Kind::Func(id) => self.func_of_type(id, of),
                 Kind::Number(amount, _) => {
@@ -509,7 +524,7 @@ impl<'a> Checker<'a> {
             }
         }
         let given = self.own(g);
-        let signature = self.signature_given(g, given);
+        let signature = self.signature_given(g, given).expect("a declaration is resolved before anything asks for it");
         self.look = false;
         let (mut values, mut comptime) = (signature.params.iter(), signature.comptime.iter());
         for own in 0..self.generics[g].params.len() {
@@ -686,7 +701,21 @@ impl<'a> Checker<'a> {
     fn number_type_of(&mut self, g: usize, param: usize, given: &[Option<Given>], at: u32) -> TyId {
         let ParamKind::Value { ty, .. } = self.generics[g].f.sig.params[param].kind else { return TyId::ERROR };
         let (name, names) = (self.generics[g].name.clone(), self.names_given(g, given));
-        self.number_type(&name, ty, names, at)
+        self.declared_by(g, |checker| checker.number_type(&name, ty, names, at)).unwrap_or(TyId::ERROR)
+    }
+
+    /// What `resolve` finds of the types that a generic declares: those of
+    /// its comptime parameters, and its signature. None where they are being
+    /// resolved: one of them has a call of the generic in it, by itself or
+    /// through another. A call is no constant, which the length or the bound
+    /// that has it says.
+    fn declared_by<T>(&mut self, g: usize, resolve: impl FnOnce(&mut Self) -> T) -> Option<T> {
+        let found = self.under_way(Work::Generic(g), resolve);
+        if found.is_none() {
+            self.unsaid = true;
+            self.heard.1 += 1;
+        }
+        found
     }
 
     /// Whether a comptime parameter is in a type: this one, or any.
@@ -749,11 +778,12 @@ impl<'a> Checker<'a> {
     }
 
     /// The signature of a generic for what it is given. It is written in the
-    /// module: nothing of the body that calls it is seen there.
-    fn signature_given(&mut self, g: usize, given: Vec<Given>) -> Rc<Signature> {
+    /// module: nothing of the body that calls it is seen there. None where
+    /// it is asked for by itself (`declared_by`).
+    fn signature_given(&mut self, g: usize, given: Vec<Given>) -> Option<Rc<Signature>> {
         let key = (g, given);
         if let Some(known) = self.instances.signatures.get(&key) {
-            return known.clone();
+            return Some(known.clone());
         }
         let f = self.generics[g].f;
         let of = |checker: &mut Self| {
@@ -770,9 +800,9 @@ impl<'a> Checker<'a> {
             let result = checker.result_type(&f.sig, &params);
             Rc::new(Signature { params, comptime, result })
         };
-        let signature = self.with_given(g, &key.1, |checker| checker.in_module(Some(&f.sig), of));
+        let signature = self.declared_by(g, |checker| checker.with_given(g, &key.1, |checker| checker.in_module(Some(&f.sig), of)))?;
         self.instances.signatures.insert(key, signature.clone());
-        signature
+        Some(signature)
     }
 
     /// The check of a generic's declaration, where it stands.
@@ -789,7 +819,7 @@ impl<'a> Checker<'a> {
         self.diagnostics.append(&mut said);
         let mark = self.mark();
         let given = self.own(g);
-        let signature = self.signature_given(g, given.clone());
+        let signature = self.signature_given(g, given.clone()).expect("the signature of a declaration was resolved");
         let id = self.func_for(g, self.generics[g].name.clone(), &signature);
         (self.look, self.unsure) = (true, false);
         self.instances.said = from;
@@ -918,7 +948,15 @@ impl<'a> Checker<'a> {
 
     /// A call of a generic: `name(a, b)`, or `x.name(b)` with its receiver,
     /// which is the first argument that is no type.
-    pub(super) fn generic_call(&mut self, g: usize, receiver: Option<Receiver>, args: &'a [ast::Arg], span: Span) -> Expr {
+    /// `comptime`: its comptime arguments, where they are read already.
+    pub(super) fn generic_call(
+        &mut self,
+        g: usize,
+        receiver: Option<Receiver>,
+        args: &'a [ast::Arg],
+        span: Span,
+        comptime: Option<Written>,
+    ) -> Expr {
         let name = self.generics[g].name.clone();
         let values = |checker: &mut Self| {
             for value in args.iter().filter_map(|arg| arg.value) {
@@ -989,7 +1027,10 @@ impl<'a> Checker<'a> {
             Some(Receiver::Name(e)) => (self.ast.expr(e).span.start, None),
             None => (span.start, None),
         };
-        let called = if explicit { self.explicit_call(g, &pairs, receiver, span) } else { self.inferred_call(g, &pairs, receiver, span) };
+        let called = match explicit {
+            true => self.explicit_call(g, &pairs, receiver, span, comptime),
+            false => self.inferred_call(g, &pairs, receiver, span),
+        };
         let (id, result, values) = match called {
             Ok(called) => called,
             Err(refused) => return refused,
@@ -1015,7 +1056,17 @@ impl<'a> Checker<'a> {
     /// with the types that are written, or else with those that the receiver
     /// decides, as it would behind an address. Without a receiver it is the
     /// type of any first value, as far as the call says it by itself.
-    pub(super) fn receiver_type(&mut self, g: usize, receiver: Option<&Expr>, args: &'a [ast::Arg]) -> Option<TyId> {
+    /// `written`: the comptime arguments of the call, which are read here
+    /// where they are not yet, at `at`, and are the call's from then on: a
+    /// call reads each of its arguments once.
+    pub(super) fn receiver_type(
+        &mut self,
+        g: usize,
+        receiver: Option<&Expr>,
+        args: &'a [ast::Arg],
+        at: u32,
+        written: &mut Option<Written>,
+    ) -> Option<TyId> {
         let generic = &self.generics[g];
         let count = generic.params.len();
         let slot = generic.params.iter().position(|p| matches!(p.kind, Kind::Value(..))).filter(|_| generic.valid)?;
@@ -1025,14 +1076,21 @@ impl<'a> Checker<'a> {
         }
         let own = self.own_found(g);
         let found: Vec<Option<Given>> = if args.len() + 1 == count {
+            // (a call that is refused as it is written reads them alone)
+            if args.iter().any(|arg| arg.name.is_some() || arg.value.is_none()) {
+                return None;
+            }
             // (each argument with its parameter, but for the receiver's)
             let others = (0..count).filter(|&i| i != slot);
-            let place = |(arg, param): (&ast::Arg, usize)| {
+            let place = |(n, (arg, param)): (usize, (&ast::Arg, usize))| {
                 let e = arg.value?;
-                Some(Arg { param, written: e, read: false, place: String::new(), span: self.ast.expr(e).span })
+                Some(Arg { param, written: e, read: false, place: format!("argument {}", n + 1), span: self.ast.expr(e).span })
             };
-            let pairs: Vec<Arg> = args.iter().zip(others).filter_map(place).collect();
-            let given = self.silently(|checker| checker.comptime_written(g, &pairs, &None, &[], 0, &mut |_| true));
+            let pairs: Vec<Arg> = args.iter().zip(others).enumerate().filter_map(place).collect();
+            if written.is_none() {
+                *written = Some(self.comptime_read(g, &pairs, &None, at));
+            }
+            let given = written.iter().flat_map(|written| written.given.iter().cloned());
             let params = self.generics[g].params.iter().zip(given);
             params.filter(|(p, _)| matches!(p.kind, Kind::Type(..) | Kind::Number(..))).map(|(_, given)| given).collect()
         } else {
@@ -1064,8 +1122,9 @@ impl<'a> Checker<'a> {
         let given: Vec<Given> = given.collect();
         let f = self.generics[g].f;
         let ParamKind::Value { ty, .. } = &f.sig.params[param].kind else { return None };
-        let of =
-            self.silently(|checker| checker.with_given(g, &given, |checker| checker.in_module(None, |checker| checker.resolve_type(*ty))));
+        let resolve =
+            |checker: &mut Self| checker.with_given(g, &given, |checker| checker.in_module(None, |checker| checker.resolve_type(*ty)));
+        let of = self.under_way(Work::Generic(g), |checker| checker.silently(resolve))?;
         (!of.is_error()).then_some(of)
     }
 
@@ -1192,17 +1251,14 @@ impl<'a> Checker<'a> {
         pairs: &[Arg],
         mut receiver: Option<Expr>,
         span: Span,
+        written: Option<Written>,
     ) -> Result<(FuncId, TyId, Vec<Expr>), Expr> {
-        let Some(funcs) = self.functions_written(g, pairs) else {
-            self.values_alone(g, pairs);
-            return Err(Expr::error(span));
+        let Written { funcs, given, said, .. } = match written {
+            Some(written) => written,
+            None => self.comptime_read(g, pairs, &receiver, span.start),
         };
-        let mut wrong = false;
-        let given = self.comptime_written(g, pairs, &receiver, &funcs, span.start, &mut |given| {
-            wrong |= given.is_none();
-            !wrong
-        });
-        let made = if wrong { None } else { self.function_given(g, given, &funcs, span.start) };
+        self.diagnostics.extend(said);
+        let made = funcs.and_then(|funcs| self.function_given(g, given, &funcs, span.start));
         let Some((id, signature)) = made else {
             self.values_alone(g, pairs);
             return Err(Expr::error(span));
@@ -1222,37 +1278,41 @@ impl<'a> Checker<'a> {
         Ok((id, signature.result, values))
     }
 
-    /// The types and the numbers written in a call, each for its parameter,
-    /// with the functions: each once those that its type names are known.
-    /// The receiver may be the number of one, `(21).twice()`. `goes_on`:
-    /// whether to, after what was found for one.
-    fn comptime_written(
-        &mut self,
-        g: usize,
-        pairs: &[Arg],
-        receiver: &Option<Expr>,
-        funcs: &[FuncArg],
-        at: u32,
-        goes_on: &mut dyn FnMut(&Option<Given>) -> bool,
-    ) -> Vec<Option<Given>> {
+    /// The comptime arguments written in a call, each for its parameter and
+    /// each read once: the functions, then the types and the numbers, each
+    /// once those that its type names are known. The receiver may be the
+    /// number of one, `(21).twice()`. Nothing is read after one that is
+    /// refused, and what is said of them is kept for where the call is.
+    fn comptime_read(&mut self, g: usize, pairs: &[Arg], receiver: &Option<Expr>, at: u32) -> Written {
+        let said = self.diagnostics.len();
         let mut given = vec![None; self.generics[g].params.len()];
-        for func in funcs {
+        let funcs = self.functions_written(g, pairs);
+        let mut read = Vec::new();
+        for func in funcs.iter().flatten() {
             given[func.param] = Some(Given::Func(func.id));
         }
+        let mut right = funcs.is_some();
         for param in self.generics[g].order.clone() {
-            let Some(arg) = pairs.iter().find(|arg| arg.param == param) else { continue };
-            let found = match self.generics[g].params[param].kind {
+            let Some(arg) = pairs.iter().find(|arg| arg.param == param).filter(|_| right) else { continue };
+            given[param] = match self.generics[g].params[param].kind {
                 Kind::Type(..) => self.type_argument(g, arg).map(Given::Type),
-                Kind::Number(..) => self.number_argument(g, arg, receiver, &given, at),
+                Kind::Number(..) => {
+                    read.extend(arg.unread());
+                    self.number_argument(g, arg, receiver, &given, at)
+                }
                 Kind::Func(_) | Kind::Value(..) => continue,
             };
-            let more = goes_on(&found);
-            given[param] = found;
-            if !more {
-                break;
-            }
+            right = given[param].is_some();
         }
-        given
+        Written { funcs: funcs.filter(|_| right), given, said: self.diagnostics.split_off(said), read }
+    }
+
+    /// Of a call that is refused before it is checked: what is said of the
+    /// comptime arguments that were read, and which of its arguments those are.
+    pub(super) fn read_for_call(&mut self, written: Option<Written>) -> Vec<ExprId> {
+        let Some(Written { said, read, .. }) = written else { return Vec::new() };
+        self.diagnostics.extend(said);
+        read
     }
 
     /// An argument written for a number parameter: a constant of the module
@@ -1798,7 +1858,7 @@ impl<'a> Checker<'a> {
                             _ => found.next(),
                         });
                         let given = given.collect();
-                        Some(checker.signature_given(g, given))
+                        checker.signature_given(g, given)
                     });
                     let before = read[..i].iter().filter(|of| !matches!(of, Read::Func(_))).count();
                     let want = signature.and_then(|signature| signature.params.get(before).copied());
@@ -1993,7 +2053,7 @@ impl<'a> Checker<'a> {
         }
         let given: Vec<Given> = given.into_iter().flatten().collect();
         let said = self.diagnostics.len();
-        let signature = self.signature_given(g, given.clone());
+        let signature = self.signature_given(g, given.clone())?;
         let own = self.diagnostics.split_off(said);
         signature.params.iter().chain([&signature.result]).for_each(|&ty| {
             self.refused_there(ty);
@@ -2187,7 +2247,7 @@ impl<'a> Checker<'a> {
         self.generics[g].known.insert(plain, number);
         self.instances.queue.push_back(number);
         let said = self.diagnostics.len();
-        let signature = self.signature_given(g, given);
+        let signature = self.signature_given(g, given).expect("a call resolves the signature before it asks for the instance");
         self.said_in_instance(number, said);
         let info = &mut self.funcs[id.0 as usize];
         (info.params, info.result) = (signature.params.clone(), signature.result);
