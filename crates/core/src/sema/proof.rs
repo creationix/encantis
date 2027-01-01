@@ -823,8 +823,7 @@ impl<'a> Checker<'a> {
     /// where a number that is written has the type it is written with.
     fn part_most(&mut self, value: &Expr, declared: bool, out: &mut Vec<Option<Count>>) {
         let ty = value.ty();
-        let count = self.types().count(ty) as usize;
-        let typed = |checker: &Self, ty: TyId, out: &mut Vec<Option<Count>>| out.extend(checker.registers_most(ty, count));
+        let typed = |checker: &Self, given: TyId, out: &mut Vec<Option<Count>>| out.extend(checker.registers_most(given, ty));
         if declared {
             return typed(self, ty, out);
         }
@@ -832,7 +831,7 @@ impl<'a> Checker<'a> {
             // (and what the type it is declared with says)
             let state = self.state.as_ref();
             let held = values.map(|held| state?.facts.most(held?));
-            out.extend(held.zip(self.registers_most(ty, count)).map(|(held, most)| Count::least_of(held.into_iter().chain(most))));
+            out.extend(held.zip(self.registers_most(ty, ty)).map(|(held, most)| Count::least_of(held.into_iter().chain(most))));
             return;
         }
         match &value.kind {
@@ -922,25 +921,6 @@ impl<'a> Checker<'a> {
         parts.iter_mut().filter(|ty| ty.is_none_or(|ty| types.untyped(ty))).for_each(|ty| *ty = Some(agreed));
     }
 
-    /// The type that the part for a field of `ty` has in the type that its
-    /// literal was given. That type has the fields of a literal as they are
-    /// written, so one that is given by its name is found by it.
-    fn part_given(&self, given: Option<TyId>, ty: TyId, field: usize) -> Option<TyId> {
-        match self.types().kind(given?) {
-            TyKind::Tuple(fields) => {
-                let name = match self.types().kind(ty) {
-                    TyKind::Tuple(own) => own.get(field)?.name.as_ref(),
-                    _ => None,
-                };
-                let named = name.and_then(|name| fields.iter().find(|field| field.name.as_ref() == Some(name)));
-                let placed = || fields.get(field).filter(|field| name.is_none() || field.name.is_none());
-                named.or_else(placed).map(|field| field.ty)
-            }
-            TyKind::Array { elem, .. } => Some(*elem),
-            _ => None,
-        }
-    }
-
     /// What each register of a value holds, and the most its type says it
     /// is. `given`: the type the value had before it was given to a place
     /// of a type written.
@@ -969,7 +949,7 @@ impl<'a> Checker<'a> {
         // comparison with none is of the variable it names (reference 2.5)
         if let Some(values) = self.values_read(value) {
             let values: Vec<Option<Value>> = values.collect();
-            let most = self.registers_most(given.unwrap_or(ty), count);
+            let most = self.registers_most(given.unwrap_or(ty), ty);
             let optional: Vec<bool> = self.optional_registers(ty).collect();
             return out.extend(values.into_iter().zip(optional).zip(most).map(|((held, optional), most)| {
                 let held = held.filter(|_| !optional);
@@ -986,7 +966,7 @@ impl<'a> Checker<'a> {
                     // (one that had no type where it was written has the one
                     // that its literal met)
                     let own = types.as_ref().and_then(|types| types[part]).filter(|&ty| !self.types().untyped(ty));
-                    let own = own.or_else(|| self.part_given(given, ty, field));
+                    let own = own.or_else(|| self.types().field_given(given?, ty, field));
                     self.registers_held(&parts[part], own, out);
                     // (a number is also what the type it has in the literal
                     // says: a constant that had no type where it was
@@ -1015,7 +995,7 @@ impl<'a> Checker<'a> {
                 out.push((holds, None));
             }
             _ => {
-                let most = self.registers_most(given.unwrap_or(ty), count);
+                let most = self.registers_most(given.unwrap_or(ty), ty);
                 // (what is read whole is read in each of its parts)
                 let read = match &value.kind {
                     ExprKind::At { address, offset, when, .. } => {
@@ -1178,42 +1158,18 @@ impl<'a> Checker<'a> {
         types.leaves(ty).into_iter().flat_map(|(_, part)| std::iter::repeat_n(types.present(part).is_some(), types.count(part) as usize))
     }
 
-    /// The most that each of the `count` registers of a value of a type
-    /// is, where the type says it.
-    pub(super) fn registers_most(&self, ty: TyId, count: usize) -> Vec<Option<Count>> {
-        let mut bounds = Vec::new();
-        self.register_bounds(ty, &mut bounds);
-        bounds.resize(count, None);
-        bounds.into_iter().map(|bound: Option<Count>| bound.map(|bound| bound.less(1u64))).collect()
-    }
-
-    /// The bound of each register of a value of a type, where it has one.
-    fn register_bounds(&self, ty: TyId, out: &mut Vec<Option<Count>>) {
-        match self.types().kind(ty) {
-            TyKind::Tuple(fields) => {
-                for field in &fields.clone() {
-                    self.register_bounds(field.ty, out);
-                }
-            }
-            TyKind::Array { len, elem } => {
-                let (len, elem) = (len.laid(), *elem);
-                let mut one = Vec::new();
-                self.register_bounds(elem, &mut one);
-                // (an array of no range has none to give, however long)
-                if one.iter().all(Option::is_none) {
-                    out.resize(out.len() + one.len() * len as usize, None);
-                } else {
-                    for _ in 0..len {
-                        out.extend(one.iter().cloned());
-                    }
-                }
-            }
-            _ => {
-                let count = self.types().count(ty) as usize;
-                let bound = if count == 1 && self.width(ty).is_some() { self.types().bound(ty) } else { None };
-                out.resize(out.len() + count.max(usize::from(bound.is_some())), bound);
-            }
+    /// The most that each register of a value of `ty` is, as `given` says
+    /// it: the type of what that value is made of, or `ty` itself. Each part
+    /// has the range of the part it comes from (`Types::parts_given`), and a
+    /// slice has none, whatever gives it.
+    pub(super) fn registers_most(&self, given: TyId, ty: TyId) -> Vec<Option<Count>> {
+        let types = self.types();
+        let mut out = Vec::with_capacity(types.count(ty) as usize);
+        for (from, to) in types.parts_given(given, ty) {
+            let most = from.filter(|_| types.count(to) == 1).and_then(|from| self.most_written(from));
+            out.resize(out.len() + types.count(to) as usize, most);
         }
+        out
     }
 
     /// The most a word is by the width of the unsigned type it had, however

@@ -1728,6 +1728,57 @@ impl Types {
         out
     }
 
+    /// The parts of a value of `to` that are no struct, tuple or array, in
+    /// the order of their registers, each with the type of what it is given
+    /// in a value of `from`: none where that has nothing for it. The two are
+    /// gone through together, as a literal is given to a place part by part,
+    /// so what comes after an address that becomes a slice, or a field that
+    /// is given by its name, is still met by its own. What is said of two
+    /// types by their registers is said by this: the numbers of the
+    /// registers are not the same in both.
+    pub fn parts_given(&self, from: TyId, to: TyId) -> Vec<(Option<TyId>, TyId)> {
+        let mut out = Vec::new();
+        let mut todo = vec![(Some(from), to)];
+        while let Some((from, to)) = todo.pop() {
+            match self.held(to) {
+                TyKind::Tuple(fields) => {
+                    let given = |at| from.and_then(|from| self.field_given(from, to, at));
+                    todo.extend((0..fields.len()).rev().map(|at| (given(at), fields[at].ty)));
+                }
+                TyKind::Array { len, elem } => {
+                    let each = match from.map(|from| self.held(from)) {
+                        Some(TyKind::Array { elem, .. }) => Some(*elem),
+                        _ => None,
+                    };
+                    if self.count(*elem) > 0 {
+                        todo.extend((0..len.laid()).map(|_| (each, *elem)));
+                    }
+                }
+                _ => out.push((from, to)),
+            }
+        }
+        out
+    }
+
+    /// The type that the part for a field of `ty` has in `given`, the type
+    /// of a literal that is given for one of `ty`. That type has the fields
+    /// as they are written, so one that is given by its name is found by it.
+    pub fn field_given(&self, given: TyId, ty: TyId, field: usize) -> Option<TyId> {
+        match (self.kind(given), self.kind(ty)) {
+            (TyKind::Tuple(fields), of) => {
+                let name = match of {
+                    TyKind::Tuple(own) => own.get(field)?.name.as_ref(),
+                    _ => None,
+                };
+                let named = name.and_then(|name| fields.iter().find(|field| field.name.as_ref() == Some(name)));
+                let placed = || fields.get(field).filter(|field| name.is_none() || field.name.is_none());
+                named.or_else(placed).map(|field| field.ty)
+            }
+            (TyKind::Array { elem, .. }, _) => Some(*elem),
+            _ => None,
+        }
+    }
+
     /// The same with the two numbers that a slice is: each register of a
     /// value that holds no enum, where it starts, and the scalar it is.
     pub fn layout(&self, ty: TyId) -> Vec<(u64, TyId)> {

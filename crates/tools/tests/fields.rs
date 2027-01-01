@@ -218,3 +218,58 @@ fn an_address_worked_out_to_0_is_refused_where_it_is_left_out() {
         }
     });
 }
+
+/// Each part of a literal has the range of what it is given, by every way
+/// that a literal comes to a variable, wherever it stands among parts that
+/// are held in more numbers than what they are given: the one that has none
+/// proves no index, and the one that has proves it still.
+#[test]
+fn a_part_has_the_range_of_what_it_is_given() {
+    const WAYS: [(&str, &str); 7] = [
+        ("let w: T = if c { A } else { B }", "w"),
+        ("let w: T = if c { A } elif x > 9 { B } else { A }", "w"),
+        ("let w: T = if c { A } else { if x > 9 { B } else { A } }", "w"),
+        ("let w: [2]T = [A; 2]", "w[1]"),
+        ("let w: [2]T = [A, if c { A } else { B }]", "w[1]"),
+        ("let w: (n: u32, t: T, m: u32) = (x, if c { A } else { B }, x)", "w.t"),
+        ("let w: (n: u32, t: [2]T) = (t: [if c { A } else { B }; 2], n: x)", "w.t[0]"),
+    ];
+    // What a part is, and what two literals give it
+    const PARTS: [(&str, &str, &str); 7] = [
+        ("[]u8", "four", "\"ab\""),
+        ("?[]u8", "four", "none"),
+        ("?[]u8", "maybe", "four"),
+        ("E", "Nil", "One(x)"),
+        ("u64", "b", "7"),
+        ("(s: []u8, k: u32)", "(four, x)", "(k: x, s: four)"),
+        ("[2][]u8", "[four, four]", "[\"ab\", \"cd\"]"),
+    ];
+    encantis_cli::with_stack(|| {
+        let mut wrong = Vec::new();
+        for (ty, a, b) in PARTS {
+            for (way, place) in WAYS {
+                let a = [format!("({a}, x, x & 3)"), format!("(low: x & 3, part: {a}, at: x)")];
+                let b = [format!("({b}, x, x & 1)"), format!("(at: x, low: x & 1, part: {b})")];
+                for (a, b) in a.iter().flat_map(|a| b.iter().map(move |b| (a, b))) {
+                    let given = way.replace('A', a).replace('B', b);
+                    let program = |part: &str| {
+                        format!(
+                            "type T = (part: {ty}, at: u32, low: u32)\nenum E {{ Nil, One(n: u32) }}\ndata four: *[4]u8 = [1, 2, 3, 4]\n\
+                             func f(x: u32, b: u8, c: bool, maybe: ?*[4]u8) -> u8 {{\n  {given}\n  return four[{place}.{part}]\n}}\n\
+                             test \"t\" {{ assert f(7, 1, true, none) == 4 }}\n"
+                        )
+                    };
+                    match bytes_of(&program("low"), true, false).and_then(|bytes| run_tests(&bytes)) {
+                        Ok(1) => {}
+                        other => wrong.push(format!("{ty}: {given}: the part below 4 gives {other:?}")),
+                    }
+                    match bytes_of(&program("at"), true, false) {
+                        Err(why) if why.contains("runtime index on *[4]u8 requires") => {}
+                        other => wrong.push(format!("{ty}: {given}: the other part gives {:?}", other.map(|_| "a module"))),
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+    });
+}

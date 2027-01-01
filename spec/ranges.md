@@ -3655,6 +3655,62 @@ func a(x: u32, p: *[12]u8) -> u8 {
 test "the part is the part" { assert a(7, &[1:u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) == 4 }
 ```
 
+So it is where a part before it is given something that is held in fewer numbers than the part is: an address for a slice, which is an address and a length. The literal may be a branch of an `if`, be repeated, or be a part of another.
+
+```ents
+type Item = (tag: []u8, at: u32, kind: u32)
+enum E { Nil, One(n: u32) }
+data four: *[4]u8 = [1, 2, 3, 4]
+func branch(x: u32, c: bool) -> u8 {
+  let w: Item = if c { (four, x, x & 3) } else { ("old", x, x & 1) }
+  return four[w.at]
+}
+func third(x: u32, c: bool) -> u8 {
+  let w: Item = if c { (four, x, 1) } elif x > 9 { ("old", x, 2) } else { (kind: 3, at: x, tag: four) }
+  return four[w.at]
+}
+func repeated(x: u32) -> u8 {
+  let w: [2]Item = [(four, x, x & 3); 2]
+  return four[w[1].at]
+}
+func inside(x: u32, c: bool) -> u8 {
+  let w: (item: Item, n: u32) = (if c { (four, x, x & 3) } else { (four, x, 0) }, x)
+  return four[w.item.at]
+}
+func wide(x: u32, b: u8, c: bool) -> u8 {
+  let w: (n: u64, s: ?[]u8, e: E, at: u32, k: u32) = if c { (b, four, Nil, x, x & 3) } else { (b, none, One(x), x, 1) }
+  return four[w.at]
+}
+```
+
+```errors
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+```ents
+type Item = (tag: []u8, at: u32, kind: u32)
+def new_kind = 1:u32
+def old_kind = 2:u32
+data marks = mut [0:u8; 4]
+data other = mut [0:u8; 64]
+func mark(at: u32, new: bool) -> bool {
+  let i: Item = if new { ("new", at, new_kind) } else { ("old", at, old_kind) }
+  if let p = &marks[i.at] {
+    p.* = 7
+    return true
+  }
+  return false
+}
+test "a mark past the four is left out" {
+  assert !mark(20, true) && mark(3, false) && marks[3] == 7
+  for b in other { assert b == 0 }
+}
+```
+
 ## The length of a slice is a register of its variable
 
 An assignment to `s.len` or `s.ptr` writes that register of the variable `s`, and no memory. What a nested function, a deferred call or a loop knows of the slice's length ends at an assignment to `s.len`, and what it has read through the slice at one to `s.ptr`, which leaves the length as it is.
@@ -6286,6 +6342,29 @@ test "each index is one of the array" {
   assert smaller(1) == 3 && smaller(9) == 1 && ranged(0, 2) == 2 && ranged(9, 2) == 3
   assert before(9, 1) == 7 && before(0, 100) == 0
 }
+```
+
+Of a struct each part has the larger range of its two, also where a slice in the one on the right is written as an address and a length, in either order.
+
+```ents
+type Q = (k: u32#2, s: []u8, d: u32#4)
+data four: *[4]u8 = [1, 2, 3, 4]
+func placed(qs: []Q, i: u32, x: u32) -> u32 => (qs[i] ?? (x & 1, (four, 2), x & 15)).d
+func named(qs: []Q, i: u32, x: u32) -> u32 {
+  let q = qs[i] ?? (d: x & 15, s: (len: 3, ptr: four), k: x & 1)
+  return q.d + q.s.len
+}
+test "the part that is wider" { assert placed(&[], 0, 31) == 15 && named(&[(1, "ab", 3)], 0, 31) == 5 && named(&[], 0, 31) == 18 }
+```
+
+```ents
+type Q = (k: u32#2, s: []u8, d: u32#4)
+data four: *[4]u8 = [1, 2, 3, 4]
+func placed(qs: []Q, i: u32, x: u32) -> u8 => four[(qs[i] ?? (x & 1, (four, 2), x & 15)).d]
+```
+
+```errors
+index type u32#16 may exceed *[4]u8 bounds (max index 15 >= 4) — narrow the index range to fit, or use '??'
 ```
 
 The two sides of a `??` agree part by part, as the branches of an `if` do: each field of a tuple and the elements of an array have the larger of the two bounds. So a fallback with any number gives any number, and one in the range leaves the range.

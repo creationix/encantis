@@ -5425,15 +5425,14 @@ impl<'a> Checker<'a> {
         }
         let own = self.id_of(&fallback.ty);
         let own = self.type_read(own, Some(fallback));
+        let own = if Self::open(fallback) { self.pairs_as_slices(own, elem) } else { own };
         let said = self.diagnostics.len();
         let agreed = self.agree_types(&[(elem, None), (own, Some(fallback))], Set::Branches, Some(given));
         self.diagnostics.truncate(said);
         let types = self.types();
         let unranged = |ty: TyId| types.base(types.plain(ty));
-        let each = |from: TyId, to: TyId| {
-            let (from, to) = (types.leaves(from), types.leaves(to));
-            from.len() == to.len() && from.iter().zip(&to).all(|((_, from), (_, to))| types.widens(*from, *to))
-        };
+        let each =
+            |from: TyId, to: TyId| types.parts_given(from, to).iter().all(|&(from, to)| from.is_some_and(|from| types.widens(from, to)));
         let met = |from: TyId, to: TyId| types.widens(from, to) || (Self::open(fallback) && each(from, to));
         match agreed {
             Ok(agreed) if types.same(agreed, elem) => (given, elem),
@@ -5442,8 +5441,8 @@ impl<'a> Checker<'a> {
             // that the two agree on, a `u64#9` beside a `u32#5`, and so is
             // each number of a literal)
             Ok(agreed) if met(agreed, unranged(elem)) => {
-                let (ty, count) = (unranged(elem), types.count(agreed) as usize);
-                let most = self.registers_most(agreed, count);
+                let ty = unranged(elem);
+                let most = self.registers_most(agreed, ty);
                 let ty = self.with_most(ty, &mut most.into_iter());
                 let ty = if self.types().same(ty, elem) { elem } else { ty };
                 (ty, ty)
@@ -5452,6 +5451,30 @@ impl<'a> Checker<'a> {
             // part that agrees on more than the type has, or on nothing)
             Ok(_) if self.is_compound(own) && !types.same(unranged(elem), elem) => (unranged(elem), unranged(elem)),
             _ => (given, given),
+        }
+    }
+
+    /// The type of a literal that is given for one of `want`, where each
+    /// pair of an address and a length that stands for a slice there is one:
+    /// that is what agrees with the slice beside it.
+    fn pairs_as_slices(&mut self, own: TyId, want: TyId) -> TyId {
+        let types = self.types();
+        match (types.kind(own).clone(), types.held(want)) {
+            (TyKind::Tuple(fields), TyKind::Slice { .. }) if fields.len() == 2 => want,
+            (TyKind::Tuple(fields), TyKind::Tuple(_)) => {
+                let wants: Vec<Option<TyId>> = (0..fields.len()).map(|at| types.field_given(want, own, at)).collect();
+                let mut wants = wants.into_iter();
+                let fields = fields.with(|field| match wants.next().flatten() {
+                    Some(want) => self.pairs_as_slices(field.ty, want),
+                    None => field.ty,
+                });
+                self.program.types.tuple(fields)
+            }
+            (TyKind::Array { len, elem }, &TyKind::Array { elem: want, .. }) => {
+                let elem = self.pairs_as_slices(elem, want);
+                self.program.types.array(len, elem)
+            }
+            _ => own,
         }
     }
 

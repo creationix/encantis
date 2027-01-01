@@ -26,6 +26,13 @@ func put(q: *mut Q, v: u32) -> u32 {
 const PARAMETERS: &str =
     "x: u32, y: u32, r: u32#12, b: u8, h: u16, w: u64, s: []u8, u: []u8, p: *[12]u8, q: *mut Q, e: E, o: ?[]u8, z: ?*[12]u8, c: *mut [4]u32#12";
 
+/// What it is called with by a function that has the same parameters.
+const ARGUMENTS: &str = "x, y, r, b, h, w, s, u, p, q, e, o, z, c";
+
+/// The parts that a struct is made of (`Edge::given`), a number the most
+/// often. What is given for the others may be held in fewer registers.
+const PARTS: [&str; 9] = ["u32", "u32", "u32", "[]u8", "[]u8", "?[]u8", "E", "u64", "(s: []u8, i: u32)"];
+
 /// The numbers at which a `u8`, a `u16`, an `i32` and a `u32` end, and those
 /// beside them: what is computed with one of them is where a sum wraps, and
 /// 12 less than the most is what a number below 12 still fits under.
@@ -57,21 +64,29 @@ struct Edge<'r> {
     /// And those of a signed type, which are compared as unsigned numbers
     signed: Vec<String>,
     names: usize,
+    /// The types and functions of the program beside `f`
+    beside: String,
 }
 
 /// A program of one function, `f`.
 pub fn program(rng: &mut Rng) -> String {
     let vars = ["x", "y"].map(String::from).to_vec();
-    let mut edge = Edge { rng, lines: Vec::new(), depth: 1, vars, counters: Vec::new(), signed: Vec::new(), names: 0 };
+    let mut edge =
+        Edge { rng, lines: Vec::new(), depth: 1, vars, counters: Vec::new(), signed: Vec::new(), names: 0, beside: String::new() };
     edge.line("let t: u32 = 0");
-    for _ in 0..1 + edge.rng.below(2) {
+    // (a program of its own, as most of the others are refused)
+    let given = edge.rng.chance(15);
+    if given {
+        edge.given();
+    }
+    for _ in 0..if given { 0 } else { 1 + edge.rng.below(2) } {
         if edge.rng.chance(40) {
             edge.other();
         }
         edge.goal(2);
     }
     edge.line("return t");
-    format!("{PRELUDE}func f({PARAMETERS}) -> u32 {{\n{}\n}}\n", edge.lines.join("\n"))
+    format!("{PRELUDE}{}func f({PARAMETERS}) -> u32 {{\n{}\n}}\n", edge.beside, edge.lines.join("\n"))
 }
 
 impl Edge<'_> {
@@ -444,6 +459,144 @@ impl Edge<'_> {
                     edge.other();
                     edge.holds(&index, "o.len", &mut |edge| edge.line(&format!("t += o[{index}]")));
                 });
+            }
+        }
+    }
+
+    /// What a part of a struct is given (`PARTS`): often something with
+    /// other registers than the part has, and a number in a range or not. An
+    /// address and a length are no slice beside one, so only a literal that
+    /// is `alone` has them.
+    fn part(&mut self, kind: usize, alone: bool) -> String {
+        // (now and then one with a range that is to be found out)
+        let n = if self.rng.chance(20) { self.number(1) } else { self.one(&["x", "y", "s.len", "(x + 1)"]).into() };
+        let k = self.small();
+        match kind {
+            0..=2 => match self.rng.below(5) {
+                0 | 1 => format!("({n} & {})", self.one(&["3", "1", "7"])),
+                2 => self.one(&["r", "b", "1"]).into(),
+                _ => n,
+            },
+            3 | 4 => match self.rng.below(4) {
+                0 if alone => format!("(p.ptr, {n})"),
+                1 if alone => format!("(len: {k}, ptr: p.ptr)"),
+                _ => self.one(&["p", "p", "few", "\"abc\"", "s", "few[..]"]).into(),
+            },
+            5 => self.one(&["p", "p", "none", "o", "z", "s"]).into(),
+            6 => match self.rng.below(3) {
+                0 => "Nil".into(),
+                1 => format!("Near({}, {n})", k.min(11)),
+                _ => format!("Far({n}, {k})"),
+            },
+            7 => self.one(&["b", "h", "w", "r", "7"]).into(),
+            _ => format!("({}, {})", self.one(&["p", "few", "s"]), self.part(0, alone)),
+        }
+    }
+
+    /// A struct of the parts, in order or by their names in any.
+    fn parts(&mut self, kinds: &[usize], alone: bool) -> String {
+        let mut parts: Vec<String> = kinds.iter().map(|&kind| self.part(kind, alone)).collect();
+        if self.rng.chance(40) {
+            parts.iter_mut().enumerate().for_each(|(i, part)| *part = format!("f{i}: {part}"));
+            for i in (1..parts.len()).rev() {
+                parts.swap(i, self.rng.below(i + 1));
+            }
+        }
+        format!("({})", parts.join(", "))
+    }
+
+    /// One such struct, or several of which a condition picks one.
+    fn picked(&mut self, kinds: &[usize]) -> String {
+        if self.rng.chance(20) {
+            return self.parts(kinds, true);
+        }
+        let (a, b) = (self.parts(kinds, false), self.parts(kinds, false));
+        match self.rng.below(4) {
+            0 | 1 => format!("if {} {{ {a} }} else {{ {b} }}", self.said("x", "12")),
+            2 => format!("if y > 3 {{ {a} }} else {{ if x == 2 {{ {b} }} else {{ {} }} }}", self.parts(kinds, false)),
+            _ => format!("if y > 3 {{ {a} }} elif x == 2 {{ {b} }} else {{ {} }}", self.parts(kinds, false)),
+        }
+    }
+
+    /// A struct whose parts are given something narrower than they are, a
+    /// slice an address and a `u64` a `u8`, so that a part has another place
+    /// among the registers of what it is given than it has in the struct.
+    /// It comes to a variable in one of many ways, and each number of it is
+    /// an index.
+    fn given(&mut self) {
+        // (two numbers at least, and one part that is no number)
+        let mut kinds = vec![0, 0];
+        for of in [3..PARTS.len(), 0..PARTS.len()].into_iter().take(1 + self.rng.below(2)) {
+            let kind = of.start + self.rng.below(of.len());
+            kinds.insert(self.rng.below(kinds.len() + 1), kind);
+        }
+        let fields: Vec<String> = kinds.iter().enumerate().map(|(i, &kind)| format!("f{i}: {}", PARTS[kind])).collect();
+        let mut ty = format!("({})", fields.join(", "));
+        if self.rng.chance(50) {
+            let name = self.name("T");
+            self.beside += &format!("type {name} = {ty}\n");
+            ty = name;
+        }
+        let name = self.name("j");
+        let of = match self.rng.below(8) {
+            0 | 1 => {
+                let value = self.picked(&kinds);
+                self.line(&format!("let {name}: {ty} = {value}"));
+                name
+            }
+            2 => {
+                let value = self.picked(&kinds);
+                self.line(&format!("let {name}: [2]{ty} = [{value}; 2]"));
+                format!("{name}[1]")
+            }
+            3 => {
+                let (a, b) = (self.parts(&kinds, false), self.picked(&kinds));
+                self.line(&format!("let {name}: [2]{ty} = [{a}, {b}]"));
+                format!("{name}[{}]", self.rng.below(2))
+            }
+            // (the fallback beside what lies in memory)
+            4 => {
+                let (a, b, other, rows) = (self.parts(&kinds, false), self.parts(&kinds, false), self.picked(&kinds), self.name("j"));
+                self.line(&format!("let {rows}: []{ty} = &[{a}, {b}]"));
+                self.line(&format!("let {name} = {rows}[y] ?? ({other})"));
+                name
+            }
+            5 => {
+                let (value, n) = (self.picked(&kinds), self.number(1));
+                self.line(&format!("let {name}: (s: []u8, n: {ty}, z: u32) = (p, {value}, {n})"));
+                format!("{name}.n")
+            }
+            // (what another function returns is of its parameters alone)
+            6 => {
+                let own = (std::mem::take(&mut self.vars), std::mem::take(&mut self.counters), std::mem::take(&mut self.signed));
+                self.vars = vec!["x".into(), "y".into()];
+                let value = self.picked(&kinds);
+                (self.vars, self.counters, self.signed) = own;
+                self.beside += &format!("func {name}_of({PARAMETERS}) -> {ty} => {value}\n");
+                self.line(&format!("let {name} = {name}_of({ARGUMENTS})"));
+                name
+            }
+            _ => {
+                let value = self.picked(&kinds);
+                let takers: Vec<String> = (0..kinds.len()).map(|i| format!("{name}_{i}")).collect();
+                self.line(&format!("let ({}): {ty} = {value}", takers.join(", ")));
+                name + "_"
+            }
+        };
+        let field = |i: usize| if of.ends_with('_') { format!("{of}{i}") } else { format!("{of}.f{i}") };
+        let numbers = kinds.iter().enumerate().filter_map(|(i, kind)| match kind {
+            0..=2 => Some(field(i)),
+            8 => Some(format!("{}.i", field(i))),
+            _ => None,
+        });
+        // (one that is tested is never refused)
+        for index in numbers.collect::<Vec<String>>() {
+            let from = self.one(&["p", "p", "few", "c"]);
+            if self.rng.chance(92) {
+                let element = self.name("m");
+                self.line(&format!("if let {element} = {from}[{index}] {{ t += {element} }}"));
+            } else {
+                self.line(&format!("t += {from}[{index}]"));
             }
         }
     }

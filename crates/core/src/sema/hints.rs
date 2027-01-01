@@ -1052,40 +1052,15 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Whether a value of one type is a value of another, register by
-    /// register: each is at most what the other takes.
+    /// Whether a value of one type is a value of another, part by part:
+    /// each number is at most what the other takes.
     fn fits_registers(&self, from: TyId, to: TyId) -> bool {
-        let (mut have, mut want) = (Vec::new(), Vec::new());
-        self.register_mosts(from, &mut have);
-        self.register_mosts(to, &mut want);
-        have.len() == want.len()
-            && have.iter().zip(&want).all(|(have, want)| match (have, want) {
-                (_, None) => true,
-                (Some(have), Some(want)) => have.at_most(want).may(),
-                (None, Some(_)) => false,
-            })
-    }
-
-    /// The most each register of a value of a type can be, where its type
-    /// says so.
-    fn register_mosts(&self, ty: TyId, out: &mut Vec<Option<Count>>) {
-        match self.types().kind(ty) {
-            TyKind::Tuple(fields) => {
-                for field in fields {
-                    self.register_mosts(field.ty, out);
-                }
-            }
-            TyKind::Array { len, elem } => {
-                for _ in 0..len.laid() {
-                    self.register_mosts(*elem, out);
-                }
-            }
-            _ => {
-                let count = self.types().count(ty) as usize;
-                let most = if count == 1 { self.most_of_type(ty).filter(|_| self.types().bound(ty).is_some()) } else { None };
-                out.resize(out.len() + count, most);
-            }
-        }
+        let (have, want) = (self.registers_most(from, to), self.registers_most(to, to));
+        have.iter().zip(&want).all(|(have, want)| match (have, want) {
+            (_, None) => true,
+            (Some(have), Some(want)) => have.at_most(want).may(),
+            (None, Some(_)) => false,
+        })
     }
 
     /// The function is checked: says which assignment ended the range a
