@@ -80,8 +80,13 @@ impl Read {
 
     /// The place of an offset, as `file:line:column`, from 1.
     pub fn at(&self, offset: usize) -> Option<String> {
-        let [source, line, column] = self.place(offset)?;
-        Some(format!("{}:{}:{}", self.sources[source], line + 1, column + 1))
+        self.place(offset).map(|place| self.named(place))
+    }
+
+    /// A place as `file:line:column`, from 1. Maps of the same sources may
+    /// number them differently: each by where its code first comes from them.
+    fn named(&self, [source, line, column]: [usize; 3]) -> String {
+        format!("{}:{}:{}", self.sources[source], line + 1, column + 1)
     }
 
     /// The source from a place on.
@@ -364,11 +369,11 @@ fn computes_there(called: &str, read: &Read, place: [usize; 3]) -> bool {
 /// The places of a program's calls by the name of what each calls, and of
 /// its instructions that can trap by what each is, where the source has
 /// that: each is where it has to be.
-fn right_places(wasm: &[u8], map: &str, names: &[Option<String>]) -> HashSet<[usize; 3]> {
+fn right_places(wasm: &[u8], map: &str, names: &[Option<String>]) -> HashSet<String> {
     let Ok(map) = read(map) else { return HashSet::new() };
     let right = printed(wasm).into_iter().filter_map(|(at, line)| {
         let place = map.place(at)?;
-        is_there(&line, names, &map, place)?.then_some(place)
+        is_there(&line, names, &map, place)?.then(|| map.named(place))
     });
     right.collect()
 }
@@ -384,7 +389,7 @@ fn is_there(line: &str, names: &[Option<String>], read: &Read, place: [usize; 3]
 
 /// A map beside the oracle's: the same, where the modules are. `right` are
 /// the places of the program that are known to be right.
-fn compared(tally: &mut Tally, id: &str, (wasm, ours, build): (&[u8], &Mapped, &Build), right: &HashSet<[usize; 3]>, theirs: &Value) {
+fn compared(tally: &mut Tally, id: &str, (wasm, ours, build): (&[u8], &Mapped, &Build), right: &HashSet<String>, theirs: &Value) {
     let text = |key: &str| theirs.get(key).and_then(Value::as_str).unwrap_or("");
     let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
     if !text("wasm").starts_with(&hex(wasm)) {
@@ -463,7 +468,7 @@ pub fn printed(wasm: &[u8]) -> HashMap<usize, String> {
 ///   value is due, is at its `if`.
 /// - What a `def` computes where the program runs is where its name stands,
 ///   and not where the `def` is.
-fn known(ours: (&Read, [usize; 3]), theirs: (&Read, [usize; 3]), there: Option<bool>, right: &HashSet<[usize; 3]>) -> bool {
+fn known(ours: (&Read, [usize; 3]), theirs: (&Read, [usize; 3]), there: Option<bool>, right: &HashSet<String>) -> bool {
     let (own, their) = (ours.0.around(ours.1), theirs.0.around(theirs.1));
     let names = |def: &str| {
         let words = |text: &str| text.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word == def);
@@ -472,7 +477,7 @@ fn known(ours: (&Read, [usize; 3]), theirs: (&Read, [usize; 3]), there: Option<b
         source.get(source.len() - ours.0.from(ours.1).len()..end).is_some_and(words)
     };
     let of_def = || ours.0.def(ours.1).is_none() && theirs.0.def(theirs.1).is_some_and(names);
-    there.unwrap_or(right.contains(&ours.1)) && own.is_some() && own == their || there.is_none() && of_def()
+    there.unwrap_or_else(|| right.contains(&ours.0.named(ours.1))) && own.is_some() && own == their || there.is_none() && of_def()
 }
 
 /// What of an instruction can trap, as its text has it: none where it
@@ -532,7 +537,7 @@ export func f(x: f32, p: *u32) -> f32 {
     fn is_known(line: &str, ours: (usize, &str), theirs: (usize, &str)) -> bool {
         let read = Read { sources: vec!["a.ents".into()], contents: vec![TEXT.into()], segments: Vec::new(), trees: OnceCell::new() };
         let place = |(line, text): (usize, &str)| [0, line - 1, TEXT.lines().nth(line - 1).unwrap().rfind(text).unwrap()];
-        let right = HashSet::from([place((6, "g()")), place((6, "* p"))]);
+        let right = HashSet::from([(6, "g()"), (6, "* p")].map(|of| read.named(place(of))));
         let names = [Some("g".to_string()), Some("f".to_string())];
         known((&read, place(ours)), (&read, place(theirs)), is_there(line, &names, &read, place(ours)), &right)
     }
