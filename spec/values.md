@@ -11799,6 +11799,22 @@ func f(a: u32) { let x = (4294967295 + 1) >> a }
 4294967295 doesn't fit i32: write a type on the literals it is computed from
 ```
 
+An index of an array held by value is computed as any other is, though it picks the element where the program is compiled.
+
+```ents
+def third = 5000000000 % 3
+func read(vs: [3]u32) -> u32 => vs[4294967290 - 4294967289]
+func picked(c: bool, vs: [3]u32) -> u32 { vs[4294967290 % 3] = 1  return vs[third] }
+func right(vs: [3]u32) -> u32 => vs[(4294967290:u32) % 3] + vs[7 % 3]
+```
+
+```errors
+4294967290 doesn't fit i32: write a type on the literals it is computed from
+4294967289 doesn't fit i32: write a type on the literals it is computed from
+4294967290 doesn't fit i32: write a type on the literals it is computed from
+5000000000 doesn't fit i32: write a type on the literals it is computed from
+```
+
 ```ents
 global g2: i64 = 0
 global g3: i64 = 5
