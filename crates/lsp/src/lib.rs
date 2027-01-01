@@ -454,7 +454,7 @@ impl Server {
     /// name of it may be one of theirs.
     fn in_its_program(&self, request: &Request, document: &Document) -> Result<Option<Document>, Stop> {
         let Some((root, own)) = uri::path(&document.uri) else { return Ok(None) };
-        if others::imported(&document.reading().ast, &own).is_empty() {
+        if others::imported(document.reading(), &own).is_some_and(|files| files.is_empty()) {
             return Ok(None);
         }
         let (files, _) = self.files(request, root, &[])?;

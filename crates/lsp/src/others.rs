@@ -8,10 +8,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use encantis_core::diag::Severity;
 use encantis_core::load::{is_source, name_of, path_of, Given, Loader, Sources};
-use encantis_core::syntax::ast::{Ast, Decl, DeclKind};
-use encantis_core::syntax::lexer::is_ident_char;
-use encantis_core::syntax::read;
+use encantis_core::syntax::ast::{Decl, DeclKind};
+use encantis_core::syntax::lexer::{is_ident_char, Kw, Tok};
 use encantis_core::syntax::walk::Part;
+use encantis_core::syntax::{read, Reading};
 use encantis_core::{compile_sources, Compiled, Options};
 
 use crate::names::{meaning, same_for_the_host};
@@ -23,20 +23,24 @@ pub type Files = BTreeMap<String, Option<Given>>;
 pub type Imports = BTreeMap<String, BTreeSet<String>>;
 
 pub fn imports(files: &Files) -> Imports {
-    let of = |path: &str, file: &Given| imported(&read(&file.text).ast, path);
+    // (one that does not say of which files its imports are may import any)
+    let of = |path: &str, file: &Given| imported(&read(&file.text), path).unwrap_or_else(|| files.keys().cloned().collect());
     files.iter().map(|(path, file)| (path.clone(), file.as_ref().map_or(BTreeSet::new(), |file| of(path, file)))).collect()
 }
 
-/// The files that one imports, by its path.
-pub fn imported(ast: &Ast, path: &str) -> BTreeSet<String> {
-    let mut found = BTreeSet::new();
-    ast.every(&mut |part| {
+/// The files that one imports, by its path. None where an import in it is
+/// being written, and does not read.
+pub fn imported(file: &Reading, path: &str) -> Option<BTreeSet<String>> {
+    let (mut found, mut imports) = (BTreeSet::new(), 0);
+    file.ast.every(&mut |part| {
         let Part::Decl(Decl { kind: DeclKind::Import(import), .. }) = part else { return };
+        imports += 1;
         if is_source(&import.module.bytes) {
             found.insert(path_of(&String::from_utf8_lossy(&import.module.bytes), path));
         }
     });
-    found
+    let written = file.tokens.iter().filter(|token| token.kind == Tok::Kw(Kw::Import)).count();
+    (written == imports).then_some(found)
 }
 
 /// Files with all that they import.
@@ -81,7 +85,7 @@ pub fn hold(files: &Files, imports: &Imports, (own, after): (&str, &str), name: 
                 if let Some((path, _, word)) = words.find(|(_, file, word)| writes(&file.text, word)) {
                     return Err(format!("'{word}' is also written in {}, and {shown} is refused: {why}", name_of(path)));
                 }
-                let refused = |why| format!("{shown} imports this file and is refused, so what it makes of '{name}' is not known: {why}");
+                let refused = |why| format!("{shown} is refused, so what it makes of '{name}' is not known: {why}");
                 (compiled(files, entry, false).map_err(refused)?, false)
             }
         };

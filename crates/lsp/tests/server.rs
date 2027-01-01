@@ -833,8 +833,17 @@ fn a_rename_leaves_no_other_file_behind() {
     let why = |app: &str| renamed_beside(&[(APP, app)], text, "k");
     let unsure = "'x' is also written in app.ents, and app.ents is refused: unknown identifier 'nope'";
     assert_eq!(why("import \"./main\" (\"P\")\nfunc f(p: P) -> u32 => p.x + nope\n"), Err(unsure.to_string()));
-    let hidden = "app.ents imports this file and is refused, so what it makes of 'x' is not known: unknown identifier 'nope'";
+    let hidden = "app.ents is refused, so what it makes of 'x' is not known: unknown identifier 'nope'";
     assert_eq!(why("import \"./main\" (\"P\")\nfunc f(p: P) -> u32 => nope\n"), Err(hidden.to_string()));
+    // (an import that is being written may be one of any file)
+    let body = "\nfunc f(p: P) -> u32 {\n  return p.x\n}\n";
+    for import in
+        ["import \"./main\" (\"P\"", "import \"./main\" (\"P\" func)", "import \"./main (\"P\")", "import ./main (\"P\")", "import"]
+    {
+        let said = why(&format!("{import}{body}")).unwrap_err();
+        assert!(said.starts_with("'x' is also written in app.ents, and app.ents is refused: "), "{import}: {said}");
+    }
+    assert!(why(&format!("import \"env\" (\"P\" func p()){body}")).is_ok());
     // (the tests of a file are its own too)
     assert!(why("import \"./main\" (\"P\")\ntest \"t\" {\n  let p: P = (1, 2)\n  assert p.x == 1\n}\n").is_err());
     // What the host knows a global by is made of the names of its fields,
