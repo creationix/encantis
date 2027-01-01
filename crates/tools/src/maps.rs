@@ -416,7 +416,8 @@ fn compared(tally: &mut Tally, id: &str, (wasm, ours, build): (&[u8], &Mapped, &
                     }
                     let what = if at == function.start { "the function" } else { printed.get(&at).map_or("", String::as_str) };
                     let both = ours.place(at).zip(theirs.place(at));
-                    let there = |own| is_there(what, &names, &ours, own);
+                    let leaves = |own| what == "unreachable" && ours.name(own).0 == "if";
+                    let there = |own| is_there(what, &names, &ours, own).or_else(|| leaves(own).then_some(true));
                     if both.is_some_and(|(own, their)| known((&ours, own), (&theirs, their), there(own), right)) {
                         excused += 1;
                     } else {
@@ -458,7 +459,8 @@ pub fn printed(wasm: &[u8]) -> HashMap<usize, String> {
 ///   of `min`, is not used, or is a constant. So the two places are in one
 ///   statement, and ours is the instruction's: what it is stands there
 ///   (`is_there`), or, of any other, it is one of the places that are right
-///   by that (`right_places`).
+///   by that (`right_places`). The end of a branch that leaves, where a
+///   value is due, is at its `if`.
 /// - What a `def` computes where the program runs is where its name stands,
 ///   and not where the `def` is.
 fn known(ours: (&Read, [usize; 3]), theirs: (&Read, [usize; 3]), there: Option<bool>, right: &HashSet<[usize; 3]>) -> bool {
