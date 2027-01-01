@@ -449,11 +449,12 @@ pub struct Expr {
 }
 
 impl Expr {
-    /// Whether it is a slice made of its two parts, an address and a
-    /// length.
-    pub fn is_slice_pair(&self, types: &Types) -> bool {
-        matches!(self.kind, ExprKind::Tuple { .. })
-            && matches!(self.ty, Ty::Is(ty) if matches!(types.held(ty), super::types::TyKind::Slice { .. }))
+    /// The two fields of a value that is made of two, in the order that its
+    /// type has them: of a slice its address and its length, whichever of
+    /// them is written first.
+    pub fn pair(&self) -> Option<[&Expr; 2]> {
+        let ExprKind::Tuple { parts, order, literal: None, .. } = &self.kind else { return None };
+        (parts.len() == 2).then(|| [0, 1].map(|field| &parts[part_of(order, field)]))
     }
 
     /// Whether it gives no value at all: a call of a function with no
@@ -478,12 +479,9 @@ impl Expr {
     pub fn is_inner_cell(&self) -> bool {
         match &self.kind {
             ExprKind::Cell { stores, .. } => !stores.is_empty(),
-            ExprKind::Tuple { parts, literal: None, .. } => {
-                parts.len() == 2
-                    && matches!(&parts[0].kind, ExprKind::Cell { stores, .. } if !stores.is_empty())
-                    && parts[1].constant().is_some()
-            }
-            _ => false,
+            _ => self.pair().is_some_and(|[address, len]| {
+                matches!(&address.kind, ExprKind::Cell { stores, .. } if !stores.is_empty()) && len.constant().is_some()
+            }),
         }
     }
 
@@ -673,9 +671,7 @@ impl Expr {
             }
             // Data that is a slice: the address of the data with its
             // number of elements
-            ExprKind::Tuple { parts, literal: None, .. } if parts.len() == 2 && matches!(parts[0].kind, ExprKind::Data(_)) => {
-                parts[1].known()
-            }
+            ExprKind::Tuple { .. } => self.pair().filter(|[address, _]| matches!(address.kind, ExprKind::Data(_)))?[1].known(),
             ExprKind::View { of, from, to } => match of.known_length()? {
                 (Const::Int(n), idle) => {
                     let len = viewed_length(u32::try_from(n).ok()?, *from, *to)?;
@@ -767,7 +763,7 @@ pub enum ExprKind {
     Tuple {
         parts: Vec<Expr>,
         /// Where names give the fields in another order than the type has
-        /// them: the part of each field
+        /// them: the part of each field (`part_of`)
         order: Option<Vec<u32>>,
         /// Of a literal: the name each part is written with, and where. A
         /// destination still converts a literal part by part, by those
@@ -1414,6 +1410,13 @@ pub enum Stmt {
 /// memory to another, or store as zeros: from six on it is one
 /// `memory.copy` or `memory.fill` (reference 11.4).
 pub const MOST_MOVED: u64 = 5;
+
+/// The part of a field, by the number that the field has in its type. Parts
+/// lie in the order they are written in, which is not that of the fields where
+/// names say so (`ExprKind::Tuple::order`): what goes by a field asks here.
+pub fn part_of(order: &Option<Vec<u32>>, field: usize) -> usize {
+    order.as_ref().map_or(field, |order| order[field] as usize)
+}
 
 /// The byte a literal is made of, where it is constants whose bytes are
 /// all the same one (zeros, `[true; 8]`, `0xffff`). The checker asks where

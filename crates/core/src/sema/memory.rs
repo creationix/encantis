@@ -18,7 +18,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use super::hints::Cause;
-use super::hir::{Claim, DataId, Datum, Expr, ExprKind, Lay, LocalId, Ty, Within};
+use super::hir::{part_of, Claim, DataId, Datum, Expr, ExprKind, Lay, LocalId, Ty, Within};
 use super::optionals::NONE_OF_OPTIONALS;
 use super::sums::Side;
 use super::types::{Class, TyId, TyKind, Types};
@@ -2182,10 +2182,7 @@ impl<'a> Checker<'a> {
                         ExprKind::Tuple { parts, literal: Some(_), .. } if self.types().is_array(whole.ty()) => {
                             parts.iter().all(|part| self.makers(part, out))
                         }
-                        ExprKind::Tuple { parts, literal: Some(_), order, .. } => {
-                            let index = order.as_ref().map_or(*index, |order| order[*index as usize]);
-                            self.makers(&parts[index as usize], out)
-                        }
+                        ExprKind::Tuple { parts, literal: Some(_), order, .. } => self.makers(&parts[part_of(order, *index as usize)], out),
                         ExprKind::Repeat(element, ..) => self.makers(element, out),
                         _ => false,
                     })
@@ -2915,28 +2912,29 @@ impl<'a> Checker<'a> {
                 stores.push((None, value));
                 Some(Lay::Address(data, 0))
             }
-            ExprKind::Tuple { ref parts, .. } if value.is_inner_cell() => {
-                let (ExprKind::Cell { data, .. }, Some(Const::Int(len))) = (&parts[0].kind, parts[1].constant()) else { return None };
+            ExprKind::Tuple { .. } if value.is_inner_cell() => {
+                let [address, len] = value.pair()?;
+                let (ExprKind::Cell { data, .. }, Some(Const::Int(len))) = (&address.kind, len.constant()) else { return None };
                 let lay = Lay::Seq(vec![Lay::Address(*data, 0), Lay::Bytes(self.const_bytes(&Const::Int(len.clone()), TyId::U32))]);
                 stores.push((None, value));
                 Some(lay)
             }
             ExprKind::Tuple { parts, order, .. } => {
                 // (a slice is one part: both of its registers are stored
-                // where one is computed)
+                // where one is computed. Of a slice written as the two the
+                // other is also its bytes, as a part of a struct is)
                 if matches!(self.types().held(ty), TyKind::Slice { .. }) {
                     let (mut out, mut computed) = (Vec::new(), Vec::new());
-                    for part in &parts {
-                        out.push(self.lay_of(part.clone(), at, false, &mut computed)?);
+                    for field in 0..parts.len() {
+                        out.push(self.lay_of(parts[part_of(&order, field)].clone(), at, false, &mut computed)?);
                     }
                     if computed.is_empty() {
                         return Some(Lay::Seq(out));
                     }
-                    stores.push((
-                        Some(at),
-                        Expr { kind: ExprKind::Tuple { parts, order, literal: None, constants: false }, ty: is(ty), span: value_span },
-                    ));
-                    return Some(Lay::Zeros(size));
+                    let written = parts.iter().any(|part| part.span != value_span);
+                    let kind = ExprKind::Tuple { parts, order, literal: None, constants: false };
+                    stores.push((Some(at), Expr { kind, ty: is(ty), span: value_span }));
+                    return Some(if written { Lay::Seq(out) } else { Lay::Zeros(size) });
                 }
                 // Each part where its field lies. The stores run in the
                 // order the parts are written.
@@ -3098,8 +3096,8 @@ impl<'a> Checker<'a> {
             // (the address of a slice that is known: of data that is one, or
             // of a range of data)
             ExprKind::Part { of, index: 0 } => match &of.kind {
-                ExprKind::Tuple { parts, order: None, .. } if parts.len() == 2 && of.is_slice_pair(self.types()) => {
-                    self.static_address(&parts[0])
+                ExprKind::Tuple { .. } if matches!(of.ty, Ty::Is(ty) if matches!(types.held(ty), TyKind::Slice { .. })) => {
+                    self.static_address(of.pair()?[0])
                 }
                 ExprKind::Range { .. } | ExprKind::View { .. } => self.static_slice(of).map(|(at, _)| at),
                 _ => None,
@@ -3144,10 +3142,9 @@ impl<'a> Checker<'a> {
                 let ((id, more), start, end, whole) = self.static_range(value)?;
                 (start <= end && end <= whole).then(|| ((id, more.wrapping_add(start.wrapping_mul(*size))), end - start))
             }
-            ExprKind::Tuple { parts, order: None, .. }
-                if parts.len() == 2 && matches!(value.ty, Ty::Is(ty) if matches!(self.types().held(ty), TyKind::Slice { .. })) =>
-            {
-                Some((self.static_address(&parts[0])?, self.static_number(&parts[1])?))
+            ExprKind::Tuple { .. } if matches!(value.ty, Ty::Is(ty) if matches!(self.types().held(ty), TyKind::Slice { .. })) => {
+                let [address, len] = value.pair()?;
+                Some((self.static_address(address)?, self.static_number(len)?))
             }
             _ => None,
         }
@@ -4313,13 +4310,9 @@ impl<'a> Checker<'a> {
     /// The length of data that is a slice, which is known where the
     /// program is compiled: the value is the data's address with it.
     fn data_len(value: &Expr) -> Option<u32> {
-        match &value.kind {
-            ExprKind::Tuple { parts, literal: None, .. } if parts.len() == 2 && matches!(parts[0].kind, ExprKind::Data(_)) => {
-                match parts[1].number()? {
-                    Const::Int(n) => n.to_u32(),
-                    _ => None,
-                }
-            }
+        let [_, len] = value.pair().filter(|[address, _]| matches!(address.kind, ExprKind::Data(_)))?;
+        match len.number()? {
+            Const::Int(n) => n.to_u32(),
             _ => None,
         }
     }
@@ -4524,9 +4517,10 @@ impl<'a> Checker<'a> {
                 // with its length says so
                 if len.as_ref().is_some_and(|len| self.index_proven(&index, len)) && self.without_test(asked, index.span.start) {
                     let size = self.types().laid(of) as u32;
-                    let (address, within) = match (Self::data_len(&value), value.kind) {
-                        (Some(len), ExprKind::Tuple { mut parts, .. }) => (parts.swap_remove(0), Within::Length(len)),
-                        (_, kind) => (self.part(Expr { kind, ty: value.ty, span: value.span }, 0, span), Within::Slice),
+                    let known = Self::data_len(&value).and_then(|len| Some((value.pair()?[0].clone(), len)));
+                    let (address, within) = match known {
+                        Some((address, len)) => (address, Within::Length(len)),
+                        None => (self.part(value, 0, span), Within::Slice),
                     };
                     let address = within_length(self.moved(address, index, size, None, of, span), within);
                     return Ok(Indexed::Element(self.place_at(address, of, span)));
