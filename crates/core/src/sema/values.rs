@@ -1054,6 +1054,12 @@ impl<'a> Checker<'a> {
                 matches!(self.types().held(layout), TyKind::Pointer { .. } | TyKind::Slice { .. })
             }
             ast::ExprKind::Index { expr, .. } => self.written_set(*expr),
+            // (`mut` in a `data` before a part that is held by value, as the
+            // array in `(a: mut [mut 7])` for an `a: [1]*mut u8`, says
+            // nothing: the part lies in what is around it)
+            ast::ExprKind::Unary { op: ast::UnOp::Mut, operand } => {
+                self.in_data && !self.types().takes_pointer(layout) && self.literal_form(*operand)
+            }
             // (and so is a part taken of a tuple written out)
             ast::ExprKind::Field { expr, .. } | ast::ExprKind::TupleIndex { expr, .. } => self.tuple_behind(*expr).is_some(),
             _ => false,
@@ -1134,6 +1140,7 @@ impl<'a> Checker<'a> {
                     _ => self.tuple_index(whole, part, e.span),
                 }
             }
+            ast::ExprKind::Unary { op: ast::UnOp::Mut, operand } => self.infer_with(*operand, Some(layout)),
             // (a literal after `&` is read by itself, and its sets that are
             // nothing alone have the type: it is laid out where it meets
             // that. In the value of a `data` it is given its type from the
@@ -3236,10 +3243,31 @@ impl<'a> Checker<'a> {
         Ok(if agreed.is_error() { agreed } else { self.brand_among(members).unwrap_or(agreed) })
     }
 
-    /// The members of a set part by part: arrays by their elements, tuples
-    /// and structs by their fields, and numbers whole. A brand is read as
-    /// the type it is of.
+    /// The members of a set part by part. Where the place asks for an
+    /// address, and addresses of several types, and arrays among them, agree
+    /// on nothing that it takes, each is given to the place: what does not
+    /// fit it is said of the member.
     fn agree_parts(&mut self, members: &[Member], set: Set, layout: Option<TyId>) -> Result<TyId, ()> {
+        let agreed = self.agree_shapes(members, set, layout);
+        let types = &self.program.types;
+        let Some(want) = layout.filter(|&want| types.takes_pointer(want)) else { return agreed };
+        let in_memory = |&(ty, _): &Member| ty == TyId::NONE || types.takes_pointer(ty) || types.is_array(ty);
+        let taken = match agreed {
+            Ok(ty) if types.undecided(ty) || ty.is_error() || !types.takes_pointer(ty) => true,
+            Ok(ty) => types.same(ty, want) || types.widens(ty, want) || types.slices(ty, want).is_some(),
+            Err(()) => false,
+        };
+        let several = members.iter().any(|&(ty, _)| !types.same(ty, members[0].0));
+        if !taken && several && members.iter().all(in_memory) {
+            return Ok(want);
+        }
+        agreed
+    }
+
+    /// What members agree on: arrays by their elements, tuples and structs
+    /// by their fields, and numbers whole. A brand is read as the type it
+    /// is of.
+    fn agree_shapes(&mut self, members: &[Member], set: Set, layout: Option<TyId>) -> Result<TyId, ()> {
         let empty = |checker: &Self, ty: TyId| matches!(checker.types().written(ty), TyKind::Lit(set) if set.len() == 0);
         if members.iter().any(|&(ty, _)| ty == TyId::UNSURE) {
             return Ok(TyId::UNSURE);

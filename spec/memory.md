@@ -10461,6 +10461,64 @@ a literal is constant: write `mut "ab"` for a []mut u8
 a literal is constant: write `mut 1` for a *mut u8
 ```
 
+## `mut` before a part that is held by value
+
+An array, a tuple or a struct that a struct holds by value lies in it, so `mut` before its literal lays nothing out. It is given the type of its place, and what is written `mut` in it is a cell.
+
+```ents
+type Pair = (p: *mut u8, n: u8)
+enum Slot { Empty, Full(p: *mut u8) }
+data array: *(a: [1]*mut u8) = (a: mut [mut 7])
+data repeat: *(a: [2]*mut u8) = (a: mut [mut 7; 2])
+data tuple: *(a: (*mut u8, u8)) = (a: mut (mut 7, 1))
+data struct_: *(a: Pair) = (a: mut (n: 1, p: mut 7))
+data deep: *(a: [1](b: [1]*mut u8)) = (a: mut [mut (b: mut [mut 7])])
+data grouped: *(a: [1]*mut u8) = (a: (mut [mut 7]))
+data maybe: *(a: [2]?*mut u8) = (a: mut [mut 7, none])
+data slots: *(a: [2]Slot) = (a: mut [Full(mut 7), Empty])
+data numbers: *(a: [2]u8) = (a: mut [1, 2])
+test "each is a cell" {
+  array.a[0].* += 1
+  repeat.a[0].* += 2
+  tuple.a.0.* += 3
+  struct_.a.p.* += 4
+  deep.a[0].b[0].* += 5
+  grouped.a[0].* += 6
+  assert array.a[0].* == 8 && repeat.a[0].* == 9 && repeat.a[1].* == 7 && tuple.a.0.* == 10
+  assert struct_.a.p.* == 11 && deep.a[0].b[0].* == 12 && grouped.a[0].* == 13
+  assert numbers.a[1] == 2
+  if let p = maybe.a[0] { p.* += 7 }
+  assert if let p = maybe.a[0] { p.* == 14 } else { false }
+  assert if let Full(p) = slots.a[0] { p.* == 7 } else { false }
+}
+```
+
+It is laid out as without that `mut`.
+
+```ents
+data array: *(a: [1]*mut u8) = (a: mut [mut 7])
+data tuple: *(a: (*mut u8, u8)) = (a: mut (mut 7, 1))
+func f() -> u8 => array.a[0].* + tuple.a.0.*
+```
+
+```ents same-wasm
+data array: *(a: [1]*mut u8) = (a: [mut 7])
+data tuple: *(a: (*mut u8, u8)) = (a: (mut 7, 1))
+func f() -> u8 => array.a[0].* + tuple.a.0.*
+```
+
+What is wrong in it is wrong all the same: the `mut` writes no part of it.
+
+```ents
+data a: *(a: [1]*mut u8) = (a: mut [7])
+data b: *(a: [2]u8) = (a: mut [1, 2, 3])
+```
+
+```errors
+cannot assign int(7) to *mut u8: an address needs an explicit cast (7 as *mut u8)
+cannot assign [3]int(1|2|3) to [2]u8
+```
+
 ## A def as the value of `data`
 
 A def stands for the literal that it is, so `data` lays it out, and `mut` before it is a cell of its own.
@@ -12805,6 +12863,46 @@ func d(x: u8, c: bool) -> u8 { let v: (u8, u8) = (if c { &(2, 3) } else { &(x, 4
 cannot assign *int(2|3) to u8
 cannot assign *u8 to u8
 cannot assign *(u8, int(3|4)) to u8
+```
+
+## Addresses of several types for a place of one
+
+Where a place asks for an address, and the addresses in an array or in the branches of an `if` agree on none that it takes, each is given to the place, and the error is of the one that does not fit.
+
+```ents
+type Box = (id: u8, rows: [4][7]u8)
+func list(p: *u32, q: *u8) -> [2]*u8 => [q, p]
+func row(p: *u32, q: *u8) -> [2][1]*u8 => [[q], [p]]
+func part(p: *u32, q: *u8) -> [2](*u8, u8) => [(q, 1), (p, 2)]
+func maybe(p: *u32, q: *u8) -> [3]?*u8 => [q, none, p]
+func longer(p: *[2]u8, q: *[3]u8) -> [2]*[2]u8 => [p, q]
+func slices(p: []u32, q: []u8) -> [2][]u8 => [q, p]
+func branch(c: bool, p: *u32, q: *u8) -> *u8 => if c { q } else { p }
+func copied(c: bool, p: *Box, i: u32#4) -> []u8 => if c { &p.rows[1] } else { p.rows[i] }
+func neither(p: *[2]u8, q: *[3]u8) -> [2]*u32 => [p, q]
+```
+
+```errors
+cannot assign *u32 to *u8
+cannot assign *u32 to *u8
+cannot assign *u32 to *u8
+cannot assign *u32 to ?*u8
+cannot assign *[3]u8 to *[2]u8
+cannot assign []u32 to []u8
+cannot assign *u32 to *u8
+cannot assign [7]u8 to []u8: write &p.rows[i] for its address
+cannot assign *[2]u8 to *u32
+cannot assign *[3]u8 to *u32
+```
+
+With no such place they have to agree by themselves.
+
+```ents
+func f(p: *u32, q: *u8) { let a = [q, p] }
+```
+
+```errors
+elements have different types: *u32 and *u8 (cast one explicitly)
 ```
 
 ## The address of a string among others

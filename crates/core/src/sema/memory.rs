@@ -5406,7 +5406,7 @@ impl<'a> Checker<'a> {
 
     /// Whether `&` before an expression lays it out: a literal, a number
     /// that operators make of numbers written out, or a type that is called.
-    fn literal_form(&self, operand: ExprId) -> bool {
+    pub(super) fn literal_form(&self, operand: ExprId) -> bool {
         let e = self.addressed(operand);
         match &self.ast.expr(e).kind {
             ast::ExprKind::Int { .. }
