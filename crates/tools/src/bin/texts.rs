@@ -55,7 +55,10 @@ fn main() {
             for (kind, found) in &tally.found {
                 if args.iter().any(|a| a == "--each") {
                     for f in found {
-                        println!("{}", json!({ "kind": kind, "is": f.kind, "id": f.id, "content": f.content, "detail": f.detail }));
+                        println!(
+                            "{}",
+                            json!({ "kind": kind, "is": f.is.as_ref().map(|is| &is.kind), "said": f.is.as_ref().map(|is| &is.said), "id": f.id, "content": f.content, "detail": f.detail })
+                        );
                     }
                     continue;
                 }
@@ -70,7 +73,7 @@ fn main() {
             if args.iter().any(|a| a == "--update") {
                 let list = list.after(&tally, args.iter().any(|a| a == "--all"));
                 list.write().unwrap_or_else(|e| fail("texts-differ.txt", e));
-                let left = tally.found.values().flatten().filter(|found| found.kind.is_none()).count();
+                let left = tally.found.values().flatten().filter(|found| found.is.is_none()).count();
                 println!("{} texts listed, {left} differ in a way that no list excuses", list.lines.len());
                 std::process::exit((left > 0) as i32);
             }

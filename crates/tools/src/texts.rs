@@ -3,9 +3,11 @@
 //! text those tests give the parser; this picks which to compare, and says
 //! where the two compilers differ on them, with what the fuzzer knows of the
 //! differences that are on purpose (`fuzz::compare`). Each other one is
-//! listed in `texts-differ.txt`, with what the difference is (`kind`) and
-//! why, and the list is a ratchet: a text that is not in it and differs is
-//! new, and so is one that differs in another way than the list says.
+//! listed in `texts-differ.txt`, with what the difference is (`kind`), a hash
+//! of what the two said (`said`) and why, and the list is a ratchet: a text
+//! that is not in it and differs is new, and so is one that differs in
+//! another way than the list says, or of which a compiler says something else
+//! than it did when the line was judged.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -18,7 +20,7 @@ use serde_json::{json, Value};
 use crate::execute::{run, Which};
 use crate::format_diff::Program;
 use crate::fuzz::{compare, Answer, Server, Verdict};
-use crate::spec::key;
+use crate::spec::{self, key};
 
 /// What is written of a text that differs before anyone has looked why.
 pub const OPEN: &str = "not looked at yet";
@@ -31,12 +33,12 @@ const KINDS: [(&str, &str); 6] = [
     ("accepted", "it is built here and refused there"),
     ("refused", "it is refused here and built there"),
     ("limit", "it is built here, and there neither built nor refused"),
-    ("bytes", "both build it, and nothing that it exports gives another result"),
-    ("results", "both build it, and something does, such as an address"),
+    ("bytes", "both build it, and no export without parameters gives another result"),
+    ("results", "both build it, and one of those does, such as an address"),
 ];
 
 /// The list of the texts that differ: a text's name, what the difference is,
-/// and why, with a tab between. Two tests may ask for the same text, which
+/// the hash of what was said, and why, with a tab between. Two tests may ask for the same text, which
 /// has the name of the first of them that was run, so a text is found here
 /// by its hash.
 pub fn list_path() -> PathBuf {
@@ -52,9 +54,17 @@ fn hash(id: &str) -> &str {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Listed {
     pub id: String,
+    pub is: Difference,
+    pub why: String,
+}
+
+/// What a difference is that a list may have.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Difference {
     /// One of `KINDS`
     pub kind: String,
-    pub why: String,
+    /// The hash of what the two compilers said of the text (`said`)
+    pub said: String,
 }
 
 /// The list as it stands: what is said of it at its head, and its lines.
@@ -73,10 +83,10 @@ impl List {
         let listed = |line: &&str| {
             let parts: Vec<&str> = line.split('\t').collect();
             match parts[..] {
-                [id, kind, why] if KINDS.iter().any(|(name, _)| *name == kind) => {
-                    Ok(Listed { id: id.into(), kind: kind.into(), why: why.into() })
+                [id, kind, said, why] if KINDS.iter().any(|(name, _)| *name == kind) => {
+                    Ok(Listed { id: id.into(), is: Difference { kind: kind.into(), said: said.into() }, why: why.into() })
                 }
-                _ => Err(format!("no name, kind and why: {line}")),
+                _ => Err(format!("no name, kind, hash and why: {line}")),
             }
         };
         let lines = lines.iter().map(listed).collect::<Result<_, _>>()?;
@@ -98,9 +108,9 @@ impl List {
         let mut lines: BTreeMap<String, Listed> =
             self.lines.iter().filter(keeps).map(|line| (hash(&line.id).to_string(), line.clone())).collect();
         for found in tally.found.values().flatten() {
-            let Some(kind) = found.kind else { continue };
-            let was = lines.get(hash(&found.id)).map_or(String::new(), |was| format!(" (as {}: {})", was.kind, was.why));
-            let listed = Listed { id: found.id.clone(), kind: kind.into(), why: format!("{OPEN}{was}") };
+            let Some(is) = found.is.clone() else { continue };
+            let was = lines.get(hash(&found.id)).map_or(String::new(), |was| format!(" (as {}: {})", was.is.kind, was.why));
+            let listed = Listed { id: found.id.clone(), is, why: format!("{OPEN}{was}") };
             lines.insert(hash(&found.id).to_string(), listed);
         }
         let mut lines: Vec<Listed> = lines.into_values().collect();
@@ -113,7 +123,7 @@ impl List {
     }
 
     fn text(&self) -> String {
-        let lines = self.lines.iter().map(|Listed { id, kind, why }| format!("{id}\t{kind}\t{why}\n"));
+        let lines = self.lines.iter().map(|Listed { id, is: Difference { kind, said }, why }| format!("{id}\t{kind}\t{said}\t{why}\n"));
         self.head.clone() + &lines.collect::<String>()
     }
 }
@@ -189,7 +199,7 @@ pub struct Found {
     pub content: String,
     pub detail: String,
     /// What the difference is, where a list may have it
-    pub kind: Option<&'static str>,
+    pub is: Option<Difference>,
 }
 
 #[derive(Default)]
@@ -229,15 +239,15 @@ pub fn diff(texts: &[Text], answers: &str, list: &List, workers: usize) -> Tally
                 let mut rust = Server::rust(Duration::from_secs(20));
                 encantis_cli::with_stack(|| {
                     while let Some(text) = texts.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        let (verdict, kind) = verdict(&mut rust, text, answers.get(&text.id));
+                        let (verdict, is) = verdict(&mut rust, text, answers.get(&text.id));
                         let mut tally = tally.lock().unwrap();
                         let how = match (verdict, listed.get(hash(&text.id))) {
-                            (Verdict::Differ(..) | Verdict::Alone(..), Some(listed)) if kind == Some(&listed.kind) => {
+                            (Verdict::Differ(..) | Verdict::Alone(..), Some(listed)) if is.as_ref() == Some(&listed.is) => {
                                 format!("listed: {}", listed.why)
                             }
                             (Verdict::Differ(what, detail) | Verdict::Alone(what, detail), listed) => {
-                                let what = listed.map_or(String::new(), |listed| format!("listed as {}: ", listed.kind)) + &what;
-                                let found = Found { id: text.id.clone(), content: text.content.clone(), detail, kind };
+                                let what = listed.map_or(String::new(), |listed| was(&listed.is, is.as_ref())) + &what;
+                                let found = Found { id: text.id.clone(), content: text.content.clone(), detail, is };
                                 tally.found.entry(what).or_default().push(found);
                                 "differ".to_string()
                             }
@@ -283,8 +293,26 @@ fn kind(ours: &Answer, theirs: &Answer) -> Option<&'static str> {
     })
 }
 
-/// How a text comes out, and which of `KINDS` a difference is.
-fn verdict(rust: &mut Server, text: &Text, answer: Option<&Value>) -> (Verdict, Option<&'static str>) {
+/// A hash of what the two compilers said of a text: each error, with its
+/// place, or the module. So a line of the list excuses the difference that
+/// was judged: one error more or less, and one byte of a module, is another.
+/// (What a module does is not asked: most of these export no function that
+/// could be called.)
+fn said(ours: &Answer, theirs: &Answer) -> String {
+    let one = |answer: &Answer| format!("{:?}", (&answer.parse, &answer.errors, &answer.build, &answer.wasm));
+    format!("{:08x}", spec::hash(one(ours).bytes().chain([0]).chain(one(theirs).bytes())) as u32)
+}
+
+/// How the line of a text that is listed stands beside what is found now.
+fn was(listed: &Difference, is: Option<&Difference>) -> String {
+    match is {
+        Some(is) if is.kind == listed.kind => format!("listed as {}, and a compiler says something else now: ", listed.kind),
+        _ => format!("listed as {}: ", listed.kind),
+    }
+}
+
+/// How a text comes out, and what the difference is.
+fn verdict(rust: &mut Server, text: &Text, answer: Option<&Value>) -> (Verdict, Option<Difference>) {
     let Some(answer) = answer else {
         return (Verdict::Differ("not answered".into(), "the oracle has no row for it\n".into()), None);
     };
@@ -303,7 +331,7 @@ fn verdict(rust: &mut Server, text: &Text, answer: Option<&Value>) -> (Verdict, 
         }
         verdict => verdict,
     };
-    (verdict, kind(&ours, &theirs))
+    (verdict, kind(&ours, &theirs).map(|kind| Difference { kind: kind.into(), said: said(&ours, &theirs) }))
 }
 
 #[cfg(test)]
@@ -317,7 +345,8 @@ mod tests {
         // (a checkout on Windows may give each line its own end)
         let text = std::fs::read_to_string(list_path()).expect("the list is there").replace("\r\n", "\n");
         let list = List::of(&text).unwrap();
-        for Listed { id, why, .. } in &list.lines {
+        for Listed { id, is, why } in &list.lines {
+            assert!(is.said.len() == 8 && is.said.bytes().all(|b| b.is_ascii_hexdigit()), "{id} has no hash");
             assert!(id.rsplit_once(' ').is_some_and(|(file, hash)| file.ends_with(".test.ts") && hash.len() == 16), "{id}");
             assert!(!why.is_empty() && !why.starts_with(OPEN), "{id} has no reason yet");
         }
@@ -358,6 +387,24 @@ mod tests {
         for (ours, theirs, is) in cases {
             assert_eq!(kind(&ours, &theirs), is, "{ours:?} {theirs:?}");
         }
+        // (nor for anything else that one of the two says, of a text whose
+        // difference is of the same kind: an error more, another place for
+        // it, another byte)
+        let wasm = |hex: &str| Answer { wasm: Some(hex.into()), ..Answer::default() };
+        let two = Answer { errors: vec![("a".into(), 1, 1), ("b".into(), 2, 1)], ..Answer::default() };
+        let moved = Answer { errors: vec![("a".into(), 1, 2)], ..Answer::default() };
+        let answers = [
+            (error("a"), error("b")),
+            (error("b"), error("a")),
+            (two, error("b")),
+            (moved, error("b")),
+            (wasm("00"), error("b")),
+            (wasm("01"), error("b")),
+            (wasm("00"), wasm("01")),
+            (wasm("00"), wasm("02")),
+        ];
+        let hashes: HashSet<String> = answers.iter().map(|(ours, theirs)| said(ours, theirs)).collect();
+        assert_eq!(hashes.len(), answers.len());
         // (and a module of ours that is none is said, also where the other
         // compiler refuses the program)
         assert!(
@@ -370,11 +417,14 @@ mod tests {
     #[test]
     fn an_update_says_what_changed() {
         let list = List::of(
-            "# head\na.test.ts 1\tbytes\tone\na.test.ts 2\terrors\ttwo\na.test.ts 3\terrors\tthree\na.test.ts 4\tbytes\tfour\n\
-             b.test.ts 5\tbytes\tfive\n",
+            "# head\na.test.ts 1\tbytes\t01\tone\na.test.ts 2\terrors\t02\ttwo\na.test.ts 3\terrors\t03\tthree\na.test.ts 4\tbytes\t04\tfour\n\
+             b.test.ts 5\tbytes\t05\tfive\nb.test.ts 8\tbytes\t08\teight\n",
         )
         .unwrap();
-        let found = |id: &str, kind| Found { id: id.into(), content: String::new(), detail: String::new(), kind };
+        let found = |id: &str, kind: Option<&str>| {
+            let is = kind.map(|kind| Difference { kind: kind.into(), said: "0f".into() });
+            Found { id: id.into(), content: String::new(), detail: String::new(), is }
+        };
         let tally = Tally {
             found: BTreeMap::from([(
                 "x".into(),
@@ -383,17 +433,19 @@ mod tests {
                     found("a.test.ts 4", None),
                     found("a.test.ts 6", Some("bytes")),
                     found("a.test.ts 7", None),
+                    found("b.test.ts 8", Some("bytes")),
                 ],
             )]),
             stale: vec!["a.test.ts 1".into()],
-            compared: ["1", "2", "3", "4", "6", "7"].map(String::from).into(),
+            compared: ["1", "2", "3", "4", "6", "7", "8"].map(String::from).into(),
             ..Tally::default()
         };
         let after =
-            "# head\na.test.ts 2\terrors\ttwo\na.test.ts 3\taccepted\tnot looked at yet (as errors: three)\na.test.ts 4\tbytes\tfour\n\
-                     a.test.ts 6\tbytes\tnot looked at yet\n";
-        assert_eq!(list.after(&tally, true).text(), after);
-        assert_eq!(list.after(&tally, false).text(), format!("{after}b.test.ts 5\tbytes\tfive\n"));
+            "# head\na.test.ts 2\terrors\t02\ttwo\na.test.ts 3\taccepted\t0f\tnot looked at yet (as errors: three)\na.test.ts 4\tbytes\t04\tfour\n\
+                     a.test.ts 6\tbytes\t0f\tnot looked at yet\n";
+        let last = "b.test.ts 8\tbytes\t0f\tnot looked at yet (as bytes: eight)\n";
+        assert_eq!(list.after(&tally, true).text(), format!("{after}{last}"));
+        assert_eq!(list.after(&tally, false).text(), format!("{after}b.test.ts 5\tbytes\t05\tfive\n{last}"));
     }
 
     /// Texts that were cut short, and none at all, are no texts to compare.

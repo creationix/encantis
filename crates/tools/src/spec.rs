@@ -146,13 +146,12 @@ impl Case {
 /// The name of a program by its file, its fence's words and its text, which
 /// `passing.txt` and `differs.txt` list it by.
 pub fn key(file: &str, meta: &str, content: &str) -> String {
-    // FNV-1a
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for b in meta.bytes().chain([0]).chain(content.bytes()) {
-        hash ^= b as u64;
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    format!("{file} {hash:016x}")
+    format!("{file} {:016x}", hash(meta.bytes().chain([0]).chain(content.bytes())))
+}
+
+/// A hash that is the same on every machine (FNV-1a).
+pub fn hash(bytes: impl Iterator<Item = u8>) -> u64 {
+    bytes.fold(0xcbf29ce484222325, |hash, b| (hash ^ b as u64).wrapping_mul(0x100000001b3))
 }
 
 fn is_marker_begin(line: &str) -> Option<bool> {
