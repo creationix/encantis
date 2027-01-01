@@ -2523,6 +2523,14 @@ a ?? that gives [1001]u8 gives 1001 registers, more than the 1000 a wasm block g
 ```
 
 ```ents
+func f(xs: [][1000000000]u8, i: u32, x: u8) -> u8 => (xs[i] ?? [x; 1000000000])[3]
+```
+
+```errors
+a ?? that gives [1000000000]u8 gives 1000000000 registers, more than the 1000 a wasm block gives back — let it give a pointer to the value instead
+```
+
+```ents
 func a(s: [][1000]u8, q: *[1000]u8) -> u8 {
   let big = s[0] ?? q.*
   return big[999]
@@ -2587,6 +2595,40 @@ func c() -> u8 {
 
 ```errors
 function 'c' needs more than 50000 registers, the most a wasm function has (here v: [60000]u8 is 60000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+A field that is given by its name alone is that variable, as one that is given a value is: a constant by that name is data, and nothing else is.
+
+```ents
+func a(q: *[20000]u8) -> u8 {
+  let a: [20000]u8 = q.*
+  let p = &[(a:), (a:)]
+  return p[1].a[0]
+}
+```
+
+```errors
+function 'a' needs more than 50000 registers, the most a wasm function has (here [20000]u8 is 20000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0)
+```
+
+```ents
+type P = (a: u8, b: u8)
+def a = 1:u8
+export func f(b: u8) -> u8 {
+  let p = &[(a:, b:); 30000]
+  let q = &[P(a:, b:); 15000]
+  return p[1].b + q[2].b
+}
+```
+
+```ents same-wasm
+type P = (a: u8, b: u8)
+def a = 1:u8
+export func f(b: u8) -> u8 {
+  let p = &[(a: a, b: b); 30000]
+  let q = &[P(a: a, b: b); 15000]
+  return p[1].b + q[2].b
+}
 ```
 
 ## Literals in literals
@@ -4279,6 +4321,37 @@ slice pointer: cannot assign [*]u32#4 to [*]u32
 slice pointer: cannot assign *[2]u32 to [*]mut u32
 ```
 
+An addressed literal in a pair takes the elements of the slice, as it does where a `[*]T` is wanted.
+
+```ents known-bug=#1055
+func whole() -> []u32 => (&[95, 96], 2)
+func named() -> []i64 => (len: 1, ptr: &[-7, 96])
+func last(s: []f32) -> f32 => s[s.len - 1] ?? 0.0
+
+test "a pair of a literal's address and a length" {
+  assert (whole()[1] ?? 0) == 96
+  assert named().len == 1 && (named()[0] ?? 0) == -7
+  assert last((&[0.5, 2.5], 2)) == 2.5
+}
+```
+
+A pair with names gives a slice both of its fields, each once.
+
+```ents
+func a(p: [*]u8) -> []u8 => (len: 3, ptr: p)
+func b(s: []u8) -> []u8 => (len: 3)
+func c(p: [*]u8) -> u32 => b((ptr: p)).len
+func d(p: [*]u8) -> []u8 => (p, ptr: p)
+func e(p: [*]u8) -> []u8 => (len: 3, p)
+```
+
+```errors
+[]u8 expects 2 fields, got 1: no value for ptr
+argument 1: []u8 expects 2 fields, got 1: no value for len
+[]u8: field 'ptr' is given twice
+[]u8: field 'len' is given twice
+```
+
 ```ents
 func f(p: *[!]u8) -> [*]u8 => p.ptr
 func g(p: [*]u8) -> [*]u8 => p.ptr
@@ -4369,6 +4442,30 @@ test "t" { assert p[0] as u32 == s.ptr as u32 }
 data a = [1:u32, 2]
 global g: *u32 = &a[1]
 test "t" { assert g.* == 2 }
+```
+
+A string that is cast to an address of its bytes is that address from there on, which moves as any other. A string itself is no number.
+
+```ents
+global rest = ("abcdef" as [*]u8) + 2
+func from(n: u32) -> [*]u8 => ("0123456789" as [*]u8) + n
+func back(n: u32) -> [*]u8 => ("0123456789" as [*]u8) + 9 - n
+func first() -> u8 => ("abc" as [*]u8)[0]
+func past(s: [*]u8, n: u32) -> u8 => (s + n)[0]
+test "moved" {
+  assert rest[0] == 'c' && from(3)[0] == '3' && back(3)[0] == '6'
+  assert first() == 'a' && past("abc" as [*]u8, 1) == 'b' && past(("abc" as [*]u8) + 1, 1) == 'c'
+}
+```
+
+```ents
+func f(n: u32) -> u32 => "0123456789" + n
+func g(n: u32) -> *u8 => ("0123456789" as *u8) + n
+```
+
+```errors
+'+' cannot be applied to a string and u32 — a string is bytes in memory, not a character
+'+' cannot be applied to *u8 and u32: only a many-pointer moves (cast it, as [*]u8)
 ```
 
 ## A memory of no pages
@@ -7156,6 +7253,23 @@ data d = [4294967296:u8]
 cannot assign int(4294967296) to u8
 ```
 
+A slice whose elements are refused has as many as are written, so what asks for their number says nothing more.
+
+```ents
+data c: []u8 = [1, true, 3]
+data d: []u8 = [true; 3]
+func f() -> u8 {
+  let a: [c.len]u8 = [1, 2, 3]
+  let b: [d.len]u8 = [1, 2, 3]
+  return c[2] + d[2] + a[2] + b[2]
+}
+```
+
+```errors
+cannot assign bool to u8
+cannot assign bool to u8
+```
+
 ## A string of another size that is no elements
 
 A string given to a pointer to an array of floats or of bools is refused for what its bytes would be, and for how many there are where that is not the array's size. Given to a many-pointer of floats it is also refused where it is no whole number of them.
@@ -9548,6 +9662,82 @@ cannot assign *[2]u8 to []u16
 data is never none: write `*[2]u8`
 ```
 
+The elements are those of the type on the value: each has to be one of it, also where the name's would take more.
+
+```ents
+data a: []u32 = [1, 9]: []u32#4
+data b: []u8 = [1, 2]: *[2]u16
+```
+
+```errors
+cannot assign int(9) to u32#4
+cannot assign *[2]u16 to []u8
+```
+
+A literal with its type written on it is a value of that type also where it says `mut`, and where it is a part of the value: it is not laid out as another type.
+
+```ents
+data a: *mut []u32 = mut [1, 2]: *[2]u8
+data b: *([]mut u8, u8) = (mut [1, 2]: *[2]u8, 3)
+data c: *[2][]u32 = [mut [1, 2]: *[2]u8, [3]]
+data d: *mut *[2]u8 = mut "ab": []u8
+data e: *mut (s: []u32) = mut (s: [1, 2]: *[2]u8)
+global f: []mut u32 = mut [1, 2]: *[2]u8
+```
+
+```errors
+cannot assign *[2]u8 to *mut []u32
+cannot assign *[2]u8 to []mut u8
+cannot assign *[2]u8 to []u32
+cannot assign []u8 to *mut *[2]u8
+cannot assign *[2]u8 to []u32
+cannot assign *[2]u8 to []mut u32
+```
+
+```ents
+data a: *([]mut u8, u8) = (mut [1, 2]: *mut [2]u8, 3)
+data b: *([]mut u8, u8) = (mut [1, 2]: []mut u8, 3)
+test "a cell in a part, with its type written on it" {
+  let (first, second) = (a.0, b.0)
+  assert first.len == 2 && second.len == 2
+  first[0] = 5
+  second[1] = 6
+  assert first[0] == 5 && first[1] == 2 && second[0] == 1 && second[1] == 6
+}
+```
+
+A slice is laid out by nobody: a pair of an address and a length is one already.
+
+```ents
+data a = (&[1:u8, 2], 2): []u8
+data b: []u8 = (&[1:u8, 2], 2): []u8
+```
+
+```errors
+data value must be a literal to lay out: a (ptr, len) pair is a slice already
+data value must be a literal to lay out: a (ptr, len) pair is a slice already
+```
+
+Outside data such a cell is what `data` would declare.
+
+```ents
+func f(s: []mut u32) { }
+func g() { f(mut [1, 2]: *mut [2]u32) }
+```
+
+```errors
+`mut [1, 2]: *mut [2]u32` would be a writable cell, which only `data` declares
+```
+
+```ents
+func f(s: []mut u32) { }
+func g() { f(mut [1, 2]: *[2]u8) }
+```
+
+```errors
+cannot assign *[2]u8 to []mut u32
+```
+
 A type that does not write is the name's all the same where the literal says `mut`: nothing is written through it.
 
 ```ents known-bug=#966
@@ -10468,6 +10658,64 @@ a literal is constant: write `mut "ab"` for a []mut u8
 a literal is constant: write `mut 1` for a *mut u8
 ```
 
+## `mut` before a part that is held by value
+
+An array, a tuple or a struct that a struct holds by value lies in it, so `mut` before its literal lays nothing out. It is given the type of its place, and what is written `mut` in it is a cell.
+
+```ents
+type Pair = (p: *mut u8, n: u8)
+enum Slot { Empty, Full(p: *mut u8) }
+data array: *(a: [1]*mut u8) = (a: mut [mut 7])
+data repeat: *(a: [2]*mut u8) = (a: mut [mut 7; 2])
+data tuple: *(a: (*mut u8, u8)) = (a: mut (mut 7, 1))
+data struct_: *(a: Pair) = (a: mut (n: 1, p: mut 7))
+data deep: *(a: [1](b: [1]*mut u8)) = (a: mut [mut (b: mut [mut 7])])
+data grouped: *(a: [1]*mut u8) = (a: (mut [mut 7]))
+data maybe: *(a: [2]?*mut u8) = (a: mut [mut 7, none])
+data slots: *(a: [2]Slot) = (a: mut [Full(mut 7), Empty])
+data numbers: *(a: [2]u8) = (a: mut [1, 2])
+test "each is a cell" {
+  array.a[0].* += 1
+  repeat.a[0].* += 2
+  tuple.a.0.* += 3
+  struct_.a.p.* += 4
+  deep.a[0].b[0].* += 5
+  grouped.a[0].* += 6
+  assert array.a[0].* == 8 && repeat.a[0].* == 9 && repeat.a[1].* == 7 && tuple.a.0.* == 10
+  assert struct_.a.p.* == 11 && deep.a[0].b[0].* == 12 && grouped.a[0].* == 13
+  assert numbers.a[1] == 2
+  if let p = maybe.a[0] { p.* += 7 }
+  assert if let p = maybe.a[0] { p.* == 14 } else { false }
+  assert if let Full(p) = slots.a[0] { p.* == 7 } else { false }
+}
+```
+
+It is laid out as without that `mut`.
+
+```ents
+data array: *(a: [1]*mut u8) = (a: mut [mut 7])
+data tuple: *(a: (*mut u8, u8)) = (a: mut (mut 7, 1))
+func f() -> u8 => array.a[0].* + tuple.a.0.*
+```
+
+```ents same-wasm
+data array: *(a: [1]*mut u8) = (a: [mut 7])
+data tuple: *(a: (*mut u8, u8)) = (a: (mut 7, 1))
+func f() -> u8 => array.a[0].* + tuple.a.0.*
+```
+
+What is wrong in it is wrong all the same: the `mut` writes no part of it.
+
+```ents
+data a: *(a: [1]*mut u8) = (a: mut [7])
+data b: *(a: [2]u8) = (a: mut [1, 2, 3])
+```
+
+```errors
+cannot assign int(7) to *mut u8: an address needs an explicit cast (7 as *mut u8)
+cannot assign [3]int(1|2|3) to [2]u8
+```
+
 ## A def as the value of `data`
 
 A def stands for the literal that it is, so `data` lays it out, and `mut` before it is a cell of its own.
@@ -10486,6 +10734,20 @@ test "laid out" {
   b.* += 1
   assert a.* == 7 && b.* == 8 && c.* == 0.5 && d.* == 'a' && e.* == -7 && f.* == 7
 }
+```
+
+So is a def of any one value with its type: a bool, a number cast and typed again, or the same under a sign.
+
+```ents
+def yes = true:bool
+def low = (300 as u8):u16
+def few = 3:u8
+data a = yes
+data b = low
+data c = mut low
+data d: *u16 = few
+data e = -(3:i8):i16
+test "each is its value" { c.* = 7  assert a.* && b.* == 44 && c.* == 7 && d.* == 3 && e.* == -3 }
 ```
 
 ## Where an array that a zero ends lies
@@ -10759,6 +11021,51 @@ func b(bag: *Bag) -> u32 { let items = bag.items  let p = &items[1]  return 1 }
 & requires a literal, a value in memory, or an element of an array, slice or many-pointer: items is a copy of bag.items; for its address, write let items = &bag.items
 ```
 
+Rows of different lengths are slices, each as long as it is written, also where what they hold is an address, and where the address of the rows is itself an element, which meets its type after the rows have agreed.
+
+```ents
+func held(s: []*f64, i: u32) -> f64 { if let p = s[i] { return p.* }  return 9.0 }
+func pair(s: []*[2]u32, i: u32) -> u32 { if let p = s[i] { return p[0] * 1000 + p[1] }  return 9 }
+func numbers() -> f64 {
+  let p: [1]*[2][]*f64 = [&[&[&0.5, &0.25], &[&(0.25:f32), &(0.25:f32), &(0.125:f32)]]]
+  return held(p[0][0], 1) + held(p[0][1], 2) + held(p[0][0], 2)
+}
+func part(v: *f64) -> f64 {
+  let p: (n: u32, rows: *[3][]*f64) = (1, &[&[&0.5], &[v, &0.25, &0.125], &[&(2.0:f32), v]])
+  return held(p.rows[1], 0) + held(p.rows[2], 0)
+}
+func arrays(b: u8) -> u32 {
+  let p: [2]*[2][]*[2]u32 = [&[&[&[7, (255:u8)], &[b, 0]], &[&[0, 0]]], &[&[&[1, 1]], &[&[1, 1]]]]
+  return pair(p[0][0], 1) + pair(p[0][0], 0) + pair(p[1][1], 0)
+}
+test "each row has what was written in it" {
+  assert numbers() == 9.375 && part(&1.5) == 3.5 && arrays(3) == 11256
+}
+```
+
+```ents
+func f(v: *f32) {
+  let p: [1]*[2][]*f64 = [&[&[v, &0.25], &[&0.5, &0.5, &0.5]]]
+}
+```
+
+```errors
+cannot assign *f32 to *f64
+```
+
+An element that holds an array of no elements holds nothing there to agree on, whatever the numbers beside it are of.
+
+```ents
+type Row = (a: u32, empty: [0]u32, n: u64)
+data table: *[2]Row = [(7:u8, [], 1:u8), (n: 2, a: 200, empty: [])]
+func at(rows: []Row, i: u32) -> u64 => if let row = rows[i] { (row.a to u64) * 10 + row.n } else { 0 }
+func given(b: u8, w: u32, i: u32) -> u64 => at(&[(b, [], 1), (w, [], b), (empty: [], a: 1, n: 3)], i)
+test "each number in its place" {
+  assert at(table, 0) == 71 && at(table, 1) == 2002
+  assert given(5, 700, 0) == 51 && given(5, 700, 1) == 7005 && given(5, 700, 2) == 13 && given(5, 700, 3) == 0
+}
+```
+
 ## A literal is laid out as the type it meets last
 
 A literal behind an address that is written with no type is laid out for what it is read as. It may agree with other literals first, where a narrower number among them decides what they are, and meet the type of its place after: as the receiver of a method, as an element that is picked, in a set of sets. It is laid out as that type, however deep it stands, also where the type it would have by itself is the one that is wanted.
@@ -10796,6 +11103,17 @@ data d: *[1]*(*i32, u8) = [&(&5, 1)]
 test "an element that is picked" {
   assert other(d, 0) == 5 && other(d, 1) == 9
 }
+```
+
+An array written out for a cell that holds the address of its elements has their type from there too.
+
+```ents
+func wide() -> *(*[]*[2]i16, u8) => &(&[&[7:i8, 1], &[7:u8, 2]], 1)
+func numbers() -> [1]*[]*i16 => [&[&(7:i8), &(8:u8)]]
+data rows: *[1]*[]*[2]i16 = [&[&[7:i8, 1], &[7:u8, 2]]]
+func second(p: *[]*[2]i16) -> i16 { if let row = p.*[1] { return row[1] }  return 0 }
+func last(p: *[]*i16) -> i16 { if let n = p.*[1] { return n.* }  return 0 }
+test "they are of one type" { assert second(wide().0) == 2 && last(numbers()[0]) == 8 && second(rows[0]) == 2 }
 ```
 
 A cell of the narrower type is no place for what the program stores there: the bytes after it are other data's.
@@ -11809,6 +12127,37 @@ cannot convert *E to *P: they point to structs laid out apart in memory
 cannot convert *E to *P: they point to structs laid out apart in memory
 ```
 
+A struct of a generic type is one as any other.
+
+```ents
+type E = extern (a: u8, b: u32)
+func Pair(comptime T: type) -> type => (a: u8, b: T)
+func take(p: *E) -> u32 => 7
+func f() -> u32 => take(&Pair(u32)(1, 42))
+func g() -> u8 {
+  let p: *E = &Pair(u32)(1, 42)
+  return p.a
+}
+data cell: *mut E = mut Pair(u32)(1, 2)
+data both: *[2]*E = [&Pair(u32)(1, 2), &(1, 2)]
+```
+
+```errors
+cannot convert *Pair(u32) to *mut E: they point to structs laid out apart in memory
+cannot convert *Pair(u32) to *E: they point to structs laid out apart in memory
+argument 1: cannot convert *Pair(u32) to *E: they point to structs laid out apart in memory
+cannot convert *Pair(u32) to *E: they point to structs laid out apart in memory
+```
+
+A literal that names no struct is one of its place.
+
+```ents
+type E = extern (a: u8, b: u32)
+func take(p: *E) -> u32 => p.b
+func f() -> u32 => take(&(1, 42)) + take(&(b: 42, a: 1)) + take(&E(1, 42))
+test "each is an E" { assert f() == 126 }
+```
+
 What a field may be is a number up to 64 bits, a bool, an address, a slice, or an extern struct or a fixed array of these.
 
 ```ents
@@ -12028,6 +12377,52 @@ data table: *R = [1; 3]
 array length must be a compile-time constant
 ```
 
+But the length of an array of them is written on the data, in its type or as the elements of its literal, and asks for no element.
+
+```ents
+type T = [a.len]u8
+type U = [b.len * 2]u16
+type Rows = [2]V
+type V = [c.*.len]u8
+type W = [e.len]u8
+data a: *[2]T = [[1, 2], [3, 4]]
+data b: *[2]*U = [&[1, 2, 3, 4], &[5, 6, 7, 8]]
+data c: *Rows = [[1, 2], [3, 4]]
+data d: *[2][d.len]u8 = [[1, 2], [3, 4]]
+data e = mut [[1, 2]:W, [3, 4]]
+func sizes() -> u32 => sizeof(T) + sizeof(U) * 10 + sizeof(V) * 100 + sizeof(W) * 1000
+test "each has it" {
+  e[1][1] = 9
+  assert sizes() == 2282
+  assert a[1][0] == 3 && b[1][3] == 8 && c[1][1] == 4 && d[1][1] == 4 && e[1][1] == 9
+}
+```
+
+```ents
+type T = [a.len]u8
+data first = 7:u8
+data a: *[2]*T = [&[1, 2], &[3, 4]]
+func f() -> u8 => a[1][1] + first.*
+```
+
+```ents same-wasm
+data first = 7:u8
+data a: *[2]*[2]u8 = [&[1, 2], &[3, 4]]
+func f() -> u8 => a[1][1] + first.*
+```
+
+So it is where the type on the data is a generic one that is given the array or what is in it.
+
+```ents
+func Rows(comptime T: type) -> type => [2]T
+func Same(comptime T: type) -> type => T
+type A = [a.len]u8
+type B = [b.len]u8
+data a: *Rows(A) = [[1, 2], [3, 4]]
+data b: *Same([2]B) = [[1, 2], [3, 4]]
+test "each has it" { assert sizeof(A) + sizeof(B) * 10 == 22 && a[1][0] + b[1][1] == 7 }
+```
+
 ## Each part of a data that is computed is told
 
 ```ents
@@ -12059,6 +12454,199 @@ What is worked out from the address of data above it is a constant.
 data t = [1:u8, 2, 3]
 data parts: []*u8 = [&t[1], t[2..].ptr, t.ptr as *u8]
 test "addresses" { assert parts[0].* == 2 && parts[1].* == 3 && parts[2].* == 1 }
+```
+
+A number that is cast to an address is one that the compiler knows, and so is what is worked out from it.
+
+```ents
+type Pt = (x: u8, y: u32)
+global next = (8 as [*]u32) + 1
+global back = (32 as [*]u8) - 4
+global third = &(8 as [*]u32)[2]
+global field = &(8 as *Pt).y
+global some = (8 as [*]u16)[1..3]
+global seen = (8 as [*]u16)[2..6].u32
+global fixed = (8 as *[4]u8)[1..3]
+global number: u64 = ((8 as [*]u32) + 1) as u32
+data all: *(p: [*]u8, s: []u8, n: u32) = ((8 as [*]u8) + 1, (16 as [*]u8)[1..3], ((8 as [*]u8) + 1) as u32)
+test "each is that number" {
+  assert (next as u32) == 12 && (back as u32) == 28 && (third as u32) == 16 && (field as u32) == 9
+  assert (some.ptr as u32) == 10 && some.len == 2
+  assert (seen.ptr as u32) == 12 && seen.len == 2
+  assert (fixed.ptr as u32) == 9 && fixed.len == 2 && number == 12
+  assert (all.p as u32) == 9 && (all.s.ptr as u32) == 17 && all.s.len == 2 && all.n == 9
+}
+```
+
+A range of a many-pointer is as long as it is written and is not tested, so one that ends before it starts has the length that it has where the program runs.
+
+```ents
+global less = (8 as [*]u16)[1..0]
+func same() -> []u16 => (8 as [*]u16)[1..0]
+test "as it is computed" {
+  assert less.len == 0xffffffff && same().len == less.len && less.ptr == same().ptr
+}
+```
+
+So has a view of one, which counts the bytes in 64 bits where neither size is a multiple of the other.
+
+```ents
+type P3 = (a: u8, b: u16)
+type P5 = (x: u8, y: u32)
+global thirds = view(P3, (4096 as [*]u16)[5..0])
+global fifths = view(P5, (4096 as [*]u16)[5..0])
+global halves = view(u32, (4096 as [*]u16)[5..0])
+global long = view(P5, (4096 as [*]P3)[0..0x7fffffff])
+func third(s: []u16) -> []P3 => view(P3, s)
+func fifth(s: []u16) -> []P5 => view(P5, s)
+func half(s: []u16) -> []u32 => view(u32, s)
+func whole(s: []P3) -> []P5 => view(P5, s)
+test "as where it runs" {
+  let all = (4096 as [*]u16)[5..0]
+  assert thirds.len == third(all).len && thirds.len == 2863311527
+  assert fifths.len == fifth(all).len && fifths.len == 1717986916
+  assert halves.len == half(all).len && halves.len == 2147483645
+  assert long.len == whole((4096 as [*]P3)[0..0x7fffffff]).len
+}
+```
+
+A length is a constant where nothing has to run for what it is the length of: a part of data at a constant place, a range of one, and literals of constants.
+
+```ents
+type Pt = (x: u8, y: u32)
+type Board = (count: u32, seats: [4]u16, rows: [2][3]u16)
+data board: *mut Board = mut (3, [1, 2, 3, 4], [[0; 3], [0; 3]])
+data points: []Pt = [(1, 2), (3, 4), (5, 6)]
+def two = board.seats[2..].len
+def none_of = points[..0].len
+def many = (8 as [*]u32)[1..3].len to u8
+def pairs = [(1, 2), (3, 4)].len
+type Row = [points[1..].len + 2]u8
+data counts = [board.seats[..3].len, (8 as *[4]u8).len]
+global sum = (board.seats[1..].len * 10) as i64
+test "each is its number" {
+  assert two == 2 && none_of == 0 && many == 2 && pairs == 2 && sizeof(Row) == 4
+  assert counts[0] == 3 && counts[1] == 4 && sum == 30
+}
+```
+
+A part of a tuple written out is what it is by itself, where nothing has to run for the others.
+
+```ents
+data table = [1:u8, 2]
+global first = (table, 5).0
+global at: u32 = (table, 5).0 as u32
+global second = ((table, 5), 6).1
+test "each is the part" { assert first == table && at == (table as u32) && second == 6 }
+```
+
+So is a slice, in a global, in a data and in a cell.
+
+```ents
+data table = [1:u8, 2]
+global whole: []u8 = (table, 5).0
+global some: []u8 = (table[..1], 5).0
+global made: []u8 = (&[3, 4, 5], 6).0
+data held: *[][]u32 = &[(&[9], 1).0, (&[7:u32, 8], 2).0]
+func cells() -> *[][]u8 => &[(&[6], 1).0, (table[..], 1).0]
+func first(comptime T: int, s: []T) -> T => s[0] ?? 0
+test "each is the slice" {
+  assert whole.len == 2 && some.len == 1 && some.ptr == table.ptr && first(made) == 3
+  assert first(held.*[0] ?? &[]) == 9 && first(held.*[1] ?? &[]) == 7
+  assert first(cells().*[0] ?? &[]) == 6 && first(cells().*[1] ?? &[]) == 1
+}
+```
+
+Something has to run for what may trap, whatever it is of: a float `to` an integer that holds no such number (2.10). One that is a number the integer holds is that number.
+
+```ents
+data table = [1:u8, 2]
+global first = (1:i32, (1.0e9:f64) to i32).0
+global second = (1:i32, (1.0e100:f64) within i32).1
+global third = (1:i32, ((table as u32) to f32) to f64).0
+test "each is the part" { assert first == 1 && second == 0x7fffffff && third == 1 }
+```
+
+```ents
+data table = [1:u8, 2]
+global first = (1:i32, (1.0e100:f64) to i32).0
+global second: []u8 = (table, (1.0e10:f64) to i32).0
+global third = (1:i32, ((table as u32) to f32) to u8).0
+data fourth = [(1:i32, (1.0e100:f64) to i32).0]
+```
+
+```errors
+global initializer must be a compile-time constant
+global initializer must be a compile-time constant
+global initializer must be a compile-time constant
+data 'fourth' is laid out at compile time: its values must be constants
+```
+
+Nothing has to run for a number worked out from an address with the operators a `def` takes, where it cannot trap. So the address of a slice made with such a length is a constant, whichever of the two is written first.
+
+```ents known-bug=#1030
+data table = [1:u8, 2, 3]
+global first: [*]u8 = ((ptr: table, len: (table as u32) & 1): []u8).ptr
+global second: [*]u8 = ((len: ~((table as u32) >> 1) / 3 - 5, ptr: table): []u8).ptr
+global third = (1:i32, max((table as u32) % 7, 2), abs(-(table as i32))).1
+data fourth: *[*]u8 = ((len: (table as u32) / 4, ptr: table): []u8).ptr
+test "each is the part" { assert first[1] == 2 && second[2] == 3 && third >= 2 && fourth.*[0] == 1 }
+```
+
+```ents
+data table = [1:u8, 2, 3]
+func some() -> u32 => 2
+global first: [*]u8 = ((ptr: table, len: some()): []u8).ptr
+global second: [*]u8 = ((len: some(), ptr: table): []u8).ptr
+global third = (1:i32, (table as i32) / -1).0
+global fourth = (1:i32, 7 / (table as u32)).0
+data fifth: *[*]u8 = ((len: some(), ptr: table): []u8).ptr
+```
+
+```errors
+global initializer must be a compile-time constant
+global initializer must be a compile-time constant
+global initializer must be a compile-time constant
+global initializer must be a compile-time constant
+data 'fifth' is laid out at compile time: its values must be constants
+```
+
+The address of data, and a count on from it, is not 0, so a cast of it to a plain pointer leaves it a constant in a test build too.
+
+```ents known-bug=#1030
+data table = [1:u8, 2, 3]
+global first: [*]u8 = ((ptr: table, len: ((table as u32) as *u8) as u32): []u8).ptr
+global second = (((table as u32) + 4) as *u8, 2:u8).1
+data third: *[1][*]u8 = [((len: ((4 + (table as u32)) as *u8) as u32, ptr: table): []u8).ptr]
+test "each is the part" { assert first[1] == 2 && second == 2 && third[0][2] == 3 }
+```
+
+In a function it runs, and traps.
+
+```ents
+export func first() -> i32 => (1:i32, (1.0e10:f64) to i32).0
+```
+
+```wat
+(func $first (result i32)
+  (block (result i32) (i32.const 1) (i32.trunc_f64_s (f64.const 10000000000)) (drop)))
+```
+
+What reads memory is no constant, and neither is what a call gives.
+
+```ents
+type Pt = (x: u8, y: u32)
+data points: []Pt = [(1, 2), (3, 4), (5, 6)]
+func give() -> []Pt => points
+global a = (8 as *Pt).x
+global b = (points, give()).0
+def c = give().len
+```
+
+```errors
+global initializer must be a compile-time constant
+global initializer must be a compile-time constant
+def value must be a compile-time constant
 ```
 
 ## What is worked out from an address, with the operators a def takes
@@ -12206,6 +12794,37 @@ data s = mut (mut "abc")
 
 ```errors
 mut goes before a literal (an array, a string or a tuple), not before (mut "abc")
+```
+
+`mut` lays the cell out, so no `&` stands before it. In `data` the error is for the `&`, and anywhere else the cell is what is wrong, and all that is said.
+
+```ents
+data a: *[1]*mut [3]u8 = [&mut "abc"]
+data b: *[1]*mut u8 = [&mut 7:u8]
+func d() { let p: []mut u8 = &mut [1, 2]  let q: *mut u8 = &(mut 7)  let r = &mut "abc" }
+```
+
+```errors
+`mut "abc"` is a writable cell of its own already: drop the &
+`mut 7:u8` is a writable cell of its own where a *mut u8 is wanted: drop the & and give the value that type
+`mut [1, 2]` would be a writable cell, which only `data` declares: declare `data name: []mut u8 = mut [1, 2]`
+`mut 7` would be a writable cell, which only `data` declares: declare `data name: *mut u8 = mut 7`
+`mut "abc"` would be a writable cell, which only `data` declares: declare `data name = mut "abc"`
+```
+
+The cell that is declared for an optional address is always there: data is never none. A call that makes no struct is no literal, in a function too, and a global's cell of a value that runs is told once, that it is no constant.
+
+```ents
+func k(x: u32) -> u32 => x
+func a() -> ?*mut [2]u32 => [1, 2]
+func b() { let p = mut k(1) }
+global g = mut [k(1), 1]
+```
+
+```errors
+global initializer must be a compile-time constant
+a literal is constant, and a ?*mut [2]u32 is writable: declare a cell, `data name: *mut [2]u32 = mut [1, 2]`, and use its name
+mut goes before a literal (an array, a string, a tuple or a constructor), not before k(1)
 ```
 
 A `&` before one makes nothing else of it: `mut` before a literal is its cell already (1.5). Said once, of the cell where only `data` declares it, and of the `&` in a `data`:
@@ -12395,6 +13014,26 @@ data a: *[2]u16#4 = "\x01\x01\x01\x00"
 byte 0 value 0x1 exceeds u16#4 range
 ```
 
+The constant bytes of a way through nested arrays are added up into the offset of what is read or written there. The address of an element, which nothing reads, is computed where it is taken.
+
+```ents
+type P = (n: u32, rows: [4][8]u8, grid: [2][3][]u8, cube: [2][3][4]u8)
+func read(p: *P, j: u32#2) -> u8 => p.cube[1][j][2]
+func store(p: *mut P, j: u32#2) { p.cube[1][j] = [1; 4] }
+func slice(p: *P, j: u32#2) -> []u8 => p.grid[1][j]
+func row(m: *[4][8]u8, j: u32#8) -> u8 => m[1][j]
+func range(p: *P, a: u32) -> []u8 { assert a < 8  return p.rows[1][a..] }
+func address(p: *mut P, j: u32#2) -> *mut [4]u8 => &p.cube[1][j]
+data one: *mut P = mut (0, [[0; 8]; 4], [[&[]; 3]; 2], [[[0; 4]; 3]; 2])
+test "where each lies" {
+  store(one, 1)
+  assert read(one, 1) == 1 && read(one, 0) == 0 && range(one, 3).len == 5
+  let at = address(one, 0)
+  at[2] = 9
+  assert read(one, 0) == 9
+}
+```
+
 ## A number is no pointer in a cell that holds one
 
 ```ents known-bug=#944
@@ -12406,6 +13045,18 @@ data e: *mut *P = mut (5, 2)
 ```errors
 cannot assign int(5) to *u8: an address needs an explicit cast (5 as *u8)
 cannot assign (int(5), int(2)) to *P
+```
+
+A 0 that is computed is a 0, and so is one with its type: what the error offers is what it offers for a 0 written.
+
+```ents
+global g: *u8 = (0:u32)
+func f(t: []mut *u8) { t[..] = 2 - 2 }
+```
+
+```errors
+cannot assign u32 to *u8: a plain pointer is never 0: declare the global with no value, global g: *u8, and set it before it is read
+a fill of pointers takes a pointer, not a number: a plain pointer is never 0: use ?*u8 with none, or a real address such as a data cell
 ```
 
 ## Parentheses around the literal of a cell
@@ -12420,6 +13071,26 @@ test "a cell that is written" {
   e[1] += 1
   assert d.* == 2 && e[1] == 3
 }
+```
+
+## The address of an array that is a copy
+
+A variable that holds an array has no address. Where it is a copy of one in memory, the error says how to have the address instead, whatever asked for it.
+
+```ents
+type T = (rows: [4][7]u8)
+func f(p: *T, i: u32#4) {
+  let r = p.rows[i]
+  let a = r.ptr
+  let b = r.*
+  for x in p.rows { let c = x.ptr }
+}
+```
+
+```errors
+cannot take .ptr of [7]u8: a fixed array held by value has no address: r is a copy of p.rows[i]; for its address, write let r = &p.rows[i]
+cannot use .* on [7]u8: r is a copy of p.rows[i]; for its address, write let r = &p.rows[i]
+cannot take .ptr of [7]u8: a fixed array held by value has no address: x is a copy of the element; for its address, loop with for &x
 ```
 
 ## The size of a type that is written below
@@ -12495,6 +13166,82 @@ data all: *[2][2]u8 = "abcd"
 test "rows" { assert rows.len == 2 && rows[1][0] == 'c' && all[1][1] == 'd' }
 ```
 
+Where an element of an array that is laid out is an address, the string is none of what lies there, and the error says what to write.
+
+```ents
+type Named = (name: []u8, n: u32)
+type Padded = extern (a: u8, n: u32)
+enum Kind { Plain, Of(u8) }
+data slices: []*[]u8 = ["ab"]
+data addresses: *[2]**u8 = ["ab"; 2]
+data named: []*Named = ["ab"]
+data padded: []*Padded = ["ab"]
+data floats: []*f32 = ["ab"]
+data kinds: []*Kind = ["ab"]
+data flags: [][*]bool = ["ab"]
+func cells() -> []?*[]u8 => &["ab", none]
+```
+
+```errors
+cannot assign a string literal to *[]u8: write & before it, for a cell that holds its slice
+cannot assign a string literal to **u8: write & before it, for a cell that holds its address
+cannot use a string literal as []u8 — a string's bytes fill integers
+cannot use a string literal as Padded — a string's bytes fill integers
+cannot use a string literal as f32 — a string's bytes fill integers
+cannot use a string literal as Kind values
+cannot use a string literal as bools
+cannot assign a string literal to ?*[]u8: write & before it, for a cell that holds its slice
+```
+
+Bytes are no bools and no variants wherever the string stands.
+
+```ents
+enum Kind { Plain, Of(u8) }
+func flags() -> [*]bool => "ab"
+func kinds() -> [*]Kind => "ab"
+func element() -> [1][]bool => ["ab"]
+func part() -> ([]Kind, u8) => ("ab", 1)
+func branch(c: bool) -> []bool => if c { "ab" } else { &[true] }
+```
+
+```errors
+cannot use a string literal as bools
+cannot use a string literal as Kind values
+cannot use a string literal as bools
+cannot use a string literal as Kind values
+cannot use a string literal as bools
+```
+
+An array literal is refused as `&` before it would be: a string in it says why it is no such element, and an argument that it is one.
+
+```ents
+func cells(list: []*[]u8, n: u32) -> u32 => n
+func f() -> u32 => cells(["ab"], 1)
+func g() -> []*bool => ["ab"; 2]
+func h() -> [](*[]u8, u8) => [(&"ab", 1)]
+global g1: []**u8 = ["ab", ("cd")]
+```
+
+```errors
+cannot assign a string literal to **u8: write & before it, for a cell that holds its address
+cannot assign a string literal to **u8: write & before it, for a cell that holds its address
+argument 1: cannot assign a string literal to *[]u8: write & before it, for a cell that holds its slice
+cannot use a string literal as bools
+a literal is laid out in memory only where written so
+```
+
+`&"ab"` for a cell that holds the address of something else is a string where the cell holds that.
+
+```ents
+func cell() -> **u8 => &"ab"
+func typed() -> *u32 => &"ab":*[2]u8
+```
+
+```errors
+cannot assign *[2]u8 to *u8
+cannot assign *[2]u8 to u32
+```
+
 ## A cast to a range of a number the compiler knows
 
 A wrong promise about a constant is an error in every build (2.2, Ranged Integers). What is worked out from an address of data is such a constant: it is known once the data is laid out. So is a number that a cast alone makes something else.
@@ -12534,6 +13281,119 @@ global g: u32#4 = (8 as *u8) as u32#4
 
 ```errors
 cannot cast (8 as *u8) to u32#4: it is 8, not below 4
+```
+
+What is said of a string's address is looked at wherever it is written, also in a part that the value does not come to.
+
+```ents known-bug=#947
+data table = [1:u8, 2, 3]
+global g: [*]u8 = ((len: ("ab" as u32) as u32#8, ptr: table): []u8).ptr
+func f() -> *[1][*]u8 => &[((len: ("abc" as u32) as u32#4, ptr: table): []u8).ptr]
+```
+
+```errors
+cannot cast ("ab" as u32) to u32#8: it is 11, not below 8
+cannot cast ("abc" as u32) to u32#4: it is 20, not below 4
+```
+
+So is what is said in a value of which a number alone is kept: a def, the length of a type, the count of a repeat, what a comptime parameter is given, an index, the address of a data.
+
+```ents known-bug=#947
+def one = [("a" as u32) as u32#8].len
+type Row = [[("b" as u32) as u32#8].len]u8
+func count() -> u32 { let a = [0:u8; [("c" as u32) as u32#8].len]  return a[0] as u32 }
+func given(comptime n: u32, x: u32) -> u32 => n + x
+func gives(x: u32) -> u32 => given([("d" as u32) as u32#8].len, x)
+func picks(x: [3]u32) -> u32 => x[[("e" as u32) as u32#8].len]
+data at @ ([("f" as u32) as u32#8].len * 64) = [1:u8]
+```
+
+```errors
+cannot cast ("a" as u32) to u32#8: it is 9, not below 8
+cannot cast ("b" as u32) to u32#8: it is 8, not below 8
+cannot cast ("c" as u32) to u32#8: it is 11, not below 8
+cannot cast ("d" as u32) to u32#8: it is 12, not below 8
+cannot cast ("e" as u32) to u32#8: it is 13, not below 8
+cannot cast ("f" as u32) to u32#8: it is 10, not below 8
+```
+
+Nor does it matter how the value comes to that number: as a field of a tuple, also where the cast is in another field, as the least of two, as the length of an array that holds it, or of one in memory that is only measured.
+
+```ents known-bug=#947
+def field = ([("a" as u32) as u32#8].len, 0:u32).0
+def beside = (0:u32, [("b" as u32) as u32#8].len).0
+def least = min([("c" as u32) as u32#8].len, 5)
+def holder = [[("d" as u32) as u32#8].len, 4].len
+def cell = (&[[("e" as u32) as u32#8].len]).len
+func f(x: u32) -> u32 => x + ([("f" as u32) as u32#8].len, x).0 + abs([("g" as u32) as u32#8].len as i32) as u32
+```
+
+```errors
+cannot cast ("a" as u32) to u32#8: it is 8, not below 8
+cannot cast ("b" as u32) to u32#8: it is 9, not below 8
+cannot cast ("c" as u32) to u32#8: it is 10, not below 8
+cannot cast ("d" as u32) to u32#8: it is 11, not below 8
+cannot cast ("e" as u32) to u32#8: it is 12, not below 8
+cannot cast ("f" as u32) to u32#8: it is 13, not below 8
+cannot cast ("g" as u32) to u32#8: it is 14, not below 8
+```
+
+What a generic says of an address is looked at in its instances, as no data is laid out for its declaration.
+
+```ents
+func g(comptime n: u32) -> u32 => [("abc" as u32) as u32#9].len + n
+func h(comptime n: u32) -> u32 => (("abc" as u32) as u32#9) + n
+data t = [7:u8; 100]
+func f() -> *[3]u8 => "xyz"
+
+test "the data of others" { assert f()[1] == 'y' && t[3] == 7 }
+```
+
+```ents known-bug=#947
+func h(comptime n: u32) -> u32 => (("abc" as u32) as u32#9) + n
+data t = [7:u8; 100]
+func f() -> u32 => h(3)
+```
+
+```errors
+cannot cast ("abc" as u32) to u32#9: it is 108, not below 9
+```
+
+## An address worked out from data that comes to 0
+
+A plain pointer is never 0 (2.5), and a cast of a constant to one sees to it. What is worked out from an address of data is a constant too, and wraps in 32 bits.
+
+```ents
+data t = [1:u8, 2]
+data cells: *[2]*u8 = [((t as u32) + 256) as *u8, ((t as u32) * 2) as *u8]
+func f() -> *u8 => ((t as u32) - 4) as *u8
+
+test "bytes on from it, and back" {
+  assert cells[0] as u32 == (t as u32) + 256 && cells[1] as u32 == (t as u32) * 2 && f() as u32 == (t as u32) - 4
+}
+```
+
+```ents known-bug=#947
+memory 65536
+data high @ 0xFFFFFF00 = [1:u8]
+data half @ 0x80000000 = [1:u8]
+data cell: *[1]*u8 = [((high as u32) + 256) as *u8]
+global g: [*]u8 = ((half as u32) * 2) as [*]u8
+func f() -> *u8 => ((high as u32) + 256) as *u8
+```
+
+```errors
+cannot cast ((high as u32) + 256) to *u8: a plain pointer is never 0
+cannot cast ((half as u32) * 2) to [*]u8: a plain pointer is never 0
+cannot cast ((high as u32) + 256) to *u8: a plain pointer is never 0
+```
+
+```ents known-bug=#947
+func f() -> *u8 => ((8 as *u8) as u32 - 8) as *u8
+```
+
+```errors
+cannot cast ((8 as *u8) as u32 - 8) to *u8: a plain pointer is never 0
 ```
 
 ## A none in a literal in memory
@@ -12724,6 +13584,46 @@ cannot assign *u8 to u8
 cannot assign *(u8, int(3|4)) to u8
 ```
 
+## Addresses of several types for a place of one
+
+Where a place asks for an address, and the addresses in an array or in the branches of an `if` agree on none that it takes, each is given to the place, and the error is of the one that does not fit.
+
+```ents
+type Box = (id: u8, rows: [4][7]u8)
+func list(p: *u32, q: *u8) -> [2]*u8 => [q, p]
+func row(p: *u32, q: *u8) -> [2][1]*u8 => [[q], [p]]
+func part(p: *u32, q: *u8) -> [2](*u8, u8) => [(q, 1), (p, 2)]
+func maybe(p: *u32, q: *u8) -> [3]?*u8 => [q, none, p]
+func longer(p: *[2]u8, q: *[3]u8) -> [2]*[2]u8 => [p, q]
+func slices(p: []u32, q: []u8) -> [2][]u8 => [q, p]
+func branch(c: bool, p: *u32, q: *u8) -> *u8 => if c { q } else { p }
+func copied(c: bool, p: *Box, i: u32#4) -> []u8 => if c { &p.rows[1] } else { p.rows[i] }
+func neither(p: *[2]u8, q: *[3]u8) -> [2]*u32 => [p, q]
+```
+
+```errors
+cannot assign *u32 to *u8
+cannot assign *u32 to *u8
+cannot assign *u32 to *u8
+cannot assign *u32 to ?*u8
+cannot assign *[3]u8 to *[2]u8
+cannot assign []u32 to []u8
+cannot assign *u32 to *u8
+cannot assign [7]u8 to []u8: write &p.rows[i] for its address
+cannot assign *[2]u8 to *u32
+cannot assign *[3]u8 to *u32
+```
+
+With no such place they have to agree by themselves.
+
+```ents
+func f(p: *u32, q: *u8) { let a = [q, p] }
+```
+
+```errors
+elements have different types: *u32 and *u8 (cast one explicitly)
+```
+
 ## The address of a string among others
 
 `&"ab"` is the string where its bytes are wanted, and a cell that holds it where a pointer to a slice or to an address is, in an `if`, an array and a tuple as by itself.
@@ -12773,6 +13673,22 @@ cannot assign *[2]u8 to *[]u8
 cannot assign a string of 3 bytes to *[2]u8
 ```
 
+A string that has its type written on it is of that type: no place makes other elements of its bytes.
+
+```ents
+export func first() -> *[2]i8 => (&"ab"):*[2]u8
+export func second() -> []i8 => "ab":*[2]u8
+export func third(c: bool) -> *[2]i8 => if c { (&"ab"):*[2]u8 } else { &"cd" }
+export func fourth() -> *[2]i8 => (if true { &"ab" } else { &"cd" }):*[2]u8
+```
+
+```errors
+cannot assign *[2]u8 to *[2]i8
+cannot assign *[2]u8 to []i8
+cannot assign *[2]u8 to *[2]i8
+cannot assign *[2]u8 to *[2]i8
+```
+
 ## A number wanted where parentheses stand
 
 What is wrong with a value that is given to a number is said where it begins, its parentheses with it, and of an address or a struct inside them.
@@ -12791,18 +13707,182 @@ cannot assign *[2]u8 to u8
 cannot assign *u16 to *u8
 ```
 
-A string that has its type written on it is of that type: no place makes other elements of its bytes.
+What is wrong with a literal by itself is said inside them too: that it is too large for the `i32` it gets by default, that it is no value of every type a parameter may be, that a float has no exact value in an `f32`. So is a struct that is not converted, and a codepoint where a string goes. A float that is past every `f32` is a number given to a number.
 
 ```ents
-export func first() -> *[2]i8 => (&"ab"):*[2]u8
-export func second() -> []i8 => "ab":*[2]u8
-export func third(c: bool) -> *[2]i8 => if c { (&"ab"):*[2]u8 } else { &"cd" }
-export func fourth() -> *[2]i8 => (if true { &"ab" } else { &"cd" }):*[2]u8
+func a(c: bool) { let v = (5000000000)  let w = if c { ((5000000000)) } else { 1 }  let x = (4294967295) + 1 }
+func b(comptime T: int, c: bool) -> T => if c { (300) } else { ((70000)) }
+func c() { let v: f32 = ((0.1 * 0.1))  let w: f32 = ((1.0e200 * 2.0)) }
+func d(p: (u32, u32)) -> (u64, u64) => (p)
+func e() { let s: []u8 = ('h') }
 ```
 
 ```errors
-cannot assign *[2]u8 to *[2]i8
-cannot assign *[2]u8 to []i8
-cannot assign *[2]u8 to *[2]i8
-cannot assign *[2]u8 to *[2]i8
+5000000000 doesn't fit i32: write the type it is used as, 5000000000:i64 or 5000000000:u64
+5000000000 doesn't fit i32: write the type it is used as, 5000000000:i64 or 5000000000:u64
+4294967295 doesn't fit i32: write a type on the literals it is computed from
+300|70000 is not a value of every type T: int may be, such as i8
+cannot assign float(0.010000000000000002) to f32: not exactly representable
+cannot assign float(2e+200) to f32
+cannot convert (u32, u32) to (u64, u64) implicitly: convert its fields
+cannot assign 'h' to []u8 — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ("h")
+```
+
+A part of a literal and an operand are said with their parentheses, as the number they are there; a string among elements that are no bytes is said inside them.
+
+```ents
+func a(comptime T: int, x: T) -> [1]T => [(300)]
+func b(comptime T: int, x: T) -> T => x + ((300))
+func c(p: (u32, u32)) -> [1](u64, u64) => [(p)]
+data d: *[1]u32 = [("ab")]
+data e: *[1][2]u8 = [("abc")]
+data f: *u8 = (300)
+```
+
+```errors
+cannot use a string literal among u32 elements — a string is bytes ([]u8); write the u32 elements as an array literal ([1, 2, 3])
+cannot assign a string of 3 bytes to [2]u8
+cannot assign int(300) to u8
+300 is not a value of every type T: int may be, such as i8
+300 is not a value of every type T: int may be, such as i8
+cannot convert (u32, u32) to (u64, u64) implicitly: convert its fields
+```
+
+## What an address in a def and an element in a global are
+
+A def is one number or a bool, so an address is no value of one, also an address that a number is.
+
+```ents
+data table = [1:u8, 2]
+def pointer = 8 as [*]u8
+def cell = table
+```
+
+```errors
+def value must be a compile-time constant
+def value must be a compile-time constant
+```
+
+Nor is one that is picked out of a tuple.
+
+```ents known-bug=#1016
+data table = [1:u8, 2]
+def pointer = (8 as [*]u8, 1).0
+def cell = (1, table).1
+```
+
+```errors
+def value must be a compile-time constant
+def value must be a compile-time constant
+```
+
+A part of a tuple written out is a constant of a global, and an element of an array written out is none, as an element of any other.
+
+```ents
+data a = [1:u8, 2]
+global second: u32 = ((7, 8), 1).0.1
+global address = (1, a).1
+global first: u32 = [7, 8][0]
+global float: f64 = [true][0] to f64
+global one = [a, a][0]
+```
+
+```errors
+global initializer must be a compile-time constant
+global initializer must be a compile-time constant
+global initializer must be a compile-time constant
+```
+
+## Where the error of a branch in parentheses is
+
+What is wrong with a branch or a part of a literal is said where it is written, parentheses and all, but of an address inside them.
+
+```ents
+type Pair = (a: u32, b: u32)
+func struct(c: bool, p: (a: u8, b: u32)) -> Pair => if c { (1, 2) } else { (p) }
+func first(c: bool, p: (a: u8, b: u32)) -> Pair => if c { (p) } else { (1, 2) }
+func array(c: bool, p: [2]u32) -> [2]u8 => if c { (p) } else { [1, 2] }
+func address(c: bool, p: *u32, q: *u8) -> *u8 => if c { q } else { (p) }
+func slice(c: bool, p: []u32) -> []u8 => if c { (p) } else { &[1, 2] }
+func maybe(c: bool, p: ?*u8, q: *u8) -> *u8 => if c { (p) } else { q }
+func part(p: *u32) -> (u8, *u8) => (1, (p))
+func element(p: *u32) -> [1]*u8 => [(p)]
+```
+
+```errors
+cannot convert (a: u8, b: u32) to Pair implicitly: convert its fields
+cannot convert (a: u8, b: u32) to Pair implicitly: convert its fields
+cannot assign [2]u32 to [2]u8
+cannot assign *u32 to *u8
+cannot assign []u32 to []u8
+cannot assign ?*u8 to *u8: it may be none
+cannot assign *u32 to *u8
+cannot assign *u32 to *u8
+```
+
+## When a module has a memory
+
+A module that declares no memory and has no data has one where a parameter, a local or a global is an address, also where nothing reads through it. A name that an `if let` gives to what an optional holds is such a local.
+
+```ents
+type S = (a: u32, b: ?*u8)
+func area(s: S) -> u32 => if let b = s.b { 1 } else { s.a }
+export func f(n: u32) -> u32 => n
+```
+
+```ents same-wasm
+memory 1
+type S = (a: u32, b: ?*u8)
+func area(s: S) -> u32 => if let b = s.b { 1 } else { s.a }
+export func f(n: u32) -> u32 => n
+```
+
+A field makes none by itself, whoever reads it.
+
+```ents
+type S = (a: u32, b: *u8, c: []u8)
+func area(s: S) -> u32 => s.b as u32 + s.c.len
+export func f(n: u32) -> u32 => n
+```
+
+```wat same-wasm
+(module
+  (func $area (param $s_a i32) (param $s_b i32) (param $s_c_ptr i32) (param $s_c_len i32) (result i32)
+    (i32.add (local.get $s_b) (local.get $s_c_len)))
+  (func (export "f") (param $n i32) (result i32)
+    (local.get $n)))
+```
+
+A name that a variant's pattern gives is a local too.
+
+```ents known-bug=#989
+enum Shape { Dot, One(*u8) }
+func area(s: Shape) -> u32 {
+  if let One(p) = s { return p as u32 }
+  return 0
+}
+export func f() -> u32 => area(Dot)
+```
+
+```ents same-wasm
+memory 1
+enum Shape { Dot, One(*u8) }
+func area(s: Shape) -> u32 {
+  if let One(p) = s { return p as u32 }
+  return 0
+}
+export func f() -> u32 => area(Dot)
+```
+
+An inline function that is called nowhere is not in the module, and nor are its variables.
+
+```ents
+inline func at(p: *u8) -> u32 => p as u32
+export func f(n: u32) -> u32 => n
+```
+
+```wat same-wasm
+(module
+  (func (export "f") (param $n i32) (result i32)
+    (local.get $n)))
 ```

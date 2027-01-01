@@ -1073,3 +1073,42 @@ fn a_value_of_too_many_registers_is_not_written_out() {
         assert!(said(&source).is_some(), "{value}");
     }
 }
+
+/// The elements of a table have one literal type, of all their values. It
+/// is read once, and not once for each element: four times the numbers take
+/// about four times as long. (20000 of them given to a generic function once
+/// took 20 s.) A message gives the first few of them.
+#[test]
+fn a_large_table_takes_time_that_grows_with_it() {
+    type Each = fn(u32) -> String;
+    let list = |n: u32, each: Each| (0..n).map(each).collect::<Vec<_>>().join(", ");
+    let table = |n: u32, each: Each, call: &str| {
+        let generic = "func count(comptime T: type, s: []T) -> u32 => s.len\n\
+             func pairs(comptime T: type, s: [](a: T, b: T)) -> u32 => s.len\n\
+             func beside(comptime T: type, s: []T, x: T) -> u32 => s.len\n";
+        format!("{generic}func f(x: u32) -> u32 => {}\n", call.replace("TABLE", &format!("&[{}]", list(n, each))))
+    };
+    let number = |i: u32| i.to_string();
+    let cases: [(Each, &str); 7] = [
+        (number, "count(TABLE)"),
+        (number, "(TABLE).count()"),
+        (number, "beside(TABLE, x)"),
+        (number, "count(if x == 0 { TABLE } else { TABLE })"),
+        (|i| format!("({i}, {})", i + 1), "pairs(TABLE)"),
+        (|i| format!("(a: {i}, b: {})", i % 7), "count(TABLE)"),
+        (|i| format!("&[{i}, 1]"), "count(TABLE)"),
+    ];
+    for (each, call) in cases {
+        let time = |n: u32| {
+            let source = table(n, each, call);
+            let start = std::time::Instant::now();
+            let compiled = compile(&source, Options::default());
+            assert!(compiled.module.is_some(), "{call}: {:?}", compiled.diagnostics.first());
+            start.elapsed().as_secs_f64()
+        };
+        let (few, many) = (time(4000), time(16000));
+        assert!(many < 10.0 * few + 1.0, "{call}: 4000 took {few} s and 16000 took {many} s");
+    }
+    let shown = said(&format!("func f() -> u32 {{\n  let t: u32 = [{}]\n  return t\n}}\n", list(300, number)));
+    assert_eq!(shown.as_deref(), Some("cannot assign [300]int(0|1|2|3|4|5|6|7|... 300 values) to u32"));
+}

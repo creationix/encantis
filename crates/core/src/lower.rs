@@ -260,11 +260,14 @@ pub fn lower(program: &Program, build: &Build) -> Result<Module, Vec<Diagnostic>
         data: &layout.addresses,
     };
     let mut sites: Vec<Site> = Vec::new();
+    // The inline functions that the module holds the body of
+    let mut put_in: std::collections::HashSet<hir::FuncId> = Default::default();
     for (i, func) in program.funcs.iter().enumerate() {
         if numbers[i] == u32::MAX {
             continue;
         }
-        let (lowered, wide) = FuncLower::new(program, func, known, imports, build, &mut helpers, &mut sites).lower();
+        let (lowered, wide, inlined) = FuncLower::new(program, func, known, imports, build, &mut helpers, &mut sites).lower();
+        put_in.extend(inlined);
         let what = match &func.test {
             Some(export) => format!("test '{}'", export.trim_start_matches("test:")),
             // (without the name of its file, which is said beside it)
@@ -302,8 +305,8 @@ pub fn lower(program: &Program, build: &Build) -> Result<Module, Vec<Diagnostic>
         }
     }
     // A program that declares no memory has one where it has data, where a
-    // variable holds an address, or where its code reads or writes memory
-    // or asks how much there is
+    // variable is an address, or where its code reads or writes memory or
+    // asks how much there is
     if module.memory.is_none() {
         let address = |ty: TyId| {
             matches!(
@@ -311,9 +314,19 @@ pub fn lower(program: &Program, build: &Build) -> Result<Module, Vec<Diagnostic>
                 TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } | TyKind::Slice { .. }
             )
         };
+        // (one that a nested function takes in is the variable of the
+        // function around it)
+        let variable = |func: &hir::Func| {
+            let captured: std::collections::HashSet<usize> = func.captures.iter().map(|c| c.local.0 as usize).collect();
+            let mut own = func.locals.iter().enumerate().filter(|(i, l)| !l.name.is_empty() && !captured.contains(i));
+            // (what the host gives an exported function is an address in
+            // the memory of the module, whatever it is a part of)
+            let given = func.export.is_some().then(|| func.locals.iter().take(func.params)).into_iter().flatten();
+            own.any(|(_, l)| address(l.ty)) || given.into_iter().any(|l| program.types.holds_address(l.ty))
+        };
         // (one of the host's is an address in a memory of its own)
         let held = program.globals.iter().any(|g| !g.from_host && address(g.ty))
-            || program.funcs.iter().any(|f| f.locals.iter().any(|local| !local.name.is_empty() && address(local.ty)));
+            || program.funcs.iter().enumerate().any(|(i, f)| (numbers[i] != u32::MAX || put_in.contains(&f.id)) && variable(f));
         let reached = || {
             let mut found = false;
             for func in &module.funcs {
@@ -1020,8 +1033,9 @@ impl<'a> FuncLower<'a> {
         }
     }
 
-    /// The function, and the enum it reads that no wasm block gives.
-    fn lower(mut self) -> (Func, Option<TyId>) {
+    /// The function, the enum it reads that no wasm block gives, and the
+    /// inline functions put in it.
+    fn lower(mut self) -> (Func, Option<TyId>, Vec<hir::FuncId>) {
         let mut results: Vec<ValType> = self.types_of(self.func.result);
         for capture in self.func.captures.iter().filter(|c| c.written) {
             results.extend(self.types_of(self.func.locals[capture.local.0 as usize].ty));
@@ -1098,7 +1112,8 @@ impl<'a> FuncLower<'a> {
         for instr in &mut body {
             instr.renumber(&to);
         }
-        (Func { name: self.func.name.clone(), params, results, locals, body }, self.wide)
+        let put_in = self.inlined.iter().map(|&(id, _)| id).collect();
+        (Func { name: self.func.name.clone(), params, results, locals, body }, self.wide, put_in)
     }
 
     /// Whether an address is of an element of data that has a name, which
@@ -3216,15 +3231,24 @@ impl<'a> FuncLower<'a> {
                 // (the load is the value's own, and not the cast's)
                 return Some((self.of_expr(a, Instr::load(op, *offset, address)), true));
             }
-            if let ExprKind::Convert(Conversion::Convert, inner) = &a.kind {
+            if let ExprKind::Convert(narrows @ (Conversion::Convert | Conversion::Widen), inner) = &a.kind {
                 let inner = written(inner);
-                if self.val_type(inner.ty()) == Some(ValType::I64) {
+                if self.val_type(inner.ty()) == Some(ValType::I64) && types.int(from).is_some() {
+                    // (a value masked already to bits of the type is the number)
+                    let low = |value: Instr, bits: i64| match &value {
+                        Instr::Op(Op::I64And, operands) if matches!(operands[1], Instr::I64Const(mask) if (0..=bits).contains(&mask)) => {
+                            value
+                        }
+                        _ => Instr::op2(Op::I64And, value, Instr::I64Const(bits)),
+                    };
                     let narrowed = match types.int(from) {
+                        // (every value it can be is one of the narrow type)
+                        _ if *narrows == Conversion::Widen => Some(self.kept(inner)),
                         Some((8, true)) => Some(Instr::op1(Op::I64Extend8S, self.kept(inner))),
                         Some((16, true)) => Some(Instr::op1(Op::I64Extend16S, self.kept(inner))),
                         Some((32, true)) => Some(Instr::op1(Op::I64Extend32S, self.kept(inner))),
-                        Some((8, false)) => Some(Instr::op2(Op::I64And, self.kept(inner), Instr::I64Const(255))),
-                        Some((16, false)) => Some(Instr::op2(Op::I64And, self.kept(inner), Instr::I64Const(65535))),
+                        Some((8, false)) => Some(low(self.kept(inner), 255)),
+                        Some((16, false)) => Some(low(self.kept(inner), 65535)),
                         _ => None,
                     };
                     if let Some(narrowed) = narrowed {
@@ -3279,7 +3303,7 @@ impl<'a> FuncLower<'a> {
                 };
                 (Instr::op1(op, value), true)
             }
-            Conversion::Widen | Conversion::Convert => match (from_vt, to_vt) {
+            Conversion::Widen | Conversion::Convert | Conversion::Whole => match (from_vt, to_vt) {
                 (I32, I32) => {
                     if how == Conversion::Widen {
                         // Every value of the one type is a value of the other

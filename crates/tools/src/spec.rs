@@ -115,13 +115,7 @@ impl Case {
     /// A name for the case that an edit elsewhere in its file does not
     /// change: the file and a hash of the source.
     pub fn key(&self) -> String {
-        // FNV-1a
-        let mut hash: u64 = 0xcbf29ce484222325;
-        for b in self.block.meta.bytes().chain([0]).chain(self.block.content.bytes()) {
-            hash ^= b as u64;
-            hash = hash.wrapping_mul(0x100000001b3);
-        }
-        format!("{} {hash:016x}", self.file)
+        key(&self.file, &self.block.meta, &self.block.content)
     }
 
     /// The grammar rule the source starts from.
@@ -147,6 +141,17 @@ impl Case {
     pub fn shown(&self) -> impl Iterator<Item = &Block> {
         self.expectations.iter().filter(|e| e.lang == "wat" && e.meta != "same-wasm")
     }
+}
+
+/// The name of a program by its file, its fence's words and its text, which
+/// `passing.txt` and `differs.txt` list it by.
+pub fn key(file: &str, meta: &str, content: &str) -> String {
+    format!("{file} {:016x}", hash(meta.bytes().chain([0]).chain(content.bytes())))
+}
+
+/// A hash that is the same on every machine (FNV-1a).
+pub fn hash(bytes: impl Iterator<Item = u8>) -> u64 {
+    bytes.fold(0xcbf29ce484222325, |hash, b| (hash ^ b as u64).wrapping_mul(0x100000001b3))
 }
 
 fn is_marker_begin(line: &str) -> Option<bool> {

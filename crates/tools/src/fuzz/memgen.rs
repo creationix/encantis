@@ -236,16 +236,35 @@ impl Gen<'_> {
             let numbers: Vec<String> = (0..len).map(|_| self.number(elem).to_string()).collect();
             self.out.push_str(&format!("data sl: []{} = [{}]\n", self.ty(elem), numbers.join(", ")));
             self.slice = Some((elem, len));
+            // (or a global that is some of an array, by its address and a
+            // length: no `data` is made of the two)
+            if self.rng.chance(40) {
+                let (name, elem, all) = self.an_array(|_| true);
+                let (len, ty) = (self.rng.range(1, all as i64) as u32, self.ty(elem));
+                let pair = self.pair(&name, &len.to_string());
+                let from = self.out.rfind("data sl").unwrap_or(self.out.len());
+                self.out.replace_range(from.., &format!("global sl: []{ty} = {pair}\n"));
+                self.slice = Some((elem, len));
+            }
         }
         if self.rng.chance(50) {
-            let (elem, rows) = (self.rng.below(INTS.len()), self.rng.range(1, 4) as u32);
-            let mut row = || {
-                let len = self.rng.range(1, 6) as u32;
-                format!("[{}]", self.numbers(elem, len))
+            // (slices with elements of their own, or of those of an array)
+            let of = if self.rng.chance(30) { Some(self.an_array(|array| array.writable)) } else { None };
+            let (own, rows) = (self.rng.below(INTS.len()), self.rng.range(1, 4) as u32);
+            let elem = of.as_ref().map_or(own, |of| of.1);
+            let mut row = || match &of {
+                Some((name, _, all)) => {
+                    let len = self.rng.range(0, *all as i64).to_string();
+                    self.pair(name, &len)
+                }
+                None => {
+                    let len = self.rng.range(1, 6) as u32;
+                    format!("[{}]", self.numbers(elem, len))
+                }
             };
             let (field, rows_of): (String, Vec<String>) = (row(), (0..rows).map(|_| row()).collect());
-            let (ty, laid) = (self.ty(elem), self.laid());
-            self.out.push_str(&format!("type H = {laid}(n: u8, xs: []mut {ty})\ndata ho: *mut H = mut (n: 1, xs: mut {field})\n"));
+            let (ty, laid, mutable) = (self.ty(elem), self.laid(), if of.is_some() { "" } else { "mut " });
+            self.out.push_str(&format!("type H = {laid}(n: u8, xs: []mut {ty})\ndata ho: *mut H = mut (n: 1, xs: {mutable}{field})\n"));
             self.out.push_str(&format!("data hs: *mut [{rows}][]mut {ty} = mut [{}]\n", rows_of.join(", ")));
             self.held = Some((elem, rows));
         }
@@ -453,6 +472,67 @@ impl Gen<'_> {
         mask
     }
 
+    /// An array of data that is as asked: its name, its elements' type and
+    /// its length.
+    fn an_array(&mut self, asked: fn(&Array) -> bool) -> (String, usize, u32) {
+        let of: Vec<&Array> = self.arrays.iter().filter(|array| asked(array)).collect();
+        let array = of[self.rng.below(of.len())];
+        (array.name.clone(), array.elem, array.len)
+    }
+
+    /// A slice written as its address and its length, in either order.
+    fn pair(&mut self, name: &str, len: &str) -> String {
+        match self.rng.below(5) {
+            0 => format!("({name}, {len})"),
+            1 => format!("(ptr: {name}.ptr, len: {len})"),
+            _ => format!("(len: {len}, ptr: {name})"),
+        }
+    }
+
+    /// Slices made so, of a number of elements that is known or is not, in
+    /// a variable, a cell, a tuple and a global, and what is read through
+    /// them.
+    fn made_of_two(&mut self, n: usize) -> String {
+        let (name, elem, all) = self.an_array(|_| true);
+        let (ty, op) = (self.ty(elem), *self.rng.pick(&["+=", "^="]));
+        let known = self.rng.range(0, all as i64).to_string();
+        let len = if self.rng.chance(40) { format!("(x & {})", Self::mask(all)) } else { known };
+        let (pair, other) = (self.pair(&name, &len), self.pair(&name, &all.to_string()));
+        let (v, last) = (self.wide("v", elem), self.index(all));
+        let sums = |of: &str| format!("for v in {of} {{ acc {op} {v} }}\n  acc {op} {of}.len as u64 * {}", n + 3);
+        match self.rng.below(8) {
+            0 | 1 => format!("let sp{n}: []{ty} = {pair}\n  {}", sums(&format!("sp{n}"))),
+            // (one of the two, of a slice that is written for it alone, or
+            // of a view of it)
+            6 => {
+                let element = self.wide(&format!("({other}: []{ty}).ptr[{last}]"), elem);
+                let then = match self.rng.below(3) {
+                    0 => format!("for v in ({other}: []{ty}).u8 {{ acc {op} v as u64 }}"),
+                    1 => format!("let el{n} = ({other}: []{ty})[{last}] ?? 7\n  acc {op} {}", self.wide(&format!("el{n}"), elem)),
+                    _ => format!("acc {op} {element}"),
+                };
+                let view = *self.rng.pick(&["", "", ".u8"]);
+                format!("acc {op} ({pair}: []{ty}){view}.len as u64 * {}\n  {then}", n + 3)
+            }
+            // (the address of a literal that is stored where it runs, beside
+            // that of an array which is read only, as the literal is)
+            7 => {
+                let (name, elem, all) = self.an_array(|array| !array.writable);
+                let (ty, v) = (self.ty(elem), self.wide("v", elem));
+                let mut two = [format!("(len: 2, ptr: &[x as {ty}, 5])"), format!("(ptr: {name}.ptr, len: {all})")];
+                if self.rng.chance(50) {
+                    two.reverse();
+                }
+                let read = format!("for v in r{n} {{ acc {op} {v} }}\n  acc {op} r{n}.len as u64 * {}", n + 3);
+                format!("let sp{n}: *[2][]{ty} = &[{}]\n  for r{n} in sp{n} {{ {read} }}", two.join(", "))
+            }
+            2 => format!("let sp{n}: *[2][]{ty} = &[{pair}, {other}]\n  for r{n} in sp{n} {{ {} }}", sums(&format!("r{n}"))),
+            3 => format!("let sp{n}: (k: u8, xs: []{ty}) = (xs: {pair}, k: 3)\n  {}", sums(&format!("sp{n}.xs"))),
+            4 => format!("let sp{n}: *(xs: []{ty}, k: u32) = &(k: x, xs: {pair})\n  {}", sums(&format!("sp{n}.xs"))),
+            _ => format!("let sp{n}: []{ty} = {other}\n  acc {op} {}", self.wide(&format!("sp{n}.ptr[{last}]"), elem)),
+        }
+    }
+
     fn line(&mut self, text: &str) {
         self.out.push_str("  ");
         self.out.push_str(text);
@@ -477,6 +557,7 @@ impl Gen<'_> {
         }
         let text = match self.rng.below(107) {
             100..=106 if self.held.is_some() => self.through_held(n),
+            87 | 88 => self.made_of_two(n),
             0 => format!("acc {op} {}", self.wide(&format!("p[{pi}]"), p.0)),
             1 => format!("acc {op} {}", self.wide(&format!("p[x & {pm}]"), p.0)),
             2 => format!("for i in p.len {{ acc {op} {} }}", self.wide("p[i]", p.0)),

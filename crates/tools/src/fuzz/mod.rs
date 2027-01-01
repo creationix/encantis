@@ -17,6 +17,7 @@ pub mod hostgen;
 pub mod memgen;
 mod moved;
 pub mod mutate;
+pub mod named;
 pub mod numbergen;
 pub mod oncegen;
 pub mod pathgen;
@@ -40,7 +41,7 @@ use serde_json::{json, Value};
 
 use self::serve::hex;
 use crate::spec::repo_root;
-use crate::split::{sources_in, split};
+use crate::split::{files_in, sources_in, split};
 use crate::syntax_diff::their_error;
 
 /// One compiler, answering in its own process.
@@ -169,7 +170,7 @@ fn strings(value: Option<&Value>) -> Vec<String> {
 }
 
 impl Answer {
-    fn read(answer: Result<Value, String>, typescript: bool) -> Answer {
+    pub(crate) fn read(answer: Result<Value, String>, typescript: bool) -> Answer {
         let value = match answer {
             Ok(value) => value,
             Err(why) => return Answer { crash: Some(why), ..Answer::default() },
@@ -266,16 +267,19 @@ fn but_for_tests(source: &str, wasm: &str) -> bool {
     encantis_cli::with_stack(|| {
         let options = hostgen::options(source);
         let Ok(sources) = sources_in(source, false) else { return false };
-        let proven = compile_sources(&sources, options).untested;
+        let module = |tested: &[u32], as_released: bool| {
+            compile_testing(&sources, Options { as_released, ..options }, tested).module.map(|module| hex(&emit(&module)))
+        };
+        // (left out where a test changes nothing, and where the program is
+        // refused with it: a global's value has none)
+        let (mut proven, untested) = (compile_sources(&sources, options).untested, module(&[], false));
+        proven.retain(|&at| module(&[at], false).is_some_and(|tested| Some(tested) != untested));
         // (all of them where there are too many to try each choice)
         let choices = if proven.len() > 7 { 1..2 } else { 1..1 << proven.len() };
         choices.into_iter().any(|choice: u32| {
             let all = proven.len() > 7;
             let tested: Vec<u32> = proven.iter().enumerate().filter(|(i, _)| all || choice >> i & 1 == 1).map(|(_, &at)| at).collect();
-            [false, true].into_iter().any(|as_released| {
-                let module = compile_testing(&sources, Options { as_released, ..options }, &tested).module;
-                module.is_some_and(|module| hex(&emit(&module)) == wasm)
-            })
+            [false, true].into_iter().any(|as_released| module(&tested, as_released).is_some_and(|module| module == wasm))
         })
     })
 }
@@ -384,6 +388,10 @@ fn proven(source: &str, ours: &Answer, theirs: &Answer) -> Option<Verdict> {
 fn writes_anywhere(source: &str) -> bool {
     ["as *", "as [", "to *", "to [", ".ptr"].iter().any(|how| source.contains(how))
 }
+
+/// The parts of the language that this compiler does not have yet, as it
+/// names them.
+const TO_COME: [&str; 4] = ["a generic function of another file", "a generic type of another file", "the type u", "in an inline function"];
 
 /// What a run with each proof tested found (`crate::proofs`): a claim that
 /// is false where the program runs is a wrong proof, whether or not a
@@ -933,8 +941,23 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
             );
         }
     }
-    if !ours.unsupported.is_empty() {
+    if let Some(what) = ours.unsupported.first() {
+        // (the other takes what the import says of it where it is asked
+        // for the one file alone)
+        if what.contains("an import of another file") && files_in(source).len() == 1 {
+            return Verdict::Skip("it imports a file that is not among those given");
+        }
+        // (where the other compiler builds it, that is a fault, unless it
+        // is a part of the language that is still to come)
+        let to_come = TO_COME.iter().any(|part| what.contains(part));
+        if !to_come && theirs.parse.is_none() && theirs.errors.is_empty() && theirs.build.is_none() {
+            return Verdict::Differ(format!("not supported here: {}", plain(what)), format!("rust: {what}\n"));
+        }
         return Verdict::Skip("not supported yet");
+    }
+    // (also where the other refuses the program, on purpose or not)
+    if let Some(why) = &ours.build {
+        return Verdict::Differ(format!("rust builds no module: {}", plain(why)), format!("rust: {why}\n"));
     }
     if let Some(verdict) = claimed(source, ours) {
         return verdict;
@@ -1000,9 +1023,6 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
     }
     if !ours.errors.is_empty() {
         return Verdict::Same("refused by both, with the same errors");
-    }
-    if let Some(why) = &ours.build {
-        return Verdict::Differ(format!("rust builds no module: {}", plain(why)), format!("rust: {why}\n"));
     }
     let unfound = |why: &String| why.contains("undefined global variable") && source.contains("export \"");
     if let Some(why) = &theirs.build {
@@ -1253,7 +1273,10 @@ pub struct Mix {
     pub numbers: u32,
     /// Of memory (`memgen`)
     pub memory: u32,
-    /// And of all of them, those whose functions the host calls (`hostgen`)
+    /// And of all of them, those whose literals give their fields by name in
+    /// any order (`named`)
+    pub names: u32,
+    /// Those whose functions the host calls (`hostgen`)
     pub host: u32,
     /// And those that are written as two files (`crate::split`)
     pub split: u32,
@@ -1261,7 +1284,20 @@ pub struct Mix {
 
 impl Default for Mix {
     fn default() -> Mix {
-        Mix { mutants: 25, proofs: 0, paths: 0, once: 0, sets: 0, cells: 0, generics: 25, numbers: 0, memory: 30, host: 20, split: 10 }
+        Mix {
+            mutants: 25,
+            proofs: 0,
+            paths: 0,
+            once: 0,
+            sets: 0,
+            cells: 0,
+            generics: 25,
+            numbers: 0,
+            memory: 30,
+            names: 30,
+            host: 20,
+            split: 10,
+        }
     }
 }
 
@@ -1286,6 +1322,9 @@ pub struct Report {
     /// The programs of proofs that one compiler accepts alone, by kind
     pub alone: Vec<Finding>,
 }
+
+/// A program made of another.
+type Change = fn(&str, &mut rng::Rng) -> String;
 
 /// Program `index` of a run: written from the seed, or made of a case.
 pub fn program(seed: u64, index: u64, mix: Mix, cases: &[String]) -> (String, String) {
@@ -1312,12 +1351,15 @@ pub fn program(seed: u64, index: u64, mix: Mix, cases: &[String]) -> (String, St
         (gen::program(&mut rng), "")
     };
     let (mut source, mut from) = (source, format!("seed {seed} program {index}{of}"));
-    if mix.host > 0 && rng.chance(mix.host) {
-        // (a program that the compiler does not end well on is found where
-        // it is compared)
-        let called = std::panic::AssertUnwindSafe(|| encantis_cli::with_stack(|| hostgen::called(&source, &mut rng)));
-        if let Ok(called) = std::panic::catch_unwind(called) {
-            (source, from) = (called, from + ", called by the host");
+    for (share, change, how) in [(mix.names, named::named as Change, ", by name"), (mix.host, hostgen::called, ", called by the host")] {
+        if share > 0 && rng.chance(share) {
+            // (a program that the compiler does not end well on is found
+            // where it is compared)
+            let changed = std::panic::AssertUnwindSafe(|| encantis_cli::with_stack(|| change(&source, &mut rng)));
+            if let Ok(changed) = std::panic::catch_unwind(changed) {
+                source = changed;
+                from.push_str(how);
+            }
         }
     }
     // (one of proofs says where its data lies, which two files change)

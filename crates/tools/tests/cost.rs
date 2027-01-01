@@ -758,6 +758,54 @@ fn a_chain_of_defs_costs_what_its_steps_do() {
     try_all(programs.collect());
 }
 
+// ------------------------------------------------------------- what is long
+
+/// A hundred million elements written as a repeat, each time where something
+/// is asked of them: whether they are constants, how many, which one. That is
+/// one element and a number, and none of them is written out to answer. (Data
+/// of zeros is no bytes.)
+const REPEATS: [(&str, &str); 12] = [
+    ("a data", "data d = (a: $)"),
+    ("a part taken of a tuple, in a data", "data d = (a: ($, true).0)"),
+    ("one in it again", "data d = (a: (($, 0), true).0)"),
+    ("one given a type", "type S = (v: [100000000]u8, b: bool)\ndata d = (a: (($, true): S).v)"),
+    ("one in a variant", "enum E { A(v: [100000000]u8), B }\ndata d = (a: (A($), true).0)"),
+    ("one in a cell", "data d = (p: &[($, true).0], n: 0:u8)"),
+    ("the part beside it, in a data", "data d = (a: ($, 1:u8).1)"),
+    ("the part beside it, in a global", "global g = ($, 1:u8).1"),
+    ("its length, in a def", "def d = $.len"),
+    ("its length, in a global", "global g = $.len"),
+    ("the length of a part", "global g = ($, 1:u8).0.len"),
+    ("the length of a type", "type S = (v: [($, 1:u8).0.len]u8)\nglobal g = sizeof(S)"),
+];
+
+#[test]
+fn what_is_asked_of_a_long_repeat_writes_none_of_it_out() {
+    let costs = REPEATS.map(|(name, source)| (name, cost(&source.replace('$', "[0:u8; 100000000]"))));
+    let (most, long) = (1 << 20, Duration::from_secs(1));
+    let wrong: Vec<_> = costs.iter().filter(|(_, now)| now.most > most || now.time > long || now.said.is_some()).collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A value of a billion elements beside one of other types: what each of the
+/// two gives is asked of their types, and no element is counted out for it
+/// before the value is refused.
+#[test]
+fn a_fallback_of_a_billion_elements_is_refused_before_it_is_counted_out() {
+    const DEEP: &str = "type A = (v: [1000]u32#9, n: u8)\ntype B = (v: [1000]A, n: u8)\ntype C = (v: [1000]B, n: u8)\n";
+    let programs = [
+        "func f(xs: [][1000000000]u8, i: u32, x: u8) -> u8 => (xs[i] ?? [x; 1000000000])[3]",
+        "func f(xs: [][1000000000]u32, i: u32, x: u8) -> u32 => (xs[i] ?? [x; 1000000000])[3]",
+        "func f(xs: [][500000000](u32#9, u8), i: u32, x: u64#5) -> u32 => (xs[i] ?? [(x, 1); 500000000])[3].0",
+        "func f(xs: [][500000000](u32#9, u8), i: u32, p: *[500000000](u8, u8)) -> u32 => (xs[i] ?? p.*)[3].0",
+        "func f(xs: []C, i: u32, x: u64#5) -> u32 => (xs[i] ?? (v: [(v: [(v: [x; 1000], n: 0); 1000], n: 0); 1000], n: 0)).v[3].v[3].v[3]",
+    ];
+    let costs = programs.map(|source| (source, cost(&format!("{DEEP}{source}\n"))));
+    let (most, long) = (1 << 20, Duration::from_secs(1));
+    let wrong: Vec<_> = costs.iter().filter(|(_, now)| now.most > most || now.time > long || now.said.is_none()).collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 // ------------------------------------------------------------------ the nests
 
 /// What the calls of a nest are of: generics that are given a number or a
@@ -875,6 +923,35 @@ fn a_nest_of_calls_costs_what_its_levels_do() {
     try_all(programs);
 }
 
+/// A length of something that holds such a length itself, `$`: of an array
+/// written out, by each operator that goes by its right side and by one that
+/// does not, and of a range whose end it is.
+const NESTS_OF_LENGTHS: [&str; 6] = [
+    "[(\"x\" as u32) + $].len",
+    "[(\"x\" as u32) >> $].len",
+    "[(\"x\" as u32) / $].len",
+    "[min(\"x\" as u32, $)].len",
+    "\"abcdef\"[..$][0..].len",
+    "((ptr: \"x\", len: $): []u8)[0..][0..].len",
+];
+
+/// Whether anything runs for such a length is asked of each level once.
+#[test]
+fn a_nest_of_lengths_costs_what_its_levels_do() {
+    let mut programs = Vec::new();
+    for nest in NESTS_OF_LENGTHS {
+        for (of, place) in [("a body", "func g() -> u32 => $"), ("a def", "def d = $\nfunc g() -> u32 => d"), ("a global", "global g = $")]
+        {
+            let chain = move |levels: usize| {
+                let value = (0..levels).fold("1:u32".to_string(), |inside, _| nest.replace('$', &inside));
+                format!("{}\n", place.replace('$', &value))
+            };
+            programs.push(Program { name: format!("{nest} in {of}"), chain: Box::new(chain), becomes: Becomes::Accepted });
+        }
+    }
+    try_all(programs);
+}
+
 // ------------------------------------------------------------------ the length
 
 /// So many numbers, none of them large.
@@ -938,6 +1015,16 @@ export memory 4
     all.push(("a data of rows", data(|length| format!("[{}]", numbers(length, |i| format!("[{}:u8, {}]", i % 200, i % 7))))));
     all.push(("a data of a string", data(|length| format!("\"{}\"", "abcdefghij".repeat(length / 10)))));
     all.push(("a data of a repeat", data(|length| format!("[0:u8; {length}]"))));
+    // (what a cast says of an address is found for each literal that is laid out)
+    all.push((
+        "a data of addresses that are cast",
+        Box::new(|length| {
+            let cells = numbers(length, |_| "&[(table as u32) as u32#1000000]".to_string());
+            format!(
+                "data table = [1:u8, 2, 3]\ndata d: *[{length}]*[1]u32#1000000 = [{cells}]\nexport func g(x: u32) -> u32 => d[1][0] + x\n"
+            )
+        }),
+    ));
     // (a function takes at most 1000 registers: a quarter of the length)
     all.push((
         "the arguments of a call",

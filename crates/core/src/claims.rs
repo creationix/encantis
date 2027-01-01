@@ -415,12 +415,16 @@ impl Claims<'_> {
 
     /// Whether a value that is of the type `from` is one of `to`.
     fn implied(&self, from: TyId, to: TyId) -> bool {
-        // (an address given for a slice, which is no number)
-        if from == to || self.types.count(from) != self.types.count(to) {
-            return true;
-        }
-        let (from, to) = (registers(self.types, from), registers(self.types, to));
-        from.into_iter().zip(to).all(|(from, to)| inside(range_of(self.types, from), range_of(self.types, to)))
+        let types = &*self.types;
+        // (what is given for nothing, and an address for a slice, is no
+        // number: nothing is claimed of it)
+        from == to
+            || types.parts_given(from, to).into_iter().all(|(from, to)| {
+                let from = from.map_or(Vec::new(), |from| registers(types, from));
+                let claimed = registers(types, to).into_iter().enumerate();
+                let of = |register| range_of(types, register);
+                claimed.into_iter().all(|(i, to)| of(to).is_none() || from.get(i).is_some_and(|&from| inside(of(from), of(to))))
+            })
     }
 
     /// Whether a value of the type `from` may be none, and is read as one
@@ -835,6 +839,14 @@ impl Claims<'_> {
                     }
                 }
                 TyKind::Array { elem, .. } => parts.iter_mut().for_each(|part| self.given(part, elem)),
+                // (a slice that may be none is none by its address, which
+                // an optional pointer gives it as it is)
+                _ if self.types.present(ty).is_some() => parts.iter_mut().for_each(|part| match part.kind {
+                    ExprKind::Local(..) | ExprKind::Part { .. } | ExprKind::Global(..) if self.resolves(self.declared(part), part.ty()) => {
+                        self.children(part)
+                    }
+                    _ => self.expr(part),
+                }),
                 _ => parts.iter_mut().for_each(|part| self.expr(part)),
             },
             ExprKind::Repeat(element, ..) => match *self.types.kind(ty) {

@@ -3611,6 +3611,21 @@ shift count -1 is negative
 integer literal outside the range -2^63 to 2^512-1
 ```
 
+A literal that an argument is given says which argument it is, also where a shift is exact.
+
+```ents
+def shifted = 600 >> 1
+def added = 300 + 1
+func small(x: u8) -> u8 => x
+func f() -> u8 => small(shifted)
+func g() -> u8 => small(added)
+```
+
+```errors
+argument 1: cannot assign int(300) to u8
+argument 1: cannot assign int(301) to u8
+```
+
 ```ents
 global n: u32 = 0
 func note() { n += 1 }
@@ -4839,6 +4854,17 @@ def k = (2.5:f32 * 0.1) to f64
 func f() -> f64 => k
 ```
 
+A def that reads the length of an array written out is the number, and is folded with the constants it stands among.
+
+```ents
+def n = [5, 6].len
+def m = n + 1
+func f() -> u32 => 1 + n
+func g() -> u32 => 1 + m
+func h(x: u32) -> u32 => x % n
+func i(x: u32) -> u32 => max((60 >> 2, 0).0, 1)
+```
+
 ## Float constants under an operator
 
 A float operator on constants is computed where the program is compiled, and a bool converted to a float is a number there.
@@ -5309,6 +5335,18 @@ func c() -> u8 => 1
 'c' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
 'c' is already declared
 unknown identifier 'x' — did you mean 'c'?
+```
+
+A comptime function parameter is one also where its type has a name.
+
+```ents
+def less = 3
+type Cmp = (u32, u32) -> bool
+func pick(comptime less: Cmp, a: u32) -> u32 => a
+```
+
+```errors
+'less' is already declared: a parameter cannot reuse the name of a def (first declared at 1:5)
 ```
 
 ```ents
@@ -8577,6 +8615,50 @@ func h(a: bool, b: bool, x: u8) -> u32 => if a { x as i16 } elif b { x as u32 } 
 branches have different types: i16, int(1), int(2) and u32 (write a cast, as in x as T)
 branches have different types: i16, int(1) and u32 (write a cast, as in x as T)
 branches have different types: i16, int(0), int(5) and u32 (write a cast, as in x as T)
+```
+
+The sign before the name of a def of a written number is the number's, so `-n` with an `n` of 128 is the -128 that an `i8` holds. One that is computed, or in parentheses, is computed with: 128 is no `i8`.
+
+```ents
+def n = 128
+def m = n
+def tenth = 0.1
+data a: []i8 = [-n, 1]
+global g: i8 = -m
+func f() -> i8 => -n
+func h(x: i8) -> bool => x == -n
+func t() -> f32 => -tenth
+test "the least" { assert f() == -128 && g == -128 && a[0] == -128 && h(-128) && t() == -0.1 }
+```
+
+```ents
+def sum = 64 + 64
+def held = (128)
+func f() -> i8 => -sum
+func g() -> i8 => -held
+func h() -> i8 => -(128)
+def few = -3
+func k() -> f32 => -few
+```
+
+```errors
+cannot assign int(128) to i8
+cannot assign int(128) to i8
+cannot assign int(128) to i8
+integer literal at f32: write 3.0
+```
+
+A number of 64 bits cut to a narrow type and widened again is cut once: by the mask that is written, where that leaves a number of the type, else by one of the type.
+
+```ents
+func mask(y: i64) -> u64 => (y & 255) to u8
+func less(y: u64) -> i64 => (y & 7) to u8
+func cut(y: u64) -> u64 => (y & 511) to u8
+func signed(y: i64) -> i64 => (y & 255) to i8
+func ranged(y: u64#200) -> u64 => y to u8
+test "the low bits" {
+  assert mask(-1) == 255 && less(15) == 7 && cut(511) == 255 && signed(255) == -1 && ranged(199) == 199
+}
 ```
 
 ## A bool as a number

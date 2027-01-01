@@ -904,11 +904,11 @@ mod tests {
         const TYPES: [TyId; 6] = [TyId::U8, TyId::I8, TyId::U16, TyId::F32, TyId::F64, TyId::NONE];
         use BinOp::*;
         let ops = [Add, Sub, Mul, Div, Rem, BitAnd, BitOr, BitXor, Shl, Shr, Rotl, Rotr, Eq, Ne, Lt, Le, Gt, Ge, And, Or, Coalesce];
-        let hows = [Conversion::Widen, Conversion::Convert, Conversion::Bits, Conversion::Within];
+        let hows = [Conversion::Widen, Conversion::Convert, Conversion::Whole, Conversion::Bits, Conversion::Within];
         let floats = [FloatStep::Neg, FloatStep::Abs, FloatStep::Min, FloatStep::Max, FloatStep::Copysign];
         let _all = |step: Step| match step {
             Step::Neg | Step::Abs | Step::Min | Step::Max | Step::Complement(_) | Step::Within => {}
-            Step::Cast(Conversion::Widen | Conversion::Convert | Conversion::Bits | Conversion::Within, _) => {}
+            Step::Cast(Conversion::Widen | Conversion::Convert | Conversion::Whole | Conversion::Bits | Conversion::Within, _) => {}
             Step::Float(FloatStep::Neg | FloatStep::Abs | FloatStep::Min | FloatStep::Max | FloatStep::Copysign, _) => {}
             Step::Op(op) | Step::Float(FloatStep::Op(op), _) => match op {
                 Add | Sub | Mul | Div | Rem | BitAnd | BitOr | BitXor | Shl | Shr | Rotl | Rotr => {}

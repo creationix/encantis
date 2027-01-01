@@ -80,7 +80,7 @@ pub struct Outer<'a> {
     gone: Flow,
     pub(super) registers: Registers,
     pub(super) sums: Sums,
-    hints: Hints,
+    pub(super) hints: Hints,
     cause: Cause,
     blocks: Vec<BlockAt<'a>>,
     settings: Vec<Setting>,
@@ -869,7 +869,7 @@ impl<'a> Checker<'a> {
         for param in &sig.params {
             let ParamKind::Value { name: Some(name), ty } = &param.kind else { continue };
             let first = names.insert(name.text.as_str());
-            if param.comptime && !matches!(self.ast.ty(*ty).kind, ast::TypeKind::Func { .. }) {
+            if param.comptime && !self.leads_to_func(*ty) {
                 continue;
             }
             if first {

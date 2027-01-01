@@ -284,6 +284,22 @@ export func f(e: E) -> u32 => 1
   (export "f" (func $f%entry)))
 ```
 
+A module has a memory for such an address, as it has for a parameter that is one, also where nothing of it is checked but that it is not 0, and where nothing is. An array of no elements has none in it.
+
+```ents
+type F = (f: (u32) -> u32, x: u32)
+enum E { A, B(p: [*]u8) }
+export func held(s: (p: *F, n: u32)) -> u32 => s.n
+export func element(s: [2][*]u8) -> u32 => 2
+export func variant(e: E) -> u32 => 3
+export func none_there(s: (p: ?[*]u8, n: u32)) -> u32 => s.n
+```
+
+```ents
+func held(s: (p: *u8, n: u32)) -> u32 => s.n
+export func empty(s: (p: [0]*u8, n: u32)) -> u32 => s.n
+```
+
 ## Who enters where
 
 Only the export is of the function that checks. A call from inside is of the function itself, also of an exported one, and also in a test.

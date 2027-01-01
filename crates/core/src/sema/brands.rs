@@ -380,10 +380,10 @@ impl<'a> Checker<'a> {
             let (a, b) = (self.read(a), self.read(b));
             return self.arithmetic(op, a, b, span);
         }
-        // (`true` and `false` written are constants as a number is, and
-        // no value of a brand of anything but `bool`)
-        let written = super::expr::ungrouped_span(self.source, other.span).text(self.source);
-        if matches!(other.kind, ExprKind::Const(_)) && other.ty() == TyId::BOOL && matches!(written, "true" | "false") {
+        // (`true` and `false` written, and a def of one, are constants as a
+        // number is, and no value of a brand of anything but `bool`)
+        if self.written_bool(other) {
+            let written = super::expr::ungrouped_span(self.source, other.span).text(self.source);
             let base = self.types().brand_of(brand).map_or(brand, |of| self.types().base(of));
             let message = format!(
                 "'{text}' cannot be applied to {left} and {right}: {written} is no {}, which {} is a brand of",

@@ -85,3 +85,4 @@ devlog/0.9.5.md 7ccf3c468b5d6a42	a decision (docs/design/rust-compiler.md): the 
 spec/memory.md 86f5e8bd534d4f0d	a decision (docs/design/rust-compiler.md): a string after & in a literal of a set, for a cell that holds it as a slice, lies in another place among the literals
 spec/memory.md b9497f8eceb6bdcd	a decision (docs/design/rust-compiler.md): the strings of a literal in a set where another is of rows or numbers lie in another place among the literals
 spec/host.md a9c7cf98d38440c5	a decision (docs/design/rust-compiler.md): the length of a slice of extern structs that goes out is itself the condition, with no != 0 after it
+spec/host.md 3b196e8aaf224170	a decision (docs/design/rust-compiler.md): a parameter of an exported function makes a memory for an address anywhere in it, also where no check of the address asks how much memory there is

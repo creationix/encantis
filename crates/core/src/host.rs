@@ -154,12 +154,13 @@ impl Edge<'_> {
             return self.aligned(ty, at, out);
         }
         // (an address says that it is none, or that something lies there)
+        // (what holds a function has no size, and so no end: of an address
+        // of it only that it is none is asked)
+        let sized = |ty: TyId| types.func_in(ty).is_none().then(|| types.size(ty).number());
         let (null, outside) = match *types.held(ty) {
-            TyKind::Pointer { to, .. } => (Wrong::Null(at), Some(Wrong::PastEnd { address: at, bytes: types.size(to).number() })),
+            TyKind::Pointer { to, .. } => (Wrong::Null(at), sized(to).map(|bytes| Wrong::PastEnd { address: at, bytes })),
             TyKind::Many { .. } | TyKind::Terminated { .. } => (Wrong::Null(at), None),
-            TyKind::Slice { of, .. } => {
-                (Wrong::NullWithElements(at), Some(Wrong::ElementsPastEnd { address: at, each: types.size(of).number() }))
-            }
+            TyKind::Slice { of, .. } => (Wrong::NullWithElements(at), sized(of).map(|each| Wrong::ElementsPastEnd { address: at, each })),
             _ => return self.refuse(out, self.number(ty, at).into_iter().collect()),
         };
         if types.present(ty).is_none() {

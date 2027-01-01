@@ -1765,6 +1765,24 @@ func rows(x: ?[]u8, y: ?*u8) -> bool { let p = &[(x, y, 1:u32), (x, y, 2)]  retu
 test "a none in a literal" { assert lit(none) == none && lit("ab") != none && rows(none, none) }
 ```
 
+## An optional address of an array, given for an optional slice
+
+It is the slice of the array where it is there, and none where it is none.
+
+```ents
+data five: *[5]u8 = [1, 2, 3, 4, 5]
+type Row = (tag: []u8, rest: ?[]u8)
+func length(s: ?[]u8) -> u32 => if let there = s { there.len } else { 99 }
+func given(z: ?*[5]u8) -> u32 => length(z)
+func held(z: ?*[5]u8) -> u32 {
+  let row: Row = ("a", z)
+  let s: ?[]u8 = none
+  s = z
+  return length(row.rest) * 100 + length(s)
+}
+test "there and not there" { assert given(five) == 5 && given(none) == 99 && held(five) == 505 && held(none) == 9999 }
+```
+
 ## A number behind an optional address
 
 A number inside a literal after `&` is what it may be until the literal meets its type (Memory, A number behind an address takes its type where it meets one), also where that is an optional, and where a none stands beside it.

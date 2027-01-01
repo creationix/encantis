@@ -42,6 +42,20 @@ func b(s: []u32) { h = s }
 a global takes a value: global h: []u32 = &[] (it may leave it out only if no value of its type can be written without an address)
 ```
 
+A value of an array of no elements is written with no address, whatever its elements would be, so a global of one takes it. (One that holds an address beside it may have no value.)
+
+```ents
+global g: [0]*u8
+global h: ([0]*u8, u32)
+global i: ([0]*u8, *u8)
+func f(a: *u8) -> *u8 { i.1 = a  return i.1 }
+```
+
+```errors
+a global takes a value: global g: [0]*u8 = [] (it may leave it out only if no value of its type can be written without an address)
+a global takes a value: global h: ([0]*u8, u32) = ([], 0) (it may leave it out only if no value of its type can be written without an address)
+```
+
 ```ents
 data names: [][]u8 = ["Alice", "Bob", "Charlie"]
 data name: []u8 = "encantis"

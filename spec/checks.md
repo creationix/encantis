@@ -1526,6 +1526,23 @@ func g(x: i32) -> i32 => x + (4294967290 % 3)
 4294967290 doesn't fit i32
 ```
 
+The number of a `def` is computed there too. Where each literal fits, the index is the number that they come to, and picks that element.
+
+```ents
+def third = 5000000000 % 3
+func f(vs: [3]u32) -> u32 => vs[third]
+```
+
+```errors
+5000000000 doesn't fit i32: write a type on the literals it is computed from
+```
+
+```ents
+func held(a: u32, b: u32, c: u32) -> u32 { let vs = [a, b, c]  return vs[5 % 3] * 100 + vs[(7 - 6) << 1] * 10 + vs[8 / 2 - 4] }
+func parts(t: (u8, u8), x: u8) -> u8 { let vs = [t.0, t.1, x]  return vs[-3 + 4] }
+test "the element at that index" { assert held(1, 2, 3) == 331 && parts((4, 5), 6) == 5 }
+```
+
 A constant index is any the compiler works out, not only a literal: `(1)`, `0 + 1`, `1 - 1` or a `def`. The elements are the type the literal settles on, as they are in a `let`: strings of different lengths are slices. Laid out in memory with `&`, a literal with no type written is that type too, and is indexed at run time:
 
 <!-- spec:begin compile -->
@@ -1729,6 +1746,33 @@ a literal is constant, and a *mut [2]i32 is writable: declare a `data` cell, sto
 argument 1: a literal is constant, and a []mut u8 is writable: declare a cell, `data name = mut "hello"`
 receiver: a literal is constant, and a []mut u8 is writable: declare a cell, `data name = mut "ab"`
 a literal is constant, and a []mut []u8 is writable: declare a `data` cell, store the values into it
+```
+
+That holds of an `[]` wherever it is written: an element of an array, in data and in a function, and where the slice is an optional one.
+
+```ents
+data texts: *[3][]mut u8 = [mut "ab", [], mut "c"]
+data rows: [][]mut u32 = [[]]
+data maybe: *[3]?[]mut u8 = [[], none, mut "abc"]
+func rows_of() -> u32 {
+  let s: [][]mut u8 = &[[], []]
+  let held: [2][]mut u8 = [[], texts[0]]
+  return s.len * 10 + held[0].len + held[1].len
+}
+test "no element, so nothing to write" {
+  assert texts[1].len == 0 && texts[2].len == 1 && rows.len == 1 && rows_of() == 22
+  assert maybe[0] != none && maybe[1] == none
+}
+```
+
+```ents
+data texts: *[3][]mut u8 = [mut "ab", [], "c"]
+data rows: [][]mut u32 = [[], [1]]
+```
+
+```errors
+a literal is constant: write `mut "c"` for a []mut u8
+a literal is constant: write `mut [1]` for a []mut u32
 ```
 
 Outside a data value, `mut` before a literal is an error wherever it stands, in a `test` too: a function writes to a cell declared with `data`, or to memory it allocates.
@@ -3605,9 +3649,11 @@ func stored(f: (u32) -> u32, x: u32) -> u32 {
   return g(x)
 }
 func field(h: Handler) -> u32 => h.run(h.arg)
+func pointed(h: *Handler) -> u32 => h.run(1)
 ```
 
 ```errors
+calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (u32) -> u32), can be called
 calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (u32) -> u32), can be called
 calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (u32) -> u32), can be called
 calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (u32) -> u32), can be called
@@ -3631,7 +3677,6 @@ type F = (u32) -> u32
 type Handler = (run: F, n: u32)
 func named(f: F, x: u32) -> u32 => f(x)
 func grouped(f: F, x: u32) -> u32 => (f)(x)
-func element(fs: *[2]F, x: u32) -> u32 => fs[0](x)
 func field(h: Handler, x: u32) -> u32 => h.run(x)
 ```
 
@@ -3639,7 +3684,70 @@ func field(h: Handler, x: u32) -> u32 => h.run(x)
 calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (u32) -> u32), can be called
 calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (u32) -> u32), can be called
 calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (u32) -> u32), can be called
-calling a function value is not supported yet: only a function named directly, or a comptime function parameter (comptime f: (u32) -> u32), can be called
+```
+
+No memory holds a function either, and so none holds a struct with one in it: what would lie there has no size, as `sizeof` says. Whatever reads it, writes it, picks an element of it or takes its address is refused, and so is a literal of it that is laid out. The address itself is a value as any other, and a struct with a function in it that is held in registers stays one. The released compiler reads `t.a` with no load at all, as the address (#1005).
+
+```ents known-bug=#1005
+type Two = (a: u8, f: (u8) -> u8)
+func read(t: *Two) -> u8 => t.a
+func write(t: *mut Two) { t.a = 1 }
+func part(t: *Two) -> *u8 => &t.a
+func whole(t: *Two) -> Two => t.*
+func element(t: *[3]Two, n: u32) -> u8 { if let x = t[n] { return x.a }  return 0 }
+func range(t: []Two) -> ?[]Two => t[1..2]
+func each(t: []Two) -> u32 { let n: u32 = 0  for x in t { n += 1 }  return n }
+func moved(t: [*]Two) -> [*]Two => t + 1
+func literal(x: Two) { let p = &(1, x) }
+func element_called(fs: *[2](u32) -> u32, x: u32) -> u32 => (fs[0])(x)
+```
+
+```errors
+Two has no place in memory: it holds a func(u8) -> u8, and a function has no run-time value yet
+Two has no place in memory: it holds a func(u8) -> u8, and a function has no run-time value yet
+Two has no place in memory: it holds a func(u8) -> u8, and a function has no run-time value yet
+Two has no place in memory: it holds a func(u8) -> u8, and a function has no run-time value yet
+Two has no place in memory: it holds a func(u8) -> u8, and a function has no run-time value yet
+Two has no place in memory: it holds a func(u8) -> u8, and a function has no run-time value yet
+Two has no place in memory: it holds a func(u8) -> u8, and a function has no run-time value yet
+'+' cannot be applied to [*]Two and int(1): a many-pointer to Two, which has no size, can't be moved
+(i32, Two) has no place in memory: it holds a func(u8) -> u8, and a function has no run-time value yet
+func(u32) -> u32 has no place in memory: a function has no run-time value yet
+```
+
+```ents
+type Two = (a: u8, f: (u8) -> u8)
+func same(t: *Two) -> *Two => t
+func many(t: []Two) -> u32 => t.len
+func held(x: Two) -> u8 => x.a
+func row(x: Two) -> [1]Two => [x]
+```
+
+An address of one that the host gives is checked to be one, and no more. Of a slice that is that one of some elements is not at address 0, as of any slice (7.2), which needs no size. The released compiler checks the address of a slice of them not at all.
+
+```ents
+type Two = (a: u8, f: (u8) -> u8)
+export memory
+export func one(t: *Two) -> bool => t as u32 > 8
+export func maybe(t: ?*Two) -> bool => t == none
+export func few(t: ?[]Two) -> bool => t == none
+```
+
+```ents known-bug=#1005
+type Two = (a: u8, f: (u8) -> u8)
+export memory 1
+export func some(t: []Two) -> u32 => t.len
+```
+
+```wat same-wasm
+(module
+  (memory 1)
+  (func $some (param i32 i32) (result i32) (local.get 1))
+  (func $some%entry (param i32 i32) (result i32)
+    (if (i32.and (i32.eqz (local.get 0)) (i32.ne (local.get 1) (i32.const 0))) (then (unreachable)))
+    (call $some (local.get 0) (local.get 1)))
+  (export "memory" (memory 0))
+  (export "some" (func $some%entry)))
 ```
 
 No operator takes a value of a function type: it is no number, and nothing compares two of them. The released compiler takes them as numbers (#948). A cast says what number one is.

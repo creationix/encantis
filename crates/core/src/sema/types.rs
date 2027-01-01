@@ -367,6 +367,8 @@ struct Facts {
     literal: bool,
     /// Whether it holds an enum by value, at any depth
     enums: bool,
+    /// Whether it is a function or holds one by value, at any depth
+    funcs: bool,
     /// The brand it is, as it is declared: its own for a brand, and for a
     /// name what it names
     brand: Option<TyId>,
@@ -671,6 +673,7 @@ impl Types {
             held: 1,
             literal: false,
             enums: false,
+            funcs: false,
             brand: None,
             unbranded: id,
             untyped: false,
@@ -765,7 +768,7 @@ impl Types {
                 Facts { plain, align: 4, ..behind }
             }
             TyKind::Func { params, results } => {
-                let mut facts = scalar(1, 4);
+                let mut facts = Facts { funcs: true, ..scalar(1, 4) };
                 for part in params.iter().chain(results) {
                     let of = &self.facts[part.ty.0 as usize];
                     facts.parts = facts.parts.saturating_add(of.held);
@@ -813,6 +816,7 @@ impl Types {
                     held: of.held.saturating_mul(n.max(1)).saturating_add(1),
                     literal: of.literal,
                     enums: of.enums,
+                    funcs: of.funcs,
                     brand: None,
                     unbranded: id,
                     untyped: of.untyped,
@@ -820,7 +824,8 @@ impl Types {
                     knotted: of.knotted,
                     made: of.made,
                     unsure: of.unsure || len.known().is_none(),
-                    address: of.address,
+                    // (an array of no elements holds none)
+                    address: of.address && n > 0,
                     present: None,
                     open: of.open,
                 }
@@ -850,6 +855,7 @@ impl Types {
                     facts.made |= of.is_some_and(|of| of.made);
                     facts.unsure |= of.is_some_and(|of| of.unsure);
                     facts.address |= of.is_some_and(|of| of.address);
+                    facts.funcs |= of.is_some_and(|of| of.funcs);
                     facts.open |= of.is_some_and(|of| of.open);
                     plain.push(Variant { name: variant.name.clone(), payload: of.map(|of| of.plain) });
                 }
@@ -875,6 +881,7 @@ impl Types {
                     facts.held = facts.held.saturating_add(of.held);
                     facts.literal |= of.literal;
                     facts.enums |= of.enums;
+                    facts.funcs |= of.funcs;
                     facts.untyped &= of.untyped;
                     facts.unlaid |= of.unlaid;
                     facts.knotted |= of.knotted;
@@ -1186,7 +1193,7 @@ impl Types {
     }
 
     /// Two types that are written alike, names taken out.
-    fn alike(&self, a: TyId, b: TyId) -> bool {
+    pub(super) fn alike(&self, a: TyId, b: TyId) -> bool {
         let (a, b) = (self.plain(a), self.plain(b));
         a == b || self.folded.get(&a).unwrap_or(&a) == self.folded.get(&b).unwrap_or(&b)
     }
@@ -1426,6 +1433,9 @@ impl Types {
     /// The first function type that a value of the type holds, itself or in
     /// a part of it.
     pub fn func_in(&self, ty: TyId) -> Option<TyId> {
+        if !self.facts[ty.0 as usize].funcs {
+            return None;
+        }
         let mut todo = vec![ty];
         let mut met = std::collections::HashSet::new();
         while let Some(ty) = todo.pop() {
@@ -1482,14 +1492,14 @@ impl Types {
     }
 
     /// Whether a type holds an address that is no slice's: no value of it
-    /// can be written without one.
+    /// can be written without one. (An array of no elements holds none.)
     pub fn needs_address(&self, ty: TyId) -> bool {
         let mut todo = vec![ty];
         while let Some(ty) = todo.pop() {
             match self.kind(ty) {
                 TyKind::Pointer { .. } | TyKind::Many { .. } | TyKind::Terminated { .. } => return true,
                 TyKind::Tuple(fields) => todo.extend(fields.iter().map(|f| f.ty)),
-                TyKind::Array { elem, .. } => todo.push(*elem),
+                TyKind::Array { elem, len } if !len.any().no() => todo.push(*elem),
                 TyKind::Enum(variants) if variants.iter().all(|v| v.payload.is_some_and(|payload| self.needs_address(payload))) => {
                     return true;
                 }
@@ -1717,6 +1727,72 @@ impl Types {
             }
         }
         out
+    }
+
+    /// What a struct, a tuple or an array `to` is made of, in the order of its
+    /// registers: each field, and an element with how many of it there are,
+    /// with the type of what it is given in a value of `from`, none where
+    /// that has nothing for it. None for what has no parts.
+    ///
+    /// The two types are gone through together, as a literal is given to a
+    /// place part by part, so what comes after an address that becomes a
+    /// slice, or a field that is given by its name, is still met by its own.
+    /// What is said of two types by their registers is said by this: the
+    /// numbers of the registers are not the same in both.
+    pub fn given_below(&self, from: Option<TyId>, to: TyId) -> Option<Vec<(Option<TyId>, TyId, u64)>> {
+        match self.held(to) {
+            TyKind::Tuple(fields) => {
+                let given = |at| from.and_then(|from| self.field_given(from, to, at));
+                Some(fields.iter().enumerate().map(|(at, field)| (given(at), field.ty, 1)).collect())
+            }
+            TyKind::Array { len, elem } => {
+                let given = match from.map(|from| self.held(from)) {
+                    Some(TyKind::Array { elem, .. }) => Some(*elem),
+                    _ => None,
+                };
+                Some(vec![(given, *elem, len.laid())])
+            }
+            _ => None,
+        }
+    }
+
+    /// The parts of a value of `to` that are no struct, tuple or array, each
+    /// with the type of what it is given in a value of `from`
+    /// (`given_below`). Parts of the same two types are one: what is asked is
+    /// asked of all of them, and an array may have a billion elements.
+    pub fn parts_given(&self, from: TyId, to: TyId) -> Vec<(Option<TyId>, TyId)> {
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut todo = vec![(Some(from), to)];
+        while let Some((from, to)) = todo.pop() {
+            if !seen.insert((from, to)) {
+                continue;
+            }
+            match self.given_below(from, to) {
+                Some(parts) => todo.extend(parts.into_iter().filter(|(_, _, times)| *times > 0).map(|(from, to, _)| (from, to))),
+                None => out.push((from, to)),
+            }
+        }
+        out
+    }
+
+    /// The type that the part for a field of `ty` has in `given`, the type
+    /// of a literal that is given for one of `ty`. That type has the fields
+    /// as they are written, so one that is given by its name is found by it.
+    pub fn field_given(&self, given: TyId, ty: TyId, field: usize) -> Option<TyId> {
+        match (self.kind(given), self.kind(ty)) {
+            (TyKind::Tuple(fields), of) => {
+                let name = match of {
+                    TyKind::Tuple(own) => own.get(field)?.name.as_ref(),
+                    _ => None,
+                };
+                let named = name.and_then(|name| fields.iter().find(|field| field.name.as_ref() == Some(name)));
+                let placed = || fields.get(field).filter(|field| name.is_none() || field.name.is_none());
+                named.or_else(placed).map(|field| field.ty)
+            }
+            (TyKind::Array { elem, .. }, _) => Some(*elem),
+            _ => None,
+        }
     }
 
     /// The same with the two numbers that a slice is: each register of a

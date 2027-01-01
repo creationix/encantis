@@ -8258,6 +8258,21 @@ func h(c: bool) -> i32 {
 4294967295 doesn't fit i32
 ```
 
+A part of a tuple written out that nothing takes is a number all the same, also where a constant is asked for.
+
+```ents
+def n = (1, 2147483648).0
+data d = [2; (1, 2147483649).0]
+func f(p: *[(1, 2147483650).0]u8) -> i32 => [2; (1, 2147483651).0][0]
+```
+
+```errors
+2147483648 doesn't fit i32
+2147483649 doesn't fit i32
+2147483650 doesn't fit i32
+2147483651 doesn't fit i32
+```
+
 ```ents
 type P = (x: i32, y: i32)
 func k(p: P) -> i32 => p.x
@@ -8947,6 +8962,32 @@ tuple has 0 fields, but pattern has 2
 cannot take apart a value of a type that is no tuple or struct: ()
 elements have different types: () and (int(1), int(2)) (cast one explicitly)
 elements have different types: () and (int(1), int(2)) (give the array its type)
+```
+
+A literal with a refused part in it, beside values that have their type, says nothing more: the part is of no type, and what is beside it doesn't fit it or not.
+
+```ents
+func f(c: bool, x: [2]i32) -> i32 { let v = if c { x } else { [nope, 5] }  return v[0] }
+func g(c: bool, x: [2]i32) -> i32 { let v = [x, [5, nope]]  return v[0][0] }
+func h(c: bool, x: (i32, u8)) -> i32 { let v = if c { (nope, 5) } else { x }  return v.0 }
+```
+
+```errors
+unknown identifier 'nope'
+unknown identifier 'nope'
+unknown identifier 'nope'
+```
+
+What is refused with one of its parts is not held to the fields of its place: a literal among the others is converted field by field, once the mistake is mended.
+
+```ents
+func f(c: bool, a: u8, b: u32) { let v: [2]i64 = if c { nope } else { [a, b] } }
+func g(c: bool, a: u8, b: u32) { let v: [2]i64 = if c { [nope, 1] } else { [a, b] } }
+```
+
+```errors
+unknown identifier 'nope'
+unknown identifier 'nope'
 ```
 
 ## Two mistakes in one statement
@@ -9857,6 +9898,42 @@ func f(b: bool) {
 a loop count must be an integer of at most 32 bits, not bool
 a loop count must be an integer of at most 32 bits, not bool
 cannot iterate over (): use a count, a slice, or a pointer to a fixed-size array
+```
+
+## What a message says of a number
+
+A float where an integer has to stand is shown by its number, and a literal as what it is before it has a type. A float cast to a range names the integer it comes to, where the range is what it misses.
+
+```ents
+func a(p: *[0.5]u8) {}
+func b(p: u32#(1.0)) {}
+func c() -> u8 => popcnt(1.5)
+func d() -> u32#4 => 7.9 to u32#4
+func e() -> u32#4 => 5000000000.5 to u32#4
+func g() -> u32#4 => -1.5 to u32#4
+```
+
+```errors
+array length must be an integer: it is float(0.5)
+range bound must be an integer: it is float(1)
+popcnt requires an integer type, got float(1.5)
+cannot cast 7.9 to u32#4: it is 7, not below 4
+5000000000.5 is out of the range of u32#4
+-1.5 is out of the range of u32#4
+```
+
+A number in the type of a declaration is read before the functions and the constants have their names, so an unknown name in it is likened to none of them. An import that has no name of its own is likened as the import writes it.
+
+```ents
+import "env" "console.log" func(msg: []u8)
+func f(x: u32#n, p: *[m]u8) {}
+func g() { consolelog("hi") }
+```
+
+```errors
+unknown identifier 'n'
+unknown identifier 'm'
+unknown identifier 'consolelog' — did you mean 'console.log'?
 ```
 
 ## `()` is a value
@@ -11262,6 +11339,48 @@ array elements must agree (widen 1:u8 or give this element a type): cannot assig
 array elements must agree (widen 1:u8 or give this element a type): cannot assign int(256) to u8
 ```
 
+A literal too large for the `i32` it is by default says which type to write: one that holds the elements beside it too. Of a number that is computed it is the literals that get one, also where the result fits.
+
+```ents
+def all = 0xffffffff
+func f() { let v = [all, -1] }
+func g() { let v = ([1, -5], [all]) }
+func h() { let v = [5000000000, -1][0] }
+func i() -> i32 { let a = 5000000000 - 5000000000  return a }
+func j() -> i32 { let a = (5000000000 - 5000000000, 1).0  return a }
+func k() -> i32 { let a: i32 = 5000000000 - 5000000000  return a }
+func l(comptime T: int) -> T => 4294967295 as T
+```
+
+```errors
+4294967295 doesn't fit i32: write 4294967295:i64
+4294967295 doesn't fit i32: write 4294967295:i64
+5000000000 doesn't fit i32: write a type on the literals it is computed from
+5000000000 doesn't fit i32: write a type on the literals it is computed from
+5000000000 doesn't fit i32: write a type on the literals it is computed from
+5000000000 doesn't fit i32: write a type on the literals it is computed from
+5000000000 doesn't fit i32: write a type on the literals it is computed from
+5000000000 doesn't fit i32
+5000000000 doesn't fit i32
+4294967295 doesn't fit i32: write (4294967295:u32) as T
+```
+
+An integer that no number of a float type is near is no float of it, however it is written.
+
+```ents
+func f() -> f32 => 340282366920938463463374607431768211456
+func g(c: bool) -> f32 => if c { 1 } else { 1 << 128 }
+func h(comptime T: float) -> T => 1 << 128
+func i(comptime T: float) -> T => 3
+```
+
+```errors
+integer literal at f32: the type holds no number that large
+integer literal at f32: the type holds no number that large
+340282366920938463463374607431768211456 is not a value of every type T: float may be, such as f32
+integer literal at the type parameter T: write 3.0
+```
+
 ## Numbers: what follows a refusal, and what is written once
 
 These are rules of numbers, found with values: a float literal that meets an integer proposes the float the value is given to; a refused meeting of a float and an integer is held to the float for the next operand only, and what is computed from it, stored, cast or called on is refused with it; a cast of what is refused is of its type, unless a constant in it is refused; past a condition that always traps no variable is read unassigned; a def whose value is refused is refused where it is named, and no variable of its name is read; a literal that does not fit i32 is named where it stands in a builtin's arguments, and a shift's left operand says which types would do. In the module, a cast that is written is kept once where a builtin uses it twice, a deferred call keeps its operands in the same locals each time it is written out, a body put in keeps its block where it returns from a loop that never runs, and a global with no type written has no range.
@@ -12288,6 +12407,24 @@ export func f() -> f64 => abs([(true, 2:u8)][0].0 to f64)
 
 ```ents
 export func f() -> f64 => -((true, 1:i16).0 to f64)
+```
+
+## An element too large to hold
+
+What a loop or an `if let` binds is held by value, as what a `let` binds is: its type has at most 65536 parts, each element of an array one.
+
+```ents
+type S = (a: [70000]u8, b: u8)
+func f(p: *[2]S) { for s in p { } }
+func g(p: *[2]S) { for i, s in p { } }
+func h(q: []S, i: u32) { if let s = q[i] { } }
+func k(p: *[2]S) { for &s in p { } }
+```
+
+```errors
+type 'S' is too large: written out in full it has more than 65536 parts
+type 'S' is too large: written out in full it has more than 65536 parts
+type 'S' is too large: written out in full it has more than 65536 parts
 ```
 
 ## The registers of a signature

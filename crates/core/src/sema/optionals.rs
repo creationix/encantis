@@ -22,7 +22,7 @@ use num_traits::Zero;
 
 use super::check::{Checker, Named, Symbol, TypeSource, TypeState};
 use super::consts::Const;
-use super::count::Count;
+use super::count::{Answer, Count};
 use super::expr::{ungrouped, Taken};
 use super::flow::{Flow, Value};
 use super::hir::{Expr, ExprKind, GlobalId, LocalId, Place, Target, Ty};
@@ -306,7 +306,9 @@ impl<'a> Checker<'a> {
             return refused;
         }
         let there = op == BinOp::Ne;
-        if self.types().present(other.ty()).is_some() {
+        // (also of one that is there for some numbers: for the others that
+        // is said here)
+        if self.types().has_none(other.ty()) {
             self.asked_of(&other, there);
         }
         Expr { kind: ExprKind::IsNone { of: Box::new(other), there }, ty: Ty::Is(TyId::BOOL), span }
@@ -360,20 +362,27 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether an optional read from a variable was compared with `none`
-    /// on every path to here, and is there.
-    pub(super) fn is_there(&self, optional: &Expr) -> bool {
-        let Some((place, value)) = self.register_read(optional).zip(self.value_read(optional)) else { return false };
+    /// on every path to here, and is there: for every number of a generic
+    /// that is looked at, or for some.
+    pub(super) fn is_there(&self, optional: &Expr) -> Answer {
+        let Some((place, value)) = self.register_read(optional).zip(self.value_read(optional)) else { return Answer::No };
         self.register_there(place, value)
     }
 
     /// The same of a register of a variable that holds a value.
-    fn register_there(&self, (local, index): (LocalId, u32), value: Value) -> bool {
-        let Some(register) = self.registers.of(local, index) else { return false };
-        self.sums.present.known(value, self.state.as_ref())
-            || (self.look
-                && self.sums.present.may_be_known(value, self.state.as_ref(), |value| self.sums.open_value(value)))
+    fn register_there(&self, (local, index): (LocalId, u32), value: Value) -> Answer {
+        let Some(register) = self.registers.of(local, index) else { return Answer::No };
+        let state = self.state.as_ref();
+        if self.sums.present.known(value, state)
             // (it holds what it did where the function started)
             || (value == register && self.there_at_start(self.outer.len(), self.capturing.as_ref(), &self.cx, (local, index)))
+        {
+            Answer::Yes
+        } else if self.look && self.sums.present.may_be_known(value, state, |value| self.sums.open_value(value)) {
+            Answer::Some
+        } else {
+            Answer::No
+        }
     }
 
     /// Whether a variable that a nested function takes from the function
@@ -455,7 +464,7 @@ impl<'a> Checker<'a> {
         let Some(there) = self.types().present(ty) else { return ty };
         let known = target.is_some_and(|target| match target.root {
             Place::Local(local) => {
-                self.holds_now(local, target.first).is_some_and(|(.., value)| self.register_there((local, target.first), value))
+                self.holds_now(local, target.first).is_some_and(|(.., value)| self.register_there((local, target.first), value).may())
             }
             Place::Global(_) => false,
         });

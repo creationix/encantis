@@ -19,6 +19,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::check::{Assigned, Binding, Checker, Named, Scope, Symbol, TypeState};
 use super::consts::Const;
+use super::hints::Cause;
 use super::hir::{Expr, ExprKind, Init, LocalId, Place, Stmt, Ty};
 use super::types::{Brand, Field, Fields, TyId, TyKind, Variant};
 use super::values::{is_place, spoken, spoken_with, Given, GivenValue};
@@ -296,6 +297,10 @@ impl<'a> Checker<'a> {
         // (what is tested is given to no place, neither of a float type nor
         // in a literal)
         let around = self.float_to.take();
+        let (Cond::Expr(tested) | Cond::Let { value: tested, .. }) = cond;
+        if let Cause::Stmt(_) = self.cause {
+            self.cause = Cause::Stmt(self.ast.expr(*tested).span.start);
+        }
         let arm = self.by_itself(|checker| match cond {
             Cond::Expr(e) => {
                 let (cond, when_true, when_false) = checker.bool_condition(*e);
@@ -351,6 +356,7 @@ impl<'a> Checker<'a> {
         // (it is declared where the branch starts, before what the test
         // keeps in locals)
         let to = name.map(|name| {
+            let ty = self.held(ty, name.span.start);
             let local = self.new_local(&name.text, ty, at);
             self.assign(local);
             self.bind_let(name, local);

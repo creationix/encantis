@@ -132,16 +132,11 @@ impl Sum {
         (terms.len() <= MOST_VALUES).then(|| Sum { terms, constant: self.constant.wrapping_add(other.constant.wrapping_mul(factor)) })
     }
 
-    /// Its values without its constant, and the constant as what it adds
-    /// (`Ok`) or takes away (`Err`), where it has both: a constant of the
-    /// upper half of the numbers is one taken away.
-    pub fn moved(&self) -> Option<(Sum, Result<u32, u32>)> {
-        if self.terms.is_empty() || self.constant == 0 {
-            return None;
-        }
-        let values = Sum { terms: self.terms.clone(), constant: 0 };
-        let by = if self.constant < 1 << 31 { Ok(self.constant) } else { Err(self.constant.wrapping_neg()) };
-        Some((values, by))
+    /// Its values without its constant, and the constant, where it has
+    /// both. One that is taken away is what it adds in 32 bits.
+    pub fn moved(&self) -> Option<(Sum, u32)> {
+        let has_both = !self.terms.is_empty() && self.constant != 0;
+        has_both.then(|| (Sum { terms: self.terms.clone(), constant: 0 }, self.constant))
     }
 }
 
@@ -573,6 +568,19 @@ impl Sums {
         self.of.get(&value).cloned().unwrap_or_else(|| Sum::value(value))
     }
 
+    /// A register starts with a value that is a sum of others.
+    pub fn starts_as(&mut self, register: Value, sum: Sum) {
+        if sum.as_value() != Some(register) {
+            self.of.insert(register, sum);
+        }
+    }
+
+    /// The value that one is, by which what is known of it is found: one
+    /// that a register starts with is a sum of others (`starts_as`).
+    pub fn known_by(&self, value: Value) -> Value {
+        self.of.get(&value).and_then(|sum| self.id(sum)).unwrap_or(value)
+    }
+
     /// A `let` or an assignment gave a register this value.
     pub fn gave(&mut self, register: u32, value: Value) {
         self.gave.insert((register, value));
@@ -601,8 +609,13 @@ pub struct Side {
 #[derive(Clone, Debug)]
 pub enum Compares {
     Value(Side),
-    /// A place that no comparison narrows, and the most its type lets it be
-    Place(Stand, Option<Count>),
+    /// A place that no comparison narrows, the most its type lets it be,
+    /// and whether it may be below 0
+    Place {
+        stand: Stand,
+        typed: Option<Count>,
+        signed: bool,
+    },
 }
 
 impl Side {
@@ -1088,12 +1101,12 @@ mod tests {
         let a = n.add(&one, u32::MAX).unwrap().add(&one, u32::MAX).unwrap();
         let b = n.add(&one, 1).unwrap().add(&Sum::number(3), u32::MAX).unwrap();
         assert_eq!(a, b);
-        assert_eq!(a.moved(), Some((n.clone(), Err(2))));
-        assert_eq!(n.add(&Sum::number(4), 1).unwrap().moved(), Some((n.clone(), Ok(4))));
+        assert_eq!(a.moved(), Some((n.clone(), 2u32.wrapping_neg())));
+        assert_eq!(n.add(&Sum::number(4), 1).unwrap().moved(), Some((n.clone(), 4)));
         assert_eq!(n.moved(), None);
         // n - m - 1 is n - m less 1
         let difference = n.add(&m, u32::MAX).unwrap();
-        assert_eq!(difference.add(&one, u32::MAX).unwrap().moved(), Some((difference.clone(), Err(1))));
+        assert_eq!(difference.add(&one, u32::MAX).unwrap().moved(), Some((difference.clone(), u32::MAX)));
         // at + n - at is n
         assert_eq!(n.add(&m, 1).unwrap().add(&n, u32::MAX).unwrap(), m);
         assert_eq!(n.add(&n, u32::MAX).unwrap().as_number(), Some(0));

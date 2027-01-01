@@ -6945,6 +6945,21 @@ def cap = 8
 test "each is 8" { assert f(ring, 8) == 24 && g == 7 && bytes == 8 }
 ```
 
+So does the function that a generic type is given, also in the type of a `data` or a global.
+
+```ents
+func Tally(comptime K: type, comptime hash: (K) -> u32) -> type => (n: u32, last: u32)
+func seen(comptime K: type, comptime hash: (K) -> u32, t: *mut Tally(K, hash), key: K) -> u32 {
+  t.n += 1
+  t.last = hash(key)
+  return t.n + t.last
+}
+data keys: *mut Tally(u32, scaled) = mut (3, 0)
+global other: ?*mut Tally(u32, scaled) = none
+inline func scaled(k: u32) -> u32 => k * keys.n
+test "it is called" { assert keys.seen(5) == 24 && other == none }
+```
+
 ```ents
 func size() -> u32 => 4
 func f(p: *[size]u8, i: u32#size) {}
@@ -7398,6 +7413,59 @@ cannot assign [2][]u8 to [2]*[2]u8, in same(n = 3)
 cannot convert [2]*[2]u8 to [2][]u8 implicitly: convert its fields, in apart(n = 2)
 ```
 
+Rows of one type have one length, whatever it is, so they are addresses. And rows with elements of two types are neither, for any number.
+
+```ents
+func own(comptime T: type, q: *[sizeof(T)]u8, r: *[sizeof(T)]u8) -> u32 {
+  let x = [q, r]
+  return x[1].len + [q][0].len
+}
+func literal(comptime n: u32, q: *[n]u8) -> u32 {
+  let x = [q, &[1:u8, 2]]
+  let y: [2][]u8 = x
+  let z = [[&[1:u8; n], q], [&[3:u8], q]]
+  return x[0].len + y[1].len + z[1][0].len
+}
+func wider(comptime n: u32, q: *[n]?*u8, a: *u8) -> u32 {
+  let x: [2][]?*u8 = ([q, &[a, a]], 0:u8).0
+  return x[0].len + x[1].len
+}
+
+test "addresses" { assert own(u32, &[1, 2, 3, 4], &[5, 6, 7, 8]) == 8 }
+test "slices" {
+  let none_of: *[3]?*u8 = &[none, none, none]
+  assert literal(&[1, 2, 3]) == 6 && wider(none_of, &7) == 5
+}
+```
+
+An element that converts to the other's type behind an address of one length does so for that number alone.
+
+```ents known-bug=#1030
+func beside(comptime n: u32, q: *[n]u8, r: *[3]u8#9) -> u32 { let x = [q, r]  return x[1].len }
+
+test "of one length" { assert beside(&[1, 2, 3], &[4, 5, 6]) == 3 }
+```
+
+```ents
+func known(q: *[3]u8, r: *[3]u8#9) -> u32 { let x = [q, r]  return x[1].len }
+
+test "written by hand" { assert known(&[1, 2, 3], &[4, 5, 6]) == 3 }
+```
+
+```ents
+func sliced(comptime T: type, q: *[sizeof(T)]u8) { let x = [q, q]  let y: [2][]u8 = x }
+func one(comptime m: u32, comptime T: type, q: *[m * sizeof(T)]u8) -> bool => [q]
+func two(comptime T: type, q: *[sizeof(T)]u8, r: *[3]u16) { let x = [q, r] }
+func three(comptime n: u32, q: *[n]u8, r: *[3]u16) { let x = [r, q, r] }
+```
+
+```errors
+cannot convert [2]*[sizeof(T)]u8 to [2][]u8 implicitly: convert its fields
+cannot assign [1]*[m * sizeof(T)]u8 to bool
+elements have different types: *[3]u16 and *[sizeof(T)]u8 (cast one explicitly)
+elements have different types: *[3]u16 and *[n]u8 (cast one explicitly)
+```
+
 What a range or an address gives that some number proves and another does not is there for the first and may be missing for the other. It is taken for either, wherever it is, until its place says which.
 
 ```ents
@@ -7539,6 +7607,51 @@ export func main(s: []u8, q: *[20]u8, x: u32) -> u32 => length(1, s) + from_end(
 index 3 on []u8 requires 'if let' or '??': a slice's length is only known at run time (as in xs[i] ?? v, or if let x = xs[i] { ... }), in length(n = 1)
 runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }), in from_end(n = 4)
 runtime index on *[20]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }), in back(n = 1)
+```
+
+## An optional element that a number picks
+
+What is said of `a[i]` for a number `i` is said of an element that is another one in each instance. So another element of the array may be there after it, and may be none, whatever was known of a third before: the instance says which.
+
+```ents
+func second(comptime i: u32, a: [2]?*u8) -> u8 {
+  assert a[0] != none
+  assert a[i] != none
+  return a[1].*
+}
+func length(comptime i: u32, a: [2]?[]u8) -> u32 {
+  assert a[0] != none
+  if a[i] == none { return 0 }
+  return a[1].len
+}
+func kept(comptime i: u32, a: [2]?*u8) -> bool {
+  assert a[i] != none
+  let b = a[1]
+  b = none
+  return b == none
+}
+func itself(comptime i: u32, a: [3]?*u8) -> u8 {
+  assert a[0] != none
+  return a[i].*
+}
+test "right for the number that is given" {
+  let p = &7:u8
+  assert second(1, [p, p]) == 7 && kept(0, [p, none]) && itself(0, [p, none, none]) == 7
+  assert length(1, ["ab", "abc"]) == 3 && length(1, ["ab", none]) == 0
+}
+```
+
+```ents
+func second(comptime i: u32, a: [3]?*u8) -> u8 {
+  assert a[0] != none
+  assert a[i] != none
+  return a[1].*
+}
+func f(a: [3]?*u8) -> u8 => second(2, a)
+```
+
+```errors
+cannot dereference ?*u8: it may be none — resolve it with 'if let' or '??' first, in second(i = 2)
 ```
 
 ## Imported generics

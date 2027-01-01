@@ -10407,6 +10407,21 @@ func read0(r: *(u16, u16)) -> u16 => r.1
 export func f(c: bool) -> u16 => [&(1, 1), &(1, 0), &(1, 3)][1].read0() + (if c { &(4, 5) } else { &(6, 7) }).read0()
 --- literal-names-behind-addresses: an address of a number written out gives no order of fields
 func f(n: u32) -> u32 { let v = (&[&(y: &[63, 84], x: 60), &(x: 84, y: &[(26:u16), (2:u8)])])[n]  return 1 }
+--- memory-of-a-part-left-out on purpose: a variable that is an address makes a memory (7.3), and `_` is none
+type S = (a: u32, b: *u8)
+func area(s: S) -> u32 { let (a, _) = s  return a }
+export func f(n: u32) -> u32 => n
+--- memory-of-a-fallback on purpose: a variable that is an address makes a memory (7.3), and the value of `??` is none
+type S = (a: u32, b: ?*u8, c: *u8)
+func area(s: S) -> u32 => (s.b ?? s.c) as u32
+export func f(n: u32) -> u32 => n
+--- constructor-by-names-in-order: the names make it a value that is computed whole, also in the order of the type
+enum E { A, C([]u8, f64) }
+type T = (k: u8, e: E, n: u16)
+data d = [1:u8, 2]
+data et: *mut T = mut (k: 1, e: A, n: 2)
+export func f(x: u32) { et.* = T(1, e: C(d, x to f64), n: 2) }
+export func g(x: u32) { et.* = T(1, C(d, x to f64), 2) }
 --- two-files
 import "./lib" (
   "count" global seen: u32

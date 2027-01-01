@@ -213,6 +213,19 @@ test "through an address" {
 }
 ```
 
+An optional address is resolved first.
+
+```ents
+type Spot = (c: i32, di: i32)
+func f(s: ?[]u8) -> u32 => view(Spot, s).len
+func g(p: ?*u8) { let b = p.u32 }
+```
+
+```errors
+cannot view ?[]u8 as Spot: it may be none — resolve it with 'if let' or '??' first
+cannot use .u32 on ?*u8: it may be none — resolve it with 'if let' or '??' first
+```
+
 ## A view writes where all of its source may be written
 
 Any bytes may be written through a view, so one of memory that holds a `bool`, a ranged number or an address only reads.

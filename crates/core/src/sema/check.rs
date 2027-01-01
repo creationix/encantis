@@ -562,6 +562,9 @@ pub(super) struct Checker<'a> {
     /// What takes the literals of a compound literal that get their
     /// default type
     pub taking: super::expr::Taken,
+    /// The numbers beside one in the arrays of that literal: a type that is
+    /// written on it is theirs too
+    pub beside: Vec<num_bigint::BigInt>,
     /// While a pattern by name declares its variables: where the pattern
     /// starts, which is where a name it may not have is said
     pub bind_at: Option<u32>,
@@ -753,6 +756,8 @@ pub(super) struct Checker<'a> {
     /// The type with its ranges of the literal last laid out that took
     /// the plain type
     pub laid_ranged: Option<TyId>,
+    /// The same of each global and data that takes its type from its value
+    pub placed_ranged: HashMap<super::hints::Placed, TyId>,
     /// The ranged type a cast is written to, while the cast to its plain
     /// type is checked: what refuses that one names the type as written
     pub cast_as: Option<TyId>,
@@ -819,6 +824,10 @@ pub(super) struct Checker<'a> {
     pub wasm_uses: [Vec<(u32, u64, Option<String>)>; 3],
     /// Whether data is looked at before its turn (`Checker::data_below`)
     pub looking_below: bool,
+    /// Each of `Program::promises` by where it is written
+    pub promised_at: std::collections::BTreeSet<(u32, usize)>,
+    /// The data whose written length is being read (`Checker::length_below`)
+    pub measured_below: Vec<usize>,
     /// The bytes of each string laid out
     pub strings: HashMap<hir::DataId, Vec<u8>>,
     /// The literal of each address written with no type given, as it was
@@ -965,6 +974,7 @@ impl<'a> Checker<'a> {
             signing: 0,
             declaring: false,
             taking: super::expr::Taken::Nothing,
+            beside: Vec::new(),
             bind_at: None,
             given_as: String::new(),
             float_to: None,
@@ -1044,6 +1054,8 @@ impl<'a> Checker<'a> {
             data_decls: Vec::new(),
             wasm_uses: Default::default(),
             looking_below: false,
+            promised_at: Default::default(),
+            measured_below: Vec::new(),
             strings: HashMap::new(),
             open_literals: HashMap::new(),
             writing: Vec::new(),
@@ -1081,6 +1093,7 @@ impl<'a> Checker<'a> {
             hints: Hints::default(),
             whole: Span::new(0, 0),
             laid_ranged: None,
+            placed_ranged: HashMap::new(),
             cast_as: None,
             noting_own: false,
             no_place: false,
@@ -1864,6 +1877,20 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether the length of an array written out is read in the value of a
+    /// def.
+    fn measures(&self, e: ExprId) -> bool {
+        use ast::ExprKind::*;
+        match &self.ast.expr(e).kind {
+            Field { expr, name, .. } if name.text == "len" => {
+                matches!(self.ast.expr(self.ungrouped(*expr)).kind, Array(_) | Repeat { .. })
+            }
+            Paren(a) | Unary { operand: a, .. } | Cast { expr: a, .. } | Annotation { expr: a, .. } => self.measures(*a),
+            Binary { lhs, rhs, .. } => self.measures(*lhs) || self.measures(*rhs),
+            _ => false,
+        }
+    }
+
     /// Whether a constant's value holds a part refused where it is.
     pub(super) fn holds_refused(&self, value: Span) -> bool {
         let inside = |notes: &Noted| notes.refused.iter().any(|part| part.start >= value.start && part.end <= value.end).then_some(());
@@ -2465,20 +2492,22 @@ impl<'a> Checker<'a> {
         if expr.is_error() {
             self.def_refused.insert(id);
         }
+        self.number_alone(&expr);
         if let (true, Ty::Is(_), Some(number)) = (named, &expr.ty, self.constant_value(&expr)) {
             expr.kind = hir::ExprKind::Const(number);
         }
-        // A def that reads the length of a literal in memory is the
-        // number: the literal is looked at for it, and is not laid out
-        let mut names_data = false;
-        expr.each(&mut |e| names_data |= matches!(e.kind, hir::ExprKind::Data(_) | hir::ExprKind::Cell { .. }));
-        let expr = match expr.number().filter(|_| names_data && matches!(expr.ty, Ty::Is(_))) {
+        // A def that reads the length of a literal is the number: the
+        // literal is looked at for it, and is neither laid out nor written
+        let mut measures = self.measures(value);
+        expr.each(&mut |e| measures |= matches!(e.kind, hir::ExprKind::Data(_) | hir::ExprKind::Cell { .. }));
+        let expr = match expr.number().filter(|_| measures && matches!(expr.ty, Ty::Is(_))) {
             Some(number) => hir::Expr { kind: hir::ExprKind::Const(number), ty: expr.ty, span: expr.span },
             None => expr,
         };
         let value = if over || expr.is_error() || self.holds_refused(expr.span) {
             None
-        } else if self.is_constant(&expr) {
+        } else if self.is_constant(&expr) && !matches!(expr.ty, Ty::Is(ty) if self.types().holds_address(ty)) {
+            // (an address is a place, also one that a number is)
             Some(expr)
         } else if self.types().variants(expr.ty()).is_some() {
             // A variant is no number: that is its one error, and each use
@@ -2591,16 +2620,22 @@ impl<'a> Checker<'a> {
                 // (an address that is known where the program is compiled
                 // is a constant too; a variant that is refused is a value of
                 // its enum all the same, and has its error)
-                runs = !value.is_error()
-                    && matches!(value.ty, Ty::Is(_))
-                    && !self.constants_but_refused(&value)
-                    && !self.initial_values(&value, &mut Vec::new());
+                runs =
+                    !value.is_error() && matches!(value.ty, Ty::Is(_)) && !self.constants_but_refused(&value) && !self.is_initial(&value);
                 self.coerce(value, ty, "")
             }
             (None, _) => {
+                self.laid_ranged = None;
                 let expr = self.infer(value);
                 let expr = self.declared_as(expr);
-                self.unranged(expr)
+                // (of a literal whose address it is, that literal's)
+                let own = &self.ast.expr(self.ungrouped(value)).kind;
+                let behind = self.laid_ranged.take().filter(|_| matches!(own, ast::ExprKind::Unary { op: ast::UnOp::Ref, .. }));
+                let expr = self.unranged(expr);
+                if let Some(ranged) = self.laid_ranged.take().or(behind) {
+                    self.placed_ranged.insert(super::hints::Placed::Global(id), ranged);
+                }
+                expr
             }
         };
         let takes = std::mem::replace(&mut self.cx.takes, around);
@@ -2638,14 +2673,14 @@ impl<'a> Checker<'a> {
             // A value of another type than the global's is still asked to
             // be a constant, and so is one that is refused and calls a function
             if runs || cast_runs || !matches!(expr.kind, hir::ExprKind::Error) || self.calls_function(value) {
-                let hint = self.unset_hint(self.ast.expr(value).span);
-                self.error(expr.span.start, format!("global initializer must be a compile-time constant{hint}"));
+                self.no_initializer(value, expr.span.start);
             }
             return;
         }
         let mut values = Vec::new();
         // (a cast of a struct, an array or an enum is no constant)
         if !cast_runs && self.initial_values(&expr, &mut values) {
+            self.number_alone(&expr);
             let ty = self.globals[id.0 as usize].ty;
             self.addressed |= self.program.types.holds_address(ty);
             self.program.globals.push(hir::Global {
@@ -2665,9 +2700,22 @@ impl<'a> Checker<'a> {
         {
             // (a struct, an array, an address or a variant that is refused
             // says nothing more, unless it calls a function or holds a cast)
-            let hint = self.unset_hint(self.ast.expr(value).span);
-            self.error(expr.span.start, format!("global initializer must be a compile-time constant{hint}"));
+            self.no_initializer(value, expr.span.start);
         }
+    }
+
+    /// The value of a global is no constant. (Of a cell written there that
+    /// is all that is said: of its literal, which no `data` could have)
+    fn no_initializer(&mut self, value: ExprId, at: u32) {
+        let ast = self.ast;
+        let whole = ast.expr(value).span;
+        let at = match ast.expr(self.ungrouped(value)).kind {
+            ast::ExprKind::Unary { op: ast::UnOp::Mut, operand } => ast.expr(operand).span.start,
+            _ => at,
+        };
+        self.cells_outside.retain(|(cell, _)| !(whole.start..whole.end).contains(cell));
+        let hint = self.unset_hint(whole);
+        self.error(at, format!("global initializer must be a compile-time constant{hint}"));
     }
 
     /// Whether a value is, as it is written, an element, a range or the
@@ -3703,6 +3751,8 @@ impl<'a> Checker<'a> {
                             // (asked before the variable is written:
                             // what it held says whether it was given it)
                             gives = self.assignment_holds(local, written, &value);
+                            // (a struct is given the ranges it has there)
+                            given = given.map(|ty| self.type_read(ty, Some(&value)));
                             self.assign(local);
                         }
                         out.push(Stmt::Set(place, value));
@@ -3736,7 +3786,7 @@ impl<'a> Checker<'a> {
                 self.cause = Cause::Stmt(at);
                 self.sets(&set);
                 if let Place::Local(local) = set.root {
-                    self.hints.assigned(local, set.first, set.count, target_expr.span, given);
+                    self.part_assigned(local, set.first, set.count, target_expr.span, given);
                     if let Some(held) = gives {
                         self.assignment_gives(local, held);
                     }
@@ -4457,6 +4507,7 @@ impl<'a> Checker<'a> {
         if self.types().open(elem) {
             self.unsupported(of.span, "a type that names itself, read where it is declared");
         }
+        self.placeless(elem, of.span.start);
         let of_len = self.length_side(&of).or_else(|| len.clone().map(|len| self.side_of_len(len)));
         let shown_of = of.span;
         // (a range that has a start is walked from its start to its end,
@@ -4466,7 +4517,14 @@ impl<'a> Checker<'a> {
         }
         self.opens(FrameKind::Loop, None);
         // The element by value, or its address, as writable as the sequence
-        let var_ty = if value.by_ref { self.program.types.pointer(mutable, elem) } else { elem };
+        let var_ty = match &value.name {
+            _ if value.by_ref => self.program.types.pointer(mutable, elem),
+            Some(name) => {
+                let first = index.and_then(|index| index.name.as_ref()).unwrap_or(name);
+                self.held(elem, first.span.start)
+            }
+            None => elem,
+        };
         // The index is below the length of a `*[N]T`, and that of a table
         // is the brand it claims
         let index_ty = match &len {

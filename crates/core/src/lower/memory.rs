@@ -504,24 +504,30 @@ impl FuncLower<'_> {
         // is an addition of 0.
         // (an index below 0 is left as it is written)
         let constant = match &index.kind {
-            ExprKind::Const(Const::Int(n)) if !picked || !num_traits::Signed::is_negative(n) => Some(n),
+            ExprKind::Const(Const::Int(n)) if !picked || !num_traits::Signed::is_negative(n) => Some(low_bits(n) as u32),
             _ => None,
         };
-        if let Some(n) = constant {
-            let bytes = (low_bits(n) as u32).wrapping_mul(size);
-            // (the first element is where the base is, and an element of
-            // what lies at an address that is known lies at one too)
-            if picked && num_traits::Zero::is_zero(n) {
-                return base;
+        let by = match constant {
+            Some(n) => Instr::I32Const(n as i32),
+            None => self.kept(index),
+        };
+        let by = match by {
+            // (one that is picked out of a literal, `[x, 2][1]`, is that
+            // constant, where nothing of the others is left)
+            Instr::I32Const(n) if constant.is_some() || (matches!(index.kind, ExprKind::Part { .. }) && (!picked || n >= 0)) => n as u32,
+            by => {
+                let bytes = if size == 1 { by } else { Instr::op2(Op::I32Mul, by, Instr::I32Const(size as i32)) };
+                return Instr::op2(op, base, bytes);
             }
-            if let (true, Instr::I32Const(constant)) = (picked, &base) {
-                return Instr::I32Const(constant.wrapping_add(bytes as i32));
-            }
-            return Instr::op2(op, base, Instr::I32Const(bytes as i32));
+        };
+        let bytes = by.wrapping_mul(size) as i32;
+        // (the first element is where the base is, and an element of what
+        // lies at an address that is known lies at one too)
+        match base {
+            base if picked && by == 0 => base,
+            Instr::I32Const(at) if picked => Instr::I32Const(at.wrapping_add(bytes)),
+            base => Instr::op2(op, base, Instr::I32Const(bytes)),
         }
-        let index = self.kept(index);
-        let bytes = if size == 1 { index } else { Instr::op2(Op::I32Mul, index, Instr::I32Const(size as i32)) };
-        Instr::op2(op, base, bytes)
     }
 
     /// `of[index]` with an index that nothing proves: the index and what

@@ -1399,6 +1399,54 @@ func t(i: u32#4, j: u32#4) -> u8 { return buf[i * 3 + j] + buf[i + j * 2] }
 index type u32#13 may exceed *mut [12]u8 bounds (max index 12 >= 12) — narrow the index range to fit, or use '??'
 ```
 
+A difference is at most what it was taken from, and a sum that cannot wrap at least what was added to, so of one comparison both follow at once. What a number was read as counts for that: a `u8` is no more than 255 in a `u32` too.
+
+```ents
+data t: *[255]u8 = [7; 255]
+func last(n: u8) -> u8 { return 0 when n == 0  return t[n as u32 - 1] }
+func half(p: *[65535]u8, n: u16) -> u8 { return 0 when n == 0  return p[n as u32 - 1] }
+func around(s: []u8, at: u32) -> []u8 { assert at >= 1 && at <= 1000 && at + 4 <= s.len  return s[at - 1..at + 4] }
+func between(s: []u8, a: u32, b: u32) -> []u8 { assert a > 0 && a <= b && b < 99 && b + 1 <= s.len  return s[a - 1..b + 1] }
+test "both ends" {
+  assert last(255) == 7 && last(1) == 7 && last(0) == 0
+  assert around(t[..], 1).len == 5 && between(t[..], 2, 3).len == 3
+}
+```
+
+So it is where the number taken or added is a comptime parameter: the declaration is right as some number makes it right, and each instance is checked with its own.
+
+```ents
+data t: *[255]u8 = [7; 255]
+func last(comptime k: u32, n: u8) -> u8 { return 0 when n == 0  return t[n as u32 - k] }
+func between(comptime k: u8, s: []u8, a: u32, b: u32) -> []u8 { assert a > 0 && a <= b && b < 99 && b + k <= s.len  return s[a - k..b + k] }
+test "both ends with a number given" {
+  assert last(1, 255) == 7 && last(1, 1) == 7 && last(1, 0) == 0
+  assert between(1, t[..], 2, 3).len == 3
+}
+```
+
+```ents
+data t: *[255]u8 = [7; 255]
+func last(comptime k: u32, n: u8) -> u8 { return 0 when n == 0  return t[n as u32 - k] }
+func f(n: u8) -> u8 => last(2, n)
+```
+
+```errors
+runtime index on *[255]u8 requires 'if let' or '??'
+```
+
+```ents
+func all(p: *[255]u8, n: u8) -> u8 => p[n as u32 - 1]
+func short(p: *[254]u8, n: u8) -> u8 { assert n > 0  return p[n as u32 - 1] }
+func open(s: []u8, a: u32) -> []u8 { assert a < 99 && a + 1 <= s.len  return s[a - 1..a + 1] }
+```
+
+```errors
+runtime index on *[255]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[254]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+cannot assign ?[]u8 to []u8: it may be none — resolve it with 'if let' or '??' first
+```
+
 ## What ends what is known
 
 An assignment gives a variable a new value, of which nothing is known. A place in memory is known up to the next store or call, and a global is never known: a `let` copies either to a variable that is.
@@ -1737,6 +1785,69 @@ func d(s: []u8, t: []u8, i: u32) -> u8 {
 
 ```errors
 runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }). 'i' and 's.len' were compared, but 's.len' is assigned on line 4: compare them again before this index
+```
+
+What is known of the variables where a nested function is declared is known in its body (8.6): how two of them compare, the least and the most that a sum of them is, and that two of them hold one value, which a comparison in the body may then be about.
+
+```ents
+data four = [1:u8, 2, 3, 4]
+func below(s: []u8, i: u32) -> u8 { if i < s.len { func get() -> u8 => s[i]  return get() }  return 0 }
+func next(s: []u8, i: u32) -> u8 { if i + 1 < s.len { func get() -> u8 => s[i + 1]  return get() }  return 0 }
+func rest(s: []u8, i: u32) -> u32 { if i <= s.len { func get() -> []u8 => s[i..]  return get().len }  return 9 }
+func least(s: []u8, n: u32) -> u8 {
+  if s.len < 4 || n > 1 { return 0 }
+  func get() -> u8 => s[n + 2]
+  return get()
+}
+func back(n: u32) -> u8 {
+  if n < 2 { return 0 }
+  func get() -> u8 { return 0 when n > 5  return four[n - 2] }
+  return get()
+}
+func same(x: u32) -> u8 {
+  let k = x
+  func get() -> u8 { return 0 when k > 3  return four[x] }
+  return get()
+}
+func length(s: []u8, at: u32) -> u8 {
+  let n = s.len
+  func get(i: u32) -> u8 { if i < n { return s[i] }  return 0 }
+  return get(at)
+}
+test "each is in range" {
+  let s = four:[]u8
+  assert below(s, 3) == 4 && below(s, 4) == 0 && next(s, 2) == 4 && next(s, 3) == 0
+  assert rest(s, 1) == 3 && rest(s, 4) == 0 && least(s, 1) == 4 && back(5) == 4 && back(6) == 0
+  assert same(3) == 4 && same(4) == 0 && length(s, 3) == 4 && length(s, 4) == 0
+}
+```
+
+So it is in a generic, where a number of it makes one of two sums the other.
+
+```ents
+func next(comptime n: u32, s: []u8, i: u32) -> u8 { if i + n < s.len { func get() -> u8 => s[i + 1]  return get() }  return 0 }
+func from(comptime n: u32, s: []u8, i: u32) -> []u8 { if i <= s.len { func get() -> []u8 => s[i + n..]  return get() }  return s }
+test "each is in range" {
+  let s: []u8 = &[1, 2, 3, 4]
+  assert next(1, s, 2) == 4 && next(1, s, 3) == 0 && from(0, s, 1).len == 3
+}
+```
+
+Not where a variable is assigned after the declaration, in the function around it or in the body.
+
+```ents
+data four = [1:u8, 2, 3, 4]
+func after(s: []u8, i: u32) -> u8 { if i < s.len { func get() -> u8 => s[i]  i = 9  return get() }  return 0 }
+func inside(s: []u8, i: u32) -> u8 { if i < s.len { func get() -> u8 { i += 1  return s[i] }  return get() }  return 0 }
+func other(s: []u8, t: []u8, i: u32) -> u8 { if i < s.len { func get() -> u8 => s[i]  s = t  return get() }  return 0 }
+func same(x: u32) -> u8 { let k = x  func get() -> u8 { return 0 when k > 3  return four[x] }  k = 1  return get() }
+```
+
+```errors
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
 ## Deferred calls
@@ -3184,6 +3295,53 @@ index 0 on []u8 requires 'if let' or '??': a slice's length is only known at run
 index 0 on []u8 requires 'if let' or '??': a slice's length is only known at run time (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
+What ended a range is said with the type that keeps it, where every value that the variable is given is one of that type. What a nested function assigns is counted, and what a pattern does.
+
+```ents
+func whole(x: u32, z: u32) -> u32#10 { let t = (x % 10, z)  t = t  return t.0 }
+func nested(x: u32, z: u32) -> u32#10 {
+  let t = (x % 10, z)
+  func put() { t.0 = 50 }
+  put()
+  return t.0
+}
+func taken(x: u32, z: u32) -> u32#10 {
+  let t = (x % 10, z)
+  (t, _) = ((50, 50), 1)
+  return t.0
+}
+func one(x: u32, z: u32) -> u32#10 {
+  let t = [[x % 10], [z]]
+  t[1 - 1][0] = 50
+  return t[0][0]
+}
+```
+
+```errors
+cannot assign u32 to u32#10: assigning 't' ends its initial range: write let t: (u32#10, u32) = ... to keep it
+cannot assign u32 to u32#10: assigning 't.0' ends its initial range, u32#10: a let with that range in its type keeps it, and is assigned only values in it
+cannot assign u32 to u32#10: assigning 't' ends its initial range, u32#10: a let with that range in its type keeps it, and is assigned only values in it
+cannot assign u32 to u32#10: assigning 't[1 - 1][0]' ends its initial range, u32#10: a let with that range in its type keeps it, and is assigned only values in it
+```
+
+A `data` and a global that write no type hold their values without a range, as a `let` does, and an element of one says which type to write.
+
+```ents
+data ids = mut [0:u32, 0, 0, 0]
+data one = [(3:u32, 7:u8); 2]
+global g = &[1:u32, 7]
+func tenth(i: u32#10) -> u32 => i
+func f(i: u32#4) -> u32 => tenth(ids[i])
+func h(j: u32#2) -> u32 => tenth(one[j].0)
+func k() -> u32 => tenth(g[0])
+```
+
+```errors
+argument 1: cannot assign u32 to u32#10: 'ids' has the plain type of its value; to keep the range, write its type, ids: *mut [4]u32#1
+argument 1: cannot assign u32 to u32#10: 'one' has the plain type of its value; to keep the range, write its type, one: *[2](u32#4, u8#8)
+argument 1: cannot assign u32 to u32#10: 'g' has the plain type of its value; to keep the range, write its type, g: *[2]u32#8
+```
+
 ## What a pattern gives its variables
 
 A variable of a pattern in a `let` is in the range that its part of the value has where the `let` runs: the range of a part of a literal, what a register of a variable is known to be at most, and the range a declared type writes.
@@ -3460,6 +3618,97 @@ func b() -> u8 {
 ```errors
 runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 index 50 on []u8 requires 'if let' or '??': a slice's length is only known at run time
+```
+
+## What a part is given by its name
+
+A part of a struct in a variable is at most what its own value is, wherever that is written among the others. A number beside a narrower one is that number.
+
+```ents
+type Two = (low: u32, high: u32)
+func a(x: u32, p: *[12]u8) -> u8 {
+  let w: Two = (high: x & 3, low: 13)
+  return p[w.low]
+}
+func b(x: u32, p: *[12]u8) -> u8 {
+  let w: (n: u32, two: Two) = (two: (high: x & 3, low: 13), n: 5)
+  return p[w.two.low]
+}
+func c(x: u32, p: *[12]u8) -> u8 {
+  let w: (low: u32, mid: u32, high: u32) = (1, high: x & 3, mid: 13)
+  return p[w.mid]
+}
+```
+
+```errors
+runtime index on *[12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+```ents
+type Two = (low: u32, high: u32)
+func a(x: u32, p: *[12]u8) -> u8 {
+  let w: Two = (high: x & 3, low: 13)
+  return p[w.high]
+}
+test "the part is the part" { assert a(7, &[1:u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) == 4 }
+```
+
+So it is where a part before it is given something that is held in fewer numbers than the part is: an address for a slice, which is an address and a length. The literal may be a branch of an `if`, be repeated, or be a part of another.
+
+```ents
+type Item = (tag: []u8, at: u32, kind: u32)
+enum E { Nil, One(n: u32) }
+data four: *[4]u8 = [1, 2, 3, 4]
+func branch(x: u32, c: bool) -> u8 {
+  let w: Item = if c { (four, x, x & 3) } else { ("old", x, x & 1) }
+  return four[w.at]
+}
+func third(x: u32, c: bool) -> u8 {
+  let w: Item = if c { (four, x, 1) } elif x > 9 { ("old", x, 2) } else { (kind: 3, at: x, tag: four) }
+  return four[w.at]
+}
+func repeated(x: u32) -> u8 {
+  let w: [2]Item = [(four, x, x & 3); 2]
+  return four[w[1].at]
+}
+func inside(x: u32, c: bool) -> u8 {
+  let w: (item: Item, n: u32) = (if c { (four, x, x & 3) } else { (four, x, 0) }, x)
+  return four[w.item.at]
+}
+func wide(x: u32, b: u8, c: bool) -> u8 {
+  let w: (n: u64, s: ?[]u8, e: E, at: u32, k: u32) = if c { (b, four, Nil, x, x & 3) } else { (b, none, One(x), x, 1) }
+  return four[w.at]
+}
+```
+
+```errors
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+```ents
+type Item = (tag: []u8, at: u32, kind: u32)
+def new_kind = 1:u32
+def old_kind = 2:u32
+data marks = mut [0:u8; 4]
+data other = mut [0:u8; 64]
+func mark(at: u32, new: bool) -> bool {
+  let i: Item = if new { ("new", at, new_kind) } else { ("old", at, old_kind) }
+  if let p = &marks[i.at] {
+    p.* = 7
+    return true
+  }
+  return false
+}
+test "a mark past the four is left out" {
+  assert !mark(20, true) && mark(3, false) && marks[3] == 7
+  for b in other { assert b == 0 }
+}
 ```
 
 ## The length of a slice is a register of its variable
@@ -4471,6 +4720,79 @@ func b(x: u32) -> u8 {
 test "read where it runs, and before" { assert b(3) == 1 && seen == 8 }
 ```
 
+## A compound assignment proves what its plain form does
+
+The value on the right has the range that it has by itself, and a variable the one it is known to have. What is in memory is read before the value is computed, so what was compared with it holds.
+
+```ents
+type R = (n: u32#10, m: u32)
+func scaled(j: u32#2) -> u32#10 {
+  let i: u32#10 = 3
+  i *= j
+  return i
+}
+func summed(x: u32, y: u32) -> u32 {
+  let a: u32#16 = y % 4
+  a += x % 4
+  return a
+}
+func after(i: u32#10, j: u32#2) -> u32#10 {
+  assert i < 5
+  i += j
+  return i
+}
+func drain(p: *mut R) -> u32 {
+  let n = 0:u32
+  while p.n > 0 {
+    p.n -= 1
+    n += 1
+  }
+  return n
+}
+func less(p: *mut R, k: u32) { if k <= p.n { p.n -= k } }
+func each(xs: *mut [4]u32#10, i: u32#4) { if xs[i] > 0 { xs[i] -= 1 } }
+data r = mut R(7, 0)
+data xs: *mut [4]u32#10 = mut [1, 0, 9, 3]
+test "each stays in its range" {
+  assert scaled(1) == 3 && summed(7, 6) == 5 && after(4, 1) == 5
+  less(r, 9)
+  less(r, 3)
+  assert r.n == 4 && drain(r) == 4 && r.n == 0
+  each(xs, 0)
+  each(xs, 0)
+  each(xs, 2)
+  assert xs[0] == 0 && xs[2] == 8
+}
+```
+
+What the value itself writes to that place comes after it was read, and what was compared with it before is not known of what is there then.
+
+```ents
+type R = (n: u32#10, m: u32)
+func more(j: u32#5) {
+  let i: u32#10 = 3
+  i *= j
+}
+func twice(p: *mut R) {
+  if p.n > 0 {
+    p.n -= 1
+    p.n -= 1
+  }
+}
+func between(p: *mut R, q: *mut R) {
+  if p.n > 0 {
+    q.n = 0
+    p.n -= 1
+  }
+}
+```
+
+```errors
+cannot assign u32#37 to u32#10 (the result of '*=')
+cannot assign u32 to u32#10 (the result of '-=')
+cannot assign u32 to u32#10 (the result of '-=')
+```
+
 ## A difference, and a number below zero
 
 A difference is at most what is above it less what it takes away, where what it takes away is known to be the smaller: by a comparison, or by what each side is at least and at most.
@@ -4550,6 +4872,44 @@ func c() -> u8 {
 runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+A constant that is taken away or added is as large as it is written, up to the largest of its type.
+
+```ents
+func a(s: []u8) -> u8 {
+  assert s.len >= 4294967295:u32
+  return s[s.len - (4294967295:u32)]
+}
+func b(s: []u8, i: u32) -> u8 {
+  assert i >= 3000000000 && i <= s.len
+  return s[i - 3000000000]
+}
+func c(s: []u8, i: u32) -> []u8 {
+  assert i < 3 && i + 3000000000 <= s.len
+  return s[i..i + 3000000000]
+}
+```
+
+```ents
+func a(s: []u8) -> u8 {
+  assert s.len >= 4294967294:u32
+  return s[s.len - (4294967295:u32)]
+}
+func b(s: []u8, i: u32) -> u8 {
+  assert i >= 2999999999 && i <= s.len
+  return s[i - 3000000000]
+}
+func c(s: []u8, i: u32) -> u8 {
+  assert i < 2000000000 && i + 3000000000 <= s.len
+  return s[i]
+}
+```
+
+```errors
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
 ## What two paths know, and what may wrap
@@ -4768,6 +5128,36 @@ runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if 
 runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
+It names it too where the index has a range that is too wide without it, and the write is the condition's where a later `elif` makes it, by the line of that condition.
+
+```ents
+data xs = mut [0:u32; 10]
+type R = (n: u32, size: u32#20)
+func k() { }
+func f(p: *R) -> u32 {
+  return 0 when p.size >= 10
+  k()
+  return xs[p.size]
+}
+func g(i: u32, p: ?*u32) -> u32 {
+  func bump() -> ?*u32 {
+    i = 100
+    return p
+  }
+  if i >= 10 {
+    return 0
+  } elif let q = bump() {
+    return xs[i]
+  }
+  return 0
+}
+```
+
+```errors
+index type u32#20 may exceed *mut [10]u32 bounds (max index 19 >= 10) — narrow the index range to fit, or use '??'. 'p.size' and '10' were compared, but what is on line 6 may write what is in memory: compare them again before this index
+'i' and '10' were compared, but 'i' is assigned on line 16: compare them again before this index
+```
+
 ## The range a value has where it is converted, joined and given on
 
 A number that is known is its own range: a constant computed of typed constants, an element or a part of a literal of them, and what `min` or `max` gives of them. So nothing is masked where one is converted to a narrower type. The `abs` of an unsigned number is the number, with its range.
@@ -4944,6 +5334,69 @@ cannot assign B to bool
 cannot assign B to bool
 cannot assign B to bool
 cannot assign B to bool
+```
+
+The elements of an array literal agree on a type before the array is given to a written one. So a variable holds a constant element as what the elements agreed on, and each that is computed with its own range.
+
+```ents
+func a(c: u32, w: *[4]u8) -> u8 {
+  let t: [3]u32 = [c & 1, 3, 0]
+  return w[t[2]]
+}
+func b(c: u32, w: *[2]u8) -> u8 {
+  let t: [2]u32 = [c & 1, 0]
+  t[0] = 9
+  return w[t[1]]
+}
+func d(c: u32, w: *[2]u8) -> u8 {
+  let t: [2][2]u32 = [[c & 1, 0], [0, 1]]
+  return w[t[1][0]]
+}
+func e(c: u32, w: *[2]u8) -> u8 {
+  let t: [2](u32, u32) = [(c & 1, 0), (0, 1)]
+  return w[t[1].0]
+}
+```
+
+```ents
+func a(c: u32, w: *[2]u8) -> u8 {
+  let t: [3]u32 = [c & 1, 3, 0]
+  return w[t[2]]
+}
+func b(c: u32, w: *[2]u8) -> u8 {
+  let t: [2]u32 = [c & 1, 0]
+  t[1] = 9
+  return w[t[1]]
+}
+func d(c: u32, w: *[2]u8) -> u8 {
+  let t: [2][2]u32 = [[c & 1, 0], [7, 1]]
+  return w[t[1][1]]
+}
+func e(c: u32, w: *[2]u8) -> u8 {
+  let t: [2](u32, u32) = [(c & 1, 0), (0, 1)]
+  return w[t[1].1]
+}
+```
+
+```errors
+index type u32#4 may exceed *[2]u8 bounds (max index 3 >= 2) — narrow the index range to fit, or use '??'
+runtime index on *[2]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+index type u32#8 may exceed *[2]u8 bounds (max index 7 >= 2) — narrow the index range to fit, or use '??'
+runtime index on *[2]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+An index that is picked out of a literal and is a constant is that constant, where nothing of the others is left to run.
+
+```ents
+func a(c: u32, w: *[4]u32) -> u32 => w[[c & 1, 2][1]]
+func b(c: u32, w: *[4]u32) -> u32 => w[[c & 1, 0][1]]
+func d(c: u32, w: [*]u32) -> [*]u32 => w + (c, 2).1
+```
+
+```ents same-wasm
+func a(c: u32, w: *[4]u32) -> u32 => w[2]
+func b(c: u32, w: *[4]u32) -> u32 => w[0]
+func d(c: u32, w: [*]u32) -> [*]u32 => w + 2
 ```
 
 ## A member of a set meets the place as what it is
@@ -5434,6 +5887,28 @@ func b(t: u32, s: u32) -> u32 {
 test "a write before a trap, in a deferred call of a loop" { assert a(1, 12) == 5 && b(1, 12) == 5 }
 ```
 
+A number above one of an unsigned type is not 0, whatever the smaller one is read from.
+
+```ents
+data xs = mut [5:u32; 10]
+type R = (n: u32)
+global g: u32 = 0
+func above(n: u32#11) -> u32 { return 0 when g >= n  return xs[n - 1] }
+func field(n: u32#11, p: *R) -> u32 { return 0 when p.n >= n  return xs[n - 1] }
+data r = R(4)
+test "above a global" { assert above(10) == 5 && above(0) == 0 && field(5, r) == 5 && field(4, r) == 0 }
+```
+
+```ents
+data xs = mut [5:u32; 10]
+global g: u32 = 0
+func same(n: u32#11) -> u32 { return 0 when g > n  return xs[n - 1] }
+```
+
+```errors
+runtime index on *mut [10]u32 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
 ## A way out from inside a value
 
 A value of several registers may be assigned part by part. Where a later part leaves the statement, by a `break`, a `continue` or a `return`, the parts before it may have been assigned or not, so what was known of any of them ends there.
@@ -5869,6 +6344,50 @@ test "each index is one of the array" {
 }
 ```
 
+Of a struct each part has the larger range of its two, also where a slice in the one on the right is written as an address and a length, in either order.
+
+```ents
+type Q = (k: u32#2, s: []u8, d: u32#4)
+data four: *[4]u8 = [1, 2, 3, 4]
+func placed(qs: []Q, i: u32, x: u32) -> u32 => (qs[i] ?? (x & 1, (four, 2), x & 15)).d
+func named(qs: []Q, i: u32, x: u32) -> u32 {
+  let q = qs[i] ?? (d: x & 15, s: (len: 3, ptr: four), k: x & 1)
+  return q.d + q.s.len
+}
+test "the part that is wider" { assert placed(&[], 0, 31) == 15 && named(&[(1, "ab", 3)], 0, 31) == 5 && named(&[], 0, 31) == 18 }
+```
+
+```ents
+type Q = (k: u32#2, s: []u8, d: u32#4)
+data four: *[4]u8 = [1, 2, 3, 4]
+func placed(qs: []Q, i: u32, x: u32) -> u8 => four[(qs[i] ?? (x & 1, (four, 2), x & 15)).d]
+```
+
+```errors
+index type u32#16 may exceed *[4]u8 bounds (max index 15 >= 4) — narrow the index range to fit, or use '??'
+```
+
+An array of no elements beside them is held in no number, and takes none from the parts after it.
+
+```ents
+data rows: *[1]([0]u32, u32#16, u32#2) = [([], 15, 1)]
+data two: *[2]u8 = [1, 2]
+func wide(i: u32, z: [0]u32, p: u64#2) -> u32 => if let v = two[(rows[i] ?? (z, p, 0)).1] { v as u32 } else { 0 }
+func narrow(i: u32, z: [0]u32, p: u64#2) -> u8 => two[(rows[i] ?? (z, p, 0)).2]
+test "15 is past the two" { assert wide(0, [], 1) == 0 && wide(5, [], 1) == 2 && narrow(0, [], 1) == 2 && narrow(5, [], 1) == 1 }
+```
+
+```ents
+data two: *[2]u8 = [1, 2]
+func wide(rows: []([0]u32, u32#16, u32#2), i: u32, z: [0]u32, p: u64#2) -> u8 => two[(rows[i] ?? (z, p, 0)).1]
+func deep(rows: [](z: [2][0](u32, u32), at: u32#16, low: u32#2), i: u32, p: u64#2) -> u8 => two[(rows[i] ?? (low: p, z: [[], []], at: p)).at]
+```
+
+```errors
+index type u32#16 may exceed *[2]u8 bounds (max index 15 >= 2) — narrow the index range to fit, or use '??'
+index type u32#16 may exceed *[2]u8 bounds (max index 15 >= 2) — narrow the index range to fit, or use '??'
+```
+
 The two sides of a `??` agree part by part, as the branches of an `if` do: each field of a tuple and the elements of an array have the larger of the two bounds. So a fallback with any number gives any number, and one in the range leaves the range.
 
 ```ents
@@ -5984,3 +6503,44 @@ func past(p: []u16) -> u16 { p = &[5, 7]  return if 2 < p.len { p.ptr[2] } else 
 ```
 
 <!-- spec:end -->
+
+A fallback of another integer type whose range the element's type holds is one of the element's type, in each part of it, and the value has the larger range of the two in that type.
+
+```ents
+data t: *[9]u32 = [0, 10, 20, 30, 40, 50, 60, 70, 80]
+type R = (a: u32#9, n: u8)
+data ks: []u32#9 = [1, 2]
+data rs: []R = [(1, 2)]
+data rows: [][2]u32#9 = [[1, 2]]
+func one(i: u32, p: u64#9) -> u32 => t[ks[i] ?? p]
+func least(i: u32, p: u64#9, x: u32) -> u32 => t[ks[i] ?? min(p, x)]
+func small(i: u32, p: u8#5) -> u32 => t[ks[i] ?? p]
+func same(i: u32, p: u64#5) -> R => rs[i] ?? (p, 3)
+func part(i: u32, p: u64#5) -> u32 {
+  let row = rows[i] ?? [p, p]
+  return t[row[0]] + t[row[1]]
+}
+test "each index is one of the table" {
+  assert one(1, 8) == 20 && one(7, 8) == 80 && least(7, 8, 3) == 30 && small(7, 4) == 40
+  assert same(0, 4).a == 1 && same(3, 4).a == 4 && part(0, 4) == 30 && part(2, 4) == 80
+}
+```
+
+```ents
+data t: *[9]u32 = [0, 10, 20, 30, 40, 50, 60, 70, 80]
+type R = (a: u32#9, n: u8)
+data ks: []u32#9 = [1, 2]
+data rs: []R = [(1, 2)]
+func one(i: u32, p: u64#10) -> u32 => t[ks[i] ?? p]
+func past(i: u32, p: u64#10) -> R => rs[i] ?? (p, 3)
+func field(i: u32, p: u64#10) -> u32 {
+  let r = rs[i] ?? (p, 3)
+  return t[r.a]
+}
+```
+
+```errors
+index type u32#10 may exceed *[9]u32 bounds (max index 9 >= 9) — narrow the index range to fit, or use '??'
+cannot assign (a: u32#10, n: u8) to R
+index type u32#10 may exceed *[9]u32 bounds (max index 9 >= 9) — narrow the index range to fit, or use '??'
+```

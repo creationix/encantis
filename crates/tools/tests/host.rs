@@ -32,6 +32,8 @@ enum Is {
     Slice(u64),
     /// `?[]T`
     MaybeSlice(u64),
+    /// `[]T` of what has no size: a struct with a function in it
+    Unsized,
     /// An unsigned number up to this one
     UpTo(u64),
     /// The same in 64 bits
@@ -54,7 +56,7 @@ use Is::*;
 impl Is {
     fn registers(&self) -> usize {
         match self {
-            Slice(_) | MaybeSlice(_) | AlignedSlice(_) => 2,
+            Slice(_) | MaybeSlice(_) | Unsized | AlignedSlice(_) => 2,
             All(parts) => parts.iter().map(Is::registers).sum(),
             Variants(slots, _) => 1 + slots,
             _ => 1,
@@ -74,6 +76,7 @@ impl Is {
             // (the empty slice may be at 0)
             Slice(each) => (low(0) != 0 || low(1) == 0) && there(low(0), low(1) * each),
             MaybeSlice(each) => low(0) == 0 || there(low(0), low(1) * each),
+            Unsized => low(0) != 0 || low(1) == 0,
             UpTo(most) => !check_host || low(0) <= *most,
             WideUpTo(most) => !check_host || registers[0] <= *most,
             Signed(bits) => {
@@ -110,6 +113,7 @@ impl Is {
             One(bytes) | MaybeOne(bytes) => vec![addresses(*bytes)],
             Address => vec![vec![0, 1, MEMORY, LAST]],
             Slice(each) | MaybeSlice(each) => slice(*each),
+            Unsized => vec![vec![0, 1, MEMORY, LAST], vec![0, 1, LAST]],
             UpTo(most) => vec![vec![0, 1, *most, most + 1, most + 256, LAST]],
             WideUpTo(most) => vec![vec![0, 1, *most, most + 1, 1 << 32, (1 << 32) + most, u64::MAX]],
             Signed(bits) => {
@@ -201,6 +205,12 @@ fn types() -> Vec<(&'static str, &'static str, Is)> {
         ("type Name = brand []u8", "Name", Slice(1)),
         ("", "?[]u8", MaybeSlice(1)),
         ("", "?[]mut u64", MaybeSlice(8)),
+        // (what holds a function has no place in memory, and so no end)
+        ("type F = (f: (u32) -> u32, x: u32)", "*F", Address),
+        ("type F = (f: (u32) -> u32, x: u32)", "?*F", Any),
+        ("type F = (f: (u32) -> u32, x: u32)", "[]F", Unsized),
+        ("type F = (f: (u32) -> u32, x: u32)", "?[]F", All(vec![Any, Any])),
+        ("type F = (f: (u32) -> u32, x: u32)\nenum E { A(s: []F), B(n: u8) }", "E", Variants(2, vec![vec![Unsized], vec![UpTo(255)]])),
         // (structs, tuples and arrays: each part of them)
         ("", "(p: *u8, s: []u16)", All(vec![One(1), Slice(2)])),
         ("", "[2]*u32", All(vec![One(4), One(4)])),

@@ -1176,7 +1176,12 @@ impl<'a> Checker<'a> {
         for (i, (&arg, param)) in args.iter().zip(&params).enumerate() {
             let (TypeParam::Func(ty), Written::Value(e)) = (param, arg) else { continue };
             let name = self.type_funcs[id].param_name(i);
-            let func = self.function_written(callee, name, &format!("argument {}", i + 1), Some(e), ast.expr(e).span)?;
+            // (a type sees the functions of the module wherever they are
+            // declared, also that of a data or a global)
+            let below = std::mem::replace(&mut self.below_seen, true);
+            let func = self.function_written(callee, name, &format!("argument {}", i + 1), Some(e), ast.expr(e).span);
+            self.below_seen = below;
+            let func = func?;
             let named = self.params_named(id, &found, Some(i));
             let around = std::mem::replace(&mut self.given, named.into());
             let want = self.param_type(id, i, |checker| checker.in_module(None, |checker| checker.resolve_type(*ty)));

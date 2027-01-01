@@ -30,9 +30,14 @@ pub struct Program {
     /// Whether the program declares data: it has a memory then, even
     /// where the data is no bytes
     pub uses_memory: bool,
-    /// The casts to a range that are seen to be right or wrong once the
-    /// data is laid out
+    /// The casts to a range, and of a number to an address, that are seen to
+    /// be right or wrong once the data is laid out
     pub promises: Vec<Promise>,
+    /// Data whose address a promise is about, and which its literal does not
+    /// hold, as the part with the cast is left out of it (`field_alone`): it
+    /// is laid out where the data beside it is. Or always, for a global, and
+    /// for a value of which a number alone is kept (`number_alone`)
+    pub promised: Vec<(Option<DataId>, DataId)>,
     /// Where an expression starts inside the parentheses that its span
     /// begins and ends with
     pub grouped: HashMap<Span, u32>,
@@ -744,11 +749,8 @@ impl Expr {
             ExprKind::Const(c) => Some((c.clone(), true)),
             ExprKind::Size(n) => Some((n.clone().into(), true)),
             ExprKind::Known { number, idle, .. } => Some((number.clone(), *idle)),
-            // (the length of what is computed first; an address of data is
-            // known as it stands, so nothing runs for its length)
-            ExprKind::After(first, second) => {
-                second.known().map(|(number, idle)| (number, idle && matches!(first.kind, ExprKind::Data(_))))
-            }
+            // (the length of what is computed first)
+            ExprKind::After(first, second) => second.known().map(|(number, idle)| (number, idle && first.settled())),
             ExprKind::Part { of, index: 1 } => of.known_length(),
             ExprKind::Error
             | ExprKind::AtFloat
@@ -794,15 +796,30 @@ impl Expr {
     /// The length of a slice, as `known` gives a number.
     fn known_length(&self) -> Option<(Const, bool)> {
         match &self.kind {
-            // A range of constant bounds: its end minus its start, with
-            // nothing to run where it is a range of data
+            // A range of constant bounds: its end minus its start
             ExprKind::Range { of, start, end, len, .. } => {
                 let bound = |bound: &Option<Box<Expr>>, unwritten: Option<Count>| match bound {
                     Some(bound) => bound.number()?.count(),
                     None => unwritten,
                 };
-                let (start, end) = (bound(start, Some(Count::from(0u32)))?, bound(end, len.clone())?);
-                start.at_most(&end).may().then(|| (end.less(start).into(), matches!(of.kind, ExprKind::Data(_))))
+                let start = bound(start, Some(Count::from(0u32)))?;
+                // (whether something runs for what it is a range of is asked
+                // once: its length, where that is asked, says it)
+                let (end, idle) = match (end, len) {
+                    (None, None) => {
+                        let (whole, idle) = of.known_length()?;
+                        (whole.count()?, Some(idle))
+                    }
+                    _ => (bound(end, len.clone())?, None),
+                };
+                let length = match (start.at_most(&end).may(), start.known(), end.known()) {
+                    (true, ..) => end.less(start).into(),
+                    // (only one of a many-pointer has no test: its length is
+                    // what is written, wrapped)
+                    (false, Some(start), Some(end)) => Const::Int((end as u32).wrapping_sub(start as u32).into()),
+                    _ => return None,
+                };
+                Some((length, idle.unwrap_or_else(|| of.settled())))
             }
             // Data that is a slice: the address of the data with its
             // number of elements
@@ -813,6 +830,19 @@ impl Expr {
             }
             _ => None,
         }
+    }
+
+    /// The part that is taken of a tuple written out, where nothing has to
+    /// run for the others: `(table, 5).1`.
+    pub(super) fn part_alone(&self) -> Option<&Expr> {
+        let ExprKind::Part { of, index } = &self.kind else { return None };
+        let mut of = &**of;
+        while let ExprKind::Convert(Conversion::Widen, inner) = &of.kind {
+            of = inner;
+        }
+        let ExprKind::Tuple { parts, order, .. } = &of.kind else { return None };
+        let at = part_of(order, *index as usize);
+        parts.iter().enumerate().all(|(i, part)| i == at || part.settled()).then(|| &parts[at])
     }
 
     /// Whether the length of a global or of a part is in a known number.
@@ -894,8 +924,9 @@ pub enum ExprKind {
     /// written, which is the order they are computed in.
     Tuple {
         parts: Vec<Expr>,
-        /// Where names give the fields in another order than the type has
-        /// them: the part of each field (`part_of`)
+        /// The part of each field (`part_of`), where names give the fields in
+        /// another order than the type has them, and wherever a constructor
+        /// is given names. Otherwise the parts lie in the order of the type
         order: Option<Vec<u32>>,
         /// Of a literal: the name each part is written with, and where. A
         /// destination still converts a literal part by part, by those
@@ -1189,6 +1220,10 @@ pub enum Conversion {
     /// To a number, losing what the target does not hold: `to`, or `as`
     /// within 32 bits
     Convert,
+    /// A float `to` an integer: truncated. It traps where the register of
+    /// the integer holds no such number, so it is no value that nothing
+    /// runs for
+    Whole,
     /// The same bits as the other kind of number
     Bits,
     /// Truncated and saturated
@@ -1629,6 +1664,22 @@ pub fn in_source_order(mut stmts: Vec<(u32, u32, u32)>) -> Vec<(u32, u32, u32)> 
 /// (`FuncLower::view_values`).
 pub fn viewed_length(len: &Count, from: &Count, to: &Count) -> Option<Count> {
     Some(len.times(from).over(to)).filter(|len| len.at_most(u32::MAX).may())
+}
+
+/// The same of a length that a range of a many-pointer states, which may be
+/// any number of 32 bits: as the program computes it where it runs
+/// (`FuncLower::viewed`), where a product wraps, and is of 64 bits only
+/// where neither size is a multiple of the other.
+pub fn viewed_wrapping(len: u32, from: u32, to: u32) -> u32 {
+    if to == 0 {
+        0
+    } else if from.is_multiple_of(to) {
+        len.wrapping_mul(from / to)
+    } else if to.is_multiple_of(from) {
+        len / (to / from)
+    } else {
+        (len as u64 * from as u64 / to as u64) as u32
+    }
 }
 
 #[cfg(test)]

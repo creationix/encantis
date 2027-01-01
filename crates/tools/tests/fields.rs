@@ -59,6 +59,8 @@ const CONSTANT: &[Values] = &[
             ("((len: (table as u32) * 2 + 1, ptr: table): []u8).ptr", "_[1] == 8"),
             ("((len: min(table as u32, 5), ptr: table): []u8).ptr", "_[1] == 8"),
             ("((ptr: table, len: ((table as u32) / 4) as u16): []u8).ptr", "_[1] == 8"),
+            // (a test build tests no cast of an address of data)
+            ("((ptr: table, len: ((table as u32) as *u8) as u32): []u8).ptr", "_[1] == 8"),
         ],
     ),
     ("?*[1]u8", &[("none", "_ == none"), ("&[7:u8]", "_ != none")]),
@@ -126,6 +128,34 @@ fn constant(a: &Values, b: &Values) -> String {
     out
 }
 
+/// What is asked of a slice where the program is compiled, of one that is
+/// written there as its address and its length: a view, a range, its length
+/// as that of an array, an element that is known to be there.
+#[test]
+fn a_slice_of_two_parts_is_a_constant_in_either_order() {
+    encantis_cli::with_stack(|| {
+        for pair in ["(table, 3)", "(ptr: table, len: 3)", "(len: 3, ptr: table)"] {
+            let slice = format!("({pair}: []u16)");
+            let source = format!(
+                "memory 1
+data table = [7:u16, 8, 9]
+global bytes: []u8 = {slice}.u8
+global rest: []u16 = {slice}[1..]
+data lie: *[2][]u16 = [{slice}[..2], {slice}[2..]]
+data as_many: *[{slice}.len]u8 = [1, 2, 3]
+func one() -> u16 => {slice}[1] ?? 0
+func picked(i: u32) -> u16 => {slice}[i % 3] ?? 0
+test \"globals\" {{ assert bytes.len == 6 && (bytes[2] ?? 0) == 8 && rest.len == 2 && (rest[1] ?? 0) == 9 }}
+test \"data\" {{ assert lie[0].len == 2 && (lie[0][1] ?? 0) == 8 && lie[1].len == 1 && (lie[1][0] ?? 0) == 9 && as_many[2] == 3 }}
+test \"elements\" {{ assert one() == 8 && picked(2) == 9 }}
+"
+            );
+            let passed = bytes_of(&source, true, false).and_then(|bytes| run_tests(&bytes));
+            assert_eq!(passed, Ok(3), "{pair}");
+        }
+    });
+}
+
 #[test]
 fn a_literal_holds_what_it_is_given_in_any_order() {
     encantis_cli::with_stack(|| {
@@ -159,8 +189,8 @@ fn a_length_that_traps_traps_where_its_address_alone_is_taken() {
             ("((n + 7) to f64 * 1.0e10) to u32", "RuntimeError: Integer overflow"),
             ("(table as u32) / n", "RuntimeError: Division by zero"),
             ("(table as u32) % n", "RuntimeError: Division by zero"),
-            // (a test build tests a cast)
-            ("(((table as u32) - (table as u32)) as *u8) as u32", "a check of the test build"),
+            // (a test build tests a cast of what runs)
+            ("(n as *u8) as u32", "a check of the test build"),
         ] {
             for slice in [format!("(ptr: table, len: {length})"), format!("(len: {length}, ptr: table)")] {
                 let source =
@@ -170,5 +200,123 @@ fn a_length_that_traps_traps_where_its_address_alone_is_taken() {
                 assert!(why.contains(trap), "{slice}: {why}");
             }
         }
+    });
+}
+
+/// An address that is worked out from data and comes to 0 is refused where
+/// the program is compiled, in every build, also in a length that is left out.
+#[test]
+fn an_address_worked_out_to_0_is_refused_where_it_is_left_out() {
+    encantis_cli::with_stack(|| {
+        let length = "(((table as u32) - (table as u32)) as *u8) as u32";
+        for slice in [format!("(ptr: table, len: {length})"), format!("(len: {length}, ptr: table)")] {
+            let source = format!("{BEFORE}export func f() -> *[1][*]u8 => &[({slice}: []u8).ptr]\n");
+            for tests in [true, false] {
+                let refused = bytes_of(&source, tests, false).expect_err(&slice);
+                assert!(refused.contains("to *u8: a plain pointer is never 0"), "{slice}: {refused}");
+            }
+        }
+    });
+}
+
+/// Each part of a literal has the range of what it is given, by every way
+/// that a literal comes to a variable, wherever it stands among parts that
+/// are held in more numbers than what they are given: the one that has none
+/// proves no index, and the one that has proves it still.
+#[test]
+fn a_part_has_the_range_of_what_it_is_given() {
+    const WAYS: [(&str, &str); 7] = [
+        ("let w: T = if c { A } else { B }", "w"),
+        ("let w: T = if c { A } elif x > 9 { B } else { A }", "w"),
+        ("let w: T = if c { A } else { if x > 9 { B } else { A } }", "w"),
+        ("let w: [2]T = [A; 2]", "w[1]"),
+        ("let w: [2]T = [A, if c { A } else { B }]", "w[1]"),
+        ("let w: (n: u32, t: T, m: u32) = (x, if c { A } else { B }, x)", "w.t"),
+        ("let w: (n: u32, t: [2]T) = (t: [if c { A } else { B }; 2], n: x)", "w.t[0]"),
+    ];
+    // What a part is, and what two literals give it
+    const PARTS: [(&str, &str, &str); 8] = [
+        ("[0]u32", "empty", "[]"),
+        ("[]u8", "four", "\"ab\""),
+        ("?[]u8", "four", "none"),
+        ("?[]u8", "maybe", "four"),
+        ("E", "Nil", "One(x)"),
+        ("u64", "b", "7"),
+        ("(s: []u8, k: u32)", "(four, x)", "(k: x, s: four)"),
+        ("[2][]u8", "[four, four]", "[\"ab\", \"cd\"]"),
+    ];
+    encantis_cli::with_stack(|| {
+        let mut wrong = Vec::new();
+        for (ty, a, b) in PARTS {
+            for (way, place) in WAYS {
+                let a = [format!("({a}, x, x & 3)"), format!("(low: x & 3, part: {a}, at: x)")];
+                let b = [format!("({b}, x, x & 1)"), format!("(at: x, low: x & 1, part: {b})")];
+                for (a, b) in a.iter().flat_map(|a| b.iter().map(move |b| (a, b))) {
+                    let given = way.replace('A', a).replace('B', b);
+                    let program = |part: &str| {
+                        format!(
+                            "type T = (part: {ty}, at: u32, low: u32)\nenum E {{ Nil, One(n: u32) }}\ndata four: *[4]u8 = [1, 2, 3, 4]\n\
+                             func f(x: u32, b: u8, c: bool, maybe: ?*[4]u8, empty: [0]u32) -> u8 {{\n  {given}\n  return four[{place}.{part}]\n}}\n\
+                             test \"t\" {{ assert f(7, 1, true, none, []) == 4 }}\n"
+                        )
+                    };
+                    match bytes_of(&program("low"), true, false).and_then(|bytes| run_tests(&bytes)) {
+                        Ok(1) => {}
+                        other => wrong.push(format!("{ty}: {given}: the part below 4 gives {other:?}")),
+                    }
+                    match bytes_of(&program("at"), true, false) {
+                        Err(why) if why.contains("runtime index on *[4]u8 requires") => {}
+                        other => wrong.push(format!("{ty}: {given}: the other part gives {:?}", other.map(|_| "a module"))),
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+    });
+}
+
+/// So has each part of what a `??` gives, the larger range of its two sides,
+/// where the fallback's numbers are of another type than those in memory:
+/// beside a part that is held in no register, in several, or in fewer.
+#[test]
+fn a_part_of_a_value_or_its_fallback_has_the_larger_range() {
+    const PARTS: [(&str, &str); 12] = [
+        ("[0]u32", "empty"),
+        ("[0](u32, u8)", "[]"),
+        ("[2][0]u32", "[empty; 2]"),
+        ("(z: [0]u32, n: u32#9)", "(empty, p)"),
+        ("()", "()"),
+        ("[]u8", "four"),
+        ("?[]u8", "none"),
+        ("E", "One(x)"),
+        ("u64", "b"),
+        ("[2]u32#9", "[p, p]"),
+        ("[2](u32#3, u32)", "[(p, x); 2]"),
+        ("[2](s: []u8, n: u32#3)", "[(four, p); 2]"),
+    ];
+    encantis_cli::with_stack(|| {
+        let mut wrong = Vec::new();
+        for (ty, part) in PARTS {
+            for element in [format!("(part: {ty}, at: u32#16, low: u32#4)"), "T".to_string()] {
+                for other in [format!("({part}, p, p)"), format!("(low: p, part: {part}, at: p)")] {
+                    let program = |index: &str| {
+                        format!(
+                            "type T = (part: {ty}, at: u32#16, low: u32#4)\nenum E {{ Nil, One(n: u32) }}\ndata four: *[4]u8 = [1, 2, 3, 4]\n\
+                             func f(rows: []{element}, i: u32, p: u64#2, x: u32, b: u8, empty: [0]u32) -> u8 {{\n  let w = rows[i] ?? {other}\n  \
+                             return four[w.{index}]\n}}\ntest \"t\" {{ assert f(&[], 3, 1, 7, 1, []) == 2 }}\n"
+                        )
+                    };
+                    match bytes_of(&program("low"), true, false).and_then(|bytes| run_tests(&bytes)) {
+                        Ok(1) => {}
+                        found => wrong.push(format!("{element} ?? {other}: the part below 4 gives {found:?}")),
+                    }
+                    match bytes_of(&program("at"), true, false) {
+                        Err(why) if why.contains("index type u32#16 may exceed *[4]u8") => {}
+                        found => wrong.push(format!("{element} ?? {other}: the other part gives {:?}", found.map(|_| "a module"))),
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
     });
 }

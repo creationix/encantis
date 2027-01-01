@@ -12,9 +12,11 @@ use super::rng::Rng;
 
 const PRELUDE: &str = "memory 1
 type Q = (at: u32, end: u32#12, s: []u8)
+type Two = (low: u32, high: u32)
 enum E { Nil, Near(i: u32#12, n: u32), Far(n: u32, m: u32), Held(p: *[12]u8, n: u32) }
 global g: u32 = 3
 data held = mut [Nil, Far(40, 50)]
+data few = [1:u8, 2, 3, 4]
 func put(q: *mut Q, v: u32) -> u32 {
   q.at = v
   return 1
@@ -23,6 +25,15 @@ func put(q: *mut Q, v: u32) -> u32 {
 
 const PARAMETERS: &str =
     "x: u32, y: u32, r: u32#12, b: u8, h: u16, w: u64, s: []u8, u: []u8, p: *[12]u8, q: *mut Q, e: E, o: ?[]u8, z: ?*[12]u8, c: *mut [4]u32#12";
+
+/// What it is called with by a function that has the same parameters.
+const ARGUMENTS: &str = "x, y, r, b, h, w, s, u, p, q, e, o, z, c";
+
+/// The parts that a struct is made of (`Edge::given`): numbers, some with a
+/// range of their own, and the others. What is given for those may be held
+/// in fewer registers, and two are held in none.
+const PARTS: [&str; 12] =
+    ["u32", "u32#16", "u32#4", "u32", "[]u8", "[]u8", "?[]u8", "E", "u64", "(s: []u8, i: u32)", "[0]u32", "[0](u32, u8)"];
 
 /// The numbers at which a `u8`, a `u16`, an `i32` and a `u32` end, and those
 /// beside them: what is computed with one of them is where a sum wraps, and
@@ -55,21 +66,29 @@ struct Edge<'r> {
     /// And those of a signed type, which are compared as unsigned numbers
     signed: Vec<String>,
     names: usize,
+    /// The types and functions of the program beside `f`
+    beside: String,
 }
 
 /// A program of one function, `f`.
 pub fn program(rng: &mut Rng) -> String {
     let vars = ["x", "y"].map(String::from).to_vec();
-    let mut edge = Edge { rng, lines: Vec::new(), depth: 1, vars, counters: Vec::new(), signed: Vec::new(), names: 0 };
+    let mut edge =
+        Edge { rng, lines: Vec::new(), depth: 1, vars, counters: Vec::new(), signed: Vec::new(), names: 0, beside: String::new() };
     edge.line("let t: u32 = 0");
-    for _ in 0..1 + edge.rng.below(2) {
+    // (a program of its own, as most of the others are refused)
+    let given = edge.rng.chance(15);
+    if given {
+        edge.given();
+    }
+    for _ in 0..if given { 0 } else { 1 + edge.rng.below(2) } {
         if edge.rng.chance(40) {
             edge.other();
         }
         edge.goal(2);
     }
     edge.line("return t");
-    format!("{PRELUDE}func f({PARAMETERS}) -> u32 {{\n{}\n}}\n", edge.lines.join("\n"))
+    format!("{PRELUDE}{}func f({PARAMETERS}) -> u32 {{\n{}\n}}\n", edge.beside, edge.lines.join("\n"))
 }
 
 impl Edge<'_> {
@@ -151,7 +170,13 @@ impl Edge<'_> {
                 let (cond, other) = (self.said(&a, "12"), self.number(depth - 1));
                 format!("(if {cond} {{ {a} }} else {{ {other} }})")
             }
-            13 => format!("s[{k}..].len"),
+            13 if self.rng.chance(50) => format!("s[{k}..].len"),
+            // (one part of what is written for it alone)
+            13 => {
+                let (other, taken) =
+                    (self.small(), self.one(&["((len: K, ptr: few): []u8).len", "Two(high: K, low: N).high", "Two(high: N, low: K).low"]));
+                taken.replace('K', &k.to_string()).replace('N', &other.to_string())
+            }
             14 => {
                 let op = self.one(&["+", "-", "*"]);
                 format!("(({a} as i32 {op} {k}) as u32)")
@@ -227,13 +252,56 @@ impl Edge<'_> {
         self.signed.truncate(seen.2);
     }
 
+    /// A slice written as its address and its length, which is any number:
+    /// what it is indexed with has to be below that, and is not below the
+    /// address. In a variable, in a struct or behind an address: how it is
+    /// named, and a name for its length.
+    fn made(&mut self) -> (String, String) {
+        let (address, name) = (self.one(&["s.ptr", "p.ptr", "(8 as [*]u8)"]), self.name("a"));
+        let len = match self.rng.below(3) {
+            0 => self.small().to_string(),
+            1 => self.rng.pick(&self.vars).clone(),
+            _ => self.number(1),
+        };
+        let pair = if self.rng.chance(50) { format!("(len: {len}, ptr: {address})") } else { format!("({address}, {len})") };
+        let of = match self.rng.below(5) {
+            0..=2 => {
+                self.line(&format!("let {name}: []u8 = {pair}"));
+                name
+            }
+            3 => {
+                let (at, end) = (self.number(1), self.small().min(11));
+                self.line(&format!("let {name}: Q = ({at}, {end}, {pair})"));
+                self.vars.push(format!("{name}.at"));
+                format!("{name}.s")
+            }
+            _ => {
+                self.line(&format!("let {name}: *[2][]u8 = &[s, {pair}]"));
+                format!("{name}[1]")
+            }
+        };
+        let length = if self.rng.chance(60) { format!("{of}.len") } else { len };
+        (length, of)
+    }
+
     /// Something that may end what was said, or say more.
     fn other(&mut self) {
         let var = self.rng.pick(&self.vars).clone();
-        match self.rng.below(19) {
+        match self.rng.below(21) {
             17 | 18 => {
                 let (op, k) = (self.one(&["+", "-"]), self.constant());
-                self.moved("q.at", op, &k.to_string());
+                // (or a part of a variable, which registers hold)
+                let parts: Vec<&String> = self.vars.iter().filter(|var| var.contains('.')).collect();
+                let part = (!parts.is_empty() && self.rng.chance(60)).then(|| self.rng.pick(&parts).to_string());
+                self.moved(part.as_deref().unwrap_or("q.at"), op, &k.to_string());
+            }
+            // Two numbers in one variable, one of them said to be anything
+            19 | 20 => {
+                let (name, known, other) = (self.name("w"), self.small(), self.number(1));
+                let (low, high) = if self.rng.chance(50) { (known.to_string(), other) } else { (other, known.to_string()) };
+                let pair = if self.rng.chance(60) { format!("(high: {high}, low: {low})") } else { format!("({low}, {high})") };
+                self.line(&format!("let {name}: Two = {pair}"));
+                self.vars.extend([format!("{name}.low"), format!("{name}.high")]);
             }
             12 => {
                 let of = self.one(&["e", "e", "held[1]"]);
@@ -260,7 +328,11 @@ impl Edge<'_> {
                 self.line(&format!("q.at = {value}"));
             }
             4 => self.line(&format!("t += put(q, {var})")),
-            5 => self.line("s = u"),
+            5 if self.rng.chance(50) => self.line("s = u"),
+            5 => {
+                let (at, end) = (self.number(1), self.small().min(11));
+                self.line(&format!("q.* = ({at}, {end}, u)"));
+            }
             6 => {
                 let (value, name) = (self.number(2), self.name("z"));
                 self.line(&format!("let {name}: u32 = {value}"));
@@ -393,6 +465,156 @@ impl Edge<'_> {
         }
     }
 
+    /// What a part of a struct is given (`PARTS`): often something with
+    /// other registers than the part has, and a number in a range or not. An
+    /// address and a length are no slice beside one, so only a literal that
+    /// is `alone` has them.
+    fn part(&mut self, kind: usize, alone: bool) -> String {
+        // (now and then one with a range that is to be found out)
+        let n = if self.rng.chance(20) { self.number(1) } else { self.one(&["x", "y", "s.len", "(x + 1)"]).into() };
+        let k = self.small();
+        match kind {
+            1 => match self.rng.below(3) {
+                0 => format!("({n} & {})", self.one(&["15", "7", "1"])),
+                _ => self.one(&["(w & 15)", "(w & 1)", "(b & 15)", "1"]).into(),
+            },
+            2 => match self.rng.below(3) {
+                0 => format!("({n} & {})", self.one(&["3", "1"])),
+                _ => self.one(&["(w & 3)", "(w & 1)", "(b & 3)", "1"]).into(),
+            },
+            0 | 3 => match self.rng.below(5) {
+                0 | 1 => format!("({n} & {})", self.one(&["3", "1", "7"])),
+                2 => self.one(&["r", "b", "1", "(w & 1)", "(w & 3)"]).into(),
+                _ => n,
+            },
+            4 | 5 => match self.rng.below(4) {
+                0 if alone => format!("(p.ptr, {n})"),
+                1 if alone => format!("(len: {k}, ptr: p.ptr)"),
+                _ => self.one(&["p", "p", "few", "\"abc\"", "s", "few[..]"]).into(),
+            },
+            6 => self.one(&["p", "p", "none", "o", "z", "s"]).into(),
+            7 => match self.rng.below(3) {
+                0 => "Nil".into(),
+                1 => format!("Near({}, {n})", k.min(11)),
+                _ => format!("Far({n}, {k})"),
+            },
+            8 => self.one(&["b", "h", "w", "r", "7"]).into(),
+            9 => format!("({}, {})", self.one(&["p", "few", "s"]), self.part(0, alone)),
+            _ => "[]".into(),
+        }
+    }
+
+    /// A struct of the parts, in order or by their names in any.
+    fn parts(&mut self, kinds: &[usize], alone: bool) -> String {
+        let mut parts: Vec<String> = kinds.iter().map(|&kind| self.part(kind, alone)).collect();
+        if self.rng.chance(40) {
+            parts.iter_mut().enumerate().for_each(|(i, part)| *part = format!("f{i}: {part}"));
+            for i in (1..parts.len()).rev() {
+                parts.swap(i, self.rng.below(i + 1));
+            }
+        }
+        format!("({})", parts.join(", "))
+    }
+
+    /// One such struct, or several of which a condition picks one.
+    fn picked(&mut self, kinds: &[usize]) -> String {
+        if self.rng.chance(20) {
+            return self.parts(kinds, true);
+        }
+        let (a, b) = (self.parts(kinds, false), self.parts(kinds, false));
+        match self.rng.below(4) {
+            0 | 1 => format!("if {} {{ {a} }} else {{ {b} }}", self.said("x", "12")),
+            2 => format!("if y > 3 {{ {a} }} else {{ if x == 2 {{ {b} }} else {{ {} }} }}", self.parts(kinds, false)),
+            _ => format!("if y > 3 {{ {a} }} elif x == 2 {{ {b} }} else {{ {} }}", self.parts(kinds, false)),
+        }
+    }
+
+    /// A struct whose parts are given something narrower than they are, a
+    /// slice an address and a `u64` a `u8`, so that a part has another place
+    /// among the registers of what it is given than it has in the struct.
+    /// It comes to a variable in one of many ways, and each number of it is
+    /// an index.
+    fn given(&mut self) {
+        // (two numbers at least, and one part that is no number. Those in
+        // memory have a range each, which a fallback may widen)
+        let way = self.rng.below(10);
+        let number = |edge: &mut Self| if (4..=6).contains(&way) { 1 + edge.rng.below(2) } else { edge.rng.below(4) };
+        let mut kinds = vec![number(self), number(self)];
+        for of in [4..PARTS.len(), 0..PARTS.len()].into_iter().take(1 + self.rng.below(2)) {
+            let kind = of.start + self.rng.below(of.len());
+            kinds.insert(self.rng.below(kinds.len() + 1), kind);
+        }
+        let fields: Vec<String> = kinds.iter().enumerate().map(|(i, &kind)| format!("f{i}: {}", PARTS[kind])).collect();
+        let mut ty = format!("({})", fields.join(", "));
+        if self.rng.chance(50) {
+            let name = self.name("T");
+            self.beside += &format!("type {name} = {ty}\n");
+            ty = name;
+        }
+        let name = self.name("j");
+        let of = match way {
+            0 | 1 => {
+                let value = self.picked(&kinds);
+                self.line(&format!("let {name}: {ty} = {value}"));
+                name
+            }
+            2 => {
+                let value = self.picked(&kinds);
+                self.line(&format!("let {name}: [2]{ty} = [{value}; 2]"));
+                format!("{name}[1]")
+            }
+            3 => {
+                let (a, b) = (self.parts(&kinds, false), self.picked(&kinds));
+                self.line(&format!("let {name}: [2]{ty} = [{a}, {b}]"));
+                format!("{name}[{}]", self.rng.below(2))
+            }
+            // (the fallback beside what lies in memory)
+            4..=6 => {
+                let (a, b, other, rows) = (self.parts(&kinds, false), self.parts(&kinds, false), self.picked(&kinds), self.name("j"));
+                self.line(&format!("let {rows}: []{ty} = &[{a}, {b}]"));
+                self.line(&format!("let {name} = {rows}[y] ?? ({other})"));
+                name
+            }
+            7 => {
+                let (value, n) = (self.picked(&kinds), self.number(1));
+                self.line(&format!("let {name}: (s: []u8, n: {ty}, z: u32) = (p, {value}, {n})"));
+                format!("{name}.n")
+            }
+            // (what another function returns is of its parameters alone)
+            8 => {
+                let own = (std::mem::take(&mut self.vars), std::mem::take(&mut self.counters), std::mem::take(&mut self.signed));
+                self.vars = vec!["x".into(), "y".into()];
+                let value = self.picked(&kinds);
+                (self.vars, self.counters, self.signed) = own;
+                self.beside += &format!("func {name}_of({PARAMETERS}) -> {ty} => {value}\n");
+                self.line(&format!("let {name} = {name}_of({ARGUMENTS})"));
+                name
+            }
+            _ => {
+                let value = self.picked(&kinds);
+                let takers: Vec<String> = (0..kinds.len()).map(|i| format!("{name}_{i}")).collect();
+                self.line(&format!("let ({}): {ty} = {value}", takers.join(", ")));
+                name + "_"
+            }
+        };
+        let field = |i: usize| if of.ends_with('_') { format!("{of}{i}") } else { format!("{of}.f{i}") };
+        let numbers = kinds.iter().enumerate().filter_map(|(i, kind)| match kind {
+            0..=3 => Some(field(i)),
+            9 => Some(format!("{}.i", field(i))),
+            _ => None,
+        });
+        // (one that is tested is never refused)
+        for index in numbers.collect::<Vec<String>>() {
+            let from = self.one(&["p", "p", "few", "c"]);
+            if self.rng.chance(92) {
+                let element = self.name("m");
+                self.line(&format!("if let {element} = {from}[{index}] {{ t += {element} }}"));
+            } else {
+                self.line(&format!("t += {from}[{index}]"));
+            }
+        }
+    }
+
     /// A number as an index or a bound is written: in a signed type too.
     fn used(&mut self, index: &str) -> String {
         match index.strip_prefix('(').and_then(|rest| rest.strip_suffix(" as u32)")) {
@@ -407,26 +629,45 @@ impl Edge<'_> {
         if self.rng.chance(20) {
             return self.taken();
         }
-        let index = self.number(depth);
-        let (length, of) = match self.rng.below(5) {
-            0 | 1 => ("12", "p"),
-            2 | 3 => ("s.len", "s"),
-            _ => ("q.s.len", "q.s"),
+        // (of two numbers in one variable, one)
+        let part = self.vars.iter().rposition(|var| var.ends_with(".low") || var.ends_with(".high"));
+        let index = match part.filter(|_| self.rng.chance(50)) {
+            Some(high) => self.vars[high - self.rng.below(2)].clone(),
+            None => self.number(depth),
         };
+        let (length, of) = match self.rng.below(7) {
+            0 | 1 => ("12".into(), "p".into()),
+            2 | 3 => ("s.len".into(), "s".into()),
+            4 => ("q.s.len".into(), "q.s".into()),
+            _ => self.made(),
+        };
+        let (length, of) = (length.as_str(), of.as_str());
         match self.rng.below(15) {
-            // A ranged place in memory less a number that is said to be at
+            // A ranged place less a number that is said to be at
             // most what it holds, or and a number that is said to leave it
             // in its range. (A comparison gives what is in memory no range,
             // so only the difference is taken.)
             13 | 14 => {
-                let mut place = self.one(&["q.end", "q.end", "c[1]", "c[1]", ""]).to_string();
+                let mut place = self.one(&["q.end", "q.end", "c[1]", "c[1]", "", "held"]).to_string();
+                // (and a field of a struct that registers hold)
+                if place == "held" {
+                    let (name, end) = (self.name("h"), self.one(&["q.end", "c[2]", "3"]));
+                    self.line(&format!("let {name}: Q = (x, {end}, s)"));
+                    place = format!("{name}.end");
+                }
                 // (an element that a variable picks: the same one each time)
                 if place.is_empty() {
                     let name = self.name("k");
                     self.line(&format!("let {name} = y & 3"));
                     place = format!("c[{name}]");
                 }
-                let by = if self.rng.chance(60) { self.small().to_string() } else { self.place() };
+                // (or a number computed there, which has a range of its own)
+                let mask = self.rng.chance(25).then(|| *self.rng.pick(&[1u32, 3, 7]));
+                let by = match mask {
+                    Some(mask) => format!("({} & {mask})", self.place()),
+                    None if self.rng.chance(60) => self.small().to_string(),
+                    None => self.place(),
+                };
                 let then = |edge: &mut Self, op: &str| {
                     if edge.rng.chance(30) {
                         edge.other();
@@ -434,11 +675,14 @@ impl Edge<'_> {
                     edge.moved(&place, op, &by);
                     edge.line(&format!("t += {place}"));
                 };
-                if self.rng.chance(85) {
+                if self.rng.chance(if mask.is_some() { 30 } else { 85 }) {
                     let least = by.parse::<u32>().map_or(by.clone(), |k| k.saturating_sub(1).to_string());
                     self.holds(&least, &place, &mut |edge| then(edge, "-"));
                 } else {
-                    let most = by.parse::<u32>().map_or(format!("(12 - {by})"), |k| 12u32.saturating_sub(k).to_string());
+                    let most = match mask.or_else(|| by.parse().ok()) {
+                        Some(k) => 12u32.saturating_sub(k).to_string(),
+                        None => format!("(12 - {by})"),
+                    };
                     self.holds(&place, &most, &mut |edge| then(edge, "+"));
                 }
             }

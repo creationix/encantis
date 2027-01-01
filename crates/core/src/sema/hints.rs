@@ -22,7 +22,7 @@ use super::check::Checker;
 use super::count::Count;
 use super::expr::ungrouped_span;
 use super::flow::{Facts, Flow, Stand, Value};
-use super::hir::{Expr, ExprKind, GlobalId, LocalId, Ty};
+use super::hir::{Capture, DataId, Expr, ExprKind, GlobalId, LocalId, Ty};
 use super::sums::{Compares, Side, Sum};
 use super::types::{TyId, TyKind};
 use crate::span::Span;
@@ -120,6 +120,13 @@ struct Pending {
     local: LocalId,
     register: u32,
     text: Span,
+}
+
+/// A place of the module that takes its type from its value.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Placed {
+    Global(GlobalId),
+    Data(DataId),
 }
 
 /// What the hints of one function keep.
@@ -646,11 +653,11 @@ impl<'a> Checker<'a> {
     pub(super) fn compared_side(&mut self, value: &Expr) -> Option<Compares> {
         match self.stand_in(value) {
             Some(stand) => {
-                let typed = match value.ty {
-                    Ty::Is(ty) => self.most_of_type(ty),
-                    Ty::Lit(_) => None,
+                let (typed, signed) = match value.ty {
+                    Ty::Is(ty) => (self.most_of_type(ty), self.width(ty).is_none()),
+                    Ty::Lit(_) => (None, true),
                 };
-                Some(Compares::Place(stand, typed))
+                Some(Compares::Place { stand, typed, signed })
             }
             None => self.side(value).map(Compares::Value),
         }
@@ -660,13 +667,18 @@ impl<'a> Checker<'a> {
     /// `strict`, and one of them is a place that it does not narrow. Of
     /// that place nothing is known but what its type promises: what was
     /// said of it before may be so no more, as a call may have set it. So a
-    /// value below one is below what the type lets it be, and what is said
-    /// of the place is for an error to say.
+    /// value below one is below what the type lets it be, one above it is
+    /// above the least that is, and what is said of the place is for an
+    /// error to say.
     pub(super) fn learn_place(&mut self, flow: &mut Flow, low: &Compares, high: &Compares, strict: bool, shown: (Shown, Shown)) {
         let less = u64::from(strict);
+        // (what is above a number that is not below 0 is above 0)
+        if let (Compares::Place { signed: false, .. }, Compares::Value(Side { id: Some(high), .. })) = (low, high) {
+            flow.facts.at_least(*high, Count::from(less));
+        }
         let most = match high {
             Compares::Value(high) => self.most(high),
-            Compares::Place(_, typed) => typed.clone(),
+            Compares::Place { typed, .. } => typed.clone(),
         };
         let Some(most) = most else { return };
         match low {
@@ -675,7 +687,7 @@ impl<'a> Checker<'a> {
                     flow.facts.at_most(id, most.less(less));
                 }
             }
-            Compares::Place(stand, _) => {
+            Compares::Place { stand, .. } => {
                 flow.facts.compared_at_most(*stand, most.less(less));
                 // (nothing is below 0)
                 if Count::from(less).at_most(most).may() {
@@ -893,30 +905,34 @@ impl<'a> Checker<'a> {
 
     // ---------------------------------------- a place of the plain type
 
-    /// The part of a literal that a `let` holds the address of, with the
-    /// ranges its value had, that an expression reads.
-    fn ranged_part(&self, value: &Expr) -> Option<(LocalId, TyId)> {
+    /// The place that an expression reads a part of, a `let`, a global or a
+    /// data that wrote no type, with the type its value had, its ranges and
+    /// all, and that part's.
+    fn ranged_part<'e>(&self, value: &'e Expr) -> Option<(&'e Expr, TyId, TyId)> {
+        let whole = |ranged: Option<&TyId>| ranged.map(|&ty| (value, ty, ty));
         match &value.kind {
-            ExprKind::Local(local, _) => Some((*local, *self.hints.ranged.get(local)?)),
+            ExprKind::Local(local, _) => whole(self.hints.ranged.get(local)),
+            ExprKind::Global(global, _) => whole(self.placed_ranged.get(&Placed::Global(*global))),
+            ExprKind::Data(data) => whole(self.placed_ranged.get(&Placed::Data(*data))),
             ExprKind::At { address, offset, .. } => {
-                let (local, ty) = self.ranged_part(address)?;
+                let (place, ranged, ty) = self.ranged_part(address)?;
                 let leaves = self.types().layout(ty);
                 let leaf = leaves.iter().find(|(at, _)| *at == u64::from(*offset))?;
-                Some((local, leaf.1))
+                Some((place, ranged, leaf.1))
             }
             // (an element of the literal, whichever the index picks)
             ExprKind::Move { base, .. } => {
-                let (local, ty) = self.ranged_part(base)?;
+                let (place, ranged, ty) = self.ranged_part(base)?;
                 match self.types().kind(ty) {
-                    TyKind::Array { elem, .. } => Some((local, *elem)),
-                    _ => Some((local, ty)),
+                    TyKind::Array { elem, .. } => Some((place, ranged, *elem)),
+                    _ => Some((place, ranged, ty)),
                 }
             }
             ExprKind::Part { of, index } => {
-                let (local, ty) = self.ranged_part(of)?;
+                let (place, ranged, ty) = self.ranged_part(of)?;
                 match self.types().kind(ty) {
-                    TyKind::Tuple(fields) => Some((local, fields.get(*index as usize)?.ty)),
-                    TyKind::Array { elem, .. } => Some((local, *elem)),
+                    TyKind::Tuple(fields) => Some((place, ranged, fields.get(*index as usize)?.ty)),
+                    TyKind::Array { elem, .. } => Some((place, ranged, *elem)),
                     _ => None,
                 }
             }
@@ -926,17 +942,15 @@ impl<'a> Checker<'a> {
 
     /// A place whose value had the range, and whose type was not written.
     fn place_hint(&mut self, value: &Expr, needed: Count) -> String {
-        let Some((local, part)) = self.ranged_part(value) else { return String::new() };
+        let Some((place, ranged, part)) = self.ranged_part(value) else { return String::new() };
         if !self.types().bound(part).is_some_and(|bound| bound.at_most(needed).may()) {
             return String::new();
         }
-        let ranged = self.hints.ranged[&local];
-        let held = self.locals[local.0 as usize].ty;
-        let written = match *self.types().kind(held) {
+        let written = match *self.types().kind(place.ty()) {
             TyKind::Pointer { mutable, .. } => self.program.types.pointer(mutable, ranged),
             _ => ranged,
         };
-        let name = &self.locals[local.0 as usize].name;
+        let name = place.span.text(self.source);
         format!(": '{name}' has the plain type of its value; to keep the range, write its type, {name}: {}", self.show(written))
     }
 
@@ -952,6 +966,21 @@ impl<'a> Checker<'a> {
     }
 
     // --------------------------------------------- the range of a `let`
+
+    /// Registers of a variable are assigned a value of a type, for the
+    /// function that declares it: a nested one writes what it captured.
+    pub(super) fn part_assigned(&mut self, local: LocalId, first: u32, count: u32, text: Span, ty: Option<TyId>) {
+        let captured = |captures: &[Capture], local| captures.iter().find(|c| c.local == local).map(|c| c.outer);
+        let Some(mut local) = captured(&self.cx.captures, local) else {
+            return self.hints.assigned(local, first, count, text, ty);
+        };
+        for outer in self.outer.iter_mut().rev() {
+            match captured(&outer.cx.captures, local) {
+                Some(theirs) => local = theirs,
+                None => return outer.hints.assigned(local, first, count, text, ty),
+            }
+        }
+    }
 
     /// An error was reported, the last, that a value below `needed` would
     /// not have had: where the value is a variable that its `let` gave
@@ -1011,40 +1040,25 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Whether a value of one type is a value of another, register by
-    /// register: each is at most what the other takes.
-    fn fits_registers(&self, from: TyId, to: TyId) -> bool {
-        let (mut have, mut want) = (Vec::new(), Vec::new());
-        self.register_mosts(from, &mut have);
-        self.register_mosts(to, &mut want);
-        have.len() == want.len()
-            && have.iter().zip(&want).all(|(have, want)| match (have, want) {
-                (_, None) => true,
-                (Some(have), Some(want)) => have.at_most(want).may(),
-                (None, Some(_)) => false,
-            })
+    /// The type of the number that one register of a type holds.
+    fn register_type(&self, ty: TyId, register: u32) -> Option<TyId> {
+        match self.types().kind(ty) {
+            TyKind::Tuple(fields) => (0..fields.len()).find_map(|i| {
+                let (at, of) = self.types().field_registers(ty, i);
+                (at <= register && register < at + of).then(|| self.register_type(fields[i].ty, register - at)).flatten()
+            }),
+            TyKind::Array { elem, .. } => self.register_type(*elem, register % (self.types().count(*elem) as u32).max(1)),
+            _ => Some(ty),
+        }
     }
 
-    /// The most each register of a value of a type can be, where its type
-    /// says so.
-    fn register_mosts(&self, ty: TyId, out: &mut Vec<Option<Count>>) {
-        match self.types().kind(ty) {
-            TyKind::Tuple(fields) => {
-                for field in fields {
-                    self.register_mosts(field.ty, out);
-                }
-            }
-            TyKind::Array { len, elem } => {
-                for _ in 0..len.laid() {
-                    self.register_mosts(*elem, out);
-                }
-            }
-            _ => {
-                let count = self.types().count(ty) as usize;
-                let most = if count == 1 { self.most_of_type(ty).filter(|_| self.types().bound(ty).is_some()) } else { None };
-                out.resize(out.len() + count, most);
-            }
-        }
+    /// Whether a value of one type is a value of another, part by part:
+    /// each number is at most what the other takes.
+    fn fits_registers(&self, from: TyId, to: TyId) -> bool {
+        self.types().parts_given(from, to).into_iter().all(|(from, to)| match self.most_written(to) {
+            Some(want) => from.and_then(|from| self.most_written(from)).is_some_and(|have| have.at_most(&want).may()),
+            None => true,
+        })
     }
 
     /// The function is checked: says which assignment ended the range a
@@ -1073,7 +1087,7 @@ impl<'a> Checker<'a> {
             let hint = if fits {
                 format!(": assigning '{ended}' ends its initial range: write let {name}: {} = ... to keep it", self.show(ranged))
             } else {
-                let Some(part) = self.registers_type(ranged, register, 1) else { continue };
+                let Some(part) = self.register_type(ranged, register) else { continue };
                 format!(
                     ": assigning '{ended}' ends its initial range, {}: a let with that range in its type keeps it, and is assigned only values in it",
                     self.show(part)
