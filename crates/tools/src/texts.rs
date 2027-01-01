@@ -269,7 +269,7 @@ pub fn diff(texts: &[Text], answers: &str, list: &List, workers: usize) -> Tally
 /// Which of `KINDS` a difference is, by what each compiler made of the text.
 /// None for what no reason excuses.
 fn kind(ours: &Answer, theirs: &Answer) -> Option<&'static str> {
-    if ours.crash.is_some() || theirs.crash.is_some() || ours.build.is_some() {
+    if ours.crash.is_some() || theirs.crash.is_some() || ours.build.is_some() || !ours.unsupported.is_empty() {
         return None;
     }
     let refuses = |answer: &Answer| answer.parse.is_some() || !answer.errors.is_empty();

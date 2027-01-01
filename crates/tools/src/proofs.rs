@@ -15,7 +15,7 @@ use encantis_core::{claims, compile, lower, sema, syntax, Options};
 use serde_json::{json, Value};
 
 use crate::execute::{run, try_out, Claimed, Made, Ran, Which};
-use crate::fuzz::{plain, rng::Rng};
+use crate::fuzz::{named::named, plain, rng::Rng};
 use crate::spec::{passing_path, Case};
 
 /// How many programs are run at a time.
@@ -369,10 +369,19 @@ pub struct Edges {
 }
 
 /// Writes `count` programs from a seed, and calls each function of those
-/// that the compiler takes with its proofs tested, on so many threads.
+/// that the compiler takes with its proofs tested, on so many threads. Half
+/// of them give the fields of their literals by name (`named`).
 pub fn edges(write: fn(&mut Rng) -> String, seed: u64, count: u64, workers: usize) -> Edges {
     let mut all = Edges::default();
-    for tally in in_threads(count as usize, workers, |edges: &mut Edges, index| edges.add(&write(&mut Rng::of(seed, index as u64)))) {
+    let program = |index: usize| {
+        let mut rng = Rng::of(seed, index as u64);
+        let source = write(&mut rng);
+        if !rng.chance(50) {
+            return source;
+        }
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| named(&source, &mut rng))).unwrap_or(source)
+    };
+    for tally in in_threads(count as usize, workers, |edges: &mut Edges, index| edges.add(&program(index))) {
         all.taken += tally.taken;
         all.refused += tally.refused;
         for (error, count) in tally.errors {

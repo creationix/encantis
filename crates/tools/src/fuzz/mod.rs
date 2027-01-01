@@ -17,6 +17,7 @@ pub mod hostgen;
 pub mod memgen;
 mod moved;
 pub mod mutate;
+pub mod named;
 pub mod numbergen;
 pub mod oncegen;
 pub mod pathgen;
@@ -381,6 +382,10 @@ fn proven(source: &str, ours: &Answer, theirs: &Answer) -> Option<Verdict> {
 fn writes_anywhere(source: &str) -> bool {
     ["as *", "as [", "to *", "to [", ".ptr"].iter().any(|how| source.contains(how))
 }
+
+/// The parts of the language that this compiler does not have yet, as it
+/// names them.
+const TO_COME: [&str; 4] = ["import", "export", "the type u", "in an inline function"];
 
 /// What a run with each proof tested found (`crate::proofs`): a claim that
 /// is false where the program runs is a wrong proof, whether or not a
@@ -852,7 +857,13 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
             );
         }
     }
-    if !ours.unsupported.is_empty() {
+    if let Some(what) = ours.unsupported.first() {
+        // (where the other compiler builds it, that is a fault, unless it
+        // is a part of the language that is still to come)
+        let to_come = TO_COME.iter().any(|part| what.contains(part));
+        if !to_come && theirs.parse.is_none() && theirs.errors.is_empty() && theirs.build.is_none() {
+            return Verdict::Differ(format!("not supported here: {}", plain(what)), format!("rust: {what}\n"));
+        }
         return Verdict::Skip("not supported yet");
     }
     // (also where the other refuses the program, on purpose or not)
@@ -1159,13 +1170,16 @@ pub struct Mix {
     pub numbers: u32,
     /// Of memory (`memgen`)
     pub memory: u32,
-    /// And of all of them, those whose functions the host calls (`hostgen`)
+    /// And of all of them, those whose literals give their fields by name in
+    /// any order (`named`)
+    pub names: u32,
+    /// Those whose functions the host calls (`hostgen`)
     pub host: u32,
 }
 
 impl Default for Mix {
     fn default() -> Mix {
-        Mix { mutants: 25, proofs: 0, paths: 0, once: 0, sets: 0, cells: 0, generics: 25, numbers: 0, memory: 30, host: 20 }
+        Mix { mutants: 25, proofs: 0, paths: 0, once: 0, sets: 0, cells: 0, generics: 25, numbers: 0, memory: 30, names: 30, host: 20 }
     }
 }
 
@@ -1191,6 +1205,9 @@ pub struct Report {
     pub alone: Vec<Finding>,
 }
 
+/// A program made of another.
+type Change = fn(&str, &mut rng::Rng) -> String;
+
 /// Program `index` of a run: written from the seed, or made of a case.
 pub fn program(seed: u64, index: u64, mix: Mix, cases: &[String]) -> (String, String) {
     let mut rng = rng::Rng::of(seed, index);
@@ -1215,15 +1232,19 @@ pub fn program(seed: u64, index: u64, mix: Mix, cases: &[String]) -> (String, St
     } else {
         (gen::program(&mut rng), "")
     };
-    if mix.host > 0 && rng.chance(mix.host) {
-        // (a program that the compiler does not end well on is found where
-        // it is compared)
-        let called = std::panic::AssertUnwindSafe(|| encantis_cli::with_stack(|| hostgen::called(&source, &mut rng)));
-        if let Ok(called) = std::panic::catch_unwind(called) {
-            return (called, format!("seed {seed} program {index}{of}, called by the host"));
+    let (mut source, mut from) = (source, format!("seed {seed} program {index}{of}"));
+    for (share, change, how) in [(mix.names, named::named as Change, ", by name"), (mix.host, hostgen::called, ", called by the host")] {
+        if share > 0 && rng.chance(share) {
+            // (a program that the compiler does not end well on is found
+            // where it is compared)
+            let changed = std::panic::AssertUnwindSafe(|| encantis_cli::with_stack(|| change(&source, &mut rng)));
+            if let Ok(changed) = std::panic::catch_unwind(changed) {
+                source = changed;
+                from.push_str(how);
+            }
         }
     }
-    (source, format!("seed {seed} program {index}{of}"))
+    (source, from)
 }
 
 pub fn run(config: &Config) -> Report {

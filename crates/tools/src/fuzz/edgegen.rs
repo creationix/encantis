@@ -12,9 +12,11 @@ use super::rng::Rng;
 
 const PRELUDE: &str = "memory 1
 type Q = (at: u32, end: u32#12, s: []u8)
+type Two = (low: u32, high: u32)
 enum E { Nil, Near(i: u32#12, n: u32), Far(n: u32, m: u32), Held(p: *[12]u8, n: u32) }
 global g: u32 = 3
 data held = mut [Nil, Far(40, 50)]
+data few = [1:u8, 2, 3, 4]
 func put(q: *mut Q, v: u32) -> u32 {
   q.at = v
   return 1
@@ -109,7 +111,13 @@ impl Edge<'_> {
                 let (cond, other) = (self.said(&a, "12"), self.number(depth - 1));
                 format!("(if {cond} {{ {a} }} else {{ {other} }})")
             }
-            13 => format!("s[{k}..].len"),
+            13 if self.rng.chance(50) => format!("s[{k}..].len"),
+            // (one part of what is written for it alone)
+            13 => {
+                let (other, taken) =
+                    (self.small(), self.one(&["((len: K, ptr: few): []u8).len", "Two(high: K, low: N).high", "Two(high: N, low: K).low"]));
+                taken.replace('K', &k.to_string()).replace('N', &other.to_string())
+            }
             14 => {
                 let op = self.one(&["+", "-", "*"]);
                 format!("(({a} as i32 {op} {k}) as u32)")
@@ -185,10 +193,50 @@ impl Edge<'_> {
         self.signed.truncate(seen.2);
     }
 
+    /// A slice written as its address and its length, which is any number:
+    /// what it is indexed with has to be below that, and is not below the
+    /// address. In a variable, in a struct or behind an address: how it is
+    /// named, and a name for its length.
+    fn made(&mut self) -> (String, String) {
+        let (address, name) = (self.one(&["s.ptr", "p.ptr", "(8 as [*]u8)"]), self.name("a"));
+        let len = match self.rng.below(3) {
+            0 => self.small().to_string(),
+            1 => self.rng.pick(&self.vars).clone(),
+            _ => self.number(1),
+        };
+        let pair = if self.rng.chance(50) { format!("(len: {len}, ptr: {address})") } else { format!("({address}, {len})") };
+        let of = match self.rng.below(5) {
+            0..=2 => {
+                self.line(&format!("let {name}: []u8 = {pair}"));
+                name
+            }
+            3 => {
+                let (at, end) = (self.number(1), self.small().min(11));
+                self.line(&format!("let {name}: Q = ({at}, {end}, {pair})"));
+                self.vars.push(format!("{name}.at"));
+                format!("{name}.s")
+            }
+            _ => {
+                self.line(&format!("let {name}: *[2][]u8 = &[s, {pair}]"));
+                format!("{name}[1]")
+            }
+        };
+        let length = if self.rng.chance(60) { format!("{of}.len") } else { len };
+        (length, of)
+    }
+
     /// Something that may end what was said, or say more.
     fn other(&mut self) {
         let var = self.rng.pick(&self.vars).clone();
-        match self.rng.below(17) {
+        match self.rng.below(19) {
+            // Two numbers in one variable, one of them said to be anything
+            17 | 18 => {
+                let (name, known, other) = (self.name("w"), self.small(), self.number(1));
+                let (low, high) = if self.rng.chance(50) { (known.to_string(), other) } else { (other, known.to_string()) };
+                let pair = if self.rng.chance(60) { format!("(high: {high}, low: {low})") } else { format!("({low}, {high})") };
+                self.line(&format!("let {name}: Two = {pair}"));
+                self.vars.extend([format!("{name}.low"), format!("{name}.high")]);
+            }
             12 => {
                 let of = self.one(&["e", "e", "held[1]"]);
                 self.assigned(of, &mut |edge, way| edge.variant(way));
@@ -214,7 +262,11 @@ impl Edge<'_> {
                 self.line(&format!("q.at = {value}"));
             }
             4 => self.line(&format!("t += put(q, {var})")),
-            5 => self.line("s = u"),
+            5 if self.rng.chance(50) => self.line("s = u"),
+            5 => {
+                let (at, end) = (self.number(1), self.small().min(11));
+                self.line(&format!("q.* = ({at}, {end}, u)"));
+            }
             6 => {
                 let (value, name) = (self.number(2), self.name("z"));
                 self.line(&format!("let {name}: u32 = {value}"));
@@ -361,12 +413,19 @@ impl Edge<'_> {
         if self.rng.chance(20) {
             return self.taken();
         }
-        let index = self.number(depth);
-        let (length, of) = match self.rng.below(5) {
-            0 | 1 => ("12", "p"),
-            2 | 3 => ("s.len", "s"),
-            _ => ("q.s.len", "q.s"),
+        // (of two numbers in one variable, one)
+        let part = self.vars.iter().rposition(|var| var.ends_with(".low") || var.ends_with(".high"));
+        let index = match part.filter(|_| self.rng.chance(50)) {
+            Some(high) => self.vars[high - self.rng.below(2)].clone(),
+            None => self.number(depth),
         };
+        let (length, of) = match self.rng.below(7) {
+            0 | 1 => ("12".into(), "p".into()),
+            2 | 3 => ("s.len".into(), "s".into()),
+            4 => ("q.s.len".into(), "q.s".into()),
+            _ => self.made(),
+        };
+        let (length, of) = (length.as_str(), of.as_str());
         match self.rng.below(10) {
             // An index of a range of it
             8 | 9 => {
