@@ -128,13 +128,13 @@ jobs:
   # a parser that writes down what it is given; of the programs that a line of
   # them makes at random 50 are compared. A difference that
   # crates/tools/texts-differ.txt does not list fails the job. Each job takes
-  # a third of the test files.
+  # a quarter of the test files.
   rust-texts:
-    name: Rust compiler (programs of the tests, ${{ matrix.part }} of 3)
+    name: Rust compiler (programs of the tests, ${{ matrix.part }} of 4)
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        part: [1, 2, 3, 4]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -148,8 +148,11 @@ jobs:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
       - run: cargo build --release -p encantis-tools
+      # Two files take longer than a part of all the others: they make half of
+      # their programs here, which is still more than the 50 of a line. The
+      # released compiler's own job runs all of them
       - name: Write down the programs
-        run: sh crates/tools/test-texts.sh "$RUNNER_TEMP/texts" ${{ matrix.part }} 3
+        run: GENERIC_NUMBERS=75 GENERIC_DECLARED=60 sh crates/tools/test-texts.sh "$RUNNER_TEMP/texts" ${{ matrix.part }} 4
       - name: Compare with the TypeScript compiler
         shell: bash   # with pipefail
         run: |
