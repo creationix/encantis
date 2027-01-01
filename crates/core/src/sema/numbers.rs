@@ -17,6 +17,7 @@ use super::types::TyId;
 use crate::diag::Severity;
 use crate::span::Span;
 use crate::syntax::ast::{self, BinOp, ExprId, ParamKind, TypeKind};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 /// An argument for a number parameter, for what is said of it.
@@ -41,6 +42,20 @@ pub struct NumberAt {
     pub what: Rc<str>,
     /// Whether it is a number of a type
     pub of_type: bool,
+}
+
+/// The names that more than one of these parameters has, the type parameters
+/// left out: each is looked at once.
+pub(super) fn named_twice(params: &[ast::Param]) -> HashSet<&str> {
+    let (mut met, mut twice) = (HashSet::new(), HashSet::new());
+    for param in params {
+        if let ParamKind::Value { name: Some(name), .. } = &param.kind {
+            if !met.insert(name.text.as_str()) {
+                twice.insert(name.text.as_str());
+            }
+        }
+    }
+    twice
 }
 
 /// The name of a parameter.
@@ -82,15 +97,15 @@ impl<'a> Checker<'a> {
         order
     }
 
-    /// What is wrong with a number parameter as it is declared: the `i`th of
-    /// these. `ordered`: its type does without its own number.
-    pub(super) fn number_param_problem(&self, params: &[ast::Param], i: usize, ordered: bool) -> Option<String> {
-        let ParamKind::Value { name: Some(name), ty } = &params[i].kind else { return None };
+    /// What is wrong with a number parameter as it is declared. `twice`: the
+    /// names that more than one of the parameters has (`named_twice`).
+    /// `ordered`: its type does without its own number.
+    pub(super) fn number_param_problem(&self, param: &ast::Param, twice: &HashSet<&str>, ordered: bool) -> Option<String> {
+        let ParamKind::Value { name: Some(name), ty } = &param.kind else { return None };
         if name.text.starts_with(|c: char| c.is_ascii_uppercase()) {
             return Some(self.lower_case("value", name, *ty));
         }
-        let of_name = |param: &&ast::Param| matches!(&param.kind, ParamKind::Value { name: Some(other), .. } if other.text == name.text);
-        if params.iter().filter(of_name).count() > 1 {
+        if twice.contains(name.text.as_str()) {
             return Some(format!("parameter '{}' is declared twice", name.text));
         }
         if matches!(self.module_symbol(&name.text), Some(Symbol::Def(_))) {
@@ -114,7 +129,7 @@ impl<'a> Checker<'a> {
         let named = given.iter().filter(|given| self.type_names(ty, &given.name));
         let shown: Vec<String> = named.map(|named| format!("{} = {}", named.name, self.given_shown(&named.given))).collect();
         let said = self.diagnostics.len();
-        let around = std::mem::replace(&mut self.given, given);
+        let around = std::mem::replace(&mut self.given, given.into());
         let of = self.in_module(None, |checker| checker.resolve_type(ty));
         self.given = around;
         if !shown.is_empty() && self.diagnostics.len() > said {
@@ -272,7 +287,7 @@ impl<'a> Checker<'a> {
 
     /// In a generic: the number that the parameter of this name is given.
     pub(super) fn given_number(&self, name: &str) -> Option<Const> {
-        match &self.given.iter().find(|param| param.name == name)?.given {
+        match &self.given.named(name)?.given {
             Given::Number(number, _) => Some(number.clone().into()),
             _ => None,
         }
@@ -287,7 +302,7 @@ impl<'a> Checker<'a> {
     /// The value that the name of a number parameter is: its number, as a
     /// constant of the type that it declares.
     pub(super) fn number_named(&self, name: &str, span: Span) -> Option<Expr> {
-        match &self.given.iter().find(|param| param.name == name)?.given {
+        match &self.given.named(name)?.given {
             Given::Number(number, ty) => Some(Expr { kind: ExprKind::Const(number.clone().into()), ty: Ty::Is(*ty), span }),
             _ => None,
         }

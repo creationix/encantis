@@ -217,7 +217,7 @@ impl<'a> Checker<'a> {
                 value: GivenValue::Written(arg.value, arg.name.as_ref()),
             })
             .collect();
-        let value = self.give_fields(given, span.start, payload, &name.text, "", span);
+        let value = self.give_fields(given, span.start, payload, Some(&name.text), "", span);
         match value.kind {
             ExprKind::Tuple { parts, order, .. } => Expr { kind: ExprKind::Variant { index, parts, order }, ty: is(ty), span },
             // (refused, it is still a value of its type)

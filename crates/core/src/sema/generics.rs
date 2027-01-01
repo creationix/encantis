@@ -138,6 +138,46 @@ pub(super) struct GivenName {
     pub given: Given,
 }
 
+/// The comptime parameters whose names mean what they are given, where a
+/// generic is checked or a type of one is resolved. A name is found without
+/// a look at each of them: a generic of many would be looked through once for
+/// each name that its types and its body write.
+#[derive(Default)]
+pub(super) struct GivenNames {
+    list: Vec<GivenName>,
+    /// Where each name is in the list, where that is long
+    by_name: HashMap<String, usize>,
+}
+
+impl From<Vec<GivenName>> for GivenNames {
+    fn from(list: Vec<GivenName>) -> GivenNames {
+        let mut by_name = HashMap::new();
+        if list.len() > 8 {
+            for (i, given) in list.iter().enumerate() {
+                by_name.entry(given.name.clone()).or_insert(i);
+            }
+        }
+        GivenNames { list, by_name }
+    }
+}
+
+impl std::ops::Deref for GivenNames {
+    type Target = [GivenName];
+    fn deref(&self) -> &[GivenName] {
+        &self.list
+    }
+}
+
+impl GivenNames {
+    /// The first of a name.
+    pub fn named(&self, name: &str) -> Option<&GivenName> {
+        match self.by_name.is_empty() {
+            true => self.list.iter().find(|given| given.name == name),
+            false => self.by_name.get(name).map(|&i| &self.list[i]),
+        }
+    }
+}
+
 /// The function a generic is for what it was given.
 pub(super) struct Instance {
     generic: usize,
@@ -407,7 +447,7 @@ impl<'a> Checker<'a> {
     /// In a generic: the type that a type parameter of this name is in the
     /// check being made.
     pub(super) fn given_type(&self, name: &str) -> Option<TyId> {
-        match self.given.iter().find(|param| param.name == name)?.given {
+        match self.given.named(name)?.given {
             Given::Type(ty) => Some(ty),
             _ => None,
         }
@@ -415,7 +455,7 @@ impl<'a> Checker<'a> {
 
     /// The function that a comptime function parameter of this name is there.
     pub(super) fn given_func(&self, name: &str) -> Option<FuncId> {
-        match self.given.iter().find(|param| param.name == name)?.given {
+        match self.given.named(name)?.given {
             Given::Func(id) => Some(id),
             _ => None,
         }
@@ -428,7 +468,7 @@ impl<'a> Checker<'a> {
 
     /// Where the comptime parameter of this name is declared.
     pub(super) fn given_at(&self, name: &str) -> Option<u32> {
-        self.given.iter().find(|param| param.name == name).map(|param| param.at)
+        self.given.named(name).map(|param| param.at)
     }
 
     /// Where a generic is read for what it is given, its signature and a
@@ -470,6 +510,9 @@ impl<'a> Checker<'a> {
         }
         let mut params: Vec<Param> = Vec::new();
         let (order, named) = (self.in_type_order(&f.sig.params), self.named_by_params(&f.sig.params));
+        let twice = super::numbers::named_twice(&f.sig.params);
+        let mut ordered = vec![false; f.sig.params.len()];
+        order.iter().for_each(|&i| ordered[i] = true);
         for (i, param) in f.sig.params.iter().enumerate() {
             let at = param.span.start;
             match &param.kind {
@@ -487,7 +530,7 @@ impl<'a> Checker<'a> {
                 }
                 ParamKind::Value { name: Some(name), ty } if param.comptime => {
                     let mut kind = Kind::Value(TyId::ERROR, false);
-                    if let Some(problem) = self.comptime_param_problem(f, i, name, *ty, &order) {
+                    if let Some(problem) = self.comptime_param_problem(param, name, *ty, &twice, ordered[i]) {
                         self.error(at, problem);
                     } else if self.leads_to_func(*ty) {
                         // (it has its type with the signature's others)
@@ -534,7 +577,7 @@ impl<'a> Checker<'a> {
             let ParamKind::Value { ty, .. } = f.sig.params[own].kind else { continue };
             let names = self.names_given(g, own, |i| self.generics[g].params[i].own());
             let resolve = |checker: &mut Self| {
-                let around = std::mem::replace(&mut checker.given, names);
+                let around = std::mem::replace(&mut checker.given, names.into());
                 let of = checker.in_module(None, |checker| checker.resolve_type(ty));
                 checker.given = around;
                 of
@@ -666,11 +709,11 @@ impl<'a> Checker<'a> {
     /// is an integer or a function.
     fn comptime_param_problem(
         &mut self,
-        f: &'a ast::FuncDecl,
-        i: usize,
+        param: &ast::Param,
         name: &ast::Name,
         ty: ast::TypeId,
-        order: &[usize],
+        twice: &HashSet<&str>,
+        ordered: bool,
     ) -> Option<String> {
         if self.leads_to_func(ty) {
             if name.text.starts_with(|c: char| c.is_ascii_uppercase()) {
@@ -678,9 +721,7 @@ impl<'a> Checker<'a> {
             }
             // (in an instance a function given for it would be hidden by the
             // other parameter of the name, or hide it)
-            let named = |p: &&ast::Param| matches!(&p.kind, ParamKind::Value { name: Some(other), .. } if other.text == name.text);
-            let twice = f.sig.params.iter().filter(named).count() > 1;
-            return twice.then(|| format!("parameter '{}' is declared twice", name.text));
+            return twice.contains(name.text.as_str()).then(|| format!("parameter '{}' is declared twice", name.text));
         }
         if !self.leads_to_int(ty) {
             return Some(format!(
@@ -689,7 +730,7 @@ impl<'a> Checker<'a> {
                 self.ast.ty(ty).span.text(self.source)
             ));
         }
-        self.number_param_problem(&f.sig.params, i, order.contains(&i))
+        self.number_param_problem(param, twice, ordered)
     }
 
     /// What the comptime parameters of a generic are in its own check.
@@ -796,8 +837,9 @@ impl<'a> Checker<'a> {
     /// meaning what is given for them.
     fn with_given<T>(&mut self, g: usize, given: &[Given], check: impl FnOnce(&mut Self) -> T) -> T {
         let params = self.generics[g].params.iter().filter(|p| !matches!(p.kind, Kind::Value(..)));
-        let names = params.zip(given).map(|(p, given)| GivenName { name: p.name.clone(), at: p.at, given: given.clone() }).collect();
-        let around = std::mem::replace(&mut self.given, names);
+        let names: Vec<GivenName> =
+            params.zip(given).map(|(p, given)| GivenName { name: p.name.clone(), at: p.at, given: given.clone() }).collect();
+        let around = std::mem::replace(&mut self.given, names.into());
         let found = check(self);
         self.given = around;
         found
@@ -2577,6 +2619,66 @@ mod tests {
                 assert!(matches!(&told[..], [(at, message)] if message == REFUSED && *at < source.len() as u32), "{place}: {told:?}");
             }
         }
+    }
+
+    /// Where the signature of a generic writes a number, `$`: a bound, a
+    /// length, what a generic type or a brand is given, in the type of each
+    /// kind of parameter and in what it gives.
+    const NUMBERS_WRITTEN: [&str; 12] = [
+        "func @(comptime n: u32#($)) -> u32 => 0",
+        "func @(comptime n: u32, comptime m: u32#($)) -> u32 => 0",
+        "func @(comptime n: u32, a: u32#($)) -> u32 => 0",
+        "func @(comptime n: u32, a: *[$]u8) -> u32 => 0",
+        "func @(comptime n: u32, a: *Row($)) -> u32 => 0",
+        "func @(comptime n: u32, a: Ix($)) -> u32 => 0",
+        "func @(comptime n: u32, a: *[sizeof(Row($))]u8) -> u32 => 0",
+        "func @(comptime n: u32, comptime h: (*[$]u8) -> u32) -> u32 => 0",
+        "func @(comptime n: u32, comptime h: (u8) -> u32#($)) -> u32 => 0",
+        "func @(comptime n: u32) -> u32#($) => 0",
+        "func @(comptime n: u32) -> (a: u32#($), b: *[$]u8) { unreachable }",
+        "func @(comptime n: u32, a: [$]u8) -> [$]u8 => a",
+    ];
+
+    /// And a call that is written there, of `%`: by its name and as a
+    /// method, of a number and of the signature's own.
+    const CALLS_WRITTEN: [&str; 7] = ["%(1)", "(1).%()", "%(n)", "n.%()", "%(n + 1)", "(n + 1).%()", "(%(1), 2).0"];
+
+    /// A call is no constant, so no signature is given a number by one: that
+    /// is said where it is written, and the signature is never asked for to
+    /// find itself. The function called is the one that is declared, or
+    /// another whose signature calls this one, or a third.
+    #[test]
+    fn a_signature_that_calls_its_function_is_refused() {
+        let (mut tried, mut wrong) = (0, Vec::new());
+        for place in NUMBERS_WRITTEN {
+            for call in CALLS_WRITTEN {
+                for through in 1..=3 {
+                    let names = &["f", "g", "h"][..through];
+                    let mut source = "func Row(comptime n: u32) -> type => (v: [n]u8)\n\
+                        func Ix(comptime n: u32) -> type => brand u32\n"
+                        .to_string();
+                    for (i, name) in names.iter().enumerate() {
+                        let call = call.replace('%', names[(i + 1) % through]);
+                        source += &format!("{}\n", place.replace('@', name).replace('$', &call));
+                    }
+                    for used in ["", "export func use() -> u32 => f(3)\n", "export func use() -> u32 => (3).f()\n"] {
+                        let source = format!("{source}{used}");
+                        let compiled = crate::compile(&source, crate::Options::default());
+                        let said: Vec<&str> = compiled.diagnostics.iter().map(|d| d.message.as_str()).collect();
+                        // (or, of a parameter's type that names the parameter, that it needs its own number)
+                        let told = |said: &&&str| said.contains("must be a compile-time constant") || said.contains("needs its own number");
+                        if said.iter().filter(told).count() < through
+                            || said.iter().any(|said| *said == REFUSED || said.contains("a mistake of the compiler's"))
+                        {
+                            wrong.push(format!("{said:?}\n{}", source.lines().skip(2).collect::<Vec<_>>().join("\n")));
+                        }
+                        tried += 1;
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} of {tried}:\n{}", wrong.len(), wrong[..wrong.len().min(30)].join("\n"));
+        assert_eq!(tried, NUMBERS_WRITTEN.len() * CALLS_WRITTEN.len() * 9);
     }
 
     /// The types of a parameter that depend on what the generic is given, one

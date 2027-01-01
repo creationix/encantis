@@ -843,7 +843,12 @@ impl<'a> Checker<'a> {
         });
         let all = BigInt::from(1u128 << bits);
         let above = format!("is too large for {name}, which has {all} values");
-        let of = Numbered { what: "range bound", holds: Ends { least: Some(1.into()), most: Some(all.clone()) }, below: "must be at least 1", above: &above };
+        let of = Numbered {
+            what: "range bound",
+            holds: Ends { least: Some(1.into()), most: Some(all.clone()) },
+            below: "must be at least 1",
+            above: &above,
+        };
         let bound = match self.numbered(&of, &value, at) {
             Ok(Side::Open(n)) => {
                 n.limit(&all);
@@ -2258,7 +2263,7 @@ impl<'a> Checker<'a> {
                 value: GivenValue::Written(arg.value, arg.name.as_ref()),
             })
             .collect();
-        let mut value = self.give_fields(given, span.start, ty, name, "", span);
+        let mut value = self.give_fields(given, span.start, ty, Some(name), "", span);
         // (refused, it is still a value of its type)
         if value.is_error() {
             value.ty = is(ty);
@@ -2270,7 +2275,19 @@ impl<'a> Checker<'a> {
     /// among them, each for the field it is for: one with a name for the
     /// field of that name, one without for the field at its place. A
     /// constructor's arguments say which field they are checked for.
-    pub(super) fn give_fields(&mut self, given: Vec<Given<'a>>, at: u32, want: TyId, shown: &str, prefix: &str, span: Span) -> Expr {
+    /// `named`: what an error calls the struct, or else the type as it is
+    /// written out, which is written only for an error: a literal of many
+    /// elements is given its fields once for each.
+    pub(super) fn give_fields(
+        &mut self,
+        given: Vec<Given<'a>>,
+        at: u32,
+        want: TyId,
+        named: Option<&str>,
+        prefix: &str,
+        span: Span,
+    ) -> Expr {
+        let shown = |checker: &Self| named.map_or_else(|| checker.show(want), str::to_string);
         let fields: Vec<Field> = self.types().fields(want).map(|fields| fields.to_vec()).unwrap_or_default();
         let before = self.diagnostics.len();
         // (a field is found by its name in a table: a struct of many fields
@@ -2293,6 +2310,7 @@ impl<'a> Checker<'a> {
                 _ => String::new(),
             };
             let plural = if fields.len() == 1 { "" } else { "s" };
+            let shown = shown(self);
             self.error(at, format!("{prefix}{shown} expects {} field{plural}, got {}{hint}", fields.len(), given.len()));
         }
         let count = given.len();
@@ -2339,6 +2357,7 @@ impl<'a> Checker<'a> {
                             Some(names) => format!(", whose fields are {}", spoken(&names)),
                             None => String::new(),
                         };
+                        let shown = shown(self);
                         self.error(arg.at, format!("{prefix}field '{name}' not found in {shown}{hint}"));
                     }
                     if let GivenValue::Written(Some(value), _) = value {
@@ -2358,6 +2377,7 @@ impl<'a> Checker<'a> {
         if !said {
             if let Some(twice) = of_field.iter().position(|args| args.len() > 1) {
                 let name = fields[twice].name.clone().unwrap_or_else(|| twice.to_string());
+                let shown = shown(self);
                 self.error(starts[of_field[twice][1]], format!("{prefix}{shown}: field '{name}' is given twice"));
                 return Expr::error(span);
             }
@@ -3002,12 +3022,11 @@ impl<'a> Checker<'a> {
                                     value: GivenValue::Part(Box::new(part)),
                                 })
                                 .collect();
-                            let shown = self.show(want);
                             // (the literal is what is wrong, and not the
                             // parentheses around it)
                             let inside = super::expr::ungrouped(self.source, span) as usize;
                             let at = self.source[..inside].rfind('(').map_or(span.start, |at| at as u32);
-                            let mut made = self.give_fields(given, at, want, &shown, prefix, span);
+                            let mut made = self.give_fields(given, at, want, None, prefix, span);
                             if let ExprKind::Tuple { literal, constants: made_of, .. } = &mut made.kind {
                                 *literal = Some(names);
                                 *made_of = constants;

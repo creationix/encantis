@@ -338,13 +338,14 @@ impl<'a> Checker<'a> {
                 format!("generic type '{}' takes comptime type, integer and function parameters only, as (comptime n: u32, comptime T: type, comptime hash: (T) -> u32)", f.name.text),
             );
         } else {
+            let named_twice = super::numbers::named_twice(&f.params);
+            let mut ordered = vec![false; f.params.len()];
+            self.type_funcs[id].order.iter().for_each(|&i| ordered[i] = true);
+            // (the names before each)
+            let mut met = HashSet::new();
             for (i, (param, kind)) in f.params.iter().zip(&params).enumerate() {
                 let (ParamKind::Type { name, .. } | ParamKind::Value { name: Some(name), .. }) = &param.kind else { continue };
-                let same = |other: &ast::Param| match &other.kind {
-                    ParamKind::Type { name: other, .. } | ParamKind::Value { name: Some(other), .. } => other.text == name.text,
-                    ParamKind::Value { name: None, .. } => false,
-                };
-                let twice = f.params[..i].iter().any(same);
+                let twice = !met.insert(name.text.as_str());
                 let at = param.span.start;
                 match (&param.kind, kind) {
                     (ParamKind::Type { classes, .. }, _) => {
@@ -357,7 +358,7 @@ impl<'a> Checker<'a> {
                         }
                     }
                     (_, TypeParam::Number(_)) => {
-                        if let Some(problem) = self.number_param_problem(&f.params, i, self.type_funcs[id].order.contains(&i)) {
+                        if let Some(problem) = self.number_param_problem(param, &named_twice, ordered[i]) {
                             self.error(at, problem);
                         }
                     }
@@ -1121,7 +1122,7 @@ impl<'a> Checker<'a> {
             let name = self.type_funcs[id].param_name(i);
             let func = self.function_written(callee, name, &format!("argument {}", i + 1), Some(e), ast.expr(e).span)?;
             let named = self.params_named(id, &found, Some(i));
-            let around = std::mem::replace(&mut self.given, named);
+            let around = std::mem::replace(&mut self.given, named.into());
             let want = self.param_type(id, i, |checker| checker.in_module(None, |checker| checker.resolve_type(*ty)));
             self.given = around;
             if want.is_error() {
@@ -1474,7 +1475,7 @@ impl<'a> Checker<'a> {
             self.applied.attempt = Some(Attempt { app: top, need, missing: Vec::new(), failed: false });
             let given: Vec<Option<Given>> = self.applied.all[top].args.iter().cloned().map(Some).collect();
             let named = self.params_named(of, &given, None);
-            let around = std::mem::replace(&mut self.given, named);
+            let around = std::mem::replace(&mut self.given, named.into());
             let body = self.type_funcs[of].f.body;
             let ty = self.in_module(None, |checker| checker.type_part(body));
             self.given = around;

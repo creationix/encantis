@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use super::amount::depends;
 use super::expr::Taken;
 use super::flow::{Facts, Flow, Moments, Registers, Value, When, FIRST_MADE};
-use super::generics::{Generic, GivenName, Instances};
+use super::generics::{Generic, GivenNames, Instances};
 use super::hints::{Cause, Hints, Made, Shown};
 use super::imports::Imported;
 use super::nested::{own_names, test_names, FuncCx, Outer};
@@ -760,7 +760,7 @@ pub(super) struct Checker<'a> {
     pub generics: Vec<Generic<'a>>,
     pub instances: Instances,
     /// In a generic: its type parameters, and what each is in this check
-    pub given: Vec<GivenName>,
+    pub given: GivenNames,
     /// The fields of the payloads of the module's enums, by where each is
     /// written and its variant: looked at once every type is known
     pub payload_checks: Vec<(TyId, u32, &'a str)>,
@@ -984,7 +984,7 @@ impl<'a> Checker<'a> {
             def_refused: Default::default(),
             generics: Vec::new(),
             instances: Instances::default(),
-            given: Vec::new(),
+            given: GivenNames::default(),
             payload_checks: Vec::new(),
             look: false,
             literal_mistakes: 0,
