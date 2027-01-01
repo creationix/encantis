@@ -219,6 +219,7 @@ impl<'a> Checker<'a> {
             self.error(span.start, format!("{what} must be {constant}"));
             return None;
         };
+        self.number_alone(&value);
         Some(Given::Number(number.fitting(&self.types().ends(ty)), ty))
     }
 

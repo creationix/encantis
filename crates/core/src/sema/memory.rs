@@ -24,6 +24,7 @@ use super::optionals::NONE_OF_OPTIONALS;
 use super::sums::Side;
 use super::types::{Class, TyId, TyKind, Types};
 use super::values::{branch_values, Need, Set};
+use super::worked::{Promise, Worked};
 use crate::span::Span;
 use crate::syntax::ast::{self, ExprId, TypeKind, UnOp};
 
@@ -3600,6 +3601,20 @@ impl<'a> Checker<'a> {
         c.bytes(self.types().laid(ty) as usize)
     }
 
+    /// What a cast says of a number that is known once the data is laid out.
+    pub(super) fn look_later(&mut self, promise: Promise) {
+        self.promised_at.insert((promise.span.start, self.program.promises.len()));
+        self.program.promises.push(promise);
+    }
+
+    /// Of a value its number alone is kept, as of `[x].len` in a def or in a
+    /// type, and nothing of the program holds the rest: what a cast in it
+    /// says is looked at all the same.
+    pub(super) fn number_alone(&mut self, value: &Expr) {
+        let promised = self.promised_in(value);
+        self.program.promised.extend(promised.into_iter().map(|id| (None, id)));
+    }
+
     /// The data that a cast in a value says something of, wherever in it
     /// that is: what is said is looked at with the address, also where the
     /// value comes to one of its parts and the cast is in another.
@@ -4430,7 +4445,10 @@ impl<'a> Checker<'a> {
             Ty::Is(_) => self.constant_value(&value),
         };
         match number {
-            Some(Const::Int(n)) => Some(n),
+            Some(Const::Int(n)) => {
+                self.number_alone(&value);
+                Some(n)
+            }
             Some(_) => {
                 let shown = self.show_ty(&value.ty);
                 self.error(start, format!("data address must be an integer: it is {shown}"));
@@ -5895,7 +5913,7 @@ impl<'a> Checker<'a> {
         let mut value = value;
         value.ty = is(to);
         value.span = span;
-        Ok(if number { self.promised(value, None, at) } else { value })
+        Ok(if number { self.promised(value, from, None, at) } else { value })
     }
 
     /// The address of a literal is cast, or viewed: what is there is read
@@ -5934,12 +5952,34 @@ impl<'a> Checker<'a> {
     /// checks: that a number made a plain pointer is not 0 (`below` is
     /// none), or that it is below a bound. A test build checks it where it
     /// runs, and its typed tree alone marks it; a constant is checked here.
-    /// The address of data, and a count on from it, is never 0: to come to
-    /// 0 it would go past the end of all memory.
-    pub fn promised(&self, value: Expr, below: Option<u64>, at: u32) -> Expr {
-        let on = |more: u32| i32::try_from(more).is_ok();
-        let in_data = || below.is_none() && matches!(self.static_address(&value), Some((Some(_), more)) if on(more));
-        if !self.tests || value.known().is_some() || in_data() {
+    /// An address that is worked out from data is a constant too: what lays
+    /// the data out sees whether it is 0 (`Promise`), in every build.
+    /// `from`: the type of the number.
+    pub fn promised(&mut self, value: Expr, from: TyId, below: Option<u64>, at: u32) -> Expr {
+        if value.known().is_some() {
+            return value;
+        }
+        if let Some(number) = below.is_none().then(|| self.worked(&value)).flatten() {
+            // (a byte of data is not at 0)
+            let within = |id: DataId, more: u32| (more as u64) < self.program.data[id.0 as usize].bytes.size();
+            if matches!(number, Worked::Address(id, more) if within(id, more)) {
+                return value;
+            }
+            let span = value.span;
+            let text = self.source[span.start as usize..at as usize].trim_end();
+            let name = if text.len() <= 40 && !text.contains('\n') { text.to_string() } else { self.show(from) };
+            let promise = Promise { written: format!("{name} to {}", self.show(value.ty())), number, claim: Claim::NotZero, span };
+            if let Worked::Number(number) = &promise.number {
+                if let Some(refused) = promise.refused(number) {
+                    self.error(refused.span.start, refused.message);
+                    return Expr::error(span);
+                }
+            } else {
+                self.look_later(promise);
+            }
+            return value;
+        }
+        if !self.tests {
             return value;
         }
         let (ty, span) = (value.ty.clone(), value.span);

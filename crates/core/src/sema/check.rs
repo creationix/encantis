@@ -2478,6 +2478,7 @@ impl<'a> Checker<'a> {
         if expr.is_error() {
             self.def_refused.insert(id);
         }
+        self.number_alone(&expr);
         if let (true, Ty::Is(_), Some(number)) = (named, &expr.ty, self.constant_value(&expr)) {
             expr.kind = hir::ExprKind::Const(number);
         }
@@ -2665,7 +2666,7 @@ impl<'a> Checker<'a> {
         let mut values = Vec::new();
         // (a cast of a struct, an array or an enum is no constant)
         if !cast_runs && self.initial_values(&expr, &mut values) {
-            self.program.promised.extend(self.promised_in(&expr).into_iter().map(|id| (None, id)));
+            self.number_alone(&expr);
             let ty = self.globals[id.0 as usize].ty;
             self.addressed |= self.program.types.holds_address(ty);
             self.program.globals.push(hir::Global {

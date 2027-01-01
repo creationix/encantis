@@ -189,8 +189,8 @@ fn a_length_that_traps_traps_where_its_address_alone_is_taken() {
             ("((n + 7) to f64 * 1.0e10) to u32", "RuntimeError: Integer overflow"),
             ("(table as u32) / n", "RuntimeError: Division by zero"),
             ("(table as u32) % n", "RuntimeError: Division by zero"),
-            // (a test build tests a cast)
-            ("(((table as u32) - (table as u32)) as *u8) as u32", "a check of the test build"),
+            // (a test build tests a cast of what runs)
+            ("(n as *u8) as u32", "a check of the test build"),
         ] {
             for slice in [format!("(ptr: table, len: {length})"), format!("(len: {length}, ptr: table)")] {
                 let source =
@@ -198,6 +198,22 @@ fn a_length_that_traps_traps_where_its_address_alone_is_taken() {
                 let ran = bytes_of(&source, true, false).map(|bytes| run_tests(&bytes));
                 let why = ran.expect("it compiles").expect_err(&slice);
                 assert!(why.contains(trap), "{slice}: {why}");
+            }
+        }
+    });
+}
+
+/// An address that is worked out from data and comes to 0 is refused where
+/// the program is compiled, in every build, also in a length that is left out.
+#[test]
+fn an_address_worked_out_to_0_is_refused_where_it_is_left_out() {
+    encantis_cli::with_stack(|| {
+        let length = "(((table as u32) - (table as u32)) as *u8) as u32";
+        for slice in [format!("(ptr: table, len: {length})"), format!("(len: {length}, ptr: table)")] {
+            let source = format!("{BEFORE}export func f() -> *[1][*]u8 => &[({slice}: []u8).ptr]\n");
+            for tests in [true, false] {
+                let refused = bytes_of(&source, tests, false).expect_err(&slice);
+                assert!(refused.contains("to *u8: a plain pointer is never 0"), "{slice}: {refused}");
             }
         }
     });

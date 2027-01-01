@@ -939,7 +939,10 @@ impl<'a> Checker<'a> {
                 self.error(at, format!("{} {why}: it is {is} for every number it can be given", of.what));
                 Err(Miss::Said)
             }
-            number => Ok(number),
+            number => {
+                self.number_alone(value);
+                Ok(number)
+            }
         }
     }
 
@@ -2154,6 +2157,7 @@ impl<'a> Checker<'a> {
         if value.is_error() {
             return Err(false);
         }
+        self.number_alone(&value);
         let shown = self.show(self.types().bare(of));
         match Self::number_of(&value) {
             Some(n) if n.side().is_some_and(|n| len.has(&n).no()) => {

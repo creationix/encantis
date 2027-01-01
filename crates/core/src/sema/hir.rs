@@ -30,12 +30,13 @@ pub struct Program {
     /// Whether the program declares data: it has a memory then, even
     /// where the data is no bytes
     pub uses_memory: bool,
-    /// The casts to a range that are seen to be right or wrong once the
-    /// data is laid out
+    /// The casts to a range, and of a number to an address, that are seen to
+    /// be right or wrong once the data is laid out
     pub promises: Vec<Promise>,
     /// Data whose address a promise is about, and which its literal does not
     /// hold, as the part with the cast is left out of it (`field_alone`): it
-    /// is laid out where the data beside it is, or, for a global, always
+    /// is laid out where the data beside it is. Or always, for a global, and
+    /// for a value of which a number alone is kept (`number_alone`)
     pub promised: Vec<(Option<DataId>, DataId)>,
     /// Where an expression starts inside the parentheses that its span
     /// begins and ends with

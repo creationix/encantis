@@ -161,25 +161,30 @@ impl Held {
     }
 }
 
-/// A cast to a ranged type of a number that no code computes, or none has
-/// to: the cast says that it is below the bound, and the compiler sees
-/// whether it is (reference, Ranged Integers: a wrong promise about a
-/// constant is an error in every build).
+/// A cast of a number that no code computes, or none has to: to a ranged
+/// type it says that the number is below the bound, and to a plain pointer
+/// that it is not 0, and the compiler sees whether it is so (reference,
+/// Ranged Integers: a wrong promise about a constant is an error in every
+/// build).
 #[derive(Clone, Debug)]
 pub struct Promise {
     pub number: Worked,
-    pub below: u64,
+    pub claim: Claim,
     /// What is cast and to what, as the error writes them
     pub written: String,
     pub span: Span,
 }
 
 impl Promise {
-    /// What is said where the number is not in the range.
+    /// What is said where the number is not what the cast says.
     pub fn refused(&self, number: &Const) -> Option<Diagnostic> {
-        let (Const::Int(n), written, below) = (number, &self.written, self.below) else { return None };
-        let fits = !n.is_negative() && *n < BigInt::from(below);
-        (!fits).then(|| Diagnostic::error(self.span, format!("cannot cast {written}: it is {n}, not below {below}")))
+        let Const::Int(n) = number else { return None };
+        let why = match self.claim {
+            Claim::Below(below) if n.is_negative() || *n >= BigInt::from(below) => format!("it is {n}, not below {below}"),
+            Claim::NotZero if n.is_zero() => "a plain pointer is never 0".to_string(),
+            _ => return None,
+        };
+        Some(Diagnostic::error(self.span, format!("cannot cast {}: {why}", self.written)))
     }
 }
 
@@ -213,7 +218,8 @@ impl Expr {
             ExprKind::Range { of, start, end, .. } => of.settled() && bound(start) && bound(end),
             ExprKind::Tuple { parts, .. } => parts.iter().all(Expr::settled),
             // (that it is not below its bound is an error before the
-            // program runs; that an address is 0 is seen where it runs)
+            // program runs; that an address is 0 is seen where it runs, but
+            // for one that is worked out, which no test is made for)
             ExprKind::Promised { value, claim: Claim::Below(_), .. } => value.settled(),
             _ => self.number().is_some(),
         }

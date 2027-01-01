@@ -13219,6 +13219,85 @@ cannot cast ("ab" as u32) to u32#8: it is 11, not below 8
 cannot cast ("abc" as u32) to u32#4: it is 20, not below 4
 ```
 
+So is what is said in a value of which a number alone is kept: a def, the length of a type, the count of a repeat, what a comptime parameter is given, an index, the address of a data.
+
+```ents known-bug=#947
+def one = [("a" as u32) as u32#8].len
+type Row = [[("b" as u32) as u32#8].len]u8
+func count() -> u32 { let a = [0:u8; [("c" as u32) as u32#8].len]  return a[0] as u32 }
+func given(comptime n: u32, x: u32) -> u32 => n + x
+func gives(x: u32) -> u32 => given([("d" as u32) as u32#8].len, x)
+func picks(x: [3]u32) -> u32 => x[[("e" as u32) as u32#8].len]
+data at @ ([("f" as u32) as u32#8].len * 64) = [1:u8]
+```
+
+```errors
+cannot cast ("a" as u32) to u32#8: it is 9, not below 8
+cannot cast ("b" as u32) to u32#8: it is 8, not below 8
+cannot cast ("c" as u32) to u32#8: it is 11, not below 8
+cannot cast ("d" as u32) to u32#8: it is 12, not below 8
+cannot cast ("e" as u32) to u32#8: it is 13, not below 8
+cannot cast ("f" as u32) to u32#8: it is 10, not below 8
+```
+
+What a generic says of an address is looked at in its instances, as no data is laid out for its declaration.
+
+```ents
+func g(comptime n: u32) -> u32 => [("abc" as u32) as u32#9].len + n
+func h(comptime n: u32) -> u32 => (("abc" as u32) as u32#9) + n
+data t = [7:u8; 100]
+func f() -> *[3]u8 => "xyz"
+
+test "the data of others" { assert f()[1] == 'y' && t[3] == 7 }
+```
+
+```ents known-bug=#947
+func h(comptime n: u32) -> u32 => (("abc" as u32) as u32#9) + n
+data t = [7:u8; 100]
+func f() -> u32 => h(3)
+```
+
+```errors
+cannot cast ("abc" as u32) to u32#9: it is 108, not below 9
+```
+
+## An address worked out from data that comes to 0
+
+A plain pointer is never 0 (2.5), and a cast of a constant to one sees to it. What is worked out from an address of data is a constant too, and wraps in 32 bits.
+
+```ents
+data t = [1:u8, 2]
+data cells: *[2]*u8 = [((t as u32) + 256) as *u8, ((t as u32) * 2) as *u8]
+func f() -> *u8 => ((t as u32) - 4) as *u8
+
+test "bytes on from it, and back" {
+  assert cells[0] as u32 == (t as u32) + 256 && cells[1] as u32 == (t as u32) * 2 && f() as u32 == (t as u32) - 4
+}
+```
+
+```ents known-bug=#947
+memory 65536
+data high @ 0xFFFFFF00 = [1:u8]
+data half @ 0x80000000 = [1:u8]
+data cell: *[1]*u8 = [((high as u32) + 256) as *u8]
+global g: [*]u8 = ((half as u32) * 2) as [*]u8
+func f() -> *u8 => ((high as u32) + 256) as *u8
+```
+
+```errors
+cannot cast ((high as u32) + 256) to *u8: a plain pointer is never 0
+cannot cast ((half as u32) * 2) to [*]u8: a plain pointer is never 0
+cannot cast ((high as u32) + 256) to *u8: a plain pointer is never 0
+```
+
+```ents known-bug=#947
+func f() -> *u8 => ((8 as *u8) as u32 - 8) as *u8
+```
+
+```errors
+cannot cast ((8 as *u8) as u32 - 8) to *u8: a plain pointer is never 0
+```
+
 ## A none in a literal in memory
 
 A `none` takes its type from the place the literal is given to, also where `&` lays the literal out for a part of a struct, a tuple or an array, at any depth and in each branch of an `if`.

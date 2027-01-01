@@ -237,6 +237,8 @@ pub(super) struct Instances {
 /// What there was before a look, which is all there is after it.
 struct Mark {
     data: usize,
+    promises: usize,
+    promised: usize,
     turns: usize,
     funcs: usize,
     nested: usize,
@@ -928,6 +930,8 @@ impl<'a> Checker<'a> {
     fn mark(&self) -> Mark {
         Mark {
             data: self.program.data.len(),
+            promises: self.program.promises.len(),
+            promised: self.program.promised.len(),
             turns: self.turns.len(),
             funcs: self.funcs.len(),
             nested: self.nested_done.len(),
@@ -935,8 +939,8 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// What was made since is as if it had not been: the literals laid out
-    /// and the functions declared.
+    /// What was made since is as if it had not been: the literals laid out,
+    /// what is said of their addresses, and the functions declared.
     fn take_back(&mut self, mark: Mark) {
         for id in (mark.data..self.program.data.len()).map(|id| DataId(id as u32)) {
             self.strings.remove(&id);
@@ -944,6 +948,10 @@ impl<'a> Checker<'a> {
             self.met.remove(&id);
         }
         self.program.data.truncate(mark.data);
+        self.program.promised.truncate(mark.promised);
+        for (at, promise) in self.program.promises.drain(mark.promises..).enumerate() {
+            self.promised_at.remove(&(promise.span.start, mark.promises + at));
+        }
         self.turns.truncate(mark.turns);
         self.funcs.truncate(mark.funcs);
         self.addressed = mark.addressed;

@@ -21,7 +21,7 @@ use super::check::{Assigned, Checker, Symbol, Take};
 use super::consts::{self, Const, Float, LitSet, Refused, MAX_VALUES};
 use super::count::{Answer, Count};
 use super::generics::Receiver;
-use super::hir::{self, Arrives, Builtin, Conversion, Expr, ExprKind, Place, Stmt, Ty};
+use super::hir::{self, Arrives, Builtin, Claim, Conversion, Expr, ExprKind, Place, Stmt, Ty};
 use super::types::{Class, TyId, TyKind, Types};
 use super::values::Set;
 use super::worked::{Promise, Worked};
@@ -3239,7 +3239,7 @@ impl<'a> Checker<'a> {
             };
             // (one that is not below every bound may be below this one)
             if let (Some(number), Some(below)) = (known, below.known()) {
-                let promise = Promise { written: format!("{name} to {}", self.show(to)), number, below, span };
+                let promise = Promise { written: format!("{name} to {}", self.show(to)), number, claim: Claim::Below(below), span };
                 match &promise.number {
                     Worked::Number(number) => {
                         if let Some(refused) = promise.refused(number) {
@@ -3247,10 +3247,7 @@ impl<'a> Checker<'a> {
                             return Expr::error(span);
                         }
                     }
-                    _ => {
-                        self.promised_at.insert((promise.span.start, self.program.promises.len()));
-                        self.program.promises.push(promise);
-                    }
+                    _ => self.look_later(promise),
                 }
             }
             // (nor is one right that no number of a generic makes so)
@@ -3265,7 +3262,7 @@ impl<'a> Checker<'a> {
             let at = span.end - after.trim_start().len() as u32;
             let mut cast = cast;
             cast.ty = is(to);
-            return self.promised(cast, Some(below.laid()), at);
+            return self.promised(cast, from, Some(below.laid()), at);
         }
         // A plain pointer is never 0: a cast of a constant that gives the
         // address 0 is refused, whatever the constant's type, where the
@@ -3412,7 +3409,7 @@ impl<'a> Checker<'a> {
                 let mut converted = self.convert(how, value, to);
                 converted.span = span;
                 if self.types().is_address(to) && !self.types().is_address(from) {
-                    return self.promised(converted, None, at);
+                    return self.promised(converted, from, None, at);
                 }
                 converted
             }
