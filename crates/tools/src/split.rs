@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use encantis_core::diag::Diagnostic;
 use encantis_core::load::{Given, Loader, Sources};
+use encantis_core::sema::hir::Builtin;
 use encantis_core::span::Span;
 use encantis_core::syntax::ast::{Ast, Body, Decl, DeclKind, FuncDecl, ImportKind, PatternKind, StmtKind, StrLit};
 use encantis_core::syntax::lexer::{lex, Tok};
@@ -250,7 +251,9 @@ fn one_name_for_two(split: &Split, rng: &mut Rng) -> Option<String> {
     let (main, lib) = (parse(&split.main).ok()?, parse(&split.lib).ok()?);
     let (here, there) = (names_in(&split.main), names_in(&split.lib));
     let own = lib.decls.iter().filter(|decl| !matches!(decl.kind, DeclKind::Import(_) | DeclKind::Export { .. }));
-    let own: Vec<String> = own.filter_map(|decl| declared(decl).into_iter().next()).filter(|name| !here.contains(name.as_str())).collect();
+    // (not one that a builtin has too: what calls it may call the builtin)
+    let free = |name: &String| !here.contains(name.as_str()) && Builtin::named(name).is_none();
+    let own: Vec<String> = own.filter_map(|decl| declared(decl).into_iter().next()).filter(free).collect();
     let theirs = main.decls.iter().flat_map(declared).filter(|name| !there.contains(name.as_str()) && !is_primitive(name));
     let theirs: Vec<String> = theirs.collect();
     if own.is_empty() || theirs.is_empty() {
