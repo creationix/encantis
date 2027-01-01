@@ -2282,17 +2282,26 @@ impl<'a> Checker<'a> {
     /// the one that was.
     fn said_by_declaration(&self, g: usize, at: u32) -> bool {
         let refused = &self.generics[g].refused;
-        refused.contains(&at) || (!refused.is_empty() && refused.iter().any(|&said| self.statement_part(said) == self.statement_part(at)))
+        if refused.is_empty() {
+            return false;
+        }
+        let part = self.statement_part(g, at);
+        refused.contains(&at) || (part.is_some() && refused.iter().any(|&said| self.statement_part(g, said) == part))
     }
 
     /// The innermost statement around a place, and which part of it that is
-    /// in, of one with blocks: how many of them start before it.
-    fn statement_part(&self, at: u32) -> (Span, usize) {
+    /// in, of one with blocks: how many of them start before it. The value
+    /// that a function is given with `=>` is one. None in the signature.
+    fn statement_part(&self, g: usize, at: u32) -> Option<(Span, usize)> {
         let around = |span: &Span| span.start <= at && at <= span.end;
         let statements = self.ast.stmts.iter().map(|stmt| stmt.span).filter(around);
-        let Some(statement) = statements.min_by_key(|span| span.end - span.start) else { return (Span::new(0, 0), 0) };
+        let value = match &self.generics[g].decl.kind {
+            ast::DeclKind::Func(ast::FuncDecl { body: ast::Body::Arrow(value), .. }) => Some(self.ast.expr(*value).span).filter(around),
+            _ => None,
+        };
+        let statement = statements.min_by_key(|span| span.end - span.start).or(value)?;
         let within = |block: &&ast::Block| statement.start <= block.span.start && block.span.start <= at;
-        (statement, self.ast.blocks.iter().filter(within).count())
+        Some((statement, self.ast.blocks.iter().filter(within).count()))
     }
 
     /// The bodies of the instances, in the order they were asked for: those

@@ -395,7 +395,8 @@ impl<'a> Checker<'a> {
             _ => &[],
         };
         let refused = parts.iter().any(Expr::is_error).then(|| Expr::unknown(parts, value.span));
-        let counted = refused.is_none() || !matches!(self.types().kind(to), &TyKind::Array { elem, .. } if self.types().int(elem).is_some());
+        let counted =
+            refused.is_none() || !matches!(self.types().kind(to), &TyKind::Array { elem, .. } if self.types().int(elem).is_some());
         let types = self.types();
         if let (TyKind::Array { len, .. }, &TyKind::Array { len: ref asked, elem }) = (types.kind(from), types.kind(to)) {
             if len.is(asked).no() && counted && matches!(value.kind, ExprKind::Tuple { literal: Some(_), .. } | ExprKind::Repeat(..)) {
@@ -2170,7 +2171,7 @@ impl<'a> Checker<'a> {
     pub(super) fn open_literals(&self, value: &Expr) -> Option<Vec<Rc<Open>>> {
         // (one that is laid out is an address that exists; a string has its
         // bytes, and fills what it is given for)
-        if !matches!(value.kind, ExprKind::Data(_)) && !self.still_unlaid(value) {
+        if !matches!(value.kind, ExprKind::Data(_)) && !self.still_unlaid(value) && !self.makes_string(value) {
             return None;
         }
         let mut makers = Vec::new();
@@ -3450,9 +3451,7 @@ impl<'a> Checker<'a> {
         // (one of several, or a part of a literal: the string in it is given
         // the type there, as the address of any literal is, `laid_out`)
         if let ExprKind::If { .. } | ExprKind::Part { .. } = value.kind {
-            let mut makers = Vec::new();
-            let strings = self.types().takes_pointer(want) && self.makers(&value, &mut makers) && makers.iter().any(|maker| self.written_string(maker).is_some());
-            return match strings {
+            return match self.types().takes_pointer(want) && self.makes_string(&value) {
                 true if matches!(value.kind, ExprKind::If { .. }) => Ok(self.branches_to(value, want, "")),
                 true => self.follow(value, want, prefix),
                 false => Err(value),
@@ -4512,7 +4511,11 @@ impl<'a> Checker<'a> {
             // (of elements that are addresses a range is said to be too
             // wide only where one is written)
             Ty::Is(_) if !writing && self.types().takes_pointer(elem) => None,
-            Ty::Is(ty) => self.types().bound(ty).map(|bound| (self.show(self.types().bare(ty)), bound)),
+            // (and where one can be: not of a bound of which nothing is known)
+            Ty::Is(ty) => {
+                let bound = self.types().bound(ty).filter(|bound| !matches!(bound, Count::Open(n) if n.as_bound().is_none()));
+                bound.map(|bound| (self.show(self.types().bare(ty)), bound))
+            }
             Ty::Lit(_) => None,
         };
         // (where a constant is asked for, that says what is wrong)
@@ -5021,6 +5024,13 @@ impl<'a> Checker<'a> {
             ExprKind::Data(id) if self.program.data[id.0 as usize].name.is_none() => self.strings.get(id).cloned(),
             _ => None,
         }
+    }
+
+    /// Whether a value is a string that is written there, one of several
+    /// that are, or a part of a literal that is.
+    pub(super) fn makes_string(&self, value: &Expr) -> bool {
+        let mut makers = Vec::new();
+        self.makers(value, &mut makers) && makers.iter().any(|maker| self.written_string(maker).is_some())
     }
 
     /// The elements an address is of: their type, and how many where the

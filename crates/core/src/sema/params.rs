@@ -322,8 +322,11 @@ impl<'a> Checker<'a> {
                 );
                 return Expr::error(span);
             }
-            let refused = self.param_count_problem(&value, &name, value.span.start, span.start);
-            return if refused { Expr::error(span) } else { self.param_computed(op, target, value, is(ty), span) };
+            if self.param_count_problem(&value, &name, value.span.start, span.start) {
+                return Expr::error(span);
+            }
+            let value = self.defaulted(value, Taken::Nothing);
+            return self.param_computed(op, target, value, is(ty), span);
         }
         let written = value.clone();
         let value = self.coerce(value, ty, "");

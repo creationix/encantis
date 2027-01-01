@@ -737,7 +737,8 @@ impl From<&Count> for Side {
     }
 }
 
-// (one amount is one place in memory: what is computed is found again there)
+// (one amount is one place in memory: what is computed is found again at what
+// it was computed from, for as long as something holds it)
 
 impl PartialEq for Amount {
     fn eq(&self, other: &Amount) -> bool {
@@ -890,6 +891,18 @@ mod tests {
         assert_eq!(less.fitting(&ends(-100, 5)).ends(), ends(-100, -45));
         assert_eq!(less.ends().outside(&ends(0, 5)).as_deref(), Some("at most -45"));
         assert_eq!((more.ends().outside(&ends(-9, 0)).as_deref(), more.ends().outside(&ends(11, 12))), (Some("at least 1"), None));
+    }
+
+    #[test]
+    fn an_end_that_is_too_far_out_is_none() {
+        let mut amount = below("n", 255);
+        let mut bits = Vec::new();
+        for _ in 0..12 {
+            bits.push(amount.ends().most.map(|most| most.bits()));
+            amount = step(BinOp::Mul, &amount, &amount);
+        }
+        let known = [8, 16, 32, 64, 128, 256, 512, 1024].map(Some);
+        assert_eq!((&bits[..8], &bits[8..]), (&known[..], &[None; 4][..]));
     }
 
     #[test]

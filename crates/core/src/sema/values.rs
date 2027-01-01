@@ -1685,7 +1685,8 @@ impl<'a> Checker<'a> {
             // laid out as another)
             let mut site = Vec::new();
             self.field_sites(Some(&of), index, None, &mut site);
-            if self.is_compound(ty) || site.into_iter().flatten().any(|part| self.open_literals(part).is_some() || self.written_string(part).is_some()) {
+            if self.is_compound(ty) || site.into_iter().flatten().any(|part| self.open_literals(part).is_some() || self.makes_string(part))
+            {
                 of
             } else {
                 self.closed(of)

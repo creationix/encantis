@@ -5440,6 +5440,104 @@ cannot infer n for 'f': [n + 0] does not decide n, only a length that is n alone
 cannot infer n for 'h': 'R(n + 0)' has no length that is n alone; write the value argument
 ```
 
+A sum is the same number each time it is written, whatever else is made with it, so a generic type that is given one is the same type at each use.
+
+```ents
+func Buf(comptime n: u32) -> type => (len: u32, items: [n]u8)
+func Three(comptime a: u32, comptime b: u32, comptime c: u32) -> type => Buf(a + b + c)
+func Padded(comptime n: u32) -> type => Buf(n + n / 4 + n % 4)
+func used(comptime a: u32, comptime b: u32, comptime c: u32, x: *Three(a, b, c), y: *Three(a, b, c)) -> u32 => x.len + y.len
+func padded(comptime n: u32, x: *Padded(n), y: Padded(n)) -> u32 => x.len + y.len
+export func main(x: *Three(1, 2, 3), y: *Padded(9)) -> u32 => used(1, 2, 3, x, x) + padded(9, y, y.*)
+```
+
+Addresses of a number of bytes each, where one number says how many for one and another for the other, are addresses of one type only where the two are the same, and slices where they are not. What is made of them is checked for both.
+
+```ents
+func rows(comptime n: u32, comptime m: u32, a: *[n]u8, b: *[m]u8, c: bool) -> (t: u32) {
+  t = 0
+  let r = &[a, b]
+  t += r.len + r[1].len
+  for s in r { t += s.len }
+  for s in &[a, b] { t += s.len }
+  for s in r[1..] ?? r[..] { t += s.len }
+  let (x, y) = ([a, b], 1:u32)
+  t += x[0].len + y
+  x = [b, a]
+  let z = if c { [a, b] } else { [b, a] }
+  t += z[0].len + [&[a, b], &[b, a]].len
+  if [a, b][0] == [b, a][1] { t += 100 }
+}
+func two(comptime T: type, x: [2]T) -> u32 => 2
+func size(comptime T: type, x: T) -> u32 => 1
+func slices(x: [][]u8) -> u32 => x.len
+func given(comptime n: u32, comptime m: u32, a: *[n]u8, b: *[m]u8) -> u32 => [a, b].two() + size([a, b]) + size(&[a, b]) + slices(&[a, b]) + (&[a, b]).slices()
+func typed(comptime n: u32, comptime m: u32, a: *[n]u8, b: *[m]u8) -> [2][]u8 => [a, b]
+func nested(comptime n: u32) -> [2]*[]*[]*[n]u8 => [&[&[&[1; n], &[1; n]]; n + 1], &[&[&[1; n]; n + 1], &[&[1; n], &[0; n], &[1; n]]]]
+test "for two lengths, and for one" {
+  let (a, b) = (&[1:u8, 2], &[3:u8, 4, 5])
+  assert rows(2, 3, a, b, true) == 125 && rows(2, 2, a, a, true) == 121
+  assert given(2, 3, a, b) == 8 && typed(2, 3, a, b)[1].len == 3
+  assert nested(2)[0].*.len == 3 && nested(2)[1].*.len == 2
+}
+```
+
+The length of a slice that a nested function takes is the same there, where it is counted from a number too.
+
+```ents
+func sum(comptime n: u32, w: *[n]u8) -> (t: u32) {
+  t = 0
+  let s = w[1..n]
+  func add(z: u32#(n - 1)) { t += s[2] + s[z] }
+  add(0)
+  func each() { for i in n - 1 { t += s[i] } }
+  each()
+}
+func middle(comptime n: u32#5, w: *[8]u8) -> (t: u32) {
+  t = 0
+  let s = w[n..8]
+  func add() { t += s[2] }
+  add()
+}
+test "sum" {
+  let w = &[1:u8, 2, 3, 4, 5, 6, 7, 8]
+  assert sum(8, w) == 4 + 2 + 35 && middle(3, w) == 6
+}
+```
+
+A comparison with a number leaves what the type of the value holds: a byte is an index of 300 elements whatever it was compared with.
+
+```ents
+func mark(comptime m: u32, q: *mut [m]u8, e: u8) {
+  return when e > m
+  q[e] = 1
+}
+func next(comptime m: u32, q: *mut [m]u8, e: u8) {
+  return when e > m
+  q[e + 1] = 1
+}
+func loops(comptime m: u32, q: *mut [m]u8, e: u8) {
+  let k = e
+  while k < m - 1 { q[k] = 1  k += 1 }
+}
+func wide(comptime m: u32, q: *mut [m]u8, e: u16) {
+  let k = e
+  return when k > m
+  q[k] = 1
+}
+func within_m(comptime m: u32, e: u8) -> u32#m {
+  return 0 when e > m
+  return e
+}
+export func main(q: *mut [300]u8, r: *mut [70000]u8, e: u8) -> u32 {
+  mark(300, q, e)
+  next(300, q, e)
+  loops(300, q, e)
+  wide(70000, r, e)
+  return within_m(300, e)
+}
+```
+
 ### Rejected at the declaration
 
 Each of these is one mistake and one error.
@@ -5706,6 +5804,67 @@ func f() -> u32 => cell(1:u32).* + cell(2:u16).*
 
 ```errors
 `mut 0` would be a writable cell, which only `data` declares: declare a `data` cell, store the values into it and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+```
+
+What no number makes right is refused, whatever the number is computed with.
+
+```ents
+func apart(comptime n: u32#10, p: *[4]u8, x: u32) -> u8 {
+  if x + n < 4 { return p[x + 20] }
+  return 0
+}
+func least(comptime n: u32, p: *[8]u8) -> u8 => p[min(n, 9) + 8] + p[max(n, 9)]
+func bits(comptime n: u32#4, p: *[8]u8) -> u8 => p[(n ^ 5) + 8] + p[(n | 5) + 8]
+func rest(comptime n: u32, c: []u8, x: u32) -> u8 {
+  if let w = c[..n] { return w[x % n] }
+  return 0
+}
+func wide(comptime n: u64, p: *[n]u8, x: u32) -> u8 => p[x]
+func rows(comptime n: u32, p: *[1]u8) -> u8 {
+  let i: u32 = 0
+  let a = [if p[0] > 3 { i = 2  1:u8 } else { 0 }; n]
+  return p[i]
+}
+```
+
+```errors
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+index min(n, 9) + 8 out of bounds for *[8]u8
+index max(n, 9) out of bounds for *[8]u8
+index (n ^ 5) + 8 out of bounds for *[8]u8
+index (n | 5) + 8 out of bounds for *[8]u8
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[n]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[1]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+What a number computes from numbers below 0 is at least what each of the two can make it.
+
+```ents
+func size(comptime n: i32, p: *[4]u8) -> u8 => p[abs(n) + 4]
+func times(comptime n: i32, comptime m: i32, p: *[4]u8) -> u8 => p[min(max(n, -10), 10) * min(max(m, -10), 10) + 200]
+func half(comptime n: i32, p: *[4]u8) -> u8 => p[min(max(n, -10), 10) / 2 + 200]
+func none_left(comptime n: u32#10, comptime m: u32#10) -> u32 => (n + m) - n - 10
+```
+
+```errors
+index abs(n) + 4 out of bounds for *[4]u8
+index _ out of bounds for *[4]u8 (_ depends on n or m)
+index _ out of bounds for *[4]u8 (_ depends on n)
+this is at most -1 for every number it can be given, which does not fit u32
+```
+
+A comparison of one value says nothing of another, whatever number is in it.
+
+```ents known-bug=#974
+func product(comptime n: u32, p: *[4]u8, x: u32, y: u32) -> u8 {
+  if x * n < 4 { return p[y] }
+  return 0
+}
+```
+
+```errors
+runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
 ### Rejected at the call
@@ -6032,6 +6191,27 @@ func f() -> u32 => less(1) + last(0, 5)
 -1 does not fit u32: a constant does not wrap. To wrap, compute it in i64 and write to u32 after it, in last(n = 0)
 ```
 
+What the numbers of an instance make wrong in its signature is said, also where the body is refused at the declaration, and nothing more of what is refused there.
+
+```ents
+func sized(comptime m: u32, e: u8#(m + 2)) -> u8#(m) => e
+func stated(comptime m: u32, e: u8#(m + 2)) -> u8 {
+  let x: u8#(m + 1) = e
+  return x
+}
+func at(comptime m: u32, p: *[4]u8) -> u8 => p[m + 4] + (1:u8#(m + 1))
+export func main(p: *[4]u8) -> u8 => sized(300, 2) + stated(300, 2) + at(300, p)
+```
+
+```errors
+cannot assign u8#(m + 2) to u8#m
+cannot assign u8#(m + 2) to u8#(m + 1)
+index m + 4 out of bounds for *[4]u8
+range bound 302 is too large for u8, which has 256 values, in sized(m = 300)
+range bound 300 is too large for u8, which has 256 values, in sized(m = 300)
+range bound 302 is too large for u8, which has 256 values, in stated(m = 300)
+```
+
 ### Rejected in any type
 
 A length or a bound is a constant, an integer, and within its limits, also written by hand.
@@ -6161,6 +6341,21 @@ def m = 3
 unknown identifier 'caq' — did you mean 'cap'?
 unknown identifier 'caq' — did you mean 'cap'?
 unknown identifier 'h' — did you mean 'e'?
+```
+
+What is made of a type that is refused says nothing more.
+
+```ents
+func T0(comptime k: u32) -> type => (a: [k]u8)
+func T1(comptime n: u32) -> type => T0(1 - 3)
+func f(comptime n: u32, p: *T1(n)) -> u32 => 0 + sizeof(T1(n))
+func g(p: *T1(4)) -> T1(4) => p.*
+func h(p: *T1(4)) -> u32 => p.a.len + f(4, p)
+```
+
+```errors
+argument 1 of 'T0': cannot assign int(-2) to u32, in T1(4)
+argument 1 of 'T0': cannot assign int(-2) to u32, in T1(n)
 ```
 
 ### Where a number decides between two ways to go on
@@ -6553,6 +6748,79 @@ func f(comptime n: u32, s: []u8) {
 
 ```errors
 cannot assign *u8 to u32
+```
+
+What is known of a value, of a length and of a variable is known in an instance as in the function by hand, and the declaration refuses nothing that some number proves.
+
+```ents
+func length(comptime n: u32, s: []u8) -> u8 {
+  return 0 when s.len + n < 4
+  return s[3]
+}
+func from_end(comptime n: u32, s: []u8) -> u8 {
+  return 0 when s.len < 3
+  return s[s.len - n]
+}
+func at_start(comptime n: u32, p: *[4]u8, x: u32) -> u8 {
+  if x + n < 4 {
+    func g() -> u8 => p[x]
+    return g()
+  }
+  return 0
+}
+func two(comptime n: u32, p: *[4]u8, x: u32, y: u32) -> u8 {
+  if x + y + n < 4 {
+    func g() -> u8 => p[x + y]
+    return g()
+  }
+  return 0
+}
+func picked(comptime n: u32#2, p: *[4]u8, x: u32) -> u8 {
+  let v: [2]u32 = [x & 3, x & 3]
+  v[n] = x
+  return p[v[1]]
+}
+func back(comptime n: u32, p: *[20]u8, x: u32) -> u8 {
+  let i = x - n
+  if i + n < 20 { return p[i] }
+  return 0
+}
+func cut(comptime n: u32#5, s: []u8, x: u32, y: u32#100) -> u8 {
+  return 0 when s.len < 200
+  let w = s[..y + n + 1]
+  return 0 when x > y
+  return w[x]
+}
+func Link(comptime n: u32) -> type => (v: u32, next: ?*Link(n % 8))
+func linked(comptime n: u32, p: *Link(n)) -> u32 => p.v
+
+export func main(s: []u8, p: *[4]u8, q: *[20]u8, r: *Link(9), x: u32, y: u32#100) -> u32 {
+  let t = length(0, s) + from_end(1, s) + at_start(0, p, x) + two(0, p, x, y)
+  return t + picked(0, p, x) + back(0, q, x) + cut(3, s, x, y) + linked(9, r)
+}
+```
+
+```ents
+func length(comptime n: u32, s: []u8) -> u8 {
+  return 0 when s.len + n < 4
+  return s[3]
+}
+func from_end(comptime n: u32, s: []u8) -> u8 {
+  return 0 when s.len < 3
+  return s[s.len - n]
+}
+func back(comptime n: u32, p: *[20]u8, x: u32) -> u8 {
+  let i = x - n
+  if i + n < 20 { return p[i] }
+  return 0
+}
+export func main(s: []u8, q: *[20]u8, x: u32) -> u32 => length(1, s) + from_end(4, s) + back(1, q, x)
+```
+
+```errors
+index 3 on []u8 requires 'if let' or '??': a slice's length is only known at run time (as in xs[i] ?? v, or if let x = xs[i] { ... }), in length(n = 1)
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }), in from_end(n = 4)
+runtime index on *[20]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }), in back(n = 1)
 ```
 
 ## Imported generics
