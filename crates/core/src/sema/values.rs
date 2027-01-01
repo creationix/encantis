@@ -27,6 +27,7 @@ use super::hir::{part_of, Block, Conversion, Expr, ExprKind, Place, Stmt, Taker,
 use super::memory::Open;
 use super::modules::Declared;
 use super::types::{Field, Fields, Itself, TyId, TyKind, Variant, MAX_PARTS};
+use super::whole::Whole;
 use super::worked::Worked;
 use super::writes::Again;
 use crate::span::Span;
@@ -823,7 +824,7 @@ impl<'a> Checker<'a> {
                 return TyId::ERROR;
             }
         };
-        let all = BigInt::from(1u128 << bits);
+        let all = BigInt::from(Whole::power(bits));
         if bound < BigInt::from(1) {
             self.error(at, format!("range bound must be at least 1: {name}#{bound} has no values"));
             return TyId::ERROR;
@@ -833,9 +834,9 @@ impl<'a> Checker<'a> {
             return TyId::ERROR;
         }
         // (with all of its values it is the type)
-        match bound.to_u64() {
-            Some(bound) if BigInt::from(bound) < all => self.program.types.ranged(prim, bound),
-            _ => prim,
+        match Whole::of(&bound) {
+            Some(bound) => self.program.types.ranged(prim, bound),
+            None => prim,
         }
     }
 
@@ -1548,7 +1549,7 @@ impl<'a> Checker<'a> {
             return Expr::error(span);
         }
         match self.types().size(ty) {
-            Count::Known(size) => Expr { kind: ExprKind::Size(size as u32), ty: is(TyId::U32), span },
+            Count::Known(size) => Expr { kind: ExprKind::Size(size.narrow() as u32), ty: is(TyId::U32), span },
             Count::Open => self.unknown_number(span),
         }
     }
@@ -2256,17 +2257,18 @@ impl<'a> Checker<'a> {
                 }
                 None => false,
             },
-            _ => match self.worked(e) {
-                Some(Worked::Number(c)) => {
-                    out.push(super::hir::Init::Const(c));
-                    true
-                }
-                Some(worked) => {
-                    out.push(super::hir::Init::Worked(worked));
-                    true
-                }
-                None => false,
-            },
+            _ => {
+                let Some(worked) = self.worked(e) else { return false };
+                let bits = match e.ty {
+                    Ty::Is(ty) => self.types().int(ty).map_or(0, |(bits, _)| bits),
+                    Ty::Lit(_) => 0,
+                };
+                out.extend(worked.in_registers(bits).into_iter().map(|worked| match worked {
+                    Worked::Number(c) => super::hir::Init::Const(c),
+                    worked => super::hir::Init::Worked(worked),
+                }));
+                true
+            }
         }
     }
 

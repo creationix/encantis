@@ -28,6 +28,7 @@ use super::count::Count;
 use super::flow::{Stand, Value, When};
 use super::hir::{Conversion, DataId, Expr, ExprKind, GlobalId, Ty};
 use super::types::{TyId, TyKind};
+use super::whole::Whole;
 use crate::syntax::ast::BinOp;
 
 /// The most values a sum is of. A variable given a sum of others given
@@ -299,8 +300,9 @@ pub enum Compares {
 }
 
 impl Side {
-    pub fn of_number(n: u64) -> Side {
-        Side { number: Some(Count::Known(n)), sum: Sum::number(n as u32), id: None, typed: None }
+    pub fn of_number(n: impl Into<Whole>) -> Side {
+        let n = n.into();
+        Side { number: Some(n.into()), sum: Sum::number(n.narrow() as u32), id: None, typed: None }
     }
 }
 
@@ -360,7 +362,7 @@ impl<'a> Checker<'a> {
         let width = self.width(ty)?;
         match self.types().bound(ty) {
             Some(bound) => Some(bound.less(1u64)),
-            None => (width < 1 << 32).then(|| Count::Known(width as u64 - 1)),
+            None => (width < Whole::power(32)).then(|| width.less(Whole::ONE).into()),
         }
     }
 
@@ -630,7 +632,7 @@ impl<'a> Checker<'a> {
         let ty = match &e.ty {
             Ty::Lit(set) => {
                 return match set.single() {
-                    Some(Const::Int(n)) => n.to_u64().map(Side::of_number),
+                    Some(Const::Int(n)) => Whole::of(&n).map(Side::of_number),
                     _ => None,
                 };
             }
@@ -638,7 +640,7 @@ impl<'a> Checker<'a> {
         };
         // (a number that is known is that number, of whatever type)
         if let Some(Const::Int(n)) = e.number() {
-            return n.to_u64().map(Side::of_number);
+            return Whole::of(&n).map(Side::of_number);
         }
         let Some(width) = self.width(ty) else {
             // (a signed variable that was given a number holds it. What
@@ -653,8 +655,8 @@ impl<'a> Checker<'a> {
         };
         let sum = match self.sum(e) {
             Some(sum) => sum,
-            // (a number of 64 bits is a value, and no sum is made of it)
-            None => match self.value_read(e).filter(|_| width > 1 << 32) {
+            // (a number of 64 bits and more is a value, and no sum is made of it)
+            None => match self.value_read(e).filter(|_| width > Whole::power(32)) {
                 Some(value) => Sum::value(value),
                 None => Sum::value(self.make()),
             },

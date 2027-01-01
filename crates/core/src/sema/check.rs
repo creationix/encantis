@@ -2413,7 +2413,8 @@ impl<'a> Checker<'a> {
         };
         let value = if over || expr.is_error() || self.holds_refused(expr.span) {
             None
-        } else if self.is_constant(&expr) {
+        } else if self.is_constant(&expr) && !matches!(expr.ty, Ty::Is(ty) if self.types().holds_address(ty)) {
+            // (an address is a place, also one that a number is)
             Some(expr)
         } else if self.types().variants(expr.ty()).is_some() {
             // A variant is no number: that is its one error, and each use
@@ -4258,7 +4259,7 @@ impl<'a> Checker<'a> {
         }
         // The variable is below the count: a constant's, or its range's
         let below = match count.known() {
-            Some((Const::Int(n), _)) => u64::try_from(n).ok().map(Count::Known),
+            Some((Const::Int(n), _)) => u64::try_from(n).ok().map(Count::from),
             _ => self.types().bound(ty).map(|b| b.less(1u64)),
         };
         let var_ty = match (var_ty, below) {

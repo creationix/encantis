@@ -195,6 +195,11 @@ impl Checked<'_> {
             },
             Wrong::Above { register, most: 0, .. } => self.narrow(register),
             Wrong::Above { register, most, .. } => Instr::op2(Op::I32GtU, self.narrow(register), Instr::I32Const(most as i32)),
+            Wrong::AboveWide { register, limbs, most } => {
+                let value: Vec<Instr> = (register..register + limbs).map(|register| self.whole(register)).collect();
+                let most = crate::sema::consts::limbs_of(&most.into(), limbs as usize);
+                above(&value, &most).unwrap_or(Instr::I32Const(0))
+            }
             Wrong::NotExtended { register, bits } => {
                 let extend = if bits == 8 { Op::I32Extend8S } else { Op::I32Extend16S };
                 Instr::op2(Op::I32Ne, self.narrow(register), Instr::op1(extend, self.narrow(register)))
@@ -203,6 +208,32 @@ impl Checked<'_> {
             Wrong::NoVariant { tag, variants: 1 } => self.narrow(tag),
             Wrong::NoVariant { tag, variants } => Instr::op2(Op::I32GeU, self.narrow(tag), Instr::I32Const(variants as i32)),
         }
+    }
+}
+
+/// The test that a number is above another, each given by its limbs, the
+/// lowest first: from the highest on a limb is, or is equal and the rest
+/// are. The limbs that are 0 in the other are joined and tested once, and
+/// one that is the most there is has none above it. None where no number is
+/// above it.
+fn above(value: &[Instr], most: &[u64]) -> Option<Instr> {
+    let (&high, rest) = most.split_last()?;
+    let zeros = most.iter().rev().take_while(|limb| **limb == 0).count();
+    if zeros > 0 {
+        let below = most.len() - zeros;
+        let some = value[below..].iter().cloned().reduce(|joined, limb| Instr::op2(Op::I64Or, limb, joined))?;
+        let some = Instr::op2(Op::I64Ne, some, Instr::I64Const(0));
+        return Some(match above(&value[..below], &most[..below]) {
+            Some(rest) => Instr::op2(Op::I32Or, some, rest),
+            None => some,
+        });
+    }
+    let limb = |op: Op| Instr::op2(op, value[rest.len()].clone(), Instr::I64Const(high as i64));
+    let rest = above(&value[..rest.len()], rest).map(|rest| Instr::op2(Op::I32And, limb(Op::I64Eq), rest));
+    match (high, rest) {
+        (u64::MAX, rest) => rest,
+        (_, Some(rest)) => Some(Instr::op2(Op::I32Or, limb(Op::I64GtU), rest)),
+        (_, None) => Some(limb(Op::I64GtU)),
     }
 }
 

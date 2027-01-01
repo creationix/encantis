@@ -9,6 +9,7 @@ use super::consts::{self, Const, Float};
 use super::expr::wrap;
 use super::hir::{Builtin, Claim, Conversion, DataId, Expr, ExprKind, Ty};
 use super::types::{TyId, TyKind, ValType};
+use super::whole::Whole;
 use crate::diag::Diagnostic;
 use crate::span::Span;
 use crate::syntax::ast::BinOp;
@@ -55,6 +56,23 @@ impl Worked {
         }
     }
 
+    /// The number in each register that one of `bits` bits is held in.
+    pub fn in_registers(self, bits: u16) -> Vec<Worked> {
+        if bits <= 64 {
+            return vec![self];
+        }
+        let whole = Held::Int { bits, signed: false };
+        let limb = |i: u16| match &self {
+            Worked::Number(number) => Worked::Number(Const::Int(consts::limbs_of(&int(number), i.into()).pop().unwrap_or_default().into())),
+            run => {
+                let by = Worked::Number(Const::Int((64 * (i - 1)).into()));
+                let high = Worked::Binary(BinOp::Shr, Box::new(run.clone()), Box::new(by), whole);
+                Worked::Convert(Box::new(high), Held::Int { bits: 64, signed: false })
+            }
+        };
+        (1..=bits / 64).map(limb).collect()
+    }
+
     /// The number, `at` being where each data lies.
     pub fn number(&self, at: &dyn Fn(DataId) -> u32) -> Const {
         match self {
@@ -79,8 +97,8 @@ impl Worked {
                 (a, b, _) => {
                     // (a count takes the low bits that its register reads)
                     let count = matches!(op, BinOp::Shl | BinOp::Shr);
-                    let register = if matches!(held, Held::Int { bits: 64, .. }) { 64 } else { 32 };
-                    let b = if count { BigInt::from(consts::low_bits(&int(&b)) % register) } else { int(&b) };
+                    let register = if let Held::Int { bits, .. } = *held { bits.max(32) } else { 32 };
+                    let b = if count { BigInt::from(consts::low_bits(&int(&b)) % u64::from(register)) } else { int(&b) };
                     held.of(consts::int_op(*op, &int(&a), &b).unwrap_or_default())
                 }
             },
@@ -155,7 +173,7 @@ impl Held {
 #[derive(Clone, Debug)]
 pub struct Promise {
     pub number: Worked,
-    pub below: u64,
+    pub below: Whole,
     /// What is cast and to what, as the error writes them
     pub written: String,
     pub span: Span,

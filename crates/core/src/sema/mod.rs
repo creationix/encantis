@@ -27,6 +27,7 @@ mod sums;
 pub mod types;
 mod values;
 mod views;
+pub mod whole;
 pub mod worked;
 mod writes;
 

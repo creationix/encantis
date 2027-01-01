@@ -24,7 +24,7 @@
 //! value is known to be gives it (`narrowed`).
 
 use num_bigint::BigInt;
-use num_traits::{Signed, ToPrimitive};
+use num_traits::Signed;
 
 use super::check::Checker;
 use super::consts::{Const, LitSet};
@@ -34,6 +34,7 @@ use super::hints::{Fact, Shown};
 use super::hir::{part_of, Expr, ExprKind, LocalId, Ty};
 use super::sums::{Compares, Side, Sum};
 use super::types::{TyId, TyKind};
+use super::whole::Whole;
 use crate::span::Span;
 use crate::syntax::ast::{BinOp, ExprId};
 
@@ -43,7 +44,7 @@ use crate::syntax::ast::{BinOp, ExprId};
 pub struct Operand {
     /// Its range: every value of it is below this. None for a plain type,
     /// whatever its width.
-    pub range: Option<u128>,
+    pub range: Option<Whole>,
     /// It has a range whose bound is not known (`Count`)
     pub open: bool,
     /// The number it is, where that is known
@@ -51,13 +52,13 @@ pub struct Operand {
 }
 
 impl Operand {
-    fn constant(&self) -> Option<u128> {
-        self.known.as_ref().filter(|n| !n.is_negative()).and_then(ToPrimitive::to_u128)
+    fn constant(&self) -> Option<Whole> {
+        self.known.as_ref().and_then(Whole::of)
     }
 }
 
 /// The tighter of two ranges, each none where nothing is known.
-pub fn tighter(a: Option<u128>, b: Option<u128>) -> Option<u128> {
+pub fn tighter(a: Option<Whole>, b: Option<Whole>) -> Option<Whole> {
     match (a, b) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
@@ -65,7 +66,7 @@ pub fn tighter(a: Option<u128>, b: Option<u128>) -> Option<u128> {
 }
 
 /// A bound, where it says less than the type's `width` values do.
-fn within(bound: u128, width: u128) -> Option<u128> {
+fn within(bound: Whole, width: Whole) -> Option<Whole> {
     (bound < width).then_some(bound)
 }
 
@@ -76,21 +77,22 @@ fn within(bound: u128, width: u128) -> Option<u128> {
 /// bounded only where the value has a range, and only where the result
 /// cannot pass the type's `width` values: one that may wraps, and is any
 /// value of the type.
-fn with_constant(op: BinOp, range: Option<u128>, k: u128, on_right: bool, width: u128) -> Option<u128> {
+fn with_constant(op: BinOp, range: Option<Whole>, k: Whole, on_right: bool, width: Whole) -> Option<Whole> {
+    let one = Whole::ONE;
     let current = range.unwrap_or(width);
     // No more than the value's own range, and none where that is all
-    let limit = |bound: u128| within(current.min(bound), width);
+    let limit = |bound: Whole| within(current.min(bound), width);
     match (op, on_right) {
-        (BinOp::BitAnd, _) => limit(k.saturating_add(1)),
+        (BinOp::BitAnd, _) => limit(k.plus(one)),
         // K / x and K % x are at most K
-        (BinOp::Div | BinOp::Rem, false) => within(k.saturating_add(1), width),
-        (BinOp::Rem, true) if k > 0 => limit(k),
-        (BinOp::Shr, true) => limit(((current - 1) >> k.min(127)) + 1),
-        (BinOp::Div, true) if k > 0 => limit((current - 1) / k + 1),
+        (BinOp::Div | BinOp::Rem, false) => within(k.plus(one), width),
+        (BinOp::Rem, true) if !k.is_zero() => limit(k),
+        (BinOp::Shr, true) => limit(current.less(one).shifted(k).plus(one)),
+        (BinOp::Div, true) if !k.is_zero() => limit(current.less(one).over(k).plus(one)),
         // K - x, with x below N: from K - (N - 1) up to K
-        (BinOp::Sub, false) => range.filter(|&n| k >= n - 1).and_then(|_| within(k.saturating_add(1), width)),
-        (BinOp::Add, _) => range.and_then(|n| within(n.saturating_add(k), width)),
-        (BinOp::Mul, _) if k > 0 => range.and_then(|n| within((n - 1).saturating_mul(k).saturating_add(1), width)),
+        (BinOp::Sub, false) => range.filter(|n| k >= n.less(one)).and_then(|_| within(k.plus(one), width)),
+        (BinOp::Add, _) => range.and_then(|n| within(n.plus(k), width)),
+        (BinOp::Mul, _) if !k.is_zero() => range.and_then(|n| within(n.less(one).times(k).plus(one), width)),
         _ => None,
     }
 }
@@ -99,13 +101,14 @@ fn with_constant(op: BinOp, range: Option<u128>, k: u128, on_right: bool, width:
 /// ranged ones is at most the sum or the product of the most each can be,
 /// where that cannot wrap. A remainder is below a ranged divisor, and
 /// neither it nor a quotient is more than a ranged dividend.
-fn of_two(op: BinOp, a: Option<u128>, b: Option<u128>, width: u128) -> Option<u128> {
+fn of_two(op: BinOp, a: Option<Whole>, b: Option<Whole>, width: Whole) -> Option<Whole> {
+    let most = |n: Option<Whole>| n.map(|n| n.less(Whole::ONE));
     match op {
         BinOp::Div => a,
         // (a divisor of 0 traps, so one that is only 0 gives nothing)
-        BinOp::Rem => tighter(a, b.filter(|&n| n >= 2).map(|n| n - 1)),
-        BinOp::Add => within((a? - 1).saturating_add(b? - 1).saturating_add(1), width),
-        BinOp::Mul => within((a? - 1).saturating_mul(b? - 1).saturating_add(1), width),
+        BinOp::Rem => tighter(a, most(b).filter(|n| !n.is_zero())),
+        BinOp::Add => within(most(a)?.plus(most(b)?).plus(Whole::ONE), width),
+        BinOp::Mul => within(most(a)?.times(most(b)?).plus(Whole::ONE), width),
         _ => None,
     }
 }
@@ -115,7 +118,7 @@ fn of_two(op: BinOp, a: Option<u128>, b: Option<u128>, width: u128) -> Option<u1
 ///
 /// `in_order` says whether `b` is known to be at most `a`, for a
 /// difference: asked only where the answer decides something.
-pub fn operator_range(op: BinOp, a: &Operand, b: &Operand, width: u128, in_order: impl FnOnce() -> bool) -> Option<u128> {
+pub fn operator_range(op: BinOp, a: &Operand, b: &Operand, width: Whole, in_order: impl FnOnce() -> bool) -> Option<Whole> {
     // `a - b` of a ranged `a` does not wrap where `b` is at most `a`, and
     // is then at most what `a` is, less a constant `b`
     let less = match (op, a.range) {
@@ -123,12 +126,12 @@ pub fn operator_range(op: BinOp, a: &Operand, b: &Operand, width: u128, in_order
             let taken = b.constant();
             // (what can only be 0 needs no comparison)
             let none = match &b.known {
-                Some(_) => taken == Some(0),
-                None => b.range == Some(1),
+                Some(_) => taken == Some(Whole::ZERO),
+                None => b.range == Some(Whole::ONE),
             };
             let fits = b.known.as_ref().is_none_or(|n| !n.is_negative());
             // (one that never runs has one value at least)
-            (fits && (none || in_order())).then(|| range.saturating_sub(taken.unwrap_or(0)).max(1))
+            (fits && (none || in_order())).then(|| range.less(taken.unwrap_or(Whole::ZERO)).max(Whole::ONE))
         }
         _ => None,
     };
@@ -140,7 +143,7 @@ pub fn operator_range(op: BinOp, a: &Operand, b: &Operand, width: u128, in_order
 }
 
 /// The range of a shift by a count: only `x >> K` has one.
-pub fn shift_range(op: BinOp, a: &Operand, count: &Operand, width: u128) -> Option<u128> {
+pub fn shift_range(op: BinOp, a: &Operand, count: &Operand, width: Whole) -> Option<Whole> {
     match (op, count.constant()) {
         (BinOp::Shr, Some(k)) => with_constant(op, a.range, k, true, width),
         _ => None,
@@ -275,7 +278,7 @@ impl<'a> Checker<'a> {
     }
 
     fn least_said(&self, id: Option<Value>) -> Count {
-        id.and_then(|id| self.state.as_ref().map(|state| state.facts.least(id))).unwrap_or(Count::Known(0))
+        id.and_then(|id| self.state.as_ref().map(|state| state.facts.least(id))).unwrap_or(Count::from(0u32))
     }
 
     /// The most a side can be: the number it is, or what was said of its
@@ -424,26 +427,26 @@ impl<'a> Checker<'a> {
         match (low.id, high.id) {
             (None, None) => {}
             (Some(low_id), None) => {
-                let bound = high.number.unwrap_or(Count::Known(0));
+                let bound = high.number.unwrap_or(Count::from(0u32));
                 let most = bound.less(less);
                 flow.facts.at_most(low_id, most);
                 self.hints.said(Fact::Most(low_id), most, shown.0, shown.1);
                 // (nothing is below 0)
-                if Count::Known(less).at_most(bound).may() {
+                if Count::from(less).at_most(bound).may() {
                     self.read_bounded(low, shown.0);
                 }
             }
             (None, Some(high)) => {
-                let least = low.number.unwrap_or(Count::Known(0)).plus(less);
+                let least = low.number.unwrap_or(Count::from(0u32)).plus(less);
                 flow.facts.at_least(high, least);
                 self.hints.said(Fact::Least(high), least, shown.0, shown.1);
             }
             (Some(low_id), Some(high_id)) => {
                 let pair = self.sums.pair_made(low_id, high_id);
                 flow.facts.ordered(pair, strict);
-                self.hints.said(Fact::Order(pair), Count::Known(less), shown.0, shown.1);
+                self.hints.said(Fact::Order(pair), Count::from(less), shown.0, shown.1);
                 // (what is above another value is above 0)
-                flow.facts.at_least(high_id, Count::Known(less));
+                flow.facts.at_least(high_id, Count::from(less));
                 if let Some(most) = self.most(high) {
                     flow.facts.at_most(low_id, most.less(less));
                     self.read_bounded(low, shown.0);
@@ -480,8 +483,10 @@ impl<'a> Checker<'a> {
         // What is 0 or not: `x != 0` says that `x` is at least 1
         let differ = |flow: &mut Flow| {
             for (x, n) in [(&a, &b), (&b, &a)] {
-                if let (Compares::Value(Side { id: Some(x), .. }), Compares::Value(Side { number: Some(Count::Known(0)), .. })) = (x, n) {
-                    flow.facts.at_least(*x, Count::Known(1));
+                if let (Compares::Value(Side { id: Some(x), .. }), Compares::Value(Side { number: Some(n), .. })) = (x, n) {
+                    if n.whole().is_some_and(Whole::is_zero) {
+                        flow.facts.at_least(*x, Count::from(1u32));
+                    }
                 }
             }
         };
@@ -523,7 +528,7 @@ impl<'a> Checker<'a> {
                 let value = flow.facts.value(register);
                 Side { number: None, sum: Sum::value(value), id: Some(value), typed: None }
             }
-            None => Side::of_number(0),
+            None => Side::of_number(0u32),
         };
         self.learn(&mut flow, &counter, count, true, shown);
         self.state = Some(flow);
@@ -935,10 +940,10 @@ impl<'a> Checker<'a> {
     /// type itself, and its name, where that says no more than it does.
     fn at_most_in(&mut self, ty: TyId, most: Count) -> TyId {
         match (self.types().bound(ty), most) {
-            (Some(Count::Known(own)), Count::Known(most)) if own <= most.saturating_add(1) => ty,
+            (Some(Count::Known(own)), Count::Known(most)) if own <= most.plus(Whole::ONE) => ty,
             // (a bound that is not known says all that another does)
             (Some(Count::Open), _) => ty,
-            (_, Count::Known(most)) => self.below(ty, Some(u128::from(most) + 1)),
+            (_, Count::Known(most)) => self.below(ty, Some(most.plus(Whole::ONE))),
             (_, Count::Open) => self.program.types.ranged(ty, Count::Open),
         }
     }
@@ -968,10 +973,10 @@ impl<'a> Checker<'a> {
                 let elem = if len.any().no() { elem } else { self.with_most(elem, &mut joined.into_iter()) };
                 self.program.types.array(len, elem)
             }
-            _ if self.width(ty).is_some() => match most.next().flatten() {
-                Some(most) => self.at_most_in(ty, most),
-                None => ty,
-            },
+            _ if self.width(ty).is_some() => {
+                let first = most.take(count).reduce(|first, _| first);
+                first.flatten().map_or(ty, |most| self.at_most_in(ty, most))
+            }
             _ => {
                 most.take(count).for_each(drop);
                 ty
@@ -1016,9 +1021,13 @@ impl<'a> Checker<'a> {
                 }
             }
             _ => {
-                let count = self.types().count(ty) as usize;
-                let bound = if count == 1 && self.width(ty).is_some() { self.types().bound(ty) } else { None };
-                out.resize(out.len() + count.max(usize::from(bound.is_some())), bound);
+                // (that of a wide integer is said of its first register)
+                let (first, count) = (out.len(), self.types().count(ty) as usize);
+                let bound = if self.width(ty).is_some() { self.types().bound(ty) } else { None };
+                out.resize(first + count.max(usize::from(bound.is_some())), None);
+                if bound.is_some() {
+                    out[first] = bound;
+                }
             }
         }
     }
@@ -1092,7 +1101,7 @@ impl<'a> Checker<'a> {
     /// its end, and its end at most the length (reference 4.8). A start
     /// not written is 0, and an end not written is the length.
     pub(super) fn range_proven(&self, start: Option<&Side>, end: Option<&Side>, len: Option<&Side>) -> bool {
-        let zero = Side::of_number(0);
+        let zero = Side::of_number(0u32);
         let start = start.unwrap_or(&zero);
         let ends = match (end, len) {
             (Some(end), Some(len)) => self.at_most(end, len, false),
@@ -1131,9 +1140,9 @@ impl<'a> Checker<'a> {
     }
 
     /// How many values an unsigned integer type has, without its range.
-    pub(super) fn width(&self, ty: TyId) -> Option<u128> {
+    pub(super) fn width(&self, ty: TyId) -> Option<Whole> {
         match self.types().int(ty) {
-            Some((bits, false)) => Some(1u128 << bits),
+            Some((bits, false)) => Some(Whole::power(bits)),
             _ => None,
         }
     }
@@ -1153,14 +1162,14 @@ impl<'a> Checker<'a> {
             Ty::Is(ty) if self.width(ty).is_some() => self.types().bound(ty),
             _ => None,
         };
-        Operand { range: bound.and_then(Count::known).map(u128::from), open: matches!(bound, Some(Count::Open)), known }
+        Operand { range: bound.and_then(Count::whole), open: matches!(bound, Some(Count::Open)), known }
     }
 
     /// The type of a value below `range`, of the unsigned type `ty`.
-    pub(super) fn below(&mut self, ty: TyId, range: Option<u128>) -> TyId {
+    pub(super) fn below(&mut self, ty: TyId, range: Option<Whole>) -> TyId {
         let base = self.program.types.base(ty);
         match (range, self.width(base)) {
-            (Some(range), Some(width)) if range < width => self.program.types.ranged(base, range as u64),
+            (Some(range), Some(width)) if range < width => self.program.types.ranged(base, range),
             _ => base,
         }
     }
@@ -1217,7 +1226,7 @@ impl<'a> Checker<'a> {
         let mut side = |value: &Expr, operand: &Operand| {
             let mut side = self.side(value)?;
             if side.number.is_none() {
-                side.typed = Count::least(side.typed.into_iter().chain(operand.range.map(|range| Count::Known((range - 1) as u64))));
+                side.typed = Count::least(side.typed.into_iter().chain(operand.range.map(|range| range.less(Whole::ONE).into())));
             }
             Some(side)
         };
@@ -1230,19 +1239,19 @@ impl<'a> Checker<'a> {
     /// What a member of a set is known to be below: its range, a
     /// constant's value and one more, or all that its type holds. None
     /// for what is not unsigned.
-    fn bound_of(&self, ty: TyId, site: Option<&Expr>) -> Option<u128> {
+    fn bound_of(&self, ty: TyId, site: Option<&Expr>) -> Option<Whole> {
         if let TyKind::Lit(set) = self.types().written(ty) {
             return match set {
                 LitSet::Ints(values) => {
-                    values.iter().try_fold(0u128, |most, v| if v.is_negative() { None } else { Some(most.max(v.to_u128()? + 1)) })
+                    values.iter().try_fold(Whole::ZERO, |most, v| Some(most.max(Whole::of(v)?.plus(Whole::ONE))))
                 }
                 LitSet::Floats(_) => None,
             };
         }
         let width = self.width(ty)?;
         match site.and_then(Expr::known) {
-            Some((Const::Int(n), _)) if !n.is_negative() => n.to_u128().map(|n| n + 1),
-            _ => Some(self.types().bound(ty).map_or(width, |bound| bound.laid().into())),
+            Some((Const::Int(n), _)) if !n.is_negative() => Whole::of(&n).map(|n| n.plus(Whole::ONE)),
+            _ => Some(self.types().bound(ty).map_or(width, known_bound)),
         }
     }
 
@@ -1260,7 +1269,7 @@ impl<'a> Checker<'a> {
         // (a literal has no type to hold the others)
         let own = |ty: TyId| match self.types().written(ty) {
             TyKind::Lit(_) => None,
-            _ => Some(self.types().bound(ty).map(|bound| bound.laid().into()).or(self.width(ty)).unwrap_or(width)),
+            _ => Some(self.types().bound(ty).map(known_bound).or(self.width(ty)).unwrap_or(width)),
         };
         let widest = members.iter().filter_map(|&(ty, _)| own(ty)).max();
         let first = members.iter().map(|&(ty, _)| ty).find(|&ty| self.types().same(self.types().base(ty), agreed) && own(ty) == widest);
@@ -1268,7 +1277,7 @@ impl<'a> Checker<'a> {
         if members.iter().all(|&(ty, _)| ty == first) && self.is_named(first) {
             return first;
         }
-        let mut most = 0;
+        let mut most = Whole::ZERO;
         for (ty, site) in members {
             match self.bound_of(ty, site) {
                 Some(bound) => most = most.max(bound),
@@ -1277,20 +1286,33 @@ impl<'a> Checker<'a> {
         }
         match own(first) {
             Some(own) if own == most => first,
-            _ if most == 0 => agreed,
+            _ if most.is_zero() => agreed,
             _ => self.below(agreed, Some(most)),
         }
     }
+}
+
+/// The bound of a range, and 1 for one that is not known.
+fn known_bound(bound: Count) -> Whole {
+    bound.whole().unwrap_or(Whole::ONE)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const U32: u128 = 1 << 32;
+    const U32: u64 = 1 << 32;
 
-    fn ranged(n: u128) -> Operand {
-        Operand { range: Some(n), ..Operand::default() }
+    fn ranged(n: u64) -> Operand {
+        Operand { range: Some(n.into()), ..Operand::default() }
+    }
+
+    fn operator_range(op: BinOp, a: &Operand, b: &Operand, width: u64, in_order: impl FnOnce() -> bool) -> Option<u64> {
+        super::operator_range(op, a, b, width.into(), in_order).map(Whole::narrow)
+    }
+
+    fn shift_range(op: BinOp, a: &Operand, count: &Operand, width: u64) -> Option<u64> {
+        super::shift_range(op, a, count, width.into()).map(Whole::narrow)
     }
 
     fn number(n: i64) -> Operand {
@@ -1301,7 +1323,7 @@ mod tests {
         Operand::default()
     }
 
-    fn range(op: BinOp, a: &Operand, b: &Operand) -> Option<u128> {
+    fn range(op: BinOp, a: &Operand, b: &Operand) -> Option<u64> {
         operator_range(op, a, b, U32, || false)
     }
 

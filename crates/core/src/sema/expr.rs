@@ -23,6 +23,7 @@ use super::generics::Receiver;
 use super::hir::{self, Arrives, Builtin, Conversion, Expr, ExprKind, Place, Stmt, Ty};
 use super::types::{Class, TyId, TyKind, Types};
 use super::values::Set;
+use super::whole::Whole;
 use super::worked::{Promise, Worked};
 use crate::span::Span;
 use crate::syntax::ast::{self, BinOp, ExprId, UnOp};
@@ -205,7 +206,7 @@ impl<'a> Checker<'a> {
         let align = self.types().align(of).max(1);
         let start = BigInt::from(crate::data::DATA_START.div_ceil(align) * align);
         let ptr = Expr { kind: ExprKind::Const(Const::Int(start)), ty: is(many), span };
-        self.slice_of(ptr, Count::Known(0), want, span)
+        self.slice_of(ptr, Count::from(0u32), want, span)
     }
 
     /// A string of one character, or of one byte, given to an integer: it
@@ -522,7 +523,7 @@ impl<'a> Checker<'a> {
                 if let (false, Some((Const::Int(n), _)), Some(_), Some((least, most))) =
                     (branded, value.known(), self.width(have), self.types().int_range(want))
                 {
-                    if BigInt::from(least) <= n && n <= BigInt::from(most) {
+                    if least <= n && n <= most {
                         // (every value it can be is a value of the type:
                         // nothing is lost, and nothing is masked)
                         let base = self.program.types.base(want);
@@ -710,7 +711,12 @@ impl<'a> Checker<'a> {
         if boolean && !(matches!(op, BinOp::Eq | BinOp::Ne) || bitwise) {
             return Some(format!("'{text}' cannot be applied to bool: cast it to an integer first"));
         }
-        None
+        match ty {
+            Ty::Is(ty) if matches!(op, BinOp::Div | BinOp::Rem) && self.types().limbs(*ty).is_some() => {
+                Some(format!("operator '{text}' on {} is not supported yet", self.show(*ty)))
+            }
+            _ => None,
+        }
     }
 
     /// Why a literal type cannot take a type, if it can't, and where to say it.
@@ -1195,7 +1201,6 @@ impl<'a> Checker<'a> {
             // Saturated: the nearest value of the type, and 0 for no number
             (Conversion::Within, Const::Float(f)) if types.is_int(to) => {
                 let (least, most) = types.int_range(to)?;
-                let (least, most) = (BigInt::from(least), BigInt::from(most));
                 let value = if f.value.is_nan() {
                     BigInt::zero()
                 } else if f.value.is_infinite() {
@@ -2964,7 +2969,7 @@ impl<'a> Checker<'a> {
             let base = self.program.types.base(to);
             // No instruction saturates to a range: the type with none, then
             // `min`, whose value has the range
-            if how == ast::Conversion::Within && self.types().is_float(from) {
+            if how == ast::Conversion::Within && self.types().is_float(from) && self.types().limbs(to).is_none() {
                 let (written, target) = (value.span.text(self.source), self.ast.ty(ty).span.text(self.source));
                 let (shown, a_from) = (self.show(to), self.types().show_a(from));
                 let bits = self.types().int(base).map_or(32, |(bits, _)| bits);
@@ -2993,7 +2998,7 @@ impl<'a> Checker<'a> {
                 None => self.worked(&cast),
             };
             // (one that is not below every bound may be below this one)
-            if let (Some(number), Some(below)) = (known, below.known()) {
+            if let (Some(number), Some(below)) = (known, below.whole()) {
                 let promise = Promise { written: format!("{} to {}", name.unwrap_or(shown_from), self.show(to)), number, below, span };
                 match &promise.number {
                     Worked::Number(number) => {
@@ -3010,7 +3015,7 @@ impl<'a> Checker<'a> {
             let at = span.end - after.trim_start().len() as u32;
             let mut cast = cast;
             cast.ty = is(to);
-            return self.promised(cast, Some(below.laid()), at);
+            return self.promised(cast, Some(below.whole().unwrap_or(Whole::ONE)), at);
         }
         // A plain pointer is never 0: a cast of a constant that gives the
         // address 0 is refused, whatever the constant's type, where the
@@ -3763,9 +3768,10 @@ impl<'a> Checker<'a> {
                 let ty = value.ty();
                 match self.types().int(ty) {
                     Some((bits, _)) if bits <= 64 => {}
-                    _ => {
+                    int => {
+                        let what = if int.is_some() { "integer of at most 64 bits" } else { "integer type" };
                         let shown = self.show(ty);
-                        self.error(value.span.start, format!("{name} requires an integer type, got {shown}"));
+                        self.error(value.span.start, format!("{name} requires an {what}, got {shown}"));
                         return Expr::error(span);
                     }
                 }
@@ -3877,10 +3883,10 @@ impl<'a> Checker<'a> {
         let mut least: Option<Count> = None;
         for value in &values {
             let bound = match (&value.ty, value.known()) {
-                (_, Some((Const::Int(n), _))) if !n.is_negative() => (n + BigInt::one()).to_u64().map(Count::Known),
+                (_, Some((Const::Int(n), _))) if !n.is_negative() => Whole::of(&(n + 1)).map(Count::from),
                 (Ty::Is(ty), _) => self.types().bound(*ty),
                 (Ty::Lit(LitSet::Ints(all)), _) => {
-                    all.iter().max().filter(|n| !n.is_negative()).and_then(|n| (n + BigInt::one()).to_u64()).map(Count::Known)
+                    all.iter().max().filter(|n| !n.is_negative()).and_then(|n| Whole::of(&(n + 1))).map(Count::from)
                 }
                 _ => None,
             };
@@ -4730,6 +4736,11 @@ pub fn cast_rule(
     let (from_int, to_int) = (types.int(from), types.int(to));
     let (from_float, to_float) = (types.is_float(from), types.is_float(to));
     let from_bool = types.is_bool(from);
+    // (no instruction converts between a float and an integer that wide)
+    let wide = |ty: TyId| types.limbs(ty).is_some();
+    if plain && (wide(from) && to_float || from_float && wide(to)) {
+        return Err(NoCast::new(cannot, "not supported yet"));
+    }
     match how {
         ast::Conversion::As => {
             if from == to || types.widens(from, to) {
@@ -4743,15 +4754,16 @@ pub fn cast_rule(
                 Err(NoCast::new(format!("{} on {a_from} rounds to {shown_to}", what("as")), fix))
             } else {
                 let from_bits = from_int.map_or(32, |(bits, _)| bits);
-                let (to_bits, _) = to_int.unwrap();
-                if from_bits > 32 && to_bits <= 32 {
+                // (of a register nothing is dropped)
+                let to_bits = to_int.unwrap().0.max(32);
+                if from_bits > to_bits {
                     // (`to` makes no value of a function type)
                     let fix = match (to_func, written) {
                         (false, _) => fix,
                         (true, "") => format!("{fix}, to u32, then as the function type"),
                         (true, _) => format!("write ({written} to u32) as {shown_to}"),
                     };
-                    Err(NoCast::new(format!("{} on {a_from} drops its high 32 bits", what("as")), fix))
+                    Err(NoCast::new(format!("{} on {a_from} drops its high {} bits", what("as"), from_bits - to_bits), fix))
                 } else {
                     Ok(Some(Conversion::Convert))
                 }
@@ -4779,8 +4791,8 @@ pub fn cast_rule(
             }
         }
         ast::Conversion::Within => match (from_float, to_int) {
-            (true, Some((bits, _))) if bits >= 32 => Ok(Some(Conversion::Within)),
-            (true, Some((_, signed))) if types.bound(to).is_none() => {
+            (true, Some((32 | 64, _))) => Ok(Some(Conversion::Within)),
+            (true, Some((..=32, signed))) if types.bound(to).is_none() => {
                 let (least, most) = types.int_range(to).unwrap();
                 let clamp = if signed {
                     format!("saturate to 32 bits, then to {shown_to}'s range, max(min({x} within i32, {most}), {least}) as {shown_to}")

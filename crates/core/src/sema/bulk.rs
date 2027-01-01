@@ -183,7 +183,7 @@ impl<'a> Checker<'a> {
                         if self.too_many(from.known, cell, at) {
                             return;
                         }
-                        from.known.map(Count::Known)
+                        from.known.map(Count::from)
                     }
                     None => match *self.types().kind(value_of.ty()) {
                         TyKind::Slice { .. } => None,
@@ -318,9 +318,9 @@ impl<'a> Checker<'a> {
     fn count_filled(&mut self, count: Option<Side>, width: Count, target: Span) {
         let (Some(Side { number: None, id: Some(id), .. }), Some(width @ 2..)) = (count, width.known()) else { return };
         let Some(state) = &mut self.state else { return };
-        state.facts.filled(id, Count::Known(MOST_BYTES / width));
+        state.facts.filled(id, Count::from(MOST_BYTES / width));
         self.hints.since = self.made.get();
-        self.hints.said(Fact::Filled(id), Count::Known(0), Shown::of(target), Shown::of(target));
+        self.hints.said(Fact::Filled(id), Count::from(0u32), Shown::of(target), Shown::of(target));
     }
 
     /// What a value is to a range of elements of a type, by its own type,

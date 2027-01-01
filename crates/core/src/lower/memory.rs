@@ -379,6 +379,11 @@ impl FuncLower<'_> {
             .collect()
     }
 
+    /// Those of an integer of `n` limbs.
+    pub(super) fn limb_accesses(&self, n: usize) -> Vec<Access> {
+        self.wide_accesses(8 * n as u64)
+    }
+
     fn wide_accesses(&self, size: u64) -> Vec<Access> {
         wide_parts(size)
             .into_iter()
@@ -416,7 +421,7 @@ impl FuncLower<'_> {
                 }
                 n
             }
-            _ => 1,
+            _ => self.limbs(types.bare(ty)).map_or(1, |n| most.min(n as u64)),
         }
     }
 
@@ -438,7 +443,7 @@ impl FuncLower<'_> {
             return self.load_holding(ty, ptr, offset);
         }
         let accesses = self.accesses(ty);
-        self.load_accesses(&accesses, self.is_slice(ty), self.compound(ty), ptr, offset)
+        self.load_accesses(&accesses, self.is_slice(ty) || self.limbs(ty).is_some(), self.compound(ty), ptr, offset)
     }
 
     fn load_accesses(&mut self, accesses: &[Access], slice: bool, compound: bool, ptr: Instr, offset: u32) -> Vec<Instr> {
@@ -1244,6 +1249,9 @@ impl FuncLower<'_> {
         let (slice, compound) = (self.is_slice(ty), self.compound(ty));
         let values = if slice || compound { self.values(value) } else { vec![self.expr(value).0] };
         let to = base(self);
+        if let Some(n) = self.limbs(ty) {
+            return self.store_limbs(n, to, offset, values, out);
+        }
         if !slice && !compound {
             match (accesses.first(), values.into_iter().next()) {
                 (Some(access), Some(value)) => out.push(Instr::store(access.store, offset, to, value)),
@@ -1276,6 +1284,9 @@ impl FuncLower<'_> {
         if self.program.types.holds_enum(ty) && self.program.types.size(ty).number() > 0 {
             return self.store_computed(ty, (to, 0), values, out);
         }
+        if let Some(n) = self.limbs(ty) {
+            return self.store_limbs(n, to, 0, values, out);
+        }
         let accesses = self.accesses(ty);
         self.store_accesses(&accesses, self.is_slice(ty), to, 0, values, out);
     }
@@ -1292,7 +1303,7 @@ impl FuncLower<'_> {
     /// it, all the parts go on the stack, each above its address, before
     /// the stores run. A value that arrives on the stack in one piece
     /// waits in locals of the compiler's own.
-    fn store_accesses(&mut self, accesses: &[Access], slice: bool, ptr: Instr, base: u32, values: Vec<Instr>, out: &mut Vec<Instr>) {
+    pub(super) fn store_accesses(&mut self, accesses: &[Access], slice: bool, ptr: Instr, base: u32, values: Vec<Instr>, out: &mut Vec<Instr>) {
         let n = accesses.len();
         if n == 0 {
             self.unused_address(ptr, out);

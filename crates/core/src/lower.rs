@@ -16,6 +16,7 @@ use std::ops::Range;
 
 use crate::sema::hir::{self, Builtin, Conversion, Expr, ExprKind, Place, Program, Stmt, Target, Ty};
 use crate::sema::types::{TyId, TyKind, Types, ValType};
+use crate::sema::whole::Whole;
 use crate::sema::MAX_REGISTERS;
 use crate::span::Span;
 use crate::syntax::ast::BinOp;
@@ -27,6 +28,7 @@ mod host;
 mod memory;
 mod optionals;
 mod tested;
+mod wide;
 
 /// The function a false `assert` calls in a test build, with the offset of
 /// the assert in its source, before it traps.
@@ -321,16 +323,7 @@ pub fn lower(program: &Program, build: &Build) -> Result<Module, Vec<Diagnostic>
     }
     exports.sort_by_key(|(at, _)| *at);
     module.exports = exports.into_iter().map(|(_, export)| export).collect();
-    for helper in helpers {
-        module.funcs.push(match helper {
-            Helper::MulHi => mul_hi(),
-            Helper::CastNot0 => cast_check(None),
-            Helper::CastBelow(ty) => cast_check(Some(ty)),
-            Helper::Fits(_) | Helper::Below | Helper::AtMost => tested::test(helper),
-            Helper::Viewed => tested::viewed(),
-            Helper::Ended(size) => tested::ended(size),
-        });
-    }
+    wide::add_helpers(&mut module, helpers, imports + written);
     module.report.sites = sites;
     if errors.is_empty() {
         Ok(module)
@@ -617,9 +610,12 @@ struct Exit {
 }
 
 /// The functions the compiler adds to a module, each once, after the
-/// program's own, in the order they are first called.
+/// program's own (`wide::add_helpers`).
 #[derive(Clone, Copy, PartialEq)]
 enum Helper {
+    /// An operation on integers of so many limbs, which are wider than 64
+    /// bits
+    Wide(u8, wide::Wide),
     MulHi,
     /// Of a test build: gives a number made a plain pointer back, or
     /// fails where it is 0
@@ -627,9 +623,13 @@ enum Helper {
     /// Of a test build: gives a number cast to a ranged type back, or
     /// fails where it is not below the bound
     CastBelow(ValType),
+    /// The same of one of so many limbs
+    CastBelowWide(u8),
     /// Of a build that tests its proofs: gives a value back, or fails where
     /// it is not one of so many numbers from a least one on
     Fits(ValType),
+    /// The same of an integer of so many limbs: from a least one to a most
+    FitsWide(u8),
     /// Or where it is not below another
     Below,
     /// Or where it is more than another
@@ -728,8 +728,7 @@ fn narrow(program: &Program, ty: TyId) -> Option<(u16, bool)> {
 fn holds_range(program: &Program, to: TyId, from: TyId) -> bool {
     let types = &program.types;
     let (Some(bound), Some((bits, signed))) = (types.bound(from), types.int(to)) else { return false };
-    let most = types.bound(to).map_or(1u128 << (bits - u16::from(signed)), |bound| bound.number().into());
-    u128::from(bound.number()) <= most
+    bound.at_most(types.bound(to).unwrap_or(Whole::power(bits - u16::from(signed)).into())).may()
 }
 
 impl<'a> FuncLower<'a> {
@@ -1261,12 +1260,12 @@ impl<'a> FuncLower<'a> {
     }
 
     /// Whether a value of the type is no one wasm value but its parts: a
-    /// struct, a tuple, an array, a slice, or an enum of more registers
-    /// than its tag.
+    /// struct, a tuple, an array, a slice, an integer wider than 64 bits, or
+    /// an enum of more registers than its tag.
     fn compound(&self, ty: TyId) -> bool {
         match self.program.types.held(ty) {
             TyKind::Tuple(_) | TyKind::Array { .. } | TyKind::Slice { .. } => true,
-            TyKind::Enum(_) => self.program.types.count(ty) != 1,
+            TyKind::Enum(_) | TyKind::Int { .. } => self.program.types.count(ty) != 1,
             _ => false,
         }
     }
@@ -1391,11 +1390,12 @@ impl<'a> FuncLower<'a> {
             // (several expressions are no one instruction for their value)
             Instr::Beside(_) => false,
             Instr::Call(number, _) => {
-                if *number >= self.imports + self.known.written {
-                    // (a function the compiler adds gives one value)
-                    true
-                } else {
-                    self.known.gives.get(number) == Some(&1)
+                match number.checked_sub(self.imports + self.known.written).map(|at| self.helpers[at as usize]) {
+                    Some(Helper::Wide(n, op)) => op.gives(n) == 1,
+                    Some(Helper::CastBelowWide(_) | Helper::FitsWide(_)) => false,
+                    // (any other function the compiler adds gives one value)
+                    Some(_) => true,
+                    None => self.known.gives.get(number) == Some(&1),
                 }
             }
             // These leave nothing, or take what is on the stack
@@ -1710,7 +1710,7 @@ impl<'a> FuncLower<'a> {
             ExprKind::Payload { of, variant, field } => self.payload(of, *variant, *field),
             ExprKind::View { of, from, to } => self.view_values(of, *from, *to),
             // (a literal given its type is the literal)
-            ExprKind::Convert(_, inner) if self.compound(ty) => self.values(inner),
+            ExprKind::Convert(_, inner) if self.compound(ty) && self.limbs(ty).is_none() => self.values(inner),
             ExprKind::At { address, offset, .. } if self.compound(ty) => self.loaded(address, *offset, ty),
             ExprKind::After(first, second) => self.after_values(first, second, ty),
             _ if !self.compound(ty) => self.single(e, self.val_type(ty).is_some()),
@@ -1722,8 +1722,21 @@ impl<'a> FuncLower<'a> {
                 self.single(e, false)
             }
             ExprKind::Promised { value, claim, at } => self.promised_values(value, claim, *at),
-            // (an address is one register, and so is what a compound
-            // assignment reads of its place)
+            // (an integer of several registers that is computed here)
+            ExprKind::Const(_)
+            | ExprKind::Neg(_)
+            | ExprKind::Complement(_)
+            | ExprKind::Binary(..)
+            | ExprKind::ShrExact(..)
+            | ExprKind::Convert(..)
+            | ExprKind::Builtin(..)
+            | ExprKind::Stored
+                if self.limbs(ty).is_some() =>
+            {
+                self.wide_values(e, self.program.types.count(ty) as usize)
+            }
+            // (an address is one register, and so is any other value that a
+            // compound assignment reads of its place)
             ExprKind::At { .. }
             | ExprKind::Move { .. }
             | ExprKind::Offset { .. }
@@ -1734,14 +1747,14 @@ impl<'a> FuncLower<'a> {
             ExprKind::Const(_)
             | ExprKind::Neg(_)
             | ExprKind::Complement(_)
-            | ExprKind::Not(_)
             | ExprKind::Binary(..)
             | ExprKind::ShrExact(..)
+            | ExprKind::Convert(..)
+            | ExprKind::Builtin(..)
+            | ExprKind::Not(_)
             | ExprKind::Compare(..)
             | ExprKind::And(..)
             | ExprKind::Or(..)
-            | ExprKind::Convert(..)
-            | ExprKind::Builtin(..)
             | ExprKind::Tag(_)
             | ExprKind::Held { .. }
             | ExprKind::IsNone { .. }
@@ -1936,6 +1949,14 @@ impl<'a> FuncLower<'a> {
                         match (self.val_type(from), self.val_type(to)) {
                             (Some(ValType::I32), Some(ValType::I64)) => {
                                 out.push(Instr::Op(if signed { Op::I64ExtendI32S } else { Op::I64ExtendI32U }, Vec::new()))
+                            }
+                            // (the limbs above it are zeros: it has no sign)
+                            _ if self.limbs(to).is_some() => {
+                                if self.val_type(from) == Some(ValType::I32) {
+                                    out.push(Instr::Op(Op::I64ExtendI32U, Vec::new()));
+                                }
+                                let (has, n) = (self.program.types.count(from), self.program.types.count(to));
+                                out.extend((has..n).map(|_| Instr::I64Const(0)));
                             }
                             (Some(ValType::F32), Some(ValType::F64)) => out.push(Instr::Op(Op::F64PromoteF32, Vec::new())),
                             // (a pointer to an array, for a slice: its length beside it)
@@ -2513,6 +2534,7 @@ impl<'a> FuncLower<'a> {
         match &e.kind {
             ExprKind::Error | ExprKind::AtFloat => unreachable!("a program with errors is not lowered"),
             ExprKind::Known { .. } => unreachable!("what a known number is written as is no known number"),
+            ExprKind::Const(_) | ExprKind::Local(..) | ExprKind::Global(..) if self.limbs(ty).is_some() => (self.whole(e), true),
             ExprKind::Const(_) | ExprKind::Size(_) | ExprKind::Local(..) | ExprKind::Global(..) | ExprKind::Data(_) => (self.leaf(e), true),
             ExprKind::Promised { value, claim, at } => self.promised(value, claim, *at, ty),
             ExprKind::Tuple { .. }
@@ -2521,6 +2543,18 @@ impl<'a> FuncLower<'a> {
             | ExprKind::After(..)
             | ExprKind::Variant { .. }
             | ExprKind::Payload { .. } => (self.whole(e), true),
+            // (an integer of several registers)
+            ExprKind::Neg(_)
+            | ExprKind::Complement(_)
+            | ExprKind::Binary(..)
+            | ExprKind::ShrExact(..)
+            | ExprKind::Convert(..)
+            | ExprKind::Builtin(..)
+            | ExprKind::Stored
+                if self.limbs(ty).is_some() =>
+            {
+                (self.whole(e), true)
+            }
             ExprKind::Tag(of) => (self.tag(of), true),
             ExprKind::None => (self.whole(e), true),
             ExprKind::Coalesce { .. } => (self.coalesce(e), true),
@@ -2579,11 +2613,17 @@ impl<'a> FuncLower<'a> {
     /// (Of the typed tree of a test build alone) A value that goes through
     /// a function that fails where the cast is not true, and gives it back.
     #[inline(never)]
-    fn cast(&mut self, value: &Expr, below: Option<u64>, at: u32, ty: TyId) -> (Instr, bool) {
+    fn cast(&mut self, value: &Expr, below: Option<Whole>, at: u32, ty: TyId) -> (Instr, bool) {
         let vt = self.val_type(ty);
         // (the type the cast is written to: what its value is given to
         // may be a type without the range, as an element of a literal is)
         let written = value.ty();
+        if let (Some(n), Some(bound)) = (self.limbs(ty), below) {
+            let mut args = self.values(value);
+            args.extend(Self::constant_limbs(&bound.into(), n));
+            args.push(Instr::I32Const(self.site(at, Fault::Cast { ty: self.program.types.show(written), below })));
+            return (Instr::Call(self.helper(Helper::CastBelowWide(n as u8)), args), true);
+        }
         let (value, normalized) = self.expr(value);
         // (what is compared with a bound is the value the cast gives)
         let (value, normalized) = match below {
@@ -2593,8 +2633,8 @@ impl<'a> FuncLower<'a> {
         let site = self.site(at, Fault::Cast { ty: self.program.types.show(written), below });
         let args = match (below, vt) {
             (None, _) => vec![value, Instr::I32Const(site)],
-            (Some(bound), Some(ValType::I64)) => vec![value, Instr::I64Const(bound as i64), Instr::I32Const(site)],
-            (Some(bound), _) => vec![value, Instr::I32Const(bound as u32 as i32), Instr::I32Const(site)],
+            (Some(bound), Some(ValType::I64)) => vec![value, Instr::I64Const(bound.narrow() as i64), Instr::I32Const(site)],
+            (Some(bound), _) => vec![value, Instr::I32Const(bound.narrow() as u32 as i32), Instr::I32Const(site)],
         };
         let helper = match (below, vt) {
             (None, _) => Helper::CastNot0,
@@ -2663,6 +2703,9 @@ impl<'a> FuncLower<'a> {
         let operand = a.ty();
         if self.is_slice(operand) {
             return self.compare_slices(op, a, b);
+        }
+        if let Some(n) = self.limbs(operand) {
+            return self.wide_compare(op, a, b, n);
         }
         let op = compare_op(op, self.val_type(operand).unwrap_or(ValType::I32), matches!(self.program.types.int(operand), Some((_, true))));
         let a = self.kept(a);
@@ -3079,6 +3122,9 @@ impl<'a> FuncLower<'a> {
         if let Some(Const::Int(n)) = count.constant() {
             return if wide { Instr::I64Const(low_bits(n) as i64) } else { Instr::I32Const(low_bits(n) as u32 as i32) };
         }
+        if self.limbs(count.ty()).is_some() {
+            return self.convert(Conversion::Convert, count, if wide { TyId::U64 } else { TyId::U32 }).0;
+        }
         let count_wide = self.val_type(count.ty()) == Some(ValType::I64);
         let signed = matches!(self.program.types.int(count.ty()), Some((_, true)));
         if let (true, Some(counted)) = (wide, self.wide_count(count)) {
@@ -3129,6 +3175,16 @@ impl<'a> FuncLower<'a> {
         let a = written(a);
         if let Some(wide) = self.convert_to_wide(how, a, to) {
             return wide;
+        }
+        // Of an integer wider than 64 bits its lowest limb is taken, and
+        // then as of any number of 64 bits
+        if let Some(n) = self.limbs(a.ty()) {
+            let mut low = self.low_limb(a, n);
+            if self.val_type(to) == Some(ValType::I32) {
+                low.push(Instr::Op(Op::I32WrapI64, Vec::new()));
+            }
+            let clean = narrow(self.program, to).is_none() || holds_range(self.program, to, a.ty());
+            return (Instr::Beside(low), clean);
         }
         let (value, clean) = self.expr(a);
         self.converted(how, (value, clean), a.ty(), to)

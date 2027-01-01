@@ -406,7 +406,7 @@ impl Facts {
     }
 
     pub fn least(&self, sum: Value) -> Count {
-        self.least.get(sum).copied().unwrap_or(Count::Known(0))
+        self.least.get(sum).copied().unwrap_or(Count::from(0u32))
     }
 
     /// The sum is at most `most`: the tighter of that and what was known.
@@ -635,7 +635,11 @@ impl Flow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use Count::Known;
+
+    #[allow(non_snake_case)]
+    fn Known(n: u32) -> Count {
+        n.into()
+    }
 
     #[test]
     fn a_map_is_shared_by_its_copies() {

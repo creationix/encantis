@@ -22,7 +22,7 @@ impl Const {
     pub fn bytes(&self, size: usize) -> Vec<u8> {
         match self {
             Const::Bool(b) => vec![*b as u8],
-            Const::Int(v) => low_bits(v).to_le_bytes()[..size.min(8)].to_vec(),
+            Const::Int(v) => limbs_of(v, size.div_ceil(8)).iter().flat_map(|limb| limb.to_le_bytes()).take(size).collect(),
             Const::Float(f) => match size {
                 4 => f.to_f32().to_bits().to_le_bytes().to_vec(),
                 8 => f.value.to_bits().to_le_bytes().to_vec(),
@@ -251,7 +251,7 @@ impl LitSet {
 /// Whether an integer is a value of a type.
 pub fn int_fits(types: &Types, value: &BigInt, ty: TyId) -> bool {
     match types.int_range(ty) {
-        Some((least, most)) => *value >= BigInt::from(least) && *value <= BigInt::from(most),
+        Some((least, most)) => *value >= least && *value <= most,
         None => false,
     }
 }
@@ -375,6 +375,12 @@ pub fn low_bits(value: &BigInt) -> u64 {
     let modulus = BigInt::from(1u8) << 64;
     let wrapped: BigInt = ((value % &modulus) + &modulus) % &modulus;
     wrapped.to_u64().unwrap_or(0)
+}
+
+/// An integer constant as so many numbers of 64 bits, the lowest first:
+/// what the registers and the bytes of its type hold.
+pub fn limbs_of(value: &BigInt, n: usize) -> Vec<u64> {
+    (0..n as u32).map(|i| low_bits(&(value >> (64 * i)))).collect()
 }
 
 /// The number of an expression of constants, float arithmetic and

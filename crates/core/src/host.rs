@@ -27,6 +27,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::sema::types::{TyId, TyKind, Types};
+use crate::sema::whole::Whole;
 
 /// A check of a value's registers, each named by its place among them. One
 /// that is held in the slot of an enum's payload may be wider there: its
@@ -59,6 +60,9 @@ pub enum Wrong {
     ElementsPastEnd { address: u32, each: u64 },
     /// An unsigned number, of 64 bits where `wide`, is above this one.
     Above { register: u32, most: u64, wide: bool },
+    /// A number of so many registers of 64 bits, from this one on, the lowest
+    /// first, is above this one.
+    AboveWide { register: u32, limbs: u32, most: Whole },
     /// A signed number of so many bits is not its own sign extension.
     NotExtended { register: u32, bits: u16 },
     /// A tag is none of an enum of so many variants.
@@ -77,7 +81,7 @@ impl Wrong {
             | Wrong::PastEnd { .. }
             | Wrong::ElementsPastEnd { .. }
             | Wrong::Misaligned { .. } => false,
-            Wrong::Above { .. } | Wrong::NotExtended { .. } | Wrong::NoVariant { .. } => true,
+            Wrong::Above { .. } | Wrong::AboveWide { .. } | Wrong::NotExtended { .. } | Wrong::NoVariant { .. } => true,
         }
     }
 }
@@ -204,6 +208,10 @@ impl Edge<'_> {
         let (bits, signed) = self.types.int(ty)?;
         if signed {
             return (bits < 32).then_some(Wrong::NotExtended { register: at, bits });
+        }
+        if let Some(limbs) = self.types.limbs(ty) {
+            let most = self.types.bound(ty)?.whole()?.less(Whole::ONE);
+            return Some(Wrong::AboveWide { register: at, limbs: limbs as u32, most });
         }
         let all = u64::MAX >> (64 - bits);
         let most = self.types.bound(ty).map_or(all, |bound| bound.number() - 1);

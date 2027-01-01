@@ -11,9 +11,12 @@
 
 use std::collections::HashMap;
 
+use num_bigint::BigInt;
+
 use super::consts::LitSet;
 use super::count::{Answer, Count};
 use super::hir::FuncId;
+use super::whole::Whole;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TyId(u32);
@@ -464,6 +467,9 @@ impl TyId {
     pub const F32: TyId = TyId(11);
     pub const F64: TyId = TyId(12);
     pub const NONE: TyId = TyId(13);
+    pub const U128: TyId = TyId(14);
+    pub const U256: TyId = TyId(15);
+    pub const U512: TyId = TyId(16);
 }
 
 impl Default for Types {
@@ -496,6 +502,9 @@ impl Default for Types {
             TyKind::F32,
             TyKind::F64,
             TyKind::None,
+            int(128, false),
+            int(256, false),
+            int(512, false),
         ] {
             types.intern(kind);
         }
@@ -596,7 +605,7 @@ impl Types {
             plain: id,
             unranged: id,
             registers,
-            size: Count::Known(size),
+            size: size.into(),
             laid: size,
             align: size.clamp(1, 8) as u8,
             parts: 1,
@@ -619,9 +628,9 @@ impl Types {
             TyKind::Bool => scalar(1, 1),
             TyKind::Int { bits, signed, bound: Some(bound) } => {
                 let unranged = self.intern(TyKind::Int { bits: *bits, signed: *signed, bound: None });
-                Facts { unranged, unsure: bound.known().is_none(), ..scalar(1, *bits as u64 / 8) }
+                Facts { unranged, unsure: bound.known().is_none(), ..scalar(limbs_of(*bits), *bits as u64 / 8) }
             }
-            TyKind::Int { bits, .. } => scalar(1, *bits as u64 / 8),
+            TyKind::Int { bits, .. } => scalar(limbs_of(*bits), *bits as u64 / 8),
             TyKind::F32 => scalar(1, 4),
             TyKind::F64 => scalar(1, 8),
             TyKind::Lit(_) => Facts { literal: true, untyped: true, ..scalar(1, 0) },
@@ -757,7 +766,7 @@ impl Types {
                 // counts: a payload is a struct, which counts 1 and its fields
                 let mut facts = Facts { enums: true, ..scalar(1, 0) };
                 let mut plain = Vec::with_capacity(variants.len());
-                let (mut widest, mut largest, mut laid) = (0u64, Count::Known(0), 0u64);
+                let (mut widest, mut largest, mut laid) = (0u64, Count::from(0u64), 0u64);
                 // The tag is the smallest unsigned integer that counts the variants
                 let tag = match variants.len() {
                     0..=256 => 1,
@@ -768,7 +777,7 @@ impl Types {
                 for variant in variants {
                     let of = variant.payload.map(|payload| self.facts[payload.0 as usize]);
                     widest = widest.max(of.map_or(0, |of| of.registers));
-                    largest = largest.max(of.map_or(Count::Known(0), |of| of.size));
+                    largest = largest.max(of.map_or(0u64.into(), |of| of.size));
                     laid = laid.max(of.map_or(0, |of| of.laid));
                     facts.align = facts.align.max(of.map_or(1, |of| of.align));
                     facts.parts = facts.parts.saturating_add(of.map_or(1, |of| of.parts));
@@ -812,7 +821,7 @@ impl Types {
                 }
                 // (each element of an array of it is aligned too)
                 facts.laid = fields.next(facts.laid, facts.align);
-                facts.size = if known { Count::Known(facts.laid) } else { Count::Open };
+                facts.size = if known { facts.laid.into() } else { Count::Open };
                 let plain = fields.with(|f| self.facts[f.ty.0 as usize].plain);
                 let unranged = fields.with(|f| self.facts[f.ty.0 as usize].unranged);
                 if plain != *fields {
@@ -947,7 +956,7 @@ impl Types {
             (_, TyKind::Param { class: own, .. }) => own.is_some_and(|own| own.includes(class)),
             // (a range is no type to compute in: what an operator gives is
             // outside it)
-            (Class::Int, TyKind::Int { bound, .. }) => bound.is_none(),
+            (Class::Int, TyKind::Int { bits, bound, .. }) => bound.is_none() && *bits <= 64,
             (Class::Int, _) => false,
             (Class::Float, kind) => matches!(kind, TyKind::F32 | TyKind::F64),
             (Class::Ord, kind) => matches!(kind, TyKind::Int { .. } | TyKind::F32 | TyKind::F64 | TyKind::Many { .. }),
@@ -1128,9 +1137,8 @@ impl Types {
         // type it is read as, so it is that type; what is only read may be
         // any type that is read alike
         let target = |writes: bool| if writes { Asked::Same } else { Asked::Reads };
-        // How many values an unsigned type or a range of it has: none where
-        // those of 64 bits and more are not counted
-        let values = |bits: u16, bound: Option<Count>| bound.or((bits < 64).then(|| Count::Known(1 << bits)));
+        // How many values an unsigned type or a range of it has
+        let values = |bits: u16, bound: Option<Count>| bound.unwrap_or(Whole::power(bits).into());
         // What is there is a value of its optional, with the same bits, and
         // converts on the way as it does alone; an optional that may be none
         // is no value of anything plain (reference 2.5)
@@ -1165,7 +1173,7 @@ impl Types {
                 | (Slice { mutable: fm, of: ft }, Slice { mutable: tm, of: tt }) => fm == tm && ask(asked, *ft, *tt),
                 (Terminated { elem: fe }, Terminated { elem: te }) => ask(asked, *fe, *te),
                 (Int { bits: fb, signed: fs, bound: n }, Int { bits: tb, signed: ts, bound: m }) => {
-                    fb == tb && fs == ts && values(*fb, *n).zip(values(*tb, *m)).is_some_and(|(n, m)| n.is(m).may())
+                    fb == tb && fs == ts && values(*fb, *n).is(values(*tb, *m)).may()
                 }
                 (Array { len: fl, elem: fe }, Array { len: tl, elem: te }) => fl.is(*tl).may() && ask(asked, *fe, *te),
                 (Tuple(fs), Tuple(ts)) => {
@@ -1190,7 +1198,7 @@ impl Types {
             // address as any address it converts to, and an array or a
             // struct part by part
             (Asked::Reads, Int { bits: fb, signed: fs, bound: n }, Int { bits: tb, signed: ts, bound: m }) => {
-                fb == tb && fs == ts && (m.is_none() || values(*fb, *n).zip(*m).is_some_and(|(n, m)| n.at_most(m).may()))
+                fb == tb && fs == ts && m.is_none_or(|m| values(*fb, *n).at_most(m).may())
             }
             (Asked::Reads, Pointer { .. } | Many { .. } | Terminated { .. }, Pointer { .. } | Many { .. } | Terminated { .. })
             | (Asked::Reads, Slice { .. }, Slice { .. }) => ask(Asked::Widens, from, to),
@@ -1205,12 +1213,11 @@ impl Types {
             (Asked::Widens, Int { bits: fb, signed: fs, bound: fbound }, Int { bits: tb, signed: ts, bound: tbound }) => {
                 // A range fits any integer type that holds all of it
                 if let Some(n) = fbound {
-                    let most = tbound.map_or_else(|| Count::Known(self.int_range(to).unwrap().1 as u64), |to| to.less(1u64));
-                    return n.less(1u64).at_most(most).may();
+                    return n.at_most(tbound.unwrap_or(Whole::power(*tb - u16::from(*ts)).into())).may();
                 }
                 // And a plain unsigned type a range that holds all of it
                 if let Some(n) = tbound {
-                    return !*fs && *fb < 64 && Count::Known(1 << *fb).at_most(*n).may();
+                    return !*fs && Count::from(Whole::power(*fb)).at_most(*n).may();
                 }
                 match (fs, ts) {
                     (false, false) | (true, true) => fb <= tb,
@@ -1615,13 +1622,15 @@ impl Types {
         out
     }
 
-    /// The same with the two numbers that a slice is: each register of a
-    /// value that holds no enum, where it starts, and the scalar it is.
+    /// The same with the two numbers that a slice is, and the limbs of a
+    /// wide integer: each register of a value that holds no enum, where it
+    /// starts, and the scalar it is.
     pub fn layout(&self, ty: TyId) -> Vec<(u64, TyId)> {
         let mut out = Vec::new();
         for (at, ty) in self.leaves(ty) {
             match self.held(ty) {
                 TyKind::Slice { .. } => out.extend([(at, TyId::U32), (at + 4, TyId::U32)]),
+                TyKind::Int { bits: 65.., .. } => out.extend((0..self.count(ty)).map(|i| (at + 8 * i, TyId::U64))),
                 _ => out.push((at, ty)),
             }
         }
@@ -2027,6 +2036,7 @@ impl Types {
                     out.push((named("ptr".to_string()), ValType::I32));
                     out.push((named("len".to_string()), ValType::I32));
                 }
+                TyKind::Int { bits: 65.., .. } => out.extend((0..self.count(ty)).map(|i| (named(i.to_string()), ValType::I64))),
                 _ => {
                     if let Some(val) = self.val_type(ty) {
                         out.push((prefix, val));
@@ -2068,13 +2078,14 @@ impl Types {
                     out.extend(self.slots(ty));
                 }
                 TyKind::Slice { .. } => out.extend([ValType::I32, ValType::I32]),
+                TyKind::Int { bits: 65.., .. } => out.extend((0..self.count(ty)).map(|_| ValType::I64)),
                 _ => out.extend(self.val_type(ty)),
             }
         }
         out
     }
 
-    /// The primitive type of a name, if it is one this compiler has.
+    /// The primitive type of a name.
     pub fn primitive(name: &str) -> Option<TyId> {
         Some(match name {
             "bool" => TyId::BOOL,
@@ -2086,6 +2097,9 @@ impl Types {
             "u16" => TyId::U16,
             "u32" => TyId::U32,
             "u64" => TyId::U64,
+            "u128" => TyId::U128,
+            "u256" => TyId::U256,
+            "u512" => TyId::U512,
             "f32" => TyId::F32,
             "f64" => TyId::F64,
             _ => return None,
@@ -2136,7 +2150,7 @@ impl Types {
         match *self.kind(base) {
             TyKind::Int { bits, signed: false, .. } => {
                 let bound = bound.into();
-                let all = bits < 64 && Count::Known(1 << bits).at_most(bound) == Answer::Yes;
+                let all = Count::from(Whole::power(bits)).at_most(bound) == Answer::Yes;
                 self.intern(TyKind::Int { bits, signed: false, bound: if all { None } else { Some(bound) } })
             }
             _ => base,
@@ -2145,11 +2159,22 @@ impl Types {
 
     /// The least and the most an integer type holds: of a range whose bound
     /// is not known, the most that it may hold for some bound.
-    pub fn int_range(&self, ty: TyId) -> Option<(i128, i128)> {
+    pub fn int_range(&self, ty: TyId) -> Option<(BigInt, BigInt)> {
         match *self.kind(ty) {
-            TyKind::Int { bound: Some(Count::Known(n)), .. } => Some((0, n as i128 - 1)),
-            TyKind::Int { bits, signed: true, .. } => Some((-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)),
-            TyKind::Int { bits, signed: false, .. } => Some((0, (1i128 << bits) - 1)),
+            TyKind::Int { bound: Some(Count::Known(n)), .. } => Some((0.into(), BigInt::from(n) - 1)),
+            TyKind::Int { bits, signed, .. } => {
+                let values = BigInt::from(1) << (bits - u16::from(signed));
+                Some((if signed { -values.clone() } else { 0.into() }, values - 1))
+            }
+            _ => None,
+        }
+    }
+
+    /// Of an integer wider than 64 bits: how many `i64`s it is held in, its
+    /// limbs, the least significant one first. (None for any other type.)
+    pub fn limbs(&self, ty: TyId) -> Option<usize> {
+        match self.held(ty) {
+            TyKind::Int { bits, .. } if *bits > 64 => Some(limbs_of(*bits) as usize),
             _ => None,
         }
     }
@@ -2200,16 +2225,12 @@ impl Types {
         }
     }
 
+    /// The wasm value a value of the type is held in, where it is one.
     pub fn val_type(&self, ty: TyId) -> Option<ValType> {
         Some(match self.held(ty) {
             TyKind::Bool => ValType::I32,
-            TyKind::Int { bits, .. } => {
-                if *bits <= 32 {
-                    ValType::I32
-                } else {
-                    ValType::I64
-                }
-            }
+            TyKind::Int { bits: ..=32, .. } => ValType::I32,
+            TyKind::Int { bits: ..=64, .. } => ValType::I64,
             TyKind::F32 => ValType::F32,
             TyKind::F64 => ValType::F64,
             // An enum that is its tag alone
@@ -2574,6 +2595,11 @@ impl Types {
         let shown = self.show(ty);
         format!("{} {shown}", article_for(&shown))
     }
+}
+
+/// How many registers an integer of so many bits is held in.
+fn limbs_of(bits: u16) -> u64 {
+    bits.div_ceil(64).into()
 }
 
 /// The name of a brand in the name of an instance: that of an application,

@@ -16,11 +16,13 @@
 
 use std::fmt;
 
+use super::whole::Whole;
+
 /// (`==` is whether two are written alike, for the tables that find a type
 /// by what it is: whether they are one number is `is`)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Count {
-    Known(u64),
+    Known(Whole),
     /// Each instance's own
     Open,
 }
@@ -58,7 +60,13 @@ impl From<bool> for Answer {
 }
 
 impl Count {
+    /// The number: the most of a `u64` for a larger one, which is the bound
+    /// of a wide integer (`whole`) and no length or size that memory holds.
     pub fn known(self) -> Option<u64> {
+        self.whole().map(Whole::narrow)
+    }
+
+    pub fn whole(self) -> Option<Whole> {
         match self {
             Count::Known(n) => Some(n),
             Count::Open => None,
@@ -76,7 +84,7 @@ impl Count {
         self.known().unwrap_or(1)
     }
 
-    fn asks(self, other: impl Into<Count>, so: impl FnOnce(u64, u64) -> bool) -> Answer {
+    fn asks(self, other: impl Into<Count>, so: impl FnOnce(Whole, Whole) -> bool) -> Answer {
         match (self, other.into()) {
             (Count::Known(a), Count::Known(b)) => so(a, b).into(),
             _ => Answer::Some,
@@ -107,42 +115,42 @@ impl Count {
 
     /// Whether there is one at least.
     pub fn any(self) -> Answer {
-        Count::Known(0).below(self)
+        Count::from(0u32).below(self)
     }
 
-    fn with(self, other: impl Into<Count>, give: impl FnOnce(u64, u64) -> u64) -> Count {
+    fn with(self, other: impl Into<Count>, give: impl FnOnce(Whole, Whole) -> Whole) -> Count {
         match (self, other.into()) {
             (Count::Known(a), Count::Known(b)) => Count::Known(give(a, b)),
             _ => Count::Open,
         }
     }
 
-    // What is computed stops at the ends of a `u64`: no memory holds as
-    // much, and nothing is less than none
+    // What is computed stops at the ends of a `Whole`: no type has as many
+    // values, and nothing is less than none
 
     pub fn plus(self, other: impl Into<Count>) -> Count {
-        self.with(other, u64::saturating_add)
+        self.with(other, Whole::plus)
     }
 
     pub fn less(self, other: impl Into<Count>) -> Count {
-        self.with(other, u64::saturating_sub)
+        self.with(other, Whole::less)
     }
 
     pub fn times(self, other: impl Into<Count>) -> Count {
-        self.with(other, u64::saturating_mul)
+        self.with(other, Whole::times)
     }
 
     /// How many times the other goes into it.
     pub fn over(self, other: impl Into<Count>) -> Count {
-        self.with(other, |a, b| a.checked_div(b).unwrap_or(0))
+        self.with(other, Whole::over)
     }
 
     pub fn min(self, other: impl Into<Count>) -> Count {
-        self.with(other, u64::min)
+        self.with(other, Whole::min)
     }
 
     pub fn max(self, other: impl Into<Count>) -> Count {
-        self.with(other, u64::max)
+        self.with(other, Whole::max)
     }
 
     /// The least of what is known to be at least a number: none where
@@ -152,9 +160,15 @@ impl Count {
     }
 }
 
+impl From<Whole> for Count {
+    fn from(n: Whole) -> Count {
+        Count::Known(n)
+    }
+}
+
 impl From<u64> for Count {
     fn from(n: u64) -> Count {
-        Count::Known(n)
+        Count::Known(n.into())
     }
 }
 
@@ -181,7 +195,7 @@ mod tests {
 
     #[test]
     fn a_question_about_a_number_that_is_not_known_is_answered_some() {
-        let three = Count::Known(3);
+        let three = Count::from(3u32);
         assert_eq!(three.below(3u32), Answer::No);
         assert_eq!(three.at_most(3u32), Answer::Yes);
         for answer in [three.below(Count::Open), Count::Open.is(three), Count::Open.is(Count::Open), Count::Open.any()] {
@@ -189,8 +203,8 @@ mod tests {
             assert!(answer.may() && !answer.no());
         }
         assert_eq!(three.plus(Count::Open), Count::Open);
-        assert_eq!(three.less(4u32), Count::Known(0));
-        assert_eq!(Count::least([three, Count::Known(2)]), Some(Count::Known(2)));
+        assert_eq!(three.less(4u32), Count::from(0u32));
+        assert_eq!(Count::least([three, Count::from(2u32)]), Some(Count::from(2u32)));
         assert_eq!(Count::least([three, Count::Open]), Some(Count::Open));
     }
 
@@ -214,7 +228,7 @@ mod tests {
         let [small, below, all] = [small, below, TyId::U32].map(|to| types.pointer(true, to));
         assert!(!types.widens(small, all) && !types.widens(all, small));
         assert!(types.widens(below, small) && types.widens(small, below) && types.widens(all, below));
-        assert_eq!(types.size(open), Count::Known(4));
+        assert_eq!(types.size(open), Count::from(4u32));
         let held = types.array(Count::Open, TyId::U32);
         assert_eq!((types.size(held), types.laid(held)), (Count::Open, 4));
     }

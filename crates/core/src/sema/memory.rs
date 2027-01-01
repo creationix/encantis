@@ -23,6 +23,7 @@ use super::optionals::NONE_OF_OPTIONALS;
 use super::sums::Side;
 use super::types::{Class, TyId, TyKind, Types};
 use super::values::{branch_values, Need, Set};
+use super::whole::Whole;
 use crate::span::Span;
 use crate::syntax::ast::{self, ExprId, TypeKind, UnOp};
 
@@ -1453,8 +1454,8 @@ impl<'a> Checker<'a> {
     fn string_over(&mut self, bytes: &[u8], elem: TyId, span: Span) -> bool {
         let types = self.types();
         let each = types.laid(elem).max(1) as usize;
-        let ranged: Vec<(usize, u64, TyId)> =
-            types.layout(elem).into_iter().filter_map(|(at, ty)| Some((at as usize, types.bound(ty)?.known()?, ty))).collect();
+        let ranged: Vec<(usize, Whole, TyId)> =
+            types.leaves(elem).into_iter().filter_map(|(at, ty)| Some((at as usize, types.bound(ty)?.whole()?, ty))).collect();
         if ranged.is_empty() {
             return false;
         }
@@ -2531,7 +2532,7 @@ impl<'a> Checker<'a> {
     fn laid_sized(&mut self, ty: TyId, at: u32) -> bool {
         let (len, elem) = match *self.types().kind(ty) {
             TyKind::Array { len, elem } => (len, elem),
-            _ => (Count::Known(1), ty),
+            _ => (Count::from(1u32), ty),
         };
         if elem == TyId::ERROR || self.types().size(elem).any().may() {
             return true;
@@ -3492,7 +3493,7 @@ impl<'a> Checker<'a> {
         Ok(match *self.types().held(want) {
             TyKind::Slice { of, .. } => {
                 value.ty = is(self.program.types.many(writable, of));
-                self.slice_of(value, Count::Known(bytes.len() as u64), want, span)
+                self.slice_of(value, Count::from(bytes.len() as u64), want, span)
             }
             _ => {
                 value.ty = is(want);
@@ -4102,7 +4103,7 @@ impl<'a> Checker<'a> {
                     let len = self.program.data[data.0 as usize].bytes.size() / each;
                     let many = self.program.types.many(mutable, of);
                     let ptr = Expr { kind: ExprKind::Data(data), ty: is(many), span };
-                    self.slice_of(ptr, Count::Known(len), ty, span)
+                    self.slice_of(ptr, Count::from(len), ty, span)
                 }
                 _ => Expr { kind: ExprKind::Data(data), ty: is(ty), span },
             },
@@ -4280,7 +4281,7 @@ impl<'a> Checker<'a> {
                 (Some(start), Some(end)) => (end - start).to_u64(),
                 _ => None,
             };
-            let zero = Side::of_number(0);
+            let zero = Side::of_number(0u32);
             let end = of_end.or(of_len).unwrap_or_else(|| zero.clone());
             self.ranged = Some(super::bulk::Ranged { proven, many, start: of_start.unwrap_or(zero), end, known });
             false
@@ -5375,7 +5376,7 @@ impl<'a> Checker<'a> {
     /// checks: that a number made a plain pointer is not 0 (`below` is
     /// none), or that it is below a bound. A test build checks it where it
     /// runs, and its typed tree alone marks it; a constant is checked here.
-    pub fn promised(&self, value: Expr, below: Option<u64>, at: u32) -> Expr {
+    pub fn promised(&self, value: Expr, below: Option<Whole>, at: u32) -> Expr {
         if !self.tests || value.known().is_some() {
             return value;
         }
