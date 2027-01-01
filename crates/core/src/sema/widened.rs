@@ -2,9 +2,9 @@
 //! the type of its operands and widened after it, so `a * a` of a `u8` that
 //! is given to a `u32` has lost what the `u32` had room for.
 
+use super::amount::Ends;
 use super::check::Checker;
 use super::consts::Const;
-use super::count::Count;
 use super::expr::ungrouped_span;
 use super::hir::{self, part_of, Conversion, Expr, ExprKind, Stmt, Ty};
 use super::types::TyId;
@@ -12,6 +12,7 @@ use crate::diag::{Diagnostic, Fix};
 use crate::span::Span;
 use crate::syntax::ast::{self, BinOp};
 use crate::syntax::lexer::without_comments;
+use num_bigint::BigInt;
 use num_traits::ToPrimitive;
 
 /// The least and the most that a value may be. (What is past them is past
@@ -73,11 +74,11 @@ impl Checker<'_> {
             if self.conversion_word(value.span, e.span).is_some() {
                 return;
             }
-            let from = self.types().base(from);
+            let (from, to) = (self.types().base(from), self.types().base(to));
             let mut made = Vec::new();
             self.producers(value, &mut made);
             for value in made.into_iter().filter(|value| self.loses(value, from, to)) {
-                late.push(self.late(value, from, self.types().base(to)));
+                late.push(self.late(value, from, to));
             }
         });
         // (what is inside another comes first)
@@ -137,7 +138,7 @@ impl Checker<'_> {
                 None => within(self.values(e).unwrap_or(own), own),
             };
         }
-        let step = |e: &Expr| matches!(e.known(), Some((Const::Int(_), _)));
+        let step = |e: &Expr| matches!(e.known(), Some((Const::Int(_) | Const::Open(_), _)));
         let ends: Vec<i128> = match &e.kind {
             ExprKind::Neg(a) => {
                 let (least, most) = exact(a);
@@ -174,14 +175,24 @@ impl Checker<'_> {
     /// What a value may be: the number it is, or any its type has, or had
     /// before a cast to a type with room for all of them.
     fn values(&self, e: &Expr) -> Option<Bounds> {
-        if let Some((Const::Int(n), _)) = e.known() {
+        let number = match e.known() {
+            Some((Const::Int(n), _)) => Some(n),
+            // (the warning is of every number that it is given: one that is
+            // nearer to 0 makes less of what is computed with it)
+            Some((Const::Open(n), _)) => {
+                let Ends { least, most } = n.ends();
+                let near = least.unwrap_or_default().max(BigInt::ZERO);
+                Some(most.map_or(near.clone(), |most| near.min(most)))
+            }
+            _ => None,
+        };
+        if let Some(n) = number {
             return n.to_i128().map(|n| (n, n));
         }
         let Ty::Is(ty) = e.ty else { return None };
-        let own = match self.watched.ranges.get(&e.span).copied().or_else(|| self.types().bound(ty)) {
-            Some(Count::Known(below)) => (0, i128::from(below) - 1),
+        let own = match self.watched.ranges.get(&e.span).cloned().or_else(|| self.types().bound(ty)) {
             // (some number that it is given may be the least one)
-            Some(Count::Open) => (0, 0),
+            Some(below) => (0, i128::from(below.least().max(1)) - 1),
             None => self.types().int_range(ty)?,
         };
         let before = match &e.kind {

@@ -43,22 +43,15 @@ pub fn taking<'a>(ast: &Ast, sig: &'a FuncSig, all: bool) -> (Vec<&'a Param>, us
 /// What a function that a generic is given takes and gives, by where its
 /// parameter is declared: the type of that says it, or the one it names.
 fn given(ast: &Ast, at: u32) -> Option<(&[Field], TypeId)> {
-    let (mut of_param, mut types) = (None, HashMap::new());
-    ast.every(&mut |part| match part {
-        Part::Param(Param { kind: ParamKind::Value { name: Some(name), ty }, .. }) if name.span.start == at => of_param = Some(*ty),
-        Part::Decl(Decl { kind: DeclKind::Type(decl), .. }) => {
-            types.insert(decl.name.text.as_str(), decl.ty);
+    let mut of_param = None;
+    ast.every(&mut |part| {
+        if let Part::Param(Param { kind: ParamKind::Value { name: Some(name), ty }, .. }) = part {
+            of_param = of_param.or((name.span.start == at).then_some(*ty));
         }
-        _ => {}
     });
-    let kind = &ast.ty(of_param?).kind;
-    let named = match kind {
-        TypeKind::Named(name) => types.get(name.text.as_str()).map(|ty| &ast.ty(*ty).kind),
-        _ => None,
-    };
-    let TypeKind::Func { param, result } = named.unwrap_or(kind) else { return None };
-    let TypeKind::Composite(fields) = &ast.ty(*param).kind else { return None };
-    Some((fields, *result))
+    let (param, result) = ast.func_type(of_param?)?;
+    let TypeKind::Composite(fields) = &ast.ty(param).kind else { return None };
+    Some((fields, result))
 }
 
 /// The call that a place is in the arguments of, by the brackets before it,

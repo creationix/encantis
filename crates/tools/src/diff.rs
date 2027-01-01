@@ -12,6 +12,7 @@ use encantis_core::wasm::emit::emit;
 use encantis_core::{compile_sources, Compiled, Options};
 use serde_json::Value;
 
+use crate::lsp_diff::in_generic;
 use crate::spec::Case;
 
 #[derive(Default, Debug)]
@@ -32,7 +33,7 @@ pub struct Tally {
     pub same_warnings: usize,
     pub other_warnings: usize,
     /// Cases the oracle has no answer for: no row, or one that says the
-    /// TypeScript compiler threw
+    /// TypeScript compiler threw, where that is no known bug of it
     pub unanswered: usize,
     /// Modules only this compiler builds: the TypeScript one has no errors
     /// for them and writes none
@@ -79,11 +80,17 @@ pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
         // or is of another tree than this one
         let answer = oracle.get(&case.id()).filter(|row| row.get("threw").is_none());
         let Some((theirs, parse)) = answer.and_then(|row| Some((row, row.get("parse")?))) else {
-            tally.unanswered += 1;
             let why = match oracle.get(&case.id()).and_then(|row| row.get("threw")) {
+                // (a known bug of it may be that it throws: a signature
+                // that needs itself overflows its stack)
+                Some(_) if case.block.known_bug.is_some() => {
+                    tally.known_bugs += 1;
+                    continue;
+                }
                 Some(threw) => format!("the TypeScript compiler threw: {threw}"),
                 None => "the oracle has no row for it".to_string(),
             };
+            tally.unanswered += 1;
             tally.lines.push(format!("{} is not answered: {why}", case.id()));
             continue;
         };
@@ -105,23 +112,24 @@ pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
         // What is said, and where: in which file, by its whole path, since
         // two files may have one name
         type Said = (String, String, u32, u32);
-        let (ours, mut warned): (Vec<Said>, Vec<Said>) = match case.sources(&case.block.content, true) {
-            Err(errors) => (errors.into_iter().map(|e| (e.message, e.path, 0, 0)).collect(), Vec::new()),
+        let (ours, mut warned, in_generics): (Vec<Said>, Vec<Said>, Vec<Said>) = match case.sources(&case.block.content, true) {
+            Err(errors) => (errors.into_iter().map(|e| (e.message, e.path, 0, 0)).collect(), Vec::new(), Vec::new()),
             Ok(sources) => {
                 let compiled = compile_sources(&sources, Options { tests: true, ..own });
                 if compiled.unsupported().next().is_some() {
                     tally.unsupported += 1;
                     continue;
                 }
-                let said = |severity: Severity| -> Vec<Said> {
+                let said = |severity: Severity, generic: bool| -> Vec<Said> {
                     let of = compiled.diagnostics.iter().filter(|d| d.severity == severity);
+                    let of = of.filter(|d| !generic || in_generic(&sources.ast, d.span.start));
                     let placed = of.map(|d| {
                         let (line, col) = sources.line_col(d.span.start);
                         (d.message.clone(), sources.files[sources.file_at(d.span.start)].path.clone(), line, col)
                     });
                     placed.collect()
                 };
-                (said(Severity::Error), said(Severity::Warning))
+                (said(Severity::Error, false), said(Severity::Warning, false), said(Severity::Warning, true))
             }
         };
         let said_there = |list: &[Value]| -> Vec<Said> {
@@ -152,6 +160,9 @@ pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
         }
         let their_warnings = theirs.get("warnings").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
         let mut warned_there = said_there(their_warnings);
+        // (one in a generic is said once here, where it is declared, and there
+        // it may not be said at all, #975)
+        warned.retain(|one| warned_there.contains(one) || !in_generics.contains(one));
         for all in [&mut warned, &mut warned_there] {
             all.sort_by(|(_, a, a_line, a_col), (_, b, b_line, b_col)| (a, a_line, a_col).cmp(&(b, b_line, b_col)));
         }

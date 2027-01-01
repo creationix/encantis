@@ -1029,9 +1029,9 @@ fn generic_types_nest_as_deep_as_the_limit_and_no_deeper() {
     let part = if cfg!(debug_assertions) { 2 } else { 10 };
     for (source, message) in programs {
         let small = std::thread::Builder::new().stack_size(encantis_core::STACK / part);
-        let walked = small.spawn(move || compile(&source, Options::default()));
-        let compiled = walked.expect("a thread").join().expect("it is walked on that stack");
-        assert_eq!(compiled.diagnostics.first().map(|d| d.message.as_str()), message);
+        let walked = small.spawn(move || compile(&source, Options::default()).diagnostics);
+        let said = walked.expect("a thread").join().expect("it is walked on that stack");
+        assert_eq!(said.first().map(|d| d.message.as_str()), message);
     }
 }
 

@@ -24,6 +24,9 @@ pub struct Diagnostic {
     /// It says already what it is an error of, or is one of a declaration
     /// that an instance only came to: no instance adds its name
     pub whole: bool,
+    /// Where in the message a sentence begins that says what to write in
+    /// place of what is wrong
+    pub hint: Option<usize>,
     /// The ways to write what may be meant, the likeliest first
     pub fixes: Vec<Fix>,
 }
@@ -47,19 +50,28 @@ impl Fix {
 }
 
 impl Diagnostic {
-    fn of(severity: Severity, span: Span, message: String) -> Diagnostic {
-        Diagnostic { severity, span, message, required_from: Vec::new(), whole: false, fixes: Vec::new() }
+    fn new(severity: Severity, span: Span, message: String) -> Diagnostic {
+        Diagnostic { severity, span, message, required_from: Vec::new(), whole: false, hint: None, fixes: Vec::new() }
+    }
+
+    /// Names what it is an error of, an instance: `, in f(n = 2)`.
+    /// (A number of its name that is written nowhere is a `_`, with what
+    /// it depends on, as one in the message is.)
+    pub fn of(&mut self, instance: &str) {
+        let at = self.hint.unwrap_or(self.message.len());
+        self.message.insert_str(at, &format!(", in {instance}"));
+        self.message = crate::sema::amount::depends(std::mem::take(&mut self.message));
     }
 
     pub fn error(span: Span, message: impl Into<String>) -> Diagnostic {
-        Diagnostic::of(Severity::Error, span, message.into())
+        Diagnostic::new(Severity::Error, span, message.into())
     }
 
     pub fn warning(span: Span, message: impl Into<String>) -> Diagnostic {
-        Diagnostic::of(Severity::Warning, span, message.into())
+        Diagnostic::new(Severity::Warning, span, message.into())
     }
 
     pub fn unsupported(span: Span, what: impl AsRef<str>) -> Diagnostic {
-        Diagnostic::of(Severity::Unsupported, span, format!("{} is not supported by the new compiler yet", what.as_ref()))
+        Diagnostic::new(Severity::Unsupported, span, format!("{} is not supported by the new compiler yet", what.as_ref()))
     }
 }

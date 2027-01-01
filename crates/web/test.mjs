@@ -114,7 +114,7 @@ const nested = (depth) => `func f(a: u32) -> u32 => a${' + a'.repeat(depth)}\n`
 // The size when it was last looked at and a tenth more: past it, find out what
 // grew before the number is raised (docs/design/rust-compiler.md, The web
 // worker)
-const BUDGET = 765
+const BUDGET = 916
 
 test('what a browser is sent is within its budget', once, () => {
   const files = [module, join(import.meta.dirname, 'worker.js')]

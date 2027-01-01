@@ -21,3 +21,7 @@ wat = "1.264"
 wasmprinter = "0.264"
 # (the engine the command line runs tests on, for the fuzzer to run what it compares)
 wasmtime = { version = "52", default-features = false, features = ["cranelift", "runtime", "std"] }
+
+# (the time a thread of the cost nets has had on the processor)
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"

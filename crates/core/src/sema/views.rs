@@ -33,7 +33,7 @@ impl<'a> Checker<'a> {
             TyKind::Tuple(fields) => fields.iter().all(|field| self.viewable(field.ty)),
             TyKind::Array { elem, .. } => self.viewable(*elem),
             TyKind::Param { class, .. } => class.is_some_and(|class| class.numbers().is_some()),
-            _ => types.is_number(ty) && types.bound(ty).is_none(),
+            _ => types.is_number(ty) && types.whole(ty).may(),
         }
     }
 
@@ -82,21 +82,14 @@ impl<'a> Checker<'a> {
             self.unsupported(span, "a type that names itself, read where it is declared");
             return Ok(Expr::error(span));
         }
-        if self.look.is_some() && (self.types().size(held).known().is_none() || self.types().size(to).known().is_none()) {
-            // (one that may be a function has none)
-            if self.may_be_function(held).is_some() {
-                return Err(value);
-            }
-            self.size_unknown();
-            if matches!(self.types().kind(value.ty()), TyKind::Pointer { .. }) {
-                self.unsupported(span, "a view of as many elements as the size of a type parameter gives");
-                return Ok(Expr::error(span));
-            }
+        // (one that may be a function has no size)
+        if self.look && self.may_be_function(held).is_some() {
+            return Err(value);
         }
         let Some(ty) = self.view_type(value.ty(), to) else { return Err(value) };
         self.seen_as(&value);
         if matches!(self.types().kind(ty), TyKind::Slice { .. }) {
-            let (from, to) = (self.types().laid(held) as u32, self.types().laid(to) as u32);
+            let (from, to) = (self.types().size(held), self.types().size(to));
             return Ok(Expr { kind: ExprKind::View { of: Box::new(value), from, to }, ty: is(ty), span });
         }
         self.watched.typed.insert(span);
@@ -142,7 +135,7 @@ impl<'a> Checker<'a> {
     /// The same of a value that is checked: `of` is where it is written.
     pub(super) fn view_of(&mut self, value: Expr, of: ExprId, view: &str, span: Span) -> Expr {
         if value.is_error() {
-            return Expr::error(span);
+            return Expr::unknown(&[value], span);
         }
         let Some(to) = Types::primitive(view) else {
             self.unsupported(span, &format!("the type {view}"));
@@ -225,7 +218,7 @@ impl<'a> Checker<'a> {
         let value = self.infer(of);
         if self.types().holds_refused(to) || value.is_error() {
             self.heard.1 += 1;
-            return Expr::error(span);
+            return Expr::unknown(&[value], span);
         }
         let value = self.in_place(value);
         let seen = self.show(to);
@@ -350,7 +343,7 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn extern_field(&mut self, name: &str, ty: TyId, at: u32) {
-        if ty != TyId::ERROR && !self.types().has_c_layout(ty) {
+        if !ty.is_error() && !self.types().has_c_layout(ty) {
             let shown = self.show(ty);
             self.error(
                 at,

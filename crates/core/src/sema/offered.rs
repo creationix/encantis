@@ -71,7 +71,7 @@ impl Checker<'_> {
                 Symbol::Generic(g) => self.method_type(g, ty),
                 _ => None,
             };
-            let Some(taken) = taken.filter(|&taken| taken != TyId::ERROR && !self.types().has_member(ty, &called)) else { continue };
+            let Some(taken) = taken.filter(|&taken| !taken.is_error() && !self.types().has_member(ty, &called)) else { continue };
             let by_value = self.receiver_by_value(&called, value, taken).is_some();
             if !by_value && self.tried(|checker| checker.coerce(value.clone(), taken, "")).is_some() {
                 offered.methods.push(at);
@@ -86,7 +86,7 @@ impl Checker<'_> {
         let scopes = self.scopes.iter().chain(self.outer.iter().flat_map(|outer| &outer.scopes));
         let nested = scopes.flat_map(|scope| &scope.funcs).map(|func| func.name.as_str());
         let of_module = self.names().names.iter().map(|declared| declared.name.as_str());
-        let mut names: Vec<&str> = of_module.chain(self.given_functions()).chain(nested).collect();
+        let mut names: Vec<&str> = of_module.chain(self.given_values()).chain(nested).collect();
         sort(&mut names);
         names.dedup();
         let seen = |name: &str| match self.scoped(self.here(name)) {

@@ -64,6 +64,13 @@ const LOST: &[(&str, &str, &str, &str)] = &[
     ),
     // In a branch, and in parentheses
     ("(c: bool, a: u8) -> u32", "if c { a * a } else { 7 }", "if c { (a as u32) * a } else { 7 }", "if c { (a * a) as u8 } else { 7 }"),
+    // (the range of the other one is no type to compute in)
+    (
+        "(c: bool, a: u8, x: u32#200) -> u32",
+        "if c { a * a } else { x }",
+        "if c { (a as u32) * a } else { x }",
+        "if c { (a * a) as u8 } else { x }",
+    ),
     ("(a: u8) -> u32", "(a * a)", "((a as u32) * a)", "((a * a) as u8)"),
 ];
 
@@ -138,6 +145,20 @@ fn a_step_loses_nothing() {
     for body in ["a + 1", "1 + a"] {
         assert_eq!(warned(&format!("export func f(a: u8) -> u32 => {body}"), true), []);
     }
+}
+
+/// A number that a generic is given may be any: what loses nothing for one of
+/// them is not warned of.
+#[test]
+fn a_number_that_a_generic_is_given() {
+    let warnings = |body: &str| {
+        let source = format!("func f(comptime n: u8, a: u8, i: u8#n) -> u32 => {body}\nexport func g() -> u32 => f(3, 1, 2)\n");
+        warned(&source, true).len()
+    };
+    for body in ["a * n", "a + n", "i * 2", "i + i"] {
+        assert_eq!(warnings(body), 0, "{body}");
+    }
+    assert_eq!(warnings("a * a + n"), 1);
 }
 
 /// What only a test uses is used, whether or not the tests are checked.

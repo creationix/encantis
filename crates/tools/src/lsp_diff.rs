@@ -7,7 +7,7 @@ use std::io::{BufRead, BufReader};
 
 use encantis_core::diag::{Diagnostic, Severity};
 use encantis_core::span::{LineIndex, Span};
-use encantis_core::syntax::ast::{DataDecl, Decl, DeclKind, Expr, ImportKind, Stmt, StmtKind};
+use encantis_core::syntax::ast::{Ast, DataDecl, Decl, DeclKind, Expr, ImportKind, Stmt, StmtKind};
 use encantis_core::syntax::lexer::{lex, lex_noting, Tok};
 use encantis_core::syntax::walk::Part;
 use encantis_core::syntax::{parse, read};
@@ -242,6 +242,16 @@ fn words(text: &str) -> Vec<&str> {
     lex(text).iter().map(|token| token.span.text(text)).filter(|word| !word.is_empty()).collect()
 }
 
+/// Whether a place is in a generic function.
+pub fn in_generic(ast: &Ast, at: u32) -> bool {
+    let mut found = false;
+    ast.every(&mut |part| {
+        let Part::Decl(Decl { kind: DeclKind::Func(func), span }) = part else { return };
+        found |= func.sig.params.iter().any(|param| param.comptime) && (span.start..span.end).contains(&at);
+    });
+    found
+}
+
 impl Answers<'_> {
     /// Whether one of the two takes a text that the other refuses.
     fn refused_by_one(&self) -> bool {
@@ -320,7 +330,7 @@ impl Answers<'_> {
             let at = offset(self.text, &one[0]);
             if unused(one) {
                 Some("beside an error, another name is taken to be used")
-            } else if instances || here && self.in_generic(at) {
+            } else if instances || here && in_generic(&read(self.text).ast, at as u32) {
                 Some("a warning in a generic is said once, where it is declared (#975)")
             } else {
                 (!here && self.follows(at, &mistakes)).then_some("what is refused has warnings there")
@@ -337,16 +347,6 @@ impl Answers<'_> {
             differ(&mut out, None, &ours.into(), &theirs.into());
         }
         out
-    }
-
-    /// Whether a place is in a generic function.
-    fn in_generic(&self, at: usize) -> bool {
-        let mut found = false;
-        read(self.text).ast.every(&mut |part| {
-            let Part::Decl(Decl { kind: DeclKind::Func(func), span }) = part else { return };
-            found |= func.sig.params.iter().any(|param| param.comptime) && (span.start as usize..span.end as usize).contains(&at);
-        });
-        found
     }
 
     /// Whether digits stand behind a tuple index: `p.0 7`.
@@ -786,6 +786,17 @@ impl Answers<'_> {
             Part::Import(item) if matches!(item.kind, ImportKind::Name(_)) => drop(alone.insert(item.name.bytes.clone())),
             _ => {}
         });
+        // (that is an error, which neither server says where a file that is
+        // imported is not there. The released one then knows one of the two
+        // declarations of the name alone)
+        let (mut names, mut twice) = (HashSet::new(), HashSet::new());
+        twice.extend(ast.decls.iter().flat_map(declared).filter(|name| !names.insert(name.clone())));
+        for decl in &ast.decls {
+            let named = declared(decl).iter().any(|name| twice.contains(name));
+            if named && (decl.span.start as usize..decl.span.end as usize).contains(&at) {
+                why = why.or(Some("a name that is declared twice"));
+            }
+        }
         ast.every(&mut |part| {
             let (span, said) = match part {
                 Part::Import(item) => (item.span, "the names in what an import declares"),

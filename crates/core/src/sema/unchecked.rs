@@ -36,7 +36,7 @@ impl Checker<'_> {
     /// (The declaration of a generic is no code of the program: its
     /// instances are, and all of them say one thing at one place.)
     pub(super) fn takes_at_word(&mut self, at: u32, what: Unchecked) {
-        if self.look.is_none() {
+        if !self.look {
             self.unchecked.push((at, what));
         }
     }

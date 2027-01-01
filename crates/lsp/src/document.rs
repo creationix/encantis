@@ -307,6 +307,8 @@ impl Document {
         if found.iter().any(unsupported) {
             found.retain(unsupported);
         }
+        // (the warnings after the errors, as `ents check` prints them)
+        sort_by_key(&mut found, |diagnostic| diagnostic.severity == Severity::Warning);
         found
     }
 

@@ -50,7 +50,7 @@ fn name(document: &Document, token: Span) -> Option<(Span, String)> {
     let said = [
         Some(code(&line(document, text, name.at.start, declared)?)),
         nested(document, name.at.start, declared),
-        instances(document, name.at.start),
+        instances(document, name.at.start).or_else(|| instances(document, declared)),
         comment(document, declared).filter(|_| !matches!(kind, Kind::Field | Kind::Param | Kind::Variable)),
     ];
     Some((name.at, said.into_iter().flatten().collect::<Vec<_>>().join("\n\n")))
@@ -243,13 +243,16 @@ fn value(document: &Document, token: Span) -> Option<(Span, String)> {
         found = Some((e, at));
     });
     let (e, at) = found?;
-    let ty = document.type_written(document.names().type_at(at)?);
-    let said = match e.kind {
+    let line = |ty: String| match e.kind {
         ExprKind::Str(_) | ExprKind::Unit | ExprKind::Tuple(_) | ExprKind::Array(_) | ExprKind::Repeat { .. } => ty,
         ExprKind::Codepoint(number) => format!("{}: {ty} = {number}", e.span.text(source)),
         _ => format!("{}: {ty}", e.span.text(source)),
     };
-    Some((e.span, [Some(code(&said)), instances(document, at)].into_iter().flatten().collect::<Vec<_>>().join("\n\n")))
+    // (the numbers of a generic may decide the type, which only its instances
+    // have then)
+    let own = document.names().type_at(at).map(|ty| code(&line(document.type_written(ty))));
+    let said = [own, instances(document, at)].into_iter().flatten().collect::<Vec<_>>();
+    (!said.is_empty()).then(|| (e.span, said.join("\n\n")))
 }
 
 /// A word of the language.

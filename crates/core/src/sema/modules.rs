@@ -343,7 +343,8 @@ impl<'a> Checker<'a> {
         }
         self.given(name).map(|given| match given {
             Given::Type(_) => Symbol::Given,
-            Given::Func(id) => Symbol::Func(id),
+            Given::Func(id) => Symbol::Func(*id),
+            Given::Number(..) => Symbol::Number,
         })
     }
 

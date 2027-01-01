@@ -71,7 +71,9 @@ pub fn diff(cases: &[Case], oracle: &str, list_places: bool) -> Tally {
         let id = theirs.get("id").and_then(Value::as_str).map_or_else(|| format!("line {}", n + 1), str::to_string);
         let case = by_id.get(&id);
         of_the_spec &= theirs.get("content").is_none();
-        if theirs.get("parse").is_some() && theirs.get("threw").is_none() {
+        // (what its parser said is the answer, though its checker threw
+        // after that: `spec --diff` says so)
+        if theirs.get("parse").is_some() {
             answered.insert(id.clone());
         } else {
             // (no answer: the parser threw, or the row says nothing)

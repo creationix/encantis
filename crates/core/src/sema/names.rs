@@ -3,13 +3,13 @@
 //! second part: what a name is"). The checker adds a name where it looks one
 //! up or declares it, and never reads the list.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::check::{Checker, DefState, Symbol};
 use super::consts::{written_f64, Const};
 use super::hir::{Builtin, DataId, Expr, ExprKind, LocalId, Ty};
 use super::memory::DataState;
-use super::types::{TyId, TyKind};
+use super::types::{Has, TyId, TyKind, Types};
 use crate::order::{sort, sort_by_key};
 use crate::span::Span;
 use crate::syntax::ast;
@@ -129,7 +129,7 @@ impl Kind {
             Symbol::Data(_) => Kind::Data,
             Symbol::Type(_) | Symbol::TypeFunc(_) | Symbol::Other => Kind::Type,
             Symbol::Variant(..) => Kind::Variant,
-            Symbol::Given => Kind::Param,
+            Symbol::Given | Symbol::Number => Kind::Param,
         }
     }
 }
@@ -304,7 +304,7 @@ impl<'a> Checker<'a> {
                 let shown = match (&value.ty, value.known()) {
                     (Ty::Lit(set), _) => Some(set.show_written()),
                     (_, Some((Const::Float(known), _))) => Some(written_f64(known.value)),
-                    (_, known) => known.map(|(known, _)| known.show()),
+                    (_, known) => known.map(|(known, _)| known.text()),
                 };
                 let ty = value.ty.clone();
                 self.naming.values.extend(shown.map(|shown| (at, shown)));
@@ -405,8 +405,10 @@ impl<'a> Checker<'a> {
         last_of_each(&mut declared, |declared| declared.at.start);
         last_of_each(&mut types, |(at, _)| *at);
         // (what is refused has no type that says anything, nor has a part of
-        // a literal that no place decides)
-        let says = |ty: TyId| ty != TyId::ERROR && !self.types().literal(ty);
+        // a literal that no place decides, and what the numbers of a generic
+        // decide has one in each instance)
+        let (program, mut known) = (self.types(), HashMap::new());
+        let mut says = |ty: TyId| *known.entry(ty).or_insert_with(|| !program.literal(ty) && settled(program, ty));
         types.retain(|(_, ty)| says(*ty));
         in_instances.retain(|(.., ty)| says(*ty));
         sort_by_key(&mut values, |(at, _)| *at);
@@ -416,6 +418,21 @@ impl<'a> Checker<'a> {
         let (instances, given) = (self.instance_labels(), self.functions_given());
         Names { all, declared, types, values, data, instances, in_instances, calls, given }
     }
+}
+
+/// Whether a type is one wherever it is looked at: nothing in it was refused,
+/// or is decided by the numbers of a generic.
+fn settled(types: &Types, ty: TyId) -> bool {
+    let (mut todo, mut met) = (vec![ty], HashSet::new());
+    while let Some(ty) = todo.pop() {
+        if ty.is_error() || types.is_either(ty) {
+            return false;
+        }
+        if met.insert(ty) {
+            todo.extend(types.has(ty).into_iter().filter_map(|part| if let Has::Type(ty) = part { Some(ty) } else { None }));
+        }
+    }
+    true
 }
 
 /// Whether an expression is written as the value it is.

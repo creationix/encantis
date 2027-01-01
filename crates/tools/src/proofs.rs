@@ -299,7 +299,7 @@ pub struct Tally {
 
 /// Does so many things on some threads, each of which adds to a tally of
 /// its own.
-fn in_threads<T: Default + Send>(count: usize, threads: usize, work: impl Fn(&mut T, usize) + Sync) -> Vec<T> {
+pub(crate) fn in_threads<T: Default + Send>(count: usize, threads: usize, work: impl Fn(&mut T, usize) + Sync) -> Vec<T> {
     let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         let work = || {
@@ -367,6 +367,54 @@ impl Tally {
     }
 }
 
+/// A program with each statement `p op= e` of it written `p = p op (e)`,
+/// where it has one: a statement that is a line of its own, of a place that
+/// calls nothing, so that reading it twice does what reading it once does.
+pub fn read_then_written(source: &str) -> Option<String> {
+    const OPS: [&str; 10] = ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"];
+    let mut found = false;
+    let lines: Vec<String> = source
+        .lines()
+        .map(|line| {
+            let statement = line.trim_start();
+            let written = OPS.iter().find_map(|op| {
+                let (place, value) = statement.split_once(&format!(" {op}= "))?;
+                // (names, fields and indexes: a space is inside an index)
+                let names = place.chars().all(|c| c.is_ascii_alphanumeric() || "_.[] &".contains(c));
+                let mut depth = 0;
+                let one = place.chars().all(|c| {
+                    depth += i32::from(c == '[') - i32::from(c == ']');
+                    c != ' ' || depth > 0
+                });
+                let is_place = names && one && place.starts_with(|c: char| c.is_ascii_lowercase());
+                (is_place && !value.contains(['{', '}'])).then(|| format!("{place} = {place} {op} ({value})"))
+            });
+            match written {
+                Some(written) => {
+                    found = true;
+                    format!("{}{written}", &line[..line.len() - statement.len()])
+                }
+                None => line.to_string(),
+            }
+        })
+        .collect();
+    found.then(|| lines.join("\n") + "\n")
+}
+
+/// Where a program with `p op= e` and the same with `p = p op (e)` are not
+/// taken alike: the place computed with in one statement is the place read
+/// and then written, so what the operator gives fits the place in both or
+/// in neither. (The value of `p op= e` meets the type of `p` first, a range
+/// too, and may be refused for that alone.)
+fn apart(one: &[String], two: &[String]) -> Option<String> {
+    let result = one.iter().find(|said| said.contains("(the result of '"));
+    match (result, one.first(), two.first()) {
+        (Some(result), _, None) => Some(format!("in one statement it is refused, {result}, and read and then written it is taken")),
+        (_, None, Some(refused)) => Some(format!("in one statement it is taken, and read and then written it is refused, {refused}")),
+        _ => None,
+    }
+}
+
 /// What the functions at the edges of the proofs (`edgegen`) did.
 #[derive(Default)]
 pub struct Edges {
@@ -398,14 +446,22 @@ pub fn edges(write: fn(&mut Rng) -> String, seed: u64, count: u64, workers: usiz
 
 impl Edges {
     fn add(&mut self, source: &str) {
-        let checked = std::panic::catch_unwind(|| {
+        let errors = |source: &str| -> Vec<String> {
             let compiled = compile(source, Options { tests: true, ..Options::default() });
-            match compiled.diagnostics.iter().find(|d| d.severity != Severity::Warning) {
-                Some(refused) => Err(refused.message.clone()),
-                None => Ok(test(source, false)),
+            compiled.diagnostics.iter().filter(|d| d.severity != Severity::Warning).map(|refused| refused.message.clone()).collect()
+        };
+        let checked = std::panic::catch_unwind(|| {
+            let said = errors(source);
+            let apart = read_then_written(source).and_then(|plain| apart(&said, &errors(&plain)));
+            match said.into_iter().next() {
+                Some(refused) => (Err(refused), apart),
+                None => (Ok(test(source, false)), apart),
             }
         });
-        match checked {
+        if let Ok((_, Some(apart))) = &checked {
+            self.found("`p op= e` is not taken as `p = p op e` is".into(), 1, format!("{source}// {apart}\n"));
+        }
+        match checked.map(|(checked, _)| checked) {
             Ok(Err(refused)) => {
                 self.refused += 1;
                 *self.errors.entry(plain(&refused)).or_default() += 1;

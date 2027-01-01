@@ -604,9 +604,9 @@ fn a_rename_leaves_the_program_as_it_was() {
     let text = "type P = ($x: u32)\nfunc f(x: u32) -> P => (x /* in : units */ :)\n";
     assert_eq!(renamed(text, "y").unwrap(), ["0:10-0:11 \"y\"", "1:24-1:44 \"y /* in : units */ : x\""]);
     // ...also where the compiler does not say what the field is: in a
-    // generic that is given a number, and of a value that is refused
+    // type that it does not have yet, and of a value that is refused
     let struct_of = "type P = (x: u32, y: u32, z: u32)\n";
-    let text = format!("{struct_of}func f(comptime n: u32, p: *[n]P) -> u32 {{\n  let ($x:, y:) = p[0]\n  return x + y\n}}\n");
+    let text = format!("{struct_of}func f(p: u128) -> u32 {{\n  let ($x:, y:) = p\n  return x + y\n}}\n");
     assert_eq!(renamed(&text, "k").unwrap(), ["2:9-2:9 \" k\"", "3:9-3:10 \"k\""]);
     let text = "func f(s: u32) -> u32 => if let Rect($w:, h:) = s { w + h } else { 0 }\n";
     assert_eq!(renamed(text, "h2").unwrap(), ["0:39-0:39 \" h2\"", "0:51-0:52 \"h2\""]);
@@ -617,7 +617,8 @@ fn a_rename_leaves_the_program_as_it_was() {
     }
     // (a result is a field to who calls its function)
     assert!(unsure("func f() -> ($n: u32) {\n  n = 1\n}\nfunc g() -> u32 {\n  let a = f().n +\n  return 1\n}\n"));
-    assert!(unsure("func $help(a: u32) -> u32 => a + 1\nfunc f(comptime n: u32, a: u32) -> u32 => a.help() + n\n"));
+    // (and the body of a generic that is refused is not looked into)
+    assert!(unsure("func $help(a: u32) -> u32 => a + 1\nfunc f(comptime n: Nope, a: u32) -> u32 => a.help() + n\n"));
     // (the word of a type is the type)
     let text = "func f(a: u8) -> u32 {\n  let $u8: u32 = 1\n  return u8\n}\n";
     assert_eq!(renamed(text, "k").unwrap(), ["1:6-1:8 \"k\"", "2:9-2:11 \"k\""]);
@@ -661,18 +662,18 @@ fn a_rename_knows_every_place_of_its_two_names() {
     };
     // Where the program has an error or something the compiler doesn't have
     // yet, the new name is new to it
-    let number = "def size = 4:u32\nfunc g(comptime n: u32, a: *[n]u32) -> u32 {\n  let $x = n + a.len\n  let y = x\n  return y\n}\n";
-    for (new, place) in [("size", "1:5"), ("a", "2:25"), ("y", "4:7")] {
-        assert_eq!(to(number, new), format!("'{new}' is written here already, at {place}"));
+    let wide = "def size = 4:u32\nfunc g(n: u128, a: *[4]u32) -> u32 {\n  let $x = a.len\n  let y = x\n  return y\n}\n";
+    for (new, place) in [("size", "1:5"), ("a", "2:17"), ("y", "4:7")] {
+        assert_eq!(to(wide, new), format!("'{new}' is written here already, at {place}"));
     }
-    assert_eq!(to(number, "k"), "2:6-2:7 \"k\", 3:10-3:11 \"k\"");
+    assert_eq!(to(wide, "k"), "2:6-2:7 \"k\", 3:10-3:11 \"k\"");
     let lost = "global total: u32 = 1\nfunc f($n: u32) -> u32 {\n  let = total * 2\n  return n\n}\n";
     assert_eq!(to(lost, "total"), "'total' is written here already, at 1:8");
     assert_eq!(to("func f($a: u32) -> u32 => a + b\n", "b"), "'b' is written here already, at 1:30");
     // A result is a field to who calls the function
     let pair = "func pair(k: u32) -> ($lo: u32, hi: u32) {\n  lo = k\n  hi = 2\n}\n";
-    for (written, place) in [("let p = pair(n)  return p.lo", "6:29"), ("let (lo:, hi: h) = pair(n)  return lo + h", "6:8")] {
-        let text = format!("{pair}func g(comptime n: u32, a: *[n]u32) -> u32 {{\n  {written}\n}}\n");
+    for (written, place) in [("return p.lo", "6:12"), ("let (lo:, hi: h) = p  return lo + h", "6:8")] {
+        let text = format!("{pair}func g(p: u128) -> u32 {{\n  {written}\n}}\n");
         assert_eq!(to(&text, "k"), format!("'lo' is also written at {place}"));
     }
     for (written, place) in [("if k > 2 { return (lo: k, hi: k }", "2:22"), ("let = pair(k).lo", "2:17")] {
@@ -1039,6 +1040,70 @@ fn the_signature_of_the_call_that_is_written() {
     assert_eq!(help(&format!("{text}xs.sort($ }}\n")), "sort(comptime less: (T, T) -> bool, xs: []T) [comptime less: (T, T) -> bool]");
     let text = "func Set(comptime K: type, comptime hash: (K) -> u32) -> type => (k: K)\nfunc has(comptime K: type, comptime hash: (K) -> u32, s: *Set(K, hash), k: K) -> bool => hash(k) == 0\n";
     assert_eq!(help(&format!("{text}func f() {{ has($ }}\n")), "has(s: *Set(K, hash), k: K) -> bool [s: *Set(K, hash)]");
+}
+
+/// A number that a generic is given is a name as any other is: in a length, in
+/// a range, and in the type of another number too.
+#[test]
+fn a_number_that_a_generic_is_given() {
+    let text = "func Ring(comptime n: u32) -> type => (at: u32#n, cells: [n]u8)\n\
+                func pick(comptime n: u32, comptime i: u32#n, a: *[n]u32, j: u32#n) -> u32 {\n  \
+                  let xs: [n + 1]u32 = [1; n + 1]\n  return xs[i] + a[j % n] + n\n}\n\
+                func last(comptime n: u32, r: *Ring(n)) -> u8 => r.cells[n - 1]\n\
+                func f(a: *[4]u32, r: *Ring(8)) -> u32 => pick(4, 2, a, 1) + pick(3, 0, &[1, 2, 3], 2) + last(r)\n";
+    let at = |from: &str| text.replacen(from, &format!("${from}"), 1);
+    let pick = ["1:19-1:20", "1:43-1:44", "1:51-1:52", "1:65-1:66", "2:11-2:12", "2:27-2:28", "3:23-3:24", "3:28-3:29"];
+    let of_pick = ["n: u32, comptime", "n, a", "n]u32,", "n) -> u32", "n + 1]u32", "n + 1]\n", "n] + n", "n\n}"];
+    let (ring, of_ring) = (["0:19-0:20", "0:47-0:48", "0:58-0:59"], ["n: u32) ", "n, cells", "n]u8"]);
+    let (last, of_last) = (["5:19-5:20", "5:36-5:37", "5:57-5:58"], ["n: u32, r", "n))", "n - 1"]);
+    for (all, written) in [(&pick[..], &of_pick[..]), (&ring, &of_ring), (&last, &of_last)] {
+        for from in written {
+            let text = at(from);
+            assert_eq!(renamed(&text, "k").unwrap(), all.iter().map(|place| format!("{place} \"k\"")).collect::<Vec<_>>(), "{from}");
+            assert_eq!(places(&asked(&text, "references", json!({ "context": { "includeDeclaration": true } })).unwrap()), all, "{from}");
+            let lit = asked(&text, "documentHighlight", json!({})).unwrap();
+            assert_eq!(lit.as_array().unwrap().iter().map(|one| place(&one["range"])).collect::<Vec<_>>(), all, "{from}");
+            assert_eq!(hover(&text), "comptime n: u32", "{from}");
+        }
+    }
+    assert_eq!(renamed(&at("i]"), "k").unwrap(), ["1:36-1:37 \"k\"", "3:12-3:13 \"k\""]);
+    assert_eq!(hover(&at("i: ")), "comptime i: u32#n");
+    let in_each = "- in `pick(n = 4, i = 2)`: `u32#4`\n- in `pick(n = 3, i = 0)`: `u32#3`";
+    assert_eq!(hover(&at("i]")), format!("comptime i: u32#n / {in_each}"));
+    assert_eq!(hover(&at("a[j")), "input a: *[n]u32 / - in `pick(n = 4, i = 2)`: `*[4]u32`\n- in `pick(n = 3, i = 0)`: `*[3]u32`");
+    let why = |new: &str| renamed(&at("n: u32, comptime"), new).unwrap_err();
+    assert_eq!(why("a"), "renamed to 'a', the program would not check: parameter 'a' is declared twice");
+    assert_eq!(why("N"), "'N' is not a name: it starts with a lower case letter, followed by letters, digits and _");
+
+    let first = |from: &str, to: &str, many: usize| offered(&text.replacen(from, to, 1))[..many].join(" ");
+    assert_eq!(first("[n + 1]u32", "[$]u32", 5), "a i j n Ring");
+    assert_eq!(first("u32#n) ", "u32#$) ", 3), "i n Ring");
+    assert_eq!(first("Ring(n)", "Ring($)", 2), "n Ring");
+    // (a method is one for the number that the value has)
+    assert_eq!(first("r.cells[n - 1]", "r.$", 4), "at cells * last");
+    // A call is given all of its numbers or none
+    let help = |call: &str| {
+        let said = asked(&format!("{text}func g(a: *[4]u32) {{ {call} }}\n"), "signatureHelp", json!({})).unwrap();
+        format!("{} {}", said["signatures"][0]["label"].as_str().unwrap(), said["activeParameter"])
+    };
+    assert_eq!(help("pick(a, $"), "pick(a: *[n]u32, j: u32#n) -> u32 1");
+    assert_eq!(help("pick(4, 2, $"), "pick(comptime n: u32, comptime i: u32#n, a: *[n]u32, j: u32#n) -> u32 2");
+    let range = json!({ "start": { "line": 6, "character": 0 }, "end": { "line": 7, "character": 0 } });
+    let hints = asked(&at("func f("), "inlayHint", json!({ "range": range })).unwrap();
+    assert_eq!(hints.as_array().unwrap().iter().map(|hint| &hint["label"]).collect::<Vec<_>>(), ["n:", "i:", "j:", "n:", "i:", "j:"]);
+
+    // What the number decides has its type in each instance alone: whether an
+    // address may be missing, and what two are together
+    let text = "func both(comptime n: u32, p: *[2]u8, q: *[n]u8, s: []u8) -> u32 {\n  assert s.len == 2\n  \
+                  let two = [p, q]\n  let rest = s[n..]\n  return if rest == none { two[1].len } else { 2 }\n}\n\
+                func f(s: []u8) -> u32 => both(&[1, 2], &[3, 4], s) + both(&[1, 2], &[3, 4, 5], s)\n";
+    let at = |from: &str| text.replacen(from, &format!("${from}"), 1);
+    let of = |two: &str, three: &str| format!("- in `both(n = 2)`: `{two}`\n- in `both(n = 3)`: `{three}`");
+    assert_eq!(hover(&at("two =")), format!("let two / {}", of("[2]*[2]u8", "[2][]u8")));
+    assert_eq!(hover(&at("rest =")), format!("let rest / {}", of("[]u8", "?[]u8")));
+    assert_eq!(hover(&at("[p, q]")), of("[2]*[2]u8", "[2][]u8"));
+    let range = json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 5, "character": 0 } });
+    assert_eq!(asked(&format!("${text}"), "inlayHint", json!({ "range": range })).unwrap(), json!([]));
 }
 
 /// What an edit leaves is read anew. (`spec --edited` asks everything so, of

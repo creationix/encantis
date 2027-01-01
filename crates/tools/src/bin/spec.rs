@@ -158,13 +158,15 @@ fn run() {
                 println!("WRONG {line}\n");
             }
             println!(
-                "made generic: {} functions accepted, {} refused as a type of the class makes them wrong, {} as it meets another type (the TypeScript compiler says something else of {}, and cannot tell of {}), {} types; not supported yet {}; wrong {}; {:.1} s",
+                "made generic: {} functions accepted, {} refused as a type of the class makes them wrong, {} as it meets another type (the TypeScript compiler says something else of {}, and cannot tell of {}), {} types, {} constants made a number and {} that make the function wrong; not supported yet {}; wrong {}; {:.1} s",
                 tally.accepted,
                 tally.refused,
                 tally.opaque.len(),
                 otherwise.len(),
                 partial,
                 tally.types,
+                tally.numbers,
+                tally.not_numbers,
                 tally.unsupported,
                 tally.wrong.len(),
                 started.elapsed().as_secs_f64()

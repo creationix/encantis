@@ -65,6 +65,13 @@ impl Presence {
         let stands = self.of.get(&value);
         stands.zip(state).is_some_and(|(stands, state)| state.facts.least(*stands).any().may())
     }
+
+    /// Whether that is so of a value which this one may be for some number:
+    /// one that each instance has otherwise (`open`) may be any.
+    fn may_be_known(&self, value: Value, state: Option<&Flow>, open: impl Fn(Value) -> bool) -> bool {
+        let any = open(value);
+        self.of.keys().any(|&other| (any || open(other)) && self.known(other, state))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -103,7 +110,7 @@ impl<'a> Checker<'a> {
                 let names = self.names_an_address(name);
                 let named = if names == Some(false) { TyId::ERROR } else { self.named_type(name) };
                 // (a name that names no type says that, and no more)
-                if names == Some(false) || (names.is_none() && named != TyId::ERROR && !self.types().takes_pointer(named)) {
+                if names == Some(false) || (names.is_none() && !named.is_error() && !self.types().takes_pointer(named)) {
                     let shown = self.given_type(name).map_or(name.text.clone(), |given| self.show(given));
                     self.error(span.start, no_none(&shown));
                     return TyId::ERROR;
@@ -114,7 +121,7 @@ impl<'a> Checker<'a> {
                 let applied = self.resolve_type(of);
                 // (one that is being resolved is what its generic type writes)
                 let open = self.types().open(applied) && self.leads_to_address(of) == Some(true);
-                if applied != TyId::ERROR && !open && !self.types().takes_pointer(applied) {
+                if !applied.is_error() && !open && !self.types().takes_pointer(applied) {
                     let shown = self.show(applied);
                     self.error(span.start, no_none(&shown));
                     return TyId::ERROR;
@@ -123,7 +130,7 @@ impl<'a> Checker<'a> {
             }
             _ => self.type_part(of),
         };
-        if resolved == TyId::ERROR {
+        if resolved.is_error() {
             return TyId::ERROR;
         }
         self.program.types.optional(resolved)
@@ -169,12 +176,12 @@ impl<'a> Checker<'a> {
         if want == TyId::NONE {
             return self.none_alone(at, span);
         }
-        if self.types().present(want).is_some() {
+        if self.types().has_none(want) {
             self.met_at(span, want);
             return Expr { kind: ExprKind::None, ty: Ty::Is(want), span };
         }
         // (a place of a refused type has said what is wrong with it)
-        if want != TyId::ERROR {
+        if !want.is_error() {
             let to = self.show(want);
             self.error(at, format!("{prefix}cannot assign none to {to}{NONE_OF_OPTIONALS}"));
         }
@@ -191,7 +198,7 @@ impl<'a> Checker<'a> {
         let ExprKind::If { branches, otherwise, .. } = &mut value.kind else {
             return self.none_to(ungrouped(self.source, span), span, want, prefix);
         };
-        if self.program.types.present(want).is_none() {
+        if !self.program.types.has_none(want) {
             return self.nones_alone(&value);
         }
         for block in branches.iter_mut().map(|(_, block)| block).chain(otherwise.iter_mut()) {
@@ -288,7 +295,7 @@ impl<'a> Checker<'a> {
         let other = self.infer(if left.is_some() { rhs } else { lhs });
         let other = self.no_none(other);
         if other.is_error() {
-            return refused;
+            return self.typed_unknown(&[other], TyId::BOOL, span);
         }
         if !matches!(other.ty, Ty::Is(ty) if self.types().takes_pointer(ty)) {
             let shown = self.show_ty(&other.ty);
@@ -336,7 +343,7 @@ impl<'a> Checker<'a> {
         let text = self.quoted(super::expr::ungrouped_span(self.source, optional.span)).into_owned();
         self.sums.present.asked.push(Asked { text, place, there: stands });
         let (Some(mut present), Some(none)) = (self.state.clone(), self.state.clone()) else { return };
-        present.facts.at_least(stands, Count::Known(1));
+        present.facts.at_least(stands, Count::from(1u32));
         self.said = Some(if there { (Some(present), Some(none)) } else { (Some(none), Some(present)) });
     }
 
@@ -367,6 +374,8 @@ impl<'a> Checker<'a> {
     fn register_there(&self, (local, index): (LocalId, u32), value: Value) -> bool {
         let Some(register) = self.registers.of(local, index) else { return false };
         self.sums.present.known(value, self.state.as_ref())
+            || (self.look
+                && self.sums.present.may_be_known(value, self.state.as_ref(), |value| self.sums.open_value(value)))
             // (it holds what it did where the function started)
             || (value == register && self.there_at_start(self.outer.len(), self.capturing.as_ref(), &self.cx, (local, index)))
     }
@@ -637,7 +646,7 @@ impl<'a> Checker<'a> {
             _ => (e, false),
         };
         let ast::ExprKind::Index { expr, .. } = &ast.expr(index).kind else { return };
-        let Some(of) = self.seen_type(*expr).filter(|&of| of != TyId::ERROR) else { return };
+        let Some(of) = self.seen_type(*expr).filter(|&of| !of.is_error()) else { return };
         let types = self.types();
         if !types.is_address(of) || types.pointed_len(of).is_some() {
             return;

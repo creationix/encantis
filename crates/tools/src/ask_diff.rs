@@ -147,6 +147,8 @@ fn plain(answer: &Value) -> Value {
     answer
 }
 
+const DECIDED: &str = "what the numbers of a generic decide is shown with what it is in each instance alone";
+const IN_A_GENERIC: &str = "a type in a generic is shown with the generic's parameters in it";
 const AN_ERROR: &str = "a program with an error";
 const LITERAL_WRITTEN: &str = "a literal or an element is shown in other words there, with the same type (#993, 14)";
 const BRANDS_BESIDE_LITERALS: &str = "a brand of a struct or an array beside a literal is refused there (#906)";
@@ -184,7 +186,8 @@ impl Asked<'_> {
             "hover" if ours.is_null() && self.before(at).is_some_and(|word| ["<<", ">>", "mut"].contains(&word)) => {
                 Some("how far a constant is shifted, and a string that `mut` copies, have no type")
             }
-            "hover" if self.unnamed(at) => known_unnamed(ours, theirs),
+            "hover" if self.decided(at, ours) => Some(DECIDED),
+            "hover" if self.unnamed(at) => self.known_unnamed(at, ours, theirs),
             "hover" => self.known_hover(at, ours, theirs),
             "completion" => self.known_completion(at, ours, theirs),
             "inlayHint" => self.known_hints(ours, theirs),
@@ -255,6 +258,21 @@ impl Asked<'_> {
             found |= literal && (span.start as usize..span.end as usize).contains(&at);
         });
         found
+    }
+
+    /// Whether the numbers of a generic decide what is at a place: it has a
+    /// type in an instance alone, or is a member of what has.
+    fn decided(&self, at: usize, ours: &Value) -> bool {
+        let (names, at) = (&self.compiled.names, at as u32);
+        if ours.is_null() {
+            let wrong = self.compiled.diagnostics.iter().any(|one| one.severity != Severity::Warning);
+            return !wrong && names.thing(at) == Some(Thing::Unknown);
+        }
+        // (a variable that is written is the one that is declared)
+        let declared = if let Some(Thing::Declared(declared)) = names.thing(at) { declared } else { at };
+        // (the name of a generic has a type in an instance alone, whatever it is given)
+        let typed = |at: u32| names.type_at(at).is_some() || names.kind(at) == Some(Kind::Func);
+        !typed(at) && !typed(declared) && names.in_instances.iter().any(|&(place, ..)| place == at || place == declared)
     }
 
     fn unnamed(&self, at: usize) -> bool {
@@ -525,8 +543,8 @@ impl Asked<'_> {
                 }
                 3 if theirs.get(name) == Some(&21) && self.imported_alone(name) => "a function that is imported by its name alone is one",
                 22 if theirs.get(name) == Some(&13) && self.types().contains_key(name.as_str()) => "a brand of an enum is no enum",
-                6 if theirs.get(name) == Some(&3) && self.seen(at, name) == Some(Kind::Param) => {
-                    "a function that a generic is given is a parameter"
+                6 if theirs.get(name) == Some(&3) && self.given(at, name) => {
+                    "a function or a number that a generic is given is a parameter"
                 }
                 2 if self.calls(at, name) => "a function is offered where a call of it checks (#993, 8)",
                 3 | 21 if theirs.get(name) == Some(&6) => "a variable is not seen in its own value (#993, 7)",
@@ -537,6 +555,17 @@ impl Asked<'_> {
             });
         }
         why
+    }
+
+    /// Whether a name is a comptime parameter of the function a place is in.
+    fn given(&self, at: usize, name: &str) -> bool {
+        let mut found = false;
+        self.reading.ast.every(&mut |part| {
+            let Part::Decl(Decl { kind: DeclKind::Func(FuncDecl { sig, .. }), span }) = part else { return };
+            let named = |param: &Param| param.comptime && param.name().is_some_and(|own| own.text == name);
+            found |= (span.start as usize..span.end as usize).contains(&at) && sig.params.iter().any(named);
+        });
+        found
     }
 
     /// The text with something else in the place of a word.
@@ -627,7 +656,7 @@ impl Asked<'_> {
                 Some(other) if other == label => continue,
                 Some(other) if self.same_type(label, other) => NAMED_TYPE,
                 Some(other) if unranged(other) == *label && self.looped(at - 1) => GONE_OVER,
-                Some(other) if self.generic(label, other) => "a type in a generic is shown with the generic's parameters in it",
+                Some(other) if self.generic(label, other) => IN_A_GENERIC,
                 Some(other) if other == "[2]i32" && self.text.contains("brand (") => BRANDS_BESIDE_LITERALS,
                 None if self.in_signature(*at) => "a generic of which there is no instance is not looked at there",
                 None if self.branded(label) => "a variable with a brand in its type may have no hint there",
@@ -638,7 +667,9 @@ impl Asked<'_> {
             });
         }
         for at in their.keys().filter(|at| !own.contains_key(at)) {
-            why = Some(self.beside_an_error(*at)?);
+            let named = self.compiled.names.all.iter().find(|name| name.at.end as usize == *at);
+            let decided = named.is_some_and(|name| self.decided(name.at.start as usize, ours));
+            why = Some(if decided { DECIDED } else { self.beside_an_error(*at)? });
         }
         let (own, their) = (of(ours, 2), of(theirs, 2));
         for (at, _) in own.iter().filter(|(at, label)| their.get(at) != Some(label)) {
@@ -734,7 +765,8 @@ impl Asked<'_> {
         let before = |answer: &Value| params(answer).iter().take(active(answer)).filter(value).count();
         // (where a call writes the type of a generic by its name, that is
         // counted among the arguments there, and is none of the parameters)
-        let counted = active(ours) == active(theirs) && own.contains("comptime ") && !their.contains("comptime ");
+        let last = params(theirs).len().saturating_sub(1);
+        let counted = active(ours).min(last) == active(theirs) && own.contains("comptime ") && !their.contains("comptime ");
         let typed = params(ours).get(active(ours)).is_some_and(|param| !value(&param));
         if own.split('(').next() != Some(name) || !their.starts_with(&format!("{name}(")) {
             return None;
@@ -922,6 +954,9 @@ impl Asked<'_> {
             "let" if same_name && ranged && self.looped(at) => GONE_OVER,
             "let" | "input" if same_name && their_ty.strip_prefix('?') == Some(&ty) => KNOWN_OF_IT,
             "let" | "input" if same_name && generic => AS_WRITTEN,
+            "let" | "input" if same_name && !ty.is_empty() && self.generic(&their_ty, &ty) => {
+                "a number in a type is shown as what it is for every number that is given"
+            }
             "let" | "input" | "global" if same_name && named => NAMED_TYPE,
             // (`[0; v.len]`: `v: u32`)
             "data" | "global" | "input" if own.get(1) == their.first() && other.ends_with(": u32") => {
@@ -936,6 +971,67 @@ impl Asked<'_> {
             _ => return None,
         })
     }
+
+    /// The same of what is shown of a value that no name stands for: `3: u8`,
+    /// or a type alone.
+    fn known_unnamed(&self, at: usize, ours: &Value, theirs: &Value) -> Option<&'static str> {
+        let line = |answer: &Value| answer["contents"]["value"].as_str().and_then(|said| said.lines().nth(1)).map(String::from);
+        // (behind the last colon that is in no parentheses, and with no range,
+        // address or number behind it)
+        let ty = |said: String| unranged(behind_colon(&said).unwrap_or(&said).split(" = ").next().unwrap_or_default());
+        let place = |answer: &Value, end: &str| (answer["range"][end]["line"].as_u64(), answer["range"][end]["character"].as_u64());
+        let (starts, ends) = (place(theirs, "start") <= place(ours, "start"), place(ours, "end") <= place(theirs, "end"));
+        let part = ours["range"] != theirs["range"] && starts && ends;
+        // (an element is told at its `]`)
+        let index = place(ours, "end") == place(theirs, "start");
+        // (or at the `[` of a literal that it starts with)
+        let element = ours["range"] != theirs["range"] && place(ours, "start") == place(theirs, "start") && !ends;
+        let instances = ours["contents"]["value"].as_str().unwrap_or_default().lines().filter(|line| line.starts_with("- in "));
+        let in_instances = instances.map(String::from).collect::<Vec<_>>();
+        let Some(theirs) = line(theirs).map(ty) else {
+            return Some("a literal, an element or what an address points to is not shown there (#993, 14)");
+        };
+        // (`[:[2] 1 | 2`, and what is computed from the literal)
+        let numbers = theirs.rsplit(['(', ' ']).any(|one| one.trim_end_matches([',', ')']).parse::<f64>().is_ok());
+        let Some(ours) = line(ours).map(ty) else {
+            return numbers.then_some("the number of a def, and a part that nothing reads, has no type");
+        };
+        let elements = |address: &str, array: &str| {
+            let kinds = ["*mut ", "*[!]", "*", "[]mut ", "[]", "[*]mut ", "[*]", ""];
+            let inner = |ty: &str| ty.split_once(']').map(|(_, elem)| elem.to_string());
+            let address = address.trim_start_matches('?');
+            kinds.iter().filter_map(|kind| address.strip_prefix(kind)).any(|to| to == array || Some(to.to_string()) == inner(array))
+        };
+        let number = |ty: &str| Some((ty.chars().next()?, ty.get(1..)?.parse::<u32>().ok()?));
+        let slice = theirs
+            .split_once(']')
+            .is_some_and(|(_, elem)| theirs.starts_with("*[") && ours.trim_start_matches("[]").trim_start_matches("mut ") == elem);
+        let widened = slice
+            || matches!((number(&theirs), number(&ours)), (Some((one, narrow)), Some((other, wide))) if one == other && narrow < wide);
+        if ours == theirs {
+            Some(LITERAL_WRITTEN)
+        } else if self.generic(&ours, &theirs) {
+            Some(IN_A_GENERIC)
+        } else if in_instances.iter().any(|line| line.ends_with(&format!("`{theirs}`"))) {
+            Some(DECIDED)
+        } else if numbers {
+            Some("a number that nothing gives a type is shown there by what it may be")
+        } else if elements(&theirs, &ours) {
+            Some("the literal of an array is shown as the array, and not as the address it is laid out at")
+        } else if self.words(at).nth(1).is_some_and(|word| word.starts_with('"')) && ours.ends_with("]u8") {
+            Some("strings that a place takes as bytes, one behind the other, are shown as those")
+        } else if ours.contains(char::is_uppercase) || widened {
+            Some("a literal is shown with the type of its place, by the name that has")
+        } else if part {
+            Some("a part of an element or a literal is shown, and not all of it")
+        } else if element {
+            Some("an element is shown at its `]`, and not at the `[` of a literal before it")
+        } else if index {
+            Some("an element that nothing gives a type is not shown, and its index is")
+        } else {
+            None
+        }
+    }
 }
 
 /// A number that is written in one of several ways.
@@ -944,11 +1040,18 @@ fn number(value: &Option<String>) -> Option<String> {
     Some(value.parse::<f64>().map_or(value.clone(), |number| number.to_string()))
 }
 
-/// A type without the ranges in it.
+/// A type without the ranges in it: `#4`, `#n` and `#(n + 1)`.
 fn unranged(ty: &str) -> String {
     let mut parts = ty.split('#');
     let first = parts.next().unwrap_or_default().to_string();
-    parts.fold(first, |ty, part| ty + part.trim_start_matches(|c: char| c.is_ascii_digit()))
+    parts.fold(first, |ty, part| {
+        let mut depth = 0;
+        let bound = |c: char| {
+            depth += (c == '(') as i32 - (c == ')') as i32;
+            depth > 0 || c == ')' && depth == 0 || c.is_ascii_alphanumeric() || c == '_'
+        };
+        ty + part.trim_start_matches(bound)
+    })
 }
 
 /// What is behind the last colon of a line that is in no parentheses.
@@ -959,59 +1062,6 @@ fn behind_colon(line: &str) -> Option<&str> {
         *c == ':' && depth <= 0
     });
     colon.map(|(at, _)| line[at + 1..].trim())
-}
-
-/// The same of what is shown of a value that no name stands for: `3: u8`,
-/// or a type alone.
-fn known_unnamed(ours: &Value, theirs: &Value) -> Option<&'static str> {
-    let line = |answer: &Value| answer["contents"]["value"].as_str().and_then(|said| said.lines().nth(1)).map(String::from);
-    // (behind the last colon that is in no parentheses, and with no range,
-    // address or number behind it)
-    let ty = |said: String| unranged(behind_colon(&said).unwrap_or(&said).split(" = ").next().unwrap_or_default());
-    let place = |answer: &Value, end: &str| (answer["range"][end]["line"].as_u64(), answer["range"][end]["character"].as_u64());
-    let (starts, ends) = (place(theirs, "start") <= place(ours, "start"), place(ours, "end") <= place(theirs, "end"));
-    let part = ours["range"] != theirs["range"] && starts && ends;
-    // (an element is told at its `]`)
-    let index = place(ours, "end") == place(theirs, "start");
-    // (or at the `[` of a literal that it starts with)
-    let element = ours["range"] != theirs["range"] && place(ours, "start") == place(theirs, "start") && !ends;
-    let Some(theirs) = line(theirs).map(ty) else {
-        return Some("a literal, an element or what an address points to is not shown there (#993, 14)");
-    };
-    // (`[:[2] 1 | 2`, and what is computed from the literal)
-    let numbers = theirs.rsplit(['(', ' ']).any(|one| one.trim_end_matches([',', ')']).parse::<f64>().is_ok());
-    let Some(ours) = line(ours).map(ty) else {
-        return numbers.then_some("the number of a def, and a part that nothing reads, has no type");
-    };
-    let elements = |address: &str, array: &str| {
-        let kinds = ["*mut ", "*[!]", "*", "[]mut ", "[]", "[*]mut ", "[*]", ""];
-        let inner = |ty: &str| ty.split_once(']').map(|(_, elem)| elem.to_string());
-        let address = address.trim_start_matches('?');
-        kinds.iter().filter_map(|kind| address.strip_prefix(kind)).any(|to| to == array || Some(to.to_string()) == inner(array))
-    };
-    let number = |ty: &str| Some((ty.chars().next()?, ty.get(1..)?.parse::<u32>().ok()?));
-    let slice = theirs
-        .split_once(']')
-        .is_some_and(|(_, elem)| theirs.starts_with("*[") && ours.trim_start_matches("[]").trim_start_matches("mut ") == elem);
-    let widened =
-        slice || matches!((number(&theirs), number(&ours)), (Some((one, narrow)), Some((other, wide))) if one == other && narrow < wide);
-    if ours == theirs {
-        Some(LITERAL_WRITTEN)
-    } else if numbers {
-        Some("a number that nothing gives a type is shown there by what it may be")
-    } else if elements(&theirs, &ours) {
-        Some("the literal of an array is shown as the array, and not as the address it is laid out at")
-    } else if ours.contains(char::is_uppercase) || widened {
-        Some("a literal is shown with the type of its place, by the name that has")
-    } else if part {
-        Some("a part of an element or a literal is shown, and not all of it")
-    } else if element {
-        Some("an element is shown at its `]`, and not at the `[` of a literal before it")
-    } else if index {
-        Some("an element that nothing gives a type is not shown, and its index is")
-    } else {
-        None
-    }
 }
 
 /// `spec --ask ANSWERS.jsonl [--known]`: where the two servers answer in two
