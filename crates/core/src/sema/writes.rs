@@ -42,11 +42,10 @@ use std::rc::Rc;
 use super::check::{Checker, Named, Symbol};
 use super::consts::{int_op, parse_int, Const};
 use super::count::{Answer, Count};
-use super::flow::{Facts, Held, Value};
+use super::flow::{Held, Value};
 use super::hints::Cause;
 use super::hir::{Builtin, LocalId, Place, Target};
 use super::modules::Called;
-use super::sums::Sum;
 use super::types::{TyId, TyKind};
 use crate::syntax::ast::{self, BinOp, Body, Cond, DeclKind, ExprId, ExprKind, PatternElem, PatternKind, StmtId, StmtKind, UnOp};
 
@@ -290,10 +289,6 @@ pub struct Capturing {
     /// taken, each with the value it held at the declaration: what each
     /// call is held to
     kept: Kept,
-    /// What a register of this function starts as, as a sum of the values
-    /// of the function around it: a register of a captured variable that
-    /// nothing writes between the declaration and a call
-    starts: HashMap<Value, Sum>,
 }
 
 /// The registers of variables that hold a value, each with that value.
@@ -308,18 +303,14 @@ impl Capturing {
     pub(super) fn kept(self) -> Kept {
         self.kept
     }
-
-    /// The value that a register of the function around it held at the
-    /// declaration, which it holds at each call.
-    pub(super) fn held_at_start(&self, theirs: LocalId, index: u32) -> Option<Value> {
-        self.kept.get(&(theirs, index)).copied()
-    }
 }
 
 /// In a deferred call, which runs where its block is left: what the rest
 /// of the block writes, and the variables whose values the call has read
 /// as they are there.
 pub struct Frozen {
+    /// The deferred call that it is in the value of, which runs later still
+    around: Option<Box<Frozen>>,
     later: Option<Later>,
     /// How many variables there were where it starts
     locals: u32,
@@ -327,6 +318,22 @@ pub struct Frozen {
     /// What the call was found to write
     wrote: Vec<(LocalId, u32, u32)>,
     stored: bool,
+}
+
+impl Frozen {
+    /// A variable of `count` registers is read: the ones that hold another
+    /// value where the call runs. Where it was read before, its registers
+    /// hold what they do there since then.
+    fn reads(&mut self, local: LocalId, name: &str, count: u32) -> Vec<Part> {
+        let mut written = self.around.as_mut().map_or(Vec::new(), |around| around.reads(local, name, count));
+        if self.read.insert(local) {
+            match &self.later {
+                Some(later) => written.extend(later.writes.registers_after(later.at, name, count)),
+                None => written.push(Part::whole(count)),
+            }
+        }
+        written
+    }
 }
 
 /// Whether control can go from a place on to the start of the code that
@@ -1412,101 +1419,62 @@ impl<'a> Checker<'a> {
     /// What a nested function declared here may find written when it is
     /// called: what its own body writes, and the rest of its block.
     pub(super) fn capturing(&mut self, body: &'a Body) -> Capturing {
-        Capturing { own: self.body_writes(body), later: self.later(), kept: Kept::new(), starts: HashMap::new() }
+        Capturing { own: self.body_writes(body), later: self.later(), kept: Kept::new() }
     }
 
-    /// A nested function takes a variable of the function around it: each
-    /// of its registers that nothing can have written between the
-    /// declaration and a call is below what it is there.
+    /// A nested function takes a variable of the function around it. A
+    /// register of it that nothing can have written between the declaration
+    /// and a call, and that this function does not write, is the register
+    /// that it is there: it holds the value that it held at the declaration,
+    /// and all that was known there of the value is known here, also of it
+    /// beside another. Any other holds a value of which nothing is known.
     pub(super) fn captured(&mut self, theirs: LocalId, local: LocalId) {
-        // (of a variable that nothing asked of nothing is known)
-        if self.outer.last().is_none_or(|outer| outer.registers.of(theirs, 0).is_none()) || self.register(local, 0).is_none() {
+        let count = self.types().count(self.locals[local.0 as usize].ty);
+        let Some(outer) = self.outer.last_mut().filter(|outer| outer.state.is_some()) else { return };
+        // (one that the function around it has read nothing of has its
+        // registers there from here on: it is one value in each that reads
+        // it)
+        outer.registers.goes_on_after(&self.registers);
+        outer.registers.number(theirs, count);
+        self.registers.goes_on_after(&outer.registers);
+        if self.register(local, 0).is_none() {
             return;
         }
         let Some(outer) = self.outer.last() else { return };
-        let name = &outer.locals[theirs.0 as usize].name;
-        let Some(Capturing { own, later: Some(later), .. }) = &self.capturing else { return };
+        let variable = &outer.locals[theirs.0 as usize];
         let Some(state) = outer.state.as_ref() else { return };
-        let count = self.types().count(outer.locals[theirs.0 as usize].ty) as u32;
-        let mut starts = Vec::new();
-        let mut kept = Vec::new();
+        let count = count as u32;
+        let Some(Capturing { own, later: Some(later), kept }) = &mut self.capturing else { return };
         for index in 0..count {
             let Some(register) = outer.registers.of(theirs, index) else { continue };
-            let held = state.facts.value(register);
-            let (sum, open) = (outer.sums.sum_of(held), outer.sums.open_value(held));
-            match (own.says(name, index, 1), later.touches(name, index)) {
+            match (own.says(&variable.name, index, 1), later.touches(&variable.name, index)) {
                 (Answer::Yes, _) | (_, Answer::Yes) => {}
+                // (what is taken is held to at each call: `calls_nested`)
                 (Answer::No, Answer::No) => {
-                    kept.push(((theirs, index), held));
-                    starts.push((index, Some(sum), outer.sums.given(held).cloned(), open));
+                    kept.insert((theirs, index), state.facts.value(register));
+                    self.registers.share(local, index, register);
                 }
                 // (it is what it was, or another)
-                _ => starts.push((index, None, None, true)),
-            }
-        }
-        // (what is taken is held to at each call: `calls_nested`)
-        if let Some(capturing) = &mut self.capturing {
-            capturing.kept.extend(kept);
-        }
-        // (the value it has where the nested function starts is one that
-        // the variable had at a call, on every path)
-        for (index, sum, number, open) in starts {
-            let Some(register) = self.register(local, index) else { continue };
-            if open {
-                self.sums.is_open(register);
-            }
-            if let Some(n) = number {
-                self.holds_number(register, n);
-            }
-            if let (Some(capturing), Some(sum)) = (&mut self.capturing, sum) {
-                capturing.starts.insert(register, sum);
+                _ => {
+                    if let Some(register) = self.registers.of(local, index) {
+                        self.sums.is_open(register);
+                    }
+                }
             }
         }
     }
 
-    /// The most that a sum is known to be since the nested function
-    /// started.
-    pub(super) fn most_at_start(&self, id: Value) -> Option<Count> {
-        self.known_at_start(id, Facts::most)
-    }
-
-    /// What was known of a sum where the nested function was declared.
-    pub(super) fn known_at_start(&self, id: Value, known: impl Fn(&Facts, Value) -> Option<Count>) -> Option<Count> {
-        let there = self.at_start(&self.sums.sum_of(id))?;
-        let outer = self.outer.last()?;
-        known(&outer.state.as_ref()?.facts, outer.sums.id(&there)?)
-    }
-
-    /// The most of each sum there that one may be for some number
-    /// (`Sums::alike`).
-    pub(super) fn most_alike_at_start(&self, sum: &Sum) -> Vec<Count> {
-        let alike = || {
-            let (there, outer) = (self.at_start(sum)?, self.outer.last()?);
-            let facts = &outer.state.as_ref()?.facts;
-            Some(outer.sums.alike(&there).iter().filter_map(|sum| facts.most(outer.sums.id(sum)?)).collect())
-        };
-        alike().unwrap_or_default()
-    }
-
-    /// A sum where the nested function was declared: the sum there of what
-    /// its values started as.
-    fn at_start(&self, sum: &Sum) -> Option<Sum> {
-        let capturing = self.capturing.as_ref()?;
-        let (values, constant) = sum.parts();
-        let mut there = Sum::number(constant);
-        for &(value, times) in values {
-            there = match capturing.starts.get(&value) {
-                Some(start) => there.add(start, times)?,
-                None if self.sums.is_amount(value) => there.add(&Sum::value(value), times)?,
-                None => return None,
-            };
-        }
-        Some(there)
+    /// Whether a captured variable may have been assigned between the
+    /// declaration of the nested function and a place in it that reads it:
+    /// each of its registers is written by the function or after it.
+    pub(super) fn assigned_since(&self, name: &str, count: u32) -> bool {
+        let Some(Capturing { own, later: Some(later), .. }) = &self.capturing else { return true };
+        !(0..count).any(|index| own.says(name, index, 1) == Answer::No && later.touches(name, index) == Answer::No)
     }
 
     /// A deferred call starts: it reads each variable as it is where the
-    /// block is left. Gives what was around the call.
-    pub(super) fn freeze(&mut self) -> Option<Frozen> {
+    /// block is left.
+    pub(super) fn freeze(&mut self) {
         let later = self.later();
         // (what it reads from memory and from a global is what is there
         // where it runs. No statement writes it here: no error puts what
@@ -1517,15 +1485,18 @@ impl<'a> Checker<'a> {
             self.memory_written();
         }
         self.cause = cause;
-        self.frozen.replace(Frozen { later, locals: self.locals.len() as u32, read: HashSet::new(), wrote: Vec::new(), stored: false })
+        let around = self.frozen.take().map(Box::new);
+        let locals = self.locals.len() as u32;
+        self.frozen = Some(Frozen { around, later, locals, read: HashSet::new(), wrote: Vec::new(), stored: false });
     }
 
     /// The deferred call has been checked, with `before` it what is here:
     /// it writes `written` where it runs, which is what this gives. A variable is written where the
     /// code names what writes it, too (reference, How long it lasts).
-    pub(super) fn defers(&mut self, written: &Written, around: Option<Frozen>, before: super::check::Assigned) -> Option<Run> {
+    pub(super) fn defers(&mut self, written: &Written, before: super::check::Assigned) -> Option<Run> {
         let locals = self.locals.len() as u32;
-        let frozen = std::mem::replace(&mut self.frozen, around)?;
+        let frozen = self.frozen.take()?;
+        self.frozen = frozen.around.map(|around| *around);
         // (what it writes, a deferred call that it is in writes too)
         if let Some(around) = &mut self.frozen {
             around.wrote.extend(&frozen.wrote);
@@ -1554,16 +1525,8 @@ impl<'a> Checker<'a> {
     /// block writes holds another value where the call runs.
     pub(super) fn reads(&mut self, local: LocalId) {
         let Some(frozen) = &mut self.frozen else { return };
-        if !frozen.read.insert(local) {
-            return;
-        }
         let variable = &self.locals[local.0 as usize];
-        let count = self.program.types.count(variable.ty) as u32;
-        // (the registers of it that the rest of the block writes)
-        let written = match &frozen.later {
-            Some(later) => later.writes.registers_after(later.at, &variable.name, count),
-            None => vec![Part::whole(count)],
-        };
+        let written = frozen.reads(local, &variable.name, self.program.types.count(variable.ty) as u32);
         // (no statement of the function writes it here: no error puts
         // what it finds down to one)
         let cause = std::mem::replace(&mut self.cause, Cause::Nothing);
@@ -1571,6 +1534,14 @@ impl<'a> Checker<'a> {
             self.renew_part(local, part);
         }
         self.cause = cause;
+    }
+
+    /// A nested function is declared: in a deferred call it is called where
+    /// that runs, and may read any variable as it is there.
+    pub(super) fn reads_all(&mut self) {
+        if self.frozen.is_some() {
+            (0..self.locals.len() as u32).for_each(|local| self.reads(LocalId(local)));
+        }
     }
 }
 
@@ -1687,6 +1658,29 @@ export {f}
         }
     }
 
+    /// The declaration that an error suggests for a copy is right only of a
+    /// variable that keeps it: not where the nested function, or what
+    /// follows it, assigns the variable whole.
+    #[test]
+    fn a_captured_variable_that_is_assigned_since_is_not_called_a_copy() {
+        let said = |of: &str| {
+            let source = format!(
+                "export memory\nfunc h(a: *[2]u32) -> u32 => a[0]\nexport func f(p: *([2]u32, u32)) -> u32 {{ let w = p.0  {of} }}\n"
+            );
+            compile(&source, Options::default()).diagnostics.into_iter().map(|d| d.message).collect::<Vec<_>>()
+        };
+        let error = "argument 1: cannot assign [2]u32 to *[2]u32";
+        let copy = format!("{error}: w is a copy of p.0; for its address, write let w = &p.0");
+        assert_eq!(said("func g() -> u32 => h(w)  return g()"), [&*copy]);
+        for since in [
+            "func g() -> u32 => h(w)  w = [1, 2]  return g()",
+            "func g() -> u32 => h(w)  let t = 0:u32  while t < 9 { t += g()  w = [t, t] }  return t",
+            "func g() -> u32 { let first = h(w)  w = [1, 2]  return first }  return g() + g()",
+        ] {
+            assert_eq!(said(since), [error], "{since}");
+        }
+    }
+
     #[test]
     fn a_pass_that_writes_is_found_out_where_the_next_one_starts() {
         found_out(&[
@@ -1707,6 +1701,18 @@ export {f}
             "func f(x: u32) { assert x < 12  func g() { keep(buf[x]) }  x = 2000  g() }",
             "func f(x: u32) { assert x < 12  func g() { keep(buf[x])  x += 2000 }  g()  g() }",
             "func f(x: u32) { assert x < 12  func g(n: u32) { keep(buf[x])  x = 2000  if n > 0 { g(n - 1) } }  g(2) }",
+            "func f(x: u32) { assert x < 12  func g() { keep(buf[x]) }  func h() { x = 2000  g() }  h() }",
+        ]);
+    }
+
+    /// The same of what was known of two values.
+    #[test]
+    fn a_write_of_one_of_two_before_a_call_is_found_out_at_the_call() {
+        found_out(&[
+            "func f(y: u32) { let x = y  func g() { if y < 12 { keep(buf[x]) } }  x = 2000  g() }",
+            "func f(y: u32) { let x = y  func g() { if y < 12 { keep(buf[x]) } }  y = 0  g() }",
+            "func f(y: u32) { let x = y  func g() { if y < 12 { keep(buf[x]) }  x += 2000 }  g()  g() }",
+            "func f(x: u32, y: u32) { assert x + y < 12  func g() { keep(buf[x + y]) }  y = 2000  g() }",
         ]);
     }
 
@@ -1719,6 +1725,9 @@ export {f}
             "func f(x: u32, c: bool) { assert x < 12  defer min(buf[x], 1)  if c { x = 2000  return }  seen = 1 }",
             "func f(x: u32) { assert x < 12  do { defer min(buf[x], 1)  if x > 1 { x = 2000  break }  seen = 2 } }",
             "func f() { assert cur.at < 12  defer min(buf[cur.at], 1)  cur.at = 2000 }",
+            // (in the value of another, and in a nested function there)
+            "func f(x: u32) { assert x < 12  defer min((if x > 1 { defer min(buf[x], 1)  1:u32 } else { 2 }), 1)  x = 2000 }",
+            "func f(x: u32) { assert x < 12  defer min((if x > 1 { func g() -> u32 => buf[x]  g() } else { 2 }), 1)  x = 2000 }",
             // (a way out of a value, whose target may be written there)
             "func f(x: u32, c: bool) { let p = P(x, 1)  assert p.a < 12
                do { defer min(buf[p.a], 1)  p = P(2000, if c { break } else { return }) } }",

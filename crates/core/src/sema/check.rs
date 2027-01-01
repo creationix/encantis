@@ -81,6 +81,7 @@ pub enum Stored {
 }
 
 /// A variable that holds a copy of a value in memory.
+#[derive(Clone)]
 pub struct Copied {
     /// What it is a copy of, as written
     pub of: String,
@@ -3999,7 +4000,7 @@ impl<'a> Checker<'a> {
                 // (and nothing in it leaves it: no return, and no break or
                 // continue of a loop around the defer)
                 let was = self.deferring.replace(self.frames.len());
-                let around = self.freeze();
+                self.freeze();
                 // (and what it takes in, it takes in where it is written out)
                 let takes = &mut self.cx.takes;
                 let (from, least, deepest) = (takes.uses.len(), takes.least, std::mem::replace(&mut takes.deepest, takes.depth));
@@ -4012,7 +4013,7 @@ impl<'a> Checker<'a> {
                 let reads = std::mem::replace(&mut self.pending, outer).unwrap_or_default();
                 let traps = self.state.as_ref().is_some_and(|state| state.trapped);
                 self.cause = Cause::Stmt(at);
-                let run = self.defers(&written, around, before);
+                let run = self.defers(&written, before);
                 if !is_call {
                     return;
                 }

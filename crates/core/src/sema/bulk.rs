@@ -97,7 +97,7 @@ impl<'a> Checker<'a> {
         // (asked where the range is computed: the value may write what the
         // bounds were read from)
         let width = self.types().size(cell);
-        let few = self.is_few(&ranged, count.as_ref(), &width);
+        let few = self.is_few(&ranged, &count, &width);
         // (elements may be stored before the last of the value is computed)
         self.setting_starts(at, Vec::new(), true);
 
@@ -129,7 +129,7 @@ impl<'a> Checker<'a> {
                 // (what is wrong with an element is one mistake, and how
                 // many there are another)
                 if laid.is_some() {
-                    self.lengths_tested(&ranged, count.as_ref(), laid, None, span);
+                    self.lengths_tested(&ranged, &count, laid, None, span);
                 }
                 return;
             }
@@ -152,7 +152,7 @@ impl<'a> Checker<'a> {
             Role::Array(n) => {
                 let want = self.program.types.array(&n, cell);
                 let value_of = self.given_to(value, value_of, want, "");
-                let Some(lengths) = self.lengths_tested(&ranged, count.as_ref(), Some(n), None, span) else { return };
+                let Some(lengths) = self.lengths_tested(&ranged, &count, Some(n), None, span) else { return };
                 if value_of.is_error() {
                     return;
                 }
@@ -199,10 +199,10 @@ impl<'a> Checker<'a> {
                     },
                 };
                 let of_source = match &from {
-                    Some(from) => self.count_of(from),
+                    Some(from) => Some(self.count_of(from)),
                     None => self.length_side(&value_of),
                 };
-                let Some(lengths) = self.lengths_tested(&ranged, count.as_ref(), known, of_source, span) else { return };
+                let Some(lengths) = self.lengths_tested(&ranged, &count, known, of_source, span) else { return };
                 tests.lengths = Test::unless(!lengths);
                 tests.from = Test::unless(from.as_ref().is_none_or(|from| from.proven));
                 tests.bytes = Test::unless(held(Some(from.as_ref().is_some_and(|from| from.many))));
@@ -242,11 +242,10 @@ impl<'a> Checker<'a> {
         (local.ty.is_error()).then(|| of.trim_start().starts_with("mut"))
     }
 
-    /// The count of a range as a sum: its end less its start. None where
-    /// that is a sum of too many values.
-    fn count_of(&mut self, range: &Ranged) -> Option<Side> {
-        let sum = range.end.sum.add(&range.start.sum, u32::MAX)?;
-        Some(self.sum_side(sum))
+    /// The count of a range as a sum: its end less its start.
+    fn count_of(&mut self, range: &Ranged) -> Side {
+        let sum = self.sum_of_two(&range.end.sum, &range.start.sum, u32::MAX);
+        self.sum_side(sum)
     }
 
     /// A range of a constant length is no more bytes than 32 bits count.
@@ -266,29 +265,19 @@ impl<'a> Checker<'a> {
     /// a slice of elements as wide has, or their number is known to be at
     /// most that many, or the end of the range is, which its start is not
     /// past.
-    fn is_few(&mut self, range: &Ranged, count: Option<&Side>, width: &Count) -> bool {
+    fn is_few(&mut self, range: &Ranged, count: &Side, width: &Count) -> bool {
         let Some(width) = width.known().filter(|&width| width > 1) else { return true };
         let limit = Side::of_number(MOST_BYTES / width);
-        if let Some(count) = count {
-            let length = |id| self.state.as_ref().map_or(0, |state| state.facts.length_of(id));
-            if count.id.is_some_and(|id| length(id) >= width) || self.at_most(count, &limit, false) {
-                return true;
-            }
-        }
-        self.at_most(&range.end, &limit, false) && self.at_most(&range.start, &range.end, false)
+        let length = |id| self.state.as_ref().map_or(0, |state| state.facts.length_of(id));
+        count.id.is_some_and(|id| length(id) >= width)
+            || self.at_most(count, &limit, false)
+            || (self.at_most(&range.end, &limit, false) && self.at_most(&range.start, &range.end, false))
     }
 
     /// Whether the two lengths of a copy are compared where it runs: not
     /// where both are known, nor where they are one sum, whatever that
     /// comes to. None where they are known to differ, which is said.
-    fn lengths_tested(
-        &mut self,
-        to: &Ranged,
-        count: Option<&Side>,
-        known: Option<Count>,
-        of_source: Option<Side>,
-        at: Span,
-    ) -> Option<bool> {
+    fn lengths_tested(&mut self, to: &Ranged, count: &Side, known: Option<Count>, of_source: Option<Side>, at: Span) -> Option<bool> {
         if let (Some(n), Some(m)) = (&to.known, &known) {
             if m.is(n).no() {
                 self.error(at.start, format!("cannot copy {m} elements into a range of {n}"));
@@ -297,7 +286,7 @@ impl<'a> Checker<'a> {
             return Some(false);
         }
         let of_source = of_source.or_else(|| known.map(|len| self.side_of_len(len)));
-        let (Some(count), Some(of_source)) = (count, of_source) else { return Some(true) };
+        let Some(of_source) = of_source else { return Some(true) };
         if count.sum == of_source.sum {
             return Some(false);
         }
@@ -310,8 +299,8 @@ impl<'a> Checker<'a> {
     /// that their bytes are a number of 32 bits, as that was known or
     /// tested. Where the size of an element is not known nothing is said of
     /// it: a type parameter may be of one byte.
-    fn count_filled(&mut self, count: Option<Side>, width: Count, target: Span) {
-        let (Some(Side { number: None, id: Some(id), .. }), Some(width @ 2..)) = (count, width.known()) else { return };
+    fn count_filled(&mut self, count: Side, width: Count, target: Span) {
+        let (Side { number: None, id: Some(id), .. }, Some(width @ 2..)) = (count, width.known()) else { return };
         let Some(state) = &mut self.state else { return };
         state.facts.filled(id, Count::from(MOST_BYTES / width));
         self.hints.since = self.made.get();

@@ -319,19 +319,52 @@ impl Held {
 /// one for each of its registers, one after another, from the first time
 /// that it is read or given something that is known, so that a write of it
 /// after that is said of each. Before that nothing is known of it.
+///
+/// A function and those nested in it have no number twice, as the value of
+/// a register that nothing has written is its number.
 #[derive(Debug, Default)]
 pub struct Registers {
+    /// The numbers below this are of other functions
+    from: u32,
     /// The number of the first register of each variable that has them,
     /// and how many it has
     first: HashMap<LocalId, (u32, u32)>,
     /// The same, from the lowest number on
     runs: Vec<(u32, LocalId, u32)>,
+    /// In a nested function: the registers of a captured variable that are
+    /// the ones of the function around it, by the number that each would
+    /// have here
+    shared: HashMap<u32, u32>,
 }
 
 impl Registers {
     /// The number of a register of a variable, where it has one.
     pub fn of(&self, local: LocalId, index: u32) -> Option<u32> {
-        self.first.get(&local).filter(|(_, count)| index < *count).map(|(first, _)| first + index)
+        let own = self.first.get(&local).filter(|(_, count)| index < *count).map(|(first, _)| first + index)?;
+        Some(self.shared.get(&own).copied().unwrap_or(own))
+    }
+
+    /// Those of a function nested in the one that has these.
+    pub fn nested(&self) -> Registers {
+        Registers { from: self.next(), ..Registers::default() }
+    }
+
+    /// The next variable here has its numbers after those of a function
+    /// nested in this one, or around it.
+    pub fn goes_on_after(&mut self, other: &Registers) {
+        self.from = other.next();
+    }
+
+    /// A register of a captured variable is the one of the function around
+    /// this one that has the number there.
+    pub fn share(&mut self, local: LocalId, index: u32, theirs: u32) {
+        if let Some((first, _)) = self.first.get(&local) {
+            self.shared.insert(first + index, theirs);
+        }
+    }
+
+    fn next(&self) -> u32 {
+        self.runs.last().map_or(0, |(first, _, count)| first + count).max(self.from)
     }
 
     /// The number of the first register of a variable of `count`: none
@@ -341,7 +374,7 @@ impl Registers {
         if let Some(&(first, _)) = self.first.get(&local) {
             return Some(first);
         }
-        let next = self.runs.last().map_or(0, |(first, _, count)| first + count);
+        let next = self.next();
         if count > super::size::MAX_FUNCTION_REGISTERS || u64::from(next) + count > u64::from(FIRST_MADE) {
             return None;
         }
@@ -642,6 +675,16 @@ pub struct Flow {
 }
 
 impl Flow {
+    /// Where a nested function starts that is declared here, whenever it is
+    /// called: all that is known here of any value is known there, as a
+    /// value stays what it is. Memory and the globals may be others by then,
+    /// of these numbers; and the places that a comparison does not narrow
+    /// have their numbers in one function alone (`Stand`).
+    pub fn inside(&self, memory: Value, globals: Value) -> Flow {
+        let facts = Facts { compared: Trie::default(), memory, globals, ..self.facts.clone() };
+        Flow { facts, ..Flow::default() }
+    }
+
     /// What is read where control does not reach: that is read as if what
     /// is before it had gone on, and no variable is asked for a value.
     pub fn gone(self) -> Flow {
@@ -699,6 +742,20 @@ mod tests {
 
     fn known(n: u32) -> Count {
         n.into()
+    }
+
+    #[test]
+    fn a_nested_function_has_registers_of_its_own_and_shares_others() {
+        let (theirs, ours, more) = (LocalId(0), LocalId(0), LocalId(1));
+        let mut outer = Registers::default();
+        outer.number(theirs, 2);
+        let mut nested = outer.nested();
+        nested.number(ours, 2);
+        nested.share(ours, 1, 1);
+        assert_eq!([0, 1, 2].map(|index| nested.of(ours, index)), [Some(2), Some(1), None]);
+        outer.goes_on_after(&nested);
+        outer.number(more, 1);
+        assert_eq!((outer.of(more, 0), outer.owner(4), outer.owner(3)), (Some(4), Some((more, 0)), None));
     }
 
     #[test]

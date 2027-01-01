@@ -2,7 +2,7 @@
 //! tests its proofs (`crate::proofs`): a number, what holds it below a
 //! length said in one of many ways, right or wrong by one, something that
 //! may end what was said, and an index, a range or a narrower type that
-//! needs it. Nothing here knows which of them is right: the compiler says
+//! needs it, in the same function or in one declared in it. Nothing here knows which of them is right: the compiler says
 //! which it proves, and each function it takes is called with numbers near
 //! the ones it is written with, its claims tested.
 //!
@@ -19,6 +19,7 @@ func put(q: *mut Q, v: u32) -> u32 {
   q.at = v
   return 1
 }
+func drop(v: u32) {}
 ";
 
 const PARAMETERS: &str =
@@ -55,18 +56,25 @@ struct Edge<'r> {
     /// And those of a signed type, which are compared as unsigned numbers
     signed: Vec<String>,
     names: usize,
+    /// Whether what is written is in a nested function
+    nested: bool,
 }
 
 /// A program of one function, `f`.
 pub fn program(rng: &mut Rng) -> String {
     let vars = ["x", "y"].map(String::from).to_vec();
-    let mut edge = Edge { rng, lines: Vec::new(), depth: 1, vars, counters: Vec::new(), signed: Vec::new(), names: 0 };
+    let mut edge = Edge { rng, lines: Vec::new(), depth: 1, vars, counters: Vec::new(), signed: Vec::new(), names: 0, nested: false };
     edge.line("let t: u32 = 0");
     for _ in 0..1 + edge.rng.below(2) {
         if edge.rng.chance(40) {
             edge.other();
         }
-        edge.goal(2);
+        match edge.rng.below(20) {
+            0..=2 => edge.together(),
+            3..=5 => edge.held_sum(),
+            6 => edge.later(),
+            _ => edge.stands(&mut |edge| edge.goal(2)),
+        }
     }
     edge.line("return t");
     format!("{PRELUDE}func f({PARAMETERS}) -> u32 {{\n{}\n}}\n", edge.lines.join("\n"))
@@ -181,8 +189,232 @@ impl Edge<'_> {
         }
     }
 
+    /// Something is written where it stands, or in a nested function: what
+    /// was said before it is then known there too, where nothing that the
+    /// function or the rest of its block does ends it.
+    fn stands(&mut self, body: &mut dyn FnMut(&mut Self)) {
+        if self.rng.chance(8) {
+            self.deferred(&mut |edge| edge.stands(body));
+            if self.rng.chance(60) {
+                self.other();
+            }
+            return;
+        }
+        if self.nested || self.rng.chance(85) {
+            return body(self);
+        }
+        let (name, left) = (self.name("g"), self.name("d"));
+        self.nested = true;
+        self.block(&format!("func {name}({left}: u32) -> u32 {{"), &mut |edge| {
+            edge.vars.push(left.clone());
+            body(edge);
+            if edge.rng.chance(25) {
+                edge.other();
+            }
+            if edge.rng.chance(25) {
+                edge.line(&format!("return {name}({left} - 1) when {left} > 0"));
+            }
+            edge.line("return 0");
+        });
+        self.nested = false;
+        let called = match self.rng.below(4) {
+            // (called from one declared beside it)
+            0 => {
+                let beside = self.name("g");
+                self.nested = true;
+                self.block(&format!("func {beside}({beside}d: u32) -> u32 {{"), &mut |edge| {
+                    if edge.rng.chance(30) {
+                        edge.other();
+                    }
+                    edge.line(&format!("return {name}({beside}d)"));
+                });
+                self.nested = false;
+                beside
+            }
+            _ => name,
+        };
+        if self.rng.chance(15) {
+            self.line(&format!("defer drop({called}(1))"));
+        }
+        if self.rng.chance(30) {
+            self.other();
+        }
+        self.line(&format!("t += {called}(1)"));
+        if self.rng.chance(20) {
+            self.other();
+        }
+    }
+
+    /// Something is written in the value of a deferred call, which runs
+    /// where the block is left: what the rest of the block writes, it reads
+    /// as it is then. Nothing leaves such a value, so each way out of the
+    /// function is a trap there, but for those of a function nested in it.
+    fn deferred(&mut self, body: &mut dyn FnMut(&mut Self)) {
+        let from = self.lines.len();
+        self.block("defer drop(if y < 9 {", &mut |edge| {
+            body(edge);
+            edge.line("1");
+        });
+        self.lines.pop();
+        self.line("} else { 0 })");
+        let mut nested: Option<String> = None;
+        for line in &mut self.lines[from..] {
+            let indent = " ".repeat(line.len() - line.trim_start().len());
+            if nested.is_some() {
+                nested = nested.filter(|end| line != end);
+            } else if line.trim_start().starts_with("func ") {
+                nested = (!line.ends_with('}')).then(|| format!("{indent}}}"));
+            } else if let Some((_, cond)) = line.trim_start().strip_prefix("return ").and_then(|rest| rest.split_once(" when ")) {
+                *line = format!("{indent}assert !({cond})");
+            } else {
+                *line = ["return 0", "return 1", "return 2"].iter().fold(line.clone(), |line, out| line.replace(out, "unreachable"));
+            }
+        }
+    }
+
+    /// An access in the value of a deferred call that is in the value of
+    /// another, which is later still: the variable may be written after
+    /// either.
+    fn later(&mut self) {
+        let var = self.rng.pick(&self.vars).clone();
+        let (of, len) = if self.rng.chance(50) { ("s", "s.len") } else { ("p", "12") };
+        let (within, after) = (self.rng.chance(10), self.rng.chance(40));
+        let (op, k) = (self.one(&["+", "-"]), self.constant());
+        self.line(&format!("return 0 when !({var} < {len})"));
+        self.deferred(&mut |edge| {
+            edge.deferred(&mut |edge| edge.line(&format!("t += {of}[{var}]")));
+            if within {
+                edge.moved(&var, op, &k.to_string());
+            }
+        });
+        if after {
+            self.moved(&var, op, &k.to_string());
+        }
+    }
+
+    /// A nested function that needs what is known of two values where it is
+    /// declared: that they are one, or that one is below the other, or the
+    /// most and the least of one and a number. Either may be written, by the
+    /// function, by one declared beside it or by a statement after it, and
+    /// then they are not known to be that.
+    fn together(&mut self) {
+        let (held, at, name) = (self.name("l"), self.name("x"), self.name("g"));
+        let (from, k) = (self.place(), self.small().min(4));
+        // (what any nested function of a block writes ends at the first one
+        // what was known of it, so what is said after one is another matter)
+        if self.rng.chance(40) {
+            self.line(&format!("func {name}0() {{}}"));
+        }
+        self.line(&format!("let {at}: u32 = {from}"));
+        // (what one of the two holds, what is said of them, and what an
+        // index of what needs in the nested function)
+        let (holds, said, of, index, cond) = match self.rng.below(7) {
+            0 => ("s.len".into(), None, "s", "i".into(), Some(format!("i < {held}"))),
+            1 => (at.clone(), None, "s", at.clone(), Some(format!("{held} < s.len"))),
+            2 => ("s.len".into(), Some(format!("{at} < {held}")), "s", at.clone(), None),
+            3 => (k.to_string(), Some(format!("{at} < s.len && {at} >= {k}")), "s", format!("{at} - {k}"), None),
+            4 => (k.to_string(), Some(format!("{at} + {k} < 12")), "p", format!("{at} + {held}"), None),
+            5 => (at.clone(), Some("q.at < 12".into()), "p", "q.at".into(), None),
+            _ => (at.clone(), Some(format!("{at} + {held} < 12")), "p", format!("{at} + {held}"), None),
+        };
+        self.line(&format!("let {held}: u32 = {holds}"));
+        if let Some(said) = said {
+            self.line(&format!("return 0 when !({said})"));
+        }
+        let writes = |edge: &mut Self, percent: u32| {
+            if edge.rng.chance(percent) {
+                let (var, k, other) = (edge.one(&[&held, &held, &at]).to_string(), edge.small(), edge.place());
+                let written = match edge.rng.below(8) {
+                    0 | 1 => format!("{var} += {k}"),
+                    2 => format!("{var} = {k}"),
+                    3 => format!("{var} = {other}"),
+                    4 => "s = u".into(),
+                    5 | 6 => format!("q.at += {k}"),
+                    _ => format!("s.len = {}", k.min(1)),
+                };
+                edge.line(&written);
+            }
+        };
+        self.block(&format!("func {name}(i: u32, d: u32) -> u32 {{"), &mut |edge| {
+            writes(edge, 8);
+            if let Some(cond) = cond.as_ref().filter(|_| edge.rng.chance(85)) {
+                edge.line(&format!("return 0 when !({cond})"));
+            }
+            if edge.rng.chance(20) {
+                edge.line(&format!("t += if d > 0 {{ {name}(i, d - 1) }} else {{ 0 }}"));
+            }
+            edge.line(&format!("t += {of}[{index}]"));
+            writes(edge, 8);
+            edge.line("return t");
+        });
+        let mut called = name.clone();
+        if self.rng.chance(25) {
+            called = self.name("g");
+            self.block(&format!("func {called}(j: u32, n: u32) -> u32 {{"), &mut |edge| {
+                writes(edge, 20);
+                edge.line(&format!("return {name}(j, n)"));
+            });
+        }
+        let given = [format!("{held} - 1"), held.clone(), at.clone(), "0".into()];
+        let call = format!("{called}({}, 1)", self.rng.pick(&given));
+        if self.rng.chance(20) {
+            self.line(&format!("defer drop({call})"));
+        }
+        writes(self, 25);
+        self.line(&format!("t += {call}"));
+        writes(self, 15);
+    }
+
+    /// A variable that holds a sum is compared itself, and then used with a
+    /// constant: what it holds may have wrapped, and so may what is taken
+    /// from it or added to it, and either number may be one less than it
+    /// takes. The access is in a nested function too.
+    fn held_sum(&mut self) {
+        let (held, from, by) = (self.name("m"), self.place(), self.constant());
+        let (k, other) = (self.small().min(4), self.place());
+        let sum = match self.rng.below(5) {
+            0 | 1 => format!("{from} + {by}"),
+            2 => format!("{from} - {by}"),
+            3 => format!("{from} + {other} - {by}"),
+            _ => format!("{from} * 3 + {k}"),
+        };
+        self.line(&format!("let {held}: u32 = {sum}"));
+        // (the same value under another name)
+        let asked = if self.rng.chance(25) { format!("({sum})") } else { held.clone() };
+        let (of, len) = if self.rng.chance(50) { ("s", "s.len") } else { ("p", "12") };
+        let (lost, added) = (self.rng.chance(15), self.rng.chance(40));
+        let near = if self.rng.chance(20) { k.saturating_sub(1) } else { k };
+        let (bound, limit) =
+            if added { (format!("{asked} + {k} <= {len}"), "1000".into()) } else { (format!("{asked} <= {len}"), near.to_string()) };
+        let wraps = if added { format!("{asked} > {limit}") } else { format!("{asked} < {limit}") };
+        if self.rng.chance(50) {
+            self.line(&format!("return 0 when {asked} > {len}"));
+        }
+        self.line(&format!("return 0 when !({bound})"));
+        if !lost {
+            self.line(&format!("return 0 when {wraps}"));
+        }
+        if self.rng.chance(20) {
+            self.other();
+        }
+        let used = if added { held.clone() } else { format!("{held} - {k}") };
+        self.stands(&mut |edge| {
+            let last = edge.name("l");
+            match edge.rng.below(4) {
+                0 => {
+                    edge.line(&format!("let {last} = {used}"));
+                    edge.line(&format!("t += {of}[{last}]"));
+                }
+                1 if added => edge.line(&format!("t += {of}[{held}..{held} + {k}].len")),
+                2 if !added => edge.line(&format!("t += {of}[{used}..{held}].len")),
+                _ => edge.line(&format!("t += {of}[{used}]")),
+            }
+        });
+    }
+
     /// What is said holds for what comes after, or in what `then` writes.
     fn holds(&mut self, a: &str, b: &str, then: &mut dyn FnMut(&mut Self)) {
+        let then = &mut |edge: &mut Self| edge.stands(then);
         let mut cond = self.said(a, b);
         if self.rng.chance(20) {
             let (c, d) = (self.place(), self.place());
@@ -413,6 +645,12 @@ impl Edge<'_> {
             2 | 3 => ("s.len", "s"),
             _ => ("q.s.len", "q.s"),
         };
+        // (a variable that holds the length is the length)
+        let held = if length != "12" && self.rng.chance(25) { self.name("l") } else { length.to_string() };
+        if held != length {
+            self.line(&format!("let {held} = {length}"));
+        }
+        let length = held.as_str();
         match self.rng.below(15) {
             // A ranged place in memory less a number that is said to be at
             // most what it holds, or and a number that is said to leave it

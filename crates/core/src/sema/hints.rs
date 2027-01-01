@@ -160,6 +160,8 @@ pub struct Hints {
     pub placed: HashSet<LocalId>,
     /// How many assignments to a place in memory were checked
     pub stores: u32,
+    /// What was compared with `none`
+    pub(super) asked: Vec<super::optionals::Asked>,
 }
 
 impl Hints {

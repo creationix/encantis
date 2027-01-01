@@ -204,8 +204,13 @@ impl Answers<'_> {
             let same = ours[0]["range"]["start"] == theirs[0]["range"]["start"];
             let listed = theirs[0]["message"].as_str().is_some_and(|message| message.starts_with("Line "));
             let second = ours[0]["message"].as_str().is_some_and(|message| message.starts_with("mut goes before"));
-            // (`t.1  9`: the grammar's `digit+` skips what is blank)
-            let apart = theirs[0]["message"] == "invalid tuple index";
+            // (`t.1  9`: the grammar's `digit+` skips what is blank, and may go
+            // on to find something else wrong, as in `t.1 9)`)
+            let (read, rest) = self.text.split_at(offset(self.text, &ours[0]["range"]["start"]));
+            let digit = |c: char| c.is_ascii_digit();
+            let before = read.trim_end().trim_end_matches(digit);
+            let index = before.ends_with('.') && before.len() < read.trim_end().len() && rest.starts_with(digit);
+            let apart = theirs[0]["message"] == "invalid tuple index" || (index && !same);
             let why = if second {
                 Some("a mut before no literal, which the released parser takes (#879)")
             } else if apart {

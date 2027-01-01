@@ -761,6 +761,36 @@ argument 1: cannot assign [2]u16 to *[2]u16: w is a copy of p.a; for its address
 argument 1: cannot assign [2]u16 to *[2]u16: u is a copy of w; for its address, write let w = &p.a
 ```
 
+A captured variable is a copy of what it is a copy of outside, and a variable of a nested function is its own.
+
+```ents
+type R = (a: [2]u16, n: u8)
+func f(p: *[2]u16) -> u16 => p[0]
+func captured(p: *R) -> u16 {
+  let w = p.a
+  func g() -> u16 => f(w)
+  return g()
+}
+func inside(p: *R) -> u16 {
+  let w = p.a
+  func g(n: u32, v: [2]u16) -> u16 => f(v)
+  return g(1, w)
+}
+func around(p: *R, v: [2]u16) -> u16 {
+  func g() -> u16 {
+    let w = p.a
+    return w[0]
+  }
+  return f(v) + g()
+}
+```
+
+```errors
+argument 1: cannot assign [2]u16 to *[2]u16: w is a copy of p.a; for its address, write let w = &p.a
+argument 1: cannot assign [2]u16 to *[2]u16
+argument 1: cannot assign [2]u16 to *[2]u16
+```
+
 ```ents
 type R = (a: [2]u16, n: u8)
 func a(p: *mut R, s: []mut R, c: []R) {

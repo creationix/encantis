@@ -10,13 +10,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::check::{Assigned, Binding, Checker, Frame, FuncInfo, Named, NestedName, Scope, Symbol, Takes};
+use super::check::{Assigned, Binding, Checker, Copied, Frame, FuncInfo, Named, NestedName, Scope, Symbol, Takes};
 use super::consts::LitSet;
 use super::flow::{Flow, Registers};
 use super::hints::{Cause, Hints};
 use super::hir::{self, FuncId, LocalId, Stmt};
 use super::modules::Called;
-use super::sums::Sums;
 use super::types::TyId;
 use super::writes::{BlockAt, Capturing, Frozen, Part, Setting};
 use crate::diag::Diagnostic;
@@ -73,13 +72,13 @@ pub struct FuncCx {
 pub struct Outer<'a> {
     pub locals: Vec<hir::Local>,
     let_values: HashMap<LocalId, (Span, LitSet)>,
+    copies: HashMap<LocalId, Copied>,
     pub scopes: Vec<Scope>,
     frames: Vec<Frame>,
     deferring: Option<usize>,
     pub(super) state: Assigned,
     gone: Flow,
     pub(super) registers: Registers,
-    pub(super) sums: Sums,
     hints: Hints,
     cause: Cause,
     blocks: Vec<BlockAt<'a>>,
@@ -290,20 +289,23 @@ fn declared_as(symbol: Symbol) -> Option<&'static str> {
 }
 
 impl<'a> Checker<'a> {
-    /// Sets the function being checked aside, for one declared in it.
+    /// Sets the function being checked aside, for one declared in it. What
+    /// is known here of a value is known in that one too (`captured`).
     pub fn enter(&mut self, cx: FuncCx, result: TyId) {
         use std::mem::{replace, take};
-        let sums = self.sums.nested();
+        self.reads_all();
+        let inside = self.state.as_ref().map_or_else(Flow::default, |state| state.inside(self.make(), self.make()));
+        let registers = self.registers.nested();
         let outer = Outer {
             locals: take(&mut self.locals),
             let_values: take(&mut self.let_values),
+            copies: take(&mut self.copies),
             scopes: take(&mut self.scopes),
             frames: take(&mut self.frames),
             deferring: self.deferring.take(),
-            state: self.state.replace(Flow::default()),
+            state: self.state.replace(inside),
             gone: take(&mut self.gone),
-            registers: take(&mut self.registers),
-            sums: replace(&mut self.sums, sums),
+            registers: replace(&mut self.registers, registers),
             hints: take(&mut self.hints),
             cause: self.cause,
             blocks: take(&mut self.blocks),
@@ -323,17 +325,18 @@ impl<'a> Checker<'a> {
     /// function's variables and what is known of it.
     pub fn leave_nested(&mut self) -> (Vec<hir::Local>, FuncCx) {
         use std::mem::replace;
-        let outer = self.outer.pop().expect("a function around the nested one");
+        self.finish_range_hints();
+        let mut outer = self.outer.pop().expect("a function around the nested one");
         let locals = replace(&mut self.locals, outer.locals);
         self.let_values = outer.let_values;
+        self.copies = outer.copies;
         self.scopes = outer.scopes;
         self.frames = outer.frames;
         self.deferring = outer.deferring;
         self.state = outer.state;
         self.gone = outer.gone;
+        outer.registers.goes_on_after(&self.registers);
         self.registers = outer.registers;
-        self.sums = outer.sums;
-        self.finish_range_hints();
         self.hints = outer.hints;
         self.cause = outer.cause;
         self.blocks = outer.blocks;
@@ -404,6 +407,9 @@ impl<'a> Checker<'a> {
         let outer = self.outer.last().expect("a function to capture from");
         let variable = &outer.locals[theirs.0 as usize];
         let (name, ty) = (variable.name.clone(), variable.ty);
+        // (one that is assigned since is no copy of that)
+        let count = self.types().count(ty) as u32;
+        let copy = outer.copies.get(&theirs).filter(|_| !self.assigned_since(&name, count)).cloned();
         let assigned = match &outer.state {
             None => true,
             Some(state) => state.has(theirs),
@@ -419,6 +425,9 @@ impl<'a> Checker<'a> {
             state.assign(local);
         }
         self.captured(theirs, local);
+        if let Some(copy) = copy {
+            self.copies.insert(local, copy);
+        }
         self.cx.captures.push(hir::Capture { outer: theirs, local, written: false });
         let bound = Binding { name: name.clone(), local, at: declared, loop_var, param, own: None, first: None };
         if hidden {

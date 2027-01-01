@@ -1046,6 +1046,34 @@ export memory 4
     all.push(with_a_number("the products of a number of each instance, below another", "let a$ = x * (n + $)\n  if a$ < m { q[a$] = 1 }"));
     all.push(with_a_number("the variables that are below a number of each instance", "let a$: u32 = y + $\n  if a$ < m { q[a$] = 1 }"));
     all.push(with_a_number("the elements of an array in registers that a number picks", "t += v[(n + $) % 4]"));
+    // (each variable is a sum of one more value, or one more than the last)
+    all.push((
+        "the variables that are each a sum of the one before",
+        Box::new(|length| {
+            let each = |i: usize| format!("  let a{i} = a{} + (y ^ {i})\n  if a{i} < s.len {{ t += s[a{i}] }}\n", i - 1);
+            let statements: String = (1..length.max(2)).map(each).collect();
+            format!("export memory 1\nexport func f(s: []u8, a0: u32, y: u32) -> (t: u32) {{\n  t = 0\n{statements}}}\n")
+        }),
+    ));
+    all.push((
+        "the variables that are each one more than the one before",
+        Box::new(|length| {
+            let each = |i: usize| format!("  let a{i} = a{} + 1\n  return t when a{i} == 0 || a{i} > s.len\n  t += s[a{i} - 1]\n", i - 1);
+            let statements: String = (1..(length / 4).max(2)).map(each).collect();
+            format!("export memory 1\nexport func f(s: []u8, a0: u32) -> u32 {{\n  let t: u32 = 0\n{statements}  return t\n}}\n")
+        }),
+    ));
+    // (what is known of a captured variable is asked in each function)
+    all.push((
+        "the functions nested in a body, beside a number of each instance",
+        Box::new(|length| {
+            let each = |i: usize| {
+                format!("  let a{i} = x * {i} + n\n  func g{i}() -> u8 => if a{i} < xs.len {{ xs[a{i}] }} else {{ 0 }}\n  t += g{i}()\n")
+            };
+            let functions: String = (1..(length / 4).max(2)).map(each).collect();
+            format!("func f(comptime n: u32, xs: []u8, x: u32) -> u8 {{\n  let t: u8 = 0\n{functions}  return t\n}}\n")
+        }),
+    ));
     all.push((
         "the functions of a module",
         Box::new(|length| {

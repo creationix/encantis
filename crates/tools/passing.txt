@@ -3837,6 +3837,7 @@ spec/ranges.md 132b651961759ff6
 spec/ranges.md 13f96336c52b5836
 spec/ranges.md 13ff118b7b029653
 spec/ranges.md 1605599a9509b657
+spec/ranges.md 162577a6909e440e
 spec/ranges.md 172c8859bc2cf885
 spec/ranges.md 17cb53dad2732413
 spec/ranges.md 18a30caa44bc2dd9
@@ -3864,6 +3865,7 @@ spec/ranges.md 295d2ccba4b36571
 spec/ranges.md 2a0d6c9374ca22d4
 spec/ranges.md 2b15ae3563ea6536
 spec/ranges.md 2baf5304113c3407
+spec/ranges.md 2bb35d5fd97bfc75
 spec/ranges.md 2be411fc96f7f63a
 spec/ranges.md 2c403a3f31af7662
 spec/ranges.md 2d12e5d7b315244a
@@ -3877,7 +3879,10 @@ spec/ranges.md 30f233cb183bce1a
 spec/ranges.md 319f2daf0f09780f
 spec/ranges.md 33738c98e6a1e996
 spec/ranges.md 34055d882fe7bdb2
+spec/ranges.md 35ca8e414e60ee6c
+spec/ranges.md 3631945c900d4a51
 spec/ranges.md 37df03de58f8bd1f
+spec/ranges.md 3869bfd5bdafc887
 spec/ranges.md 389a092e825b4976
 spec/ranges.md 392fb5ec425cddc5
 spec/ranges.md 397a224fb3452383
@@ -3888,6 +3893,7 @@ spec/ranges.md 3c86965ce3ba9bd7
 spec/ranges.md 3d433af7db7ad04e
 spec/ranges.md 3d9765cfd8adebca
 spec/ranges.md 3f4bd2e230adca0b
+spec/ranges.md 3f5c8f7449881986
 spec/ranges.md 3f9dbeea0bca9cc7
 spec/ranges.md 4083a6e530126cef
 spec/ranges.md 412e6713a62c1060
@@ -3947,6 +3953,7 @@ spec/ranges.md 777b419c46f0cc79
 spec/ranges.md 792b9458cb4d917c
 spec/ranges.md 797459168ebaf8c3
 spec/ranges.md 79bb2ea0c0fd1e53
+spec/ranges.md 79c54252bb04528a
 spec/ranges.md 7aa660a56c06b73a
 spec/ranges.md 7b24f6385eb01ebd
 spec/ranges.md 7b5273453ed0936e
@@ -3973,6 +3980,7 @@ spec/ranges.md 88a853e3e022941d
 spec/ranges.md 8b68502825a6ec10
 spec/ranges.md 8be23f129d0e3efd
 spec/ranges.md 8beeb2b137b4de6a
+spec/ranges.md 8d7b94b5374f9f55
 spec/ranges.md 8d7e34502b49e7d6
 spec/ranges.md 8dfeeeef384914c2
 spec/ranges.md 8e47b9f97e16a417
@@ -3985,6 +3993,7 @@ spec/ranges.md 9646c875c14c5b57
 spec/ranges.md 968eecfe4c97196e
 spec/ranges.md 98230e6df4bc6408
 spec/ranges.md 98f421e55a9bcadd
+spec/ranges.md 996b67773c7cf29e
 spec/ranges.md 9970958fc584a4a2
 spec/ranges.md 99a2bb1f6777ce96
 spec/ranges.md 9b895e6a2513b6c0
@@ -4061,14 +4070,17 @@ spec/ranges.md d6685961cbd4266f
 spec/ranges.md d69ac1e53d97eae1
 spec/ranges.md d7ac12f57365c8a0
 spec/ranges.md d9ebc6d64b3b20d9
+spec/ranges.md da7e3bf8129aa5c8
 spec/ranges.md da9ad90c55d1b667
 spec/ranges.md daa3a7b398b43fe7
 spec/ranges.md dab67ec844e207ef
 spec/ranges.md db9ced3dd8f8396a
+spec/ranges.md dbba65bc53e7fcc2
 spec/ranges.md dc68187c39e25880
 spec/ranges.md dd2948eddabb8317
 spec/ranges.md de926afd5fc2c5aa
 spec/ranges.md dea2ef1791dd690d
+spec/ranges.md def4ffe9f724f3d4
 spec/ranges.md df2ac1e34a201f56
 spec/ranges.md e163d131d579ec77
 spec/ranges.md e30ef4e329d2a6dd
@@ -4108,6 +4120,7 @@ spec/ranges.md fb56921a6b9996d0
 spec/ranges.md fbbe655e6edbd33d
 spec/ranges.md fd429f877dc514cb
 spec/ranges.md ffcc0c8e9d673866
+spec/ranges.md ffd902dff5e6cbb1
 spec/scalars.md 0017179a7b81dd3d
 spec/scalars.md 001a36f3585adc07
 spec/scalars.md 0026c048d8345bbf
@@ -5023,6 +5036,7 @@ spec/slices.md 3b20af55a44e0223
 spec/slices.md 3ba0c97867179acb
 spec/slices.md 3c91864392866a0a
 spec/slices.md 3eb790db16f343fa
+spec/slices.md 408180ba5ab563d6
 spec/slices.md 448af179f36796b9
 spec/slices.md 471c95e778049f15
 spec/slices.md 4972d160842c440b

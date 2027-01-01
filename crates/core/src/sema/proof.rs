@@ -30,7 +30,7 @@ use super::amount::Ends;
 use super::check::Checker;
 use super::consts::{Const, LitSet};
 use super::count::{Answer, Count};
-use super::flow::{Facts, Flow, Value, When};
+use super::flow::{Flow, Value, When};
 use super::hints::{Fact, Shown};
 use super::hir::{part_of, Expr, ExprKind, LocalId, Ty};
 use super::sums::{Asked, Compares, Side, Sum};
@@ -273,7 +273,7 @@ impl<'a> Checker<'a> {
         }
         let Some(held) = self.value_read(&value) else { return value };
         let declared = self.declared(&value).and_then(|ty| self.most_written(ty));
-        if let Some(most) = Count::least_of(declared.into_iter().chain(self.most_at_start(held))) {
+        if let Some(most) = declared {
             self.holds_at_most(held, most);
         }
         let known = self.state.as_ref().and_then(|state| state.facts.most(held));
@@ -301,10 +301,11 @@ impl<'a> Checker<'a> {
         // is. Otherwise only a sum that is known to be at most something
         // answers: where those are fewer than the sums it may be, they are
         // the ones asked)
-        let few = if open || !self.sums.has_open() { None } else { facts.most_of_few(self.sums.asked_of(&sum)) };
+        let fewer = || facts.most_of_few(self.sums.asked_of_any()).or_else(|| facts.most_of_few(self.sums.asked_of(&sum)));
+        let few = if open || !self.sums.has_open() { None } else { fewer() };
         let alike = if open { Vec::new() } else { self.sums.alike_among(&sum, few.as_deref()) };
         let mosts = alike.iter().filter_map(|sum| facts.most(self.sums.id(sum)?));
-        let least = Count::least_of(mosts.chain(self.most_alike_at_start(&sum)).chain(any))?;
+        let least = Count::least_of(mosts.chain(any))?;
         let less = known.is_none_or(|known| known.at_most(&least) != Answer::Yes);
         less.then(|| self.sums.unknown(held, Asked::Most(least.clone())).max(least))
     }
@@ -315,10 +316,7 @@ impl<'a> Checker<'a> {
     /// types of its values say.
     fn most_said(&self, id: Option<Value>, typed: Option<Count>) -> Option<Count> {
         let said = id.and_then(|id| self.state.as_ref().and_then(|state| state.facts.most(id)));
-        // (and what a sum of a captured variable was at most at every
-        // call of the nested function)
-        let entered = id.and_then(|id| self.most_at_start(id));
-        Count::least_of(said.into_iter().chain(typed).chain(entered))
+        Count::least_of(said.into_iter().chain(typed))
     }
 
     fn least_said(&self, id: Option<Value>) -> Count {
@@ -348,12 +346,13 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether `a` is known to be at most `b`, or less where `strict`,
-    /// as each is: they are one sum, a comparison said so, or the most
-    /// one can be is at most the least the other can.
+    /// as each is: they are one sum, a comparison said so (of one sum too,
+    /// that it is less than itself, where nothing runs), or the most one can
+    /// be is at most the least the other can.
     fn at_most_as_is(&self, a: &Side, b: &Side, strict: bool) -> bool {
         if let (Some(a), Some(b)) = (a.id, b.id) {
-            if a == b {
-                return !strict;
+            if a == b && !strict {
+                return true;
             }
             let said = self.sums.pair(a, b).and_then(|pair| self.order_said(pair));
             if said.is_some_and(|less| less || !strict) {
@@ -406,11 +405,13 @@ impl<'a> Checker<'a> {
     /// bounds are in order and in what it is of, and a difference does
     /// not wrap.
     ///
-    /// One thing is worked out, of a sum and its own constant: `x - K` is
-    /// below `x` where `x` is at least `K`, and so below all that `x` is
-    /// at most; `x + K` is above `x` where it cannot wrap, and so above
-    /// all that is at most `x`. Nothing else is: a fact is used as it was
-    /// compared, and two facts meet only in a number.
+    /// One thing is worked out, of two sums that are apart by a constant:
+    /// `x - K` is below `x` where `x` is at least `K`, and so below all that
+    /// `x` is at most; `x + K` is above `x` where it cannot wrap, and so
+    /// above all that is at most `x`. Here `x` is any sum of which something
+    /// is known, as a variable that holds `y + 1` is one: `n - 1` is `y`, and
+    /// is below the `n` that was compared. Nothing else is: a fact is used as
+    /// it was compared, and two facts meet only in a number.
     ///
     /// And a variable that was given a number holds that number
     /// (`Sums::given`): a side is asked again with the number in the
@@ -444,6 +445,11 @@ impl<'a> Checker<'a> {
             return may(a, b);
         }
         let order = |pair: u32| self.order_said(pair);
+        // (a length is compared with many values, and few of the pairs are
+        // in order where this is asked)
+        let facts = self.state.as_ref().map(|state| &state.facts);
+        let said =
+            |&&(_, pair): &&(Value, u32)| facts.is_some_and(|facts| facts.order(pair).or_else(|| facts.order_for_some(pair)).is_some());
         // (what is below a value that is a number is below the number,
         // and what is above one is above it; nothing is below 0, so what
         // is said to be is where nothing runs, and 0 does for it)
@@ -451,11 +457,13 @@ impl<'a> Checker<'a> {
             .into_iter()
             .chain(a.id.filter(|id| Some(*id) != as_a))
             .flat_map(|id| self.sums.above(id))
+            .filter(said)
             .filter_map(|&(high, pair)| Some(self.number_given(high)?.less(u64::from(order(pair)?))));
         let least = as_b
             .into_iter()
             .chain(b.id.filter(|id| Some(*id) != as_b))
             .flat_map(|id| self.sums.below(id))
+            .filter(said)
             .filter_map(|&(low, pair)| Some(self.number_given(low)?.plus(u64::from(order(pair)?))));
         let most = Count::least_of(self.most_proven(a).into_iter().chain(most));
         let least = least.fold(self.least_of(b), |a, b| a.max(b));
@@ -468,7 +476,8 @@ impl<'a> Checker<'a> {
 
     /// Whether that is known of what a side is for some number. Of `x - n`
     /// it is, too, where it is of `x` and `x` is more than 0, and of
-    /// `x + n` where it cannot wrap.
+    /// `x + n` where it cannot wrap: here `x` is any sum of which something
+    /// is known, as in `at_most`.
     ///
     /// Each side may be another sum for some number, and so may both: after
     /// `i + n < len + n`, `i` is below `len` where `n` is 0. Whether one
@@ -476,7 +485,7 @@ impl<'a> Checker<'a> {
     /// instance is checked with its own.
     fn may_be_known(&self, a: &Side, b: &Side, strict: bool) -> bool {
         let alike = |side: &Side| self.sums.alike(&side.sum).into_iter().map(|sum| self.side_of(sum));
-        let beside = |side: &Side| self.sums.beside(&side.sum).map(|sum| self.side_of(sum));
+        let beside = |side: &Side| self.sums.beside(&side.sum).into_iter().map(|id| self.side_of(self.value_sum(id)));
         let (as_a, as_b): (Vec<Side>, Vec<Side>) = (alike(a).collect(), alike(b).collect());
         let both = || {
             let said = |pair: u32| self.order_said(pair).is_some_and(|less| less || !strict);
@@ -485,11 +494,10 @@ impl<'a> Checker<'a> {
             above.any(|&(above, pair)| high(above) && said(pair))
         };
         as_a.iter().any(|a| self.at_most_said(a, b, strict))
-            || self.most_alike_at_start(&a.sum).into_iter().any(|most| most.ordered(self.least_of(b), strict).may())
             || as_b.iter().any(|b| self.at_most_said(a, b, strict))
             || both()
-            || beside(a).is_some_and(|a| self.least_said(a.id).any().may() && self.at_most_as_is(&a, b, false))
-            || beside(b).is_some_and(|b| self.most_known(b.id, None).is_some() && self.at_most_as_is(a, &b, false))
+            || beside(a).any(|a| self.least_said(a.id).any().may() && self.at_most_as_is(&a, b, false))
+            || beside(b).any(|b| self.most_known(b.id, None).is_some() && self.at_most_as_is(a, &b, false))
     }
 
     /// The number that a sum is by the numbers its values were made for.
@@ -511,20 +519,19 @@ impl<'a> Checker<'a> {
         if self.at_most_as_is(a, b, strict) {
             return true;
         }
-        if let (None, Some((values, Err(less)))) = (&a.number, a.sum.moved()) {
-            let values = self.side_of(values);
-            if self.for_some(Count::from(less).at_most(self.least_said(values.id))) && self.at_most_as_is(&values, b, false) {
-                return true;
-            }
-        }
-        if let (None, Some((values, Ok(more)))) = (&b.number, b.sum.moved()) {
-            let values = self.side_of(values);
-            let fits = self.most_known(values.id, None).is_some_and(|most| self.for_some(most.plus(more).at_most(u32::MAX)));
-            if fits && self.at_most_as_is(a, &values, false) {
-                return true;
-            }
-        }
-        false
+        // (a constant of the upper half of the numbers is one taken away)
+        let below = |(other, by): (Value, u32)| {
+            let taken = by.wrapping_neg();
+            taken <= 1 << 31
+                && self.for_some(Count::from(taken).at_most(self.least_said(Some(other))))
+                && self.at_most_as_is(&self.side_of(self.value_sum(other)), b, false)
+        };
+        let above = |(other, by): (Value, u32)| {
+            by < 1 << 31
+                && self.most_known(Some(other), None).is_some_and(|most| self.for_some(most.plus(by).at_most(u32::MAX)))
+                && self.at_most_as_is(a, &self.side_of(self.value_sum(other)), false)
+        };
+        a.number.is_none() && self.sums.apart_from(&a.sum).any(below) || b.number.is_none() && self.sums.apart_from(&b.sum).any(above)
     }
 
     /// A comparison said that `low` is at most `high`, or less where
@@ -1161,10 +1168,7 @@ impl<'a> Checker<'a> {
                 return self.most_by_width(of);
             }
         }
-        let given = self.value_read(e).and_then(|value| {
-            let known = self.state.as_ref()?.facts.wide(value);
-            known.or_else(|| self.known_at_start(value, Facts::wide))
-        });
+        let given = self.value_read(e).and_then(|value| self.state.as_ref()?.facts.wide(value));
         Count::least_of(given.into_iter().chain(self.most_of_type(ty)))
     }
 
