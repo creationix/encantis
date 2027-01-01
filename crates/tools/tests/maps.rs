@@ -74,7 +74,7 @@ export func at8(p: u32, i: u32) -> u32 => /*@at8*/at(u8, p as [*]u8, i) as u32
 export func at64(p: u32, i: u32) -> u64 => /*@at64*/at(u64, p as [*]u64, i)
 export func other(a: i32, b: i32) -> i32 => 1 + /*@other*/ratio(a, b)
 export func in_shared(a: i32, b: i32) -> i32 => 1 + /*@in_shared*/shared(i32, 3, a, b)
-export func in_scaled(a: i32, b: i32) -> i32 => 1 + scaled(i32, 3, a, b)
+export func in_scaled(a: i32, b: i32) -> i32 => 2 + scaled(i32, 5, a, b)
 export func truncated(x: f64) -> i32 => x /*@truncated*/to i32
 export func never(a: i32) -> i32 {
   if a == 3 { return 1 }
