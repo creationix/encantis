@@ -49,6 +49,8 @@ pub(super) struct TypeFunc<'a> {
     decides: Vec<bool>,
     /// Its comptime parameters, each after those that its type names
     order: Vec<usize>,
+    /// Which of them the type of each names: what it is resolved with
+    names: Vec<Vec<usize>>,
 }
 
 /// What a parameter of a generic type is given.
@@ -252,8 +254,8 @@ impl<'a> Checker<'a> {
         let number = self.type_funcs.len();
         if self.declare(&f.name, Symbol::TypeFunc(number), f.name.span.start).is_none() {
             let (needs, decides) = (vec![Need::Behind; f.params.len()], vec![false; f.params.len()]);
-            let order = self.in_type_order(&f.params);
-            let generic = TypeFunc { f, at, params: Vec::new(), valid: true, named: false, needs, decides, order };
+            let (order, names) = (self.in_type_order(&f.params), self.named_by_params(&f.params));
+            let generic = TypeFunc { f, at, params: Vec::new(), valid: true, named: false, needs, decides, order, names };
             self.type_funcs.push(generic);
         }
     }
@@ -563,6 +565,26 @@ impl<'a> Checker<'a> {
             TypeKind::Composite(fields) => fields.iter().any(|field| inside(field.ty)),
             TypeKind::Func { param, result } => inside(*param) || inside(*result),
         }
+    }
+
+    /// Which of some parameters the type written for each names, among the
+    /// comptime ones: what it is resolved with. Each type is read once.
+    pub(super) fn named_by_params(&self, params: &'a [ast::Param]) -> Vec<Vec<usize>> {
+        let comptime = params.iter().enumerate().filter(|(_, param)| param.comptime);
+        let mut index: HashMap<&str, usize> = HashMap::new();
+        for (i, param) in comptime {
+            index.entry(super::numbers::param_name(param)).or_insert(i);
+        }
+        let named = |param: &ast::Param| {
+            let ParamKind::Value { ty, .. } = &param.kind else { return Vec::new() };
+            let mut used = Vec::new();
+            self.names_used(*ty, &mut used);
+            let mut named: Vec<usize> = used.iter().filter_map(|used| index.get(used.name()).copied()).collect();
+            named.sort_unstable();
+            named.dedup();
+            named
+        };
+        params.iter().map(named).collect()
     }
 
     /// Whether a written type names something, and whether a length, a bound
@@ -954,7 +976,7 @@ impl<'a> Checker<'a> {
                         prefix: &format!("{place}: "),
                         of_type: true,
                     };
-                    let named = self.params_named(id, &given);
+                    let named = self.params_named(id, &given, Some(i));
                     let declared = |checker: &mut Self| checker.param_type(id, i, |checker| checker.number_type(callee, ty, named, at));
                     let number = self.number_written(of, e, declared);
                     wrong |= number.is_none();
@@ -993,7 +1015,7 @@ impl<'a> Checker<'a> {
             let (TypeParam::Func(ty), Written::Value(e)) = (param, arg) else { continue };
             let name = self.type_funcs[id].param_name(i);
             let func = self.function_written(callee, name, &format!("argument {}", i + 1), Some(e), ast.expr(e).span)?;
-            let named = self.params_named(id, &found);
+            let named = self.params_named(id, &found, Some(i));
             let around = std::mem::replace(&mut self.given, named);
             let want = self.param_type(id, i, |checker| checker.in_module(None, |checker| checker.resolve_type(*ty)));
             self.given = around;
@@ -1039,11 +1061,13 @@ impl<'a> Checker<'a> {
     }
 
     /// The type and the number parameters of a generic type by what they are
-    /// given.
-    fn params_named(&self, id: usize, given: &[Option<Given>]) -> Vec<GivenName> {
+    /// given: all of them, or those that the type of one parameter names,
+    /// which is what that type is resolved with.
+    fn params_named(&self, id: usize, given: &[Option<Given>], of: Option<usize>) -> Vec<GivenName> {
         let generic = &self.type_funcs[id];
         let named = given.iter().enumerate().filter_map(|(i, given)| {
             let given = given.clone().filter(|given| !matches!(given, Given::Func(_)))?;
+            of.is_none_or(|of| generic.names[of].contains(&i)).then_some(())?;
             Some(GivenName { name: generic.param_name(i).to_string(), at: generic.f.params[i].span.start, given })
         });
         named.collect()
@@ -1344,7 +1368,7 @@ impl<'a> Checker<'a> {
             self.applied.all[top].state = State::Busy;
             self.applied.attempt = Some(Attempt { app: top, need, missing: Vec::new(), failed: false });
             let given: Vec<Option<Given>> = self.applied.all[top].args.iter().cloned().map(Some).collect();
-            let named = self.params_named(of, &given);
+            let named = self.params_named(of, &given, None);
             let around = std::mem::replace(&mut self.given, named);
             let body = self.type_funcs[of].f.body;
             let ty = self.in_module(None, |checker| checker.type_part(body));

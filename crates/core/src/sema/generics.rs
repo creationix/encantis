@@ -29,7 +29,7 @@ use super::expr::Taken;
 use super::hir::{self, DataId, Expr, ExprKind, FuncId, Ty};
 use super::memory::Open;
 use super::numbers::ForNumber;
-use super::types::{Class, Fields, TyId, TyKind};
+use super::types::{Class, Fields, Has, TyId, TyKind};
 use super::values::{type_names, Set};
 use crate::diag::{Diagnostic, Severity};
 use crate::span::Span;
@@ -103,6 +103,9 @@ struct Param {
     /// The number parameters that the type written for this one decides, by
     /// their names: a length is one alone (`type_decides`)
     lengths: Vec<String>,
+    /// The comptime parameters that the type written for this one names:
+    /// what it is resolved with
+    names: Vec<usize>,
 }
 
 #[derive(Clone)]
@@ -457,7 +460,7 @@ impl<'a> Checker<'a> {
             self.error(unnamed.span.start, "a generic function's parameters need names");
         }
         let mut params: Vec<Param> = Vec::new();
-        let order = self.in_type_order(&f.sig.params);
+        let (order, named) = (self.in_type_order(&f.sig.params), self.named_by_params(&f.sig.params));
         for (i, param) in f.sig.params.iter().enumerate() {
             let at = param.span.start;
             match &param.kind {
@@ -470,6 +473,7 @@ impl<'a> Checker<'a> {
                         kind: Kind::Type(class, of),
                         from_type: false,
                         lengths: Vec::new(),
+                        names: Vec::new(),
                     });
                 }
                 ParamKind::Value { name: Some(name), ty } if param.comptime => {
@@ -487,11 +491,13 @@ impl<'a> Checker<'a> {
                     let from_type = matches!(kind, Kind::Func(_))
                         && others
                             .any(|p| matches!(&p.kind, ParamKind::Value { ty, .. } if self.application_given(*ty, &name.text).is_some()));
-                    params.push(Param { name: name.text.clone(), at: name.span.start, kind, from_type, lengths: Vec::new() });
+                    let names = named[i].clone();
+                    params.push(Param { name: name.text.clone(), at: name.span.start, kind, from_type, lengths: Vec::new(), names });
                 }
                 ParamKind::Value { name, .. } => {
                     let name = name.as_ref().map_or(String::new(), |name| name.text.clone());
-                    params.push(Param { name, at, kind: Kind::Value(TyId::ERROR, false), from_type: false, lengths: Vec::new() });
+                    let (kind, names) = (Kind::Value(TyId::ERROR, false), named[i].clone());
+                    params.push(Param { name, at, kind, from_type: false, lengths: Vec::new(), names });
                 }
             }
         }
@@ -510,9 +516,13 @@ impl<'a> Checker<'a> {
         // that a length names has its type there)
         for own in self.generics[g].order.clone() {
             let ParamKind::Value { ty, .. } = f.sig.params[own].kind else { continue };
-            let given = self.own(g);
-            let resolve =
-                |checker: &mut Self| checker.with_given(g, &given, |checker| checker.in_module(None, |checker| checker.resolve_type(ty)));
+            let names = self.names_given(g, own, |i| self.generics[g].params[i].own());
+            let resolve = |checker: &mut Self| {
+                let around = std::mem::replace(&mut checker.given, names);
+                let of = checker.in_module(None, |checker| checker.resolve_type(ty));
+                checker.given = around;
+                of
+            };
             let of = self.declared_by(g, |checker| checker.silently(resolve)).unwrap_or(TyId::ERROR);
             match self.generics[g].params[own].kind.clone() {
                 Kind::Func(id) => self.func_of_type(id, of),
@@ -691,16 +701,18 @@ impl<'a> Checker<'a> {
         given.collect()
     }
 
-    /// The names of the comptime parameters that have been given something.
-    fn names_given(&self, g: usize, given: &[Option<Given>]) -> Vec<GivenName> {
-        let params = self.generics[g].params.iter().zip(given);
-        params.filter_map(|(p, given)| Some(GivenName { name: p.name.clone(), at: p.at, given: given.clone()? })).collect()
+    /// The names of the comptime parameters that the type of one names,
+    /// which is what that type is resolved with, each with what it is given.
+    fn names_given(&self, g: usize, param: usize, given: impl Fn(usize) -> Option<Given>) -> Vec<GivenName> {
+        let params = &self.generics[g].params;
+        let named = params[param].names.iter().map(|&i| (&params[i], given(i)));
+        named.filter_map(|(p, given)| Some(GivenName { name: p.name.clone(), at: p.at, given: given? })).collect()
     }
 
     /// The type of a number parameter, with what the others are given.
     fn number_type_of(&mut self, g: usize, param: usize, given: &[Option<Given>], at: u32) -> TyId {
         let ParamKind::Value { ty, .. } = self.generics[g].f.sig.params[param].kind else { return TyId::ERROR };
-        let (name, names) = (self.generics[g].name.clone(), self.names_given(g, given));
+        let (name, names) = (self.generics[g].name.clone(), self.names_given(g, param, |i| given[i].clone()));
         self.declared_by(g, |checker| checker.number_type(&name, ty, names, at)).unwrap_or(TyId::ERROR)
     }
 
@@ -718,49 +730,42 @@ impl<'a> Checker<'a> {
         found
     }
 
-    /// Whether a comptime parameter is in a type: this one, or any.
+    /// Whether a comptime parameter is in a type: this one, or any. Where
+    /// none is, the type is the same whatever the generic is given.
     pub(super) fn mentions(&self, ty: TyId, param: Option<&Given>) -> bool {
+        let types = self.types();
         // (a size of a type parameter in a length mentions that)
         let amount = match param {
             Some(Given::Number(Side::Open(amount), _)) => Some(amount.clone()),
-            Some(Given::Type(ty)) => match self.types().size(*ty) {
+            Some(Given::Type(ty)) => match types.size(*ty) {
                 Count::Open(size) => Some(size),
                 Count::Known(_) => None,
             },
             _ => None,
         };
-        let counts = |count: &Count| match (count, param) {
-            (Count::Known(_), _) => false,
-            (Count::Open(_), None) => true,
-            (Count::Open(of), Some(_)) => amount.as_ref().is_some_and(|amount| of.has(amount)),
-        };
-        self.any_in(ty, &|ty, kind| match kind {
-            TyKind::Int { bound: Some(count), .. } | TyKind::Array { len: count, .. } => counts(count),
-            TyKind::Param { .. } => param.is_none_or(|param| *param == Given::Type(self.types().bare(ty))),
-            _ => false,
-        })
-    }
-
-    /// Whether something is so of a type or of one in it.
-    fn any_in(&self, ty: TyId, found: &dyn Fn(TyId, &TyKind) -> bool) -> bool {
-        let mut todo = vec![ty];
-        let mut met = HashSet::new();
+        let (mut todo, mut met) = (vec![ty], HashSet::new());
         while let Some(ty) = todo.pop() {
             if !met.insert(ty) {
                 continue;
             }
-            let kind = self.types().kind(ty);
-            if found(ty, kind) {
+            if matches!(types.kind(ty), TyKind::Param { .. }) && param.is_none_or(|param| *param == Given::Type(types.bare(ty))) {
                 return true;
             }
-            match kind {
-                TyKind::Pointer { to, .. } | TyKind::Many { to, .. } => todo.push(*to),
-                TyKind::Slice { of, .. } | TyKind::Optional(of) => todo.push(*of),
-                TyKind::Array { elem, .. } | TyKind::Terminated { elem } => todo.push(*elem),
-                TyKind::Tuple(fields) => todo.extend(fields.iter().map(|field| field.ty)),
-                TyKind::Func { params, results } => todo.extend(params.iter().chain(results).map(|part| part.ty)),
-                TyKind::Enum(variants) => todo.extend(variants.iter().filter_map(|variant| variant.payload)),
-                _ => {}
+            for part in types.has(ty) {
+                let found = match (part, param) {
+                    (Has::Type(ty), _) => {
+                        todo.push(ty);
+                        false
+                    }
+                    (Has::Number(Count::Known(_)), _) => false,
+                    (Has::Number(Count::Open(_)), None) => true,
+                    (Has::Number(Count::Open(of)), Some(_)) => amount.as_ref().is_some_and(|amount| of.has(amount)),
+                    (Has::Func(id), None) => self.generics.iter().any(|g| g.params.iter().any(|p| matches!(p.kind, Kind::Func(own) if own == id))),
+                    (Has::Func(id), Some(param)) => *param == Given::Func(id),
+                };
+                if found {
+                    return true;
+                }
             }
         }
         false
@@ -1104,11 +1109,14 @@ impl<'a> Checker<'a> {
     /// The type of a parameter for the types and the numbers that are known
     /// so far: none where it names one that is not, or is refused for them.
     fn type_with(&mut self, g: usize, param: usize, found: &[Option<Given>]) -> Option<TyId> {
-        let Kind::Value(want, _) = self.generics[g].params[param].kind else { return None };
-        let own = self.own_found(g);
-        if own.iter().zip(found).any(|(param, found)| found.is_none() && self.mentions(want, Some(param))) {
+        let generic = &self.generics[g];
+        let Kind::Value(..) = generic.params[param].kind else { return None };
+        // (as it is written: a type is resolved with what it names)
+        let left_out = (0..generic.params.len()).filter(|&i| matches!(generic.params[i].kind, Kind::Type(..) | Kind::Number(..)));
+        if left_out.zip(found).any(|(i, found)| found.is_none() && generic.params[param].names.contains(&i)) {
             return None;
         }
+        let own = self.own_found(g);
         // (a number that was found has the type of its parameter)
         let mut found = own.into_iter().zip(found).map(|(own, found)| match (&own, found) {
             (Given::Number(_, of), Some(Given::Number(number, _))) => Given::Number(number.clone(), *of),
@@ -2556,6 +2564,126 @@ mod tests {
                 assert!(matches!(&told[..], [(at, message)] if message == REFUSED && *at < source.len() as u32), "{place}: {told:?}");
             }
         }
+    }
+
+    /// The types of a parameter that depend on what the generic is given, one
+    /// list for each kind of type there is: `%` is the comptime parameter, a
+    /// number or a type, and `Ix(%)` a brand that is given it. Beside each
+    /// is a literal of the type, where one is written with the parameter in
+    /// it. A kind that is added has to say here how a type depends on a
+    /// parameter through it.
+    macro_rules! through {
+        ($($kind:pat => $types:expr),* $(,)?) => {
+            fn through() -> Vec<(&'static str, &'static str)> {
+                fn _all(of: &super::TyKind) {
+                    match of {
+                        $($kind => {})*
+                    }
+                }
+                let lists: Vec<&[(&'static str, &'static str)]> = vec![$(&$types),*];
+                lists.concat()
+            }
+        };
+    }
+
+    through! {
+        // (no type is written that is one of these)
+        super::TyKind::Error | super::TyKind::Unsure | super::TyKind::Either(_) => [],
+        super::TyKind::Lit(_) | super::TyKind::Unlaid(_) | super::TyKind::None => [],
+        // (and these hold nothing)
+        super::TyKind::Bool | super::TyKind::F32 | super::TyKind::F64 => [],
+        // (an enum is declared by itself, and names no parameter)
+        super::TyKind::Enum(_) => [],
+        // (a type parameter is what decides it: `d`, below)
+        super::TyKind::Param { .. } => [],
+        // (a constant fits a range by its number, whatever range it is cast to)
+        super::TyKind::Int { .. } => [("u32#%", "")],
+        super::TyKind::Tuple(_) => [("(a: Ix(%), b: u8)", "(a: 1 as Ix(%), b: 2)"), ("(Ix(%), u8)", "(1 as Ix(%), 2)")],
+        super::TyKind::Array { .. } => [("[2]Ix(%)", "[1 as Ix(%), 2 as Ix(%)]"), ("*[1]Ix(%)", "&[1 as Ix(%)]"), ("*[2][%]u8", "")],
+        // (a table is indexed by a brand that is declared, `Id`)
+        super::TyKind::Named { .. } => [("Ix(%)", "1 as Ix(%)"), ("Pair(%)", ""), ("*Pair(%)", ""), ("[Id]Ix(%)", "")],
+        super::TyKind::Pointer { .. } => [("*Ix(%)", ""), ("*mut Ix(%)", ""), ("*(Ix(%), u8)", "&(1 as Ix(%), 2)")],
+        super::TyKind::Many { .. } => [("[*]Ix(%)", "&[1 as Ix(%)]")],
+        super::TyKind::Terminated { .. } => [("*[!]Ix(%)", "")],
+        super::TyKind::Slice { .. } => [("[]Ix(%)", "&[1 as Ix(%), 2 as Ix(%)]"), ("[]mut Ix(%)", "")],
+        super::TyKind::Optional(_) => [("?*Ix(%)", ""), ("?*[1]Ix(%)", "&[1 as Ix(%)]"), ("?[]Ix(%)", "&[1 as Ix(%)]")],
+        super::TyKind::Func { .. } => [("(Ix(%)) -> u32", ""), ("(u8) -> Ix(%)", ""), ("(u8, *Pair(%)) -> u8", "")],
+        super::TyKind::Rec { .. } => [("*Node(%)", "&(v: 1 as Ix(%), next: none)")],
+        super::TyKind::Made { .. } => [("*Tally(%, hu)", "&(v: 1 as Ix(%))"), ("Tally(%, hu)", "(v: 1 as Ix(%))")],
+    }
+
+    /// An argument meets the type that its parameter has in the instance,
+    /// whatever in that type depends on what the generic is given: a call
+    /// that leaves the number or the type out is accepted where the call
+    /// that writes it is, and refused where that is. Each type of `through`
+    /// is the type of a parameter `a`, beside a `d` that decides: before it,
+    /// after it, and as the receiver. What is given for `a` is a value of
+    /// the type, and a literal of it.
+    #[test]
+    fn an_inferred_call_is_held_to_the_written_one() {
+        // (what the parameter is declared as, what decides it, and two things to give it)
+        let forms = [("comptime n: u32", "n", "*[n]u8", ["4", "5"]), ("comptime T: type", "T", "*T", ["u8", "u16"])];
+        let said = |source: &str| -> Vec<String> {
+            let diagnostics = crate::compile(source, crate::Options::default()).diagnostics;
+            diagnostics.into_iter().filter(|d| d.severity == super::Severity::Error).map(|d| d.message).collect()
+        };
+        let mut tried = 0;
+        for (declared, param, decides, [right, wrong]) in forms {
+            for (ty, literal) in through() {
+                // (a range and a length are of a number)
+                if param == "T" && (ty.contains("#%") || ty.contains("[%]")) {
+                    continue;
+                }
+                let of = |given: &str| ty.replace('%', given);
+                let function = ty.starts_with('(') && ty.contains("->");
+                let types = match param {
+                    "n" => "func Ix(comptime n: u32) -> type => brand u32\n\
+                        func Pair(comptime n: u32) -> type => (a: [n]u8, b: u8)\n\
+                        func Node(comptime n: u32) -> type => (v: Ix(n), next: ?*Node(n))\n\
+                        func Tally(comptime n: u32, comptime hash: (u8) -> u32) -> type => (v: Ix(n))\n",
+                    _ => "func Ix(comptime T: type) -> type => brand u32\n\
+                        func Pair(comptime T: type) -> type => (a: T, b: u8)\n\
+                        func Node(comptime T: type) -> type => (v: Ix(T), next: ?*Node(T))\n\
+                        func Tally(comptime T: type, comptime hash: (u8) -> u32) -> type => (v: Ix(T))\n",
+                };
+                let mut module = format!("{types}type Id = brand u32\nfunc hu(x: u8) -> u32 => x\n");
+                // (a function is given by its name, and anything else is a parameter of the caller)
+                let (comptime, values) = match function {
+                    true => ("comptime ", String::new()),
+                    false => ("", format!(", right: {}, wrong: {}", of(right), of(wrong))),
+                };
+                if function {
+                    let (takes, gives) = ty.split_once(" -> ").expect("a function type");
+                    let takes = takes[1..takes.len() - 1].split(", ").enumerate().map(|(i, ty)| format!("x{i}: {ty}"));
+                    let takes = takes.collect::<Vec<_>>().join(", ");
+                    for (name, given) in [("right", right), ("wrong", wrong)] {
+                        module += &format!("func {name}({}) -> {} {{ unreachable }}\n", takes.replace('%', given), gives.replace('%', given));
+                    }
+                }
+                let a = format!("{comptime}a: {}", of(param));
+                module += &format!("func first({declared}, d: {decides}, {a}) -> u32 => 1\n");
+                module += &format!("func last({declared}, {a}, d: {decides}) -> u32 => 1\n");
+                let decider = decides.replace(param, right);
+                let calls = [("first", "first(d, @)", format!("first({right}, d, @)")), ("last", "last(@, d)", format!("last({right}, @, d)"))];
+                let methods = [("receiver", "d.first(@)", format!("d.first({right}, @)"))];
+                // (what is given: the caller's parameter, or the function, of each name, and the literals)
+                let mut given = vec![("right".to_string(), true), ("wrong".to_string(), false)];
+                if !literal.is_empty() {
+                    given.extend([(literal.replace('%', right), true), (literal.replace('%', wrong), false)]);
+                }
+                for (place, inferred, written) in calls.iter().chain(methods.iter().filter(|_| !function)) {
+                    for (given, fits) in &given {
+                        let call = |call: &str| format!("{module}func call(d: {decider}{values}) -> u32 => {}\n", call.replace('@', given));
+                        let (inferred, written) = (call(inferred), call(written));
+                        let (with, without) = (said(&written), said(&inferred));
+                        assert_eq!(with.is_empty(), *fits, "the table is wrong for {ty}, {place}, {given}: {with:?}\n{written}");
+                        assert_eq!(without.is_empty(), *fits, "{ty} for {param}, {place}, given {given}: {without:?}\n{inferred}");
+                        tried += 1;
+                    }
+                }
+            }
+        }
+        assert!(tried > 300, "{tried}");
     }
 
     /// Types are written into the names of instances up to a length, which

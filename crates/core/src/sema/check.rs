@@ -47,6 +47,11 @@ const READ_ONLY_IMPORT: &str = "a global imported from the host is read-only (it
 /// A value that is an error, in a program with no error.
 pub(super) const REFUSED: &str = "the compiler refuses this value and does not know why: a mistake of the compiler's, not of the program";
 
+/// A proof was asked of a number that only a generic's declaration has, in
+/// a function that is compiled.
+pub(super) const OPEN_OUTSIDE: &str =
+    "a proof asks a number that only the declaration of a generic has: a mistake of the compiler's, not of the program";
+
 #[cfg(test)]
 thread_local! {
     /// What a test keeps from being said, as a mistake of the compiler's
@@ -121,6 +126,10 @@ pub fn check(ast: &Ast, source: &str, options: &Options) -> Checked {
     // (one that no function's count looked at)
     if let Some(&at) = checker.unstored.first() {
         checker.unsupported(at, "this literal in memory");
+    }
+    // (a proof that a number of a generic would give to code that is written)
+    if let Some(at) = checker.open_outside.get() {
+        checker.error(at, OPEN_OUTSIDE);
     }
     // (The same net for a value that was refused with nothing said: no
     // program should come to this. A value that is an error is no value to
@@ -847,6 +856,9 @@ pub(super) struct Checker<'a> {
     pub untested: Vec<u32>,
     /// A proof asked what is so for some numbers of a generic (`for_some`)
     pub by_some: std::cell::Cell<bool>,
+    /// Where a proof was asked of a number that is open outside the look
+    /// at a generic's declaration, which there is none of (`for_some`)
+    pub open_outside: std::cell::Cell<Option<u32>>,
     /// The index that was proven by such, for the `&` before it
     pub proven_for_some: Option<Span>,
     pub left_tested: Vec<u32>,
@@ -989,6 +1001,7 @@ impl<'a> Checker<'a> {
             testing: Vec::new(),
             untested: Vec::new(),
             by_some: Default::default(),
+            open_outside: Default::default(),
             proven_for_some: None,
             left_tested: Vec::new(),
             turns: Vec::new(),

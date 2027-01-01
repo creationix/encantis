@@ -5805,6 +5805,20 @@ func sum() -> u32 => [7, 8].w(2) + [9].w(1)
 test "the array is the parameter's" { assert sum() == 19 }
 ```
 
+A parameter whose type names a number and does not depend on it has that type at once, and waits for no other argument: a receiver that is written out has its fields' names, an empty array its type, and a literal the type it meets.
+
+```ents
+func Skip(comptime n: u32) -> type => u32
+func pairs(comptime n: u32, ps: [2](x: u32, y: Skip(n)), q: *[n]u8) -> u32 => ps[0].x + ps[1].y + n
+func none_of(comptime n: u32, a: [n - n]u8, q: *[n]u8) -> u32 => n
+func sized(comptime n: u32, a: [sizeof(Skip(n))]u8, q: *[n]u8) -> u32 => n + a[3]
+func plain(comptime n: u32, a: Skip(n), q: *[n]u8) -> u32 => a / 1000000000 + n
+data three = [0:u8; 3]
+func all() -> u32 => [(1, y: 2), (y: 30, x: 4)].pairs(three) + pairs([(1, y: 2), (y: 30, x: 4)], three) + none_of([], three) + sized([1, 2, 3, 40], three) + plain(4000000000, three)
+
+test "the type is the parameter's at once" { assert all() == 34 + 34 + 3 + 43 + 7 }
+```
+
 ### Rejected at the declaration
 
 Each of these is one mistake and one error.
@@ -6385,6 +6399,26 @@ export func c(b: bool) -> u32 => f(if b { 1 } else { 1 })
 
 ```errors
 argument 1 of 'f' must be a compile-time constant: n is a comptime value parameter
+```
+
+An argument meets the type that its parameter has in the instance, whatever in that type the number is in: the argument of a brand, also behind an address of a literal. The number is found from another argument, before it or after it.
+
+```ents
+func Ix(comptime n: u32) -> type => brand u32
+func take(comptime n: u32, p: *[n]u8, a: *[1]Ix(n)) -> u32 => n
+func back(comptime n: u32, a: *[1]Ix(n), p: *[n]u8) -> u32 => n
+func held(comptime n: u32, p: *[n]u8, a: []Ix(n), b: *(Ix(n), u8)) -> u32 => n
+export func f(p: *[4]u8) -> u32 => take(p, &[1 as Ix(5)]) + back(&[1 as Ix(5)], p) + p.take(&[1 as Ix(5)])
+export func g(p: *[4]u8) -> u32 => held(p, &[1 as Ix(5), 2 as Ix(5)], &(1 as Ix(4), 2)) + held(p, &[1 as Ix(4)], &(1 as Ix(5), 2))
+export func ok(p: *[4]u8) -> u32 => take(p, &[1 as Ix(4)]) + back(&[1 as Ix(4)], p) + p.take(&[1 as Ix(4)]) + held(p, &[1 as Ix(4)], &(1 as Ix(4), 2))
+```
+
+```errors
+argument 2: cannot assign Ix(5) to Ix(4)
+argument 1: cannot assign Ix(5) to Ix(4)
+argument 1: cannot assign Ix(5) to Ix(4)
+argument 2: cannot assign Ix(5) to Ix(4)
+argument 3: cannot assign Ix(5) to Ix(4)
 ```
 
 ### Rejected in an instance

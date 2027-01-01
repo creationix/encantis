@@ -41,6 +41,13 @@ pub enum Brand {
 /// So far below 0 lies the least number of a type.
 const BELOW: u64 = 1 << 63;
 
+/// A part of a type (`Types::has`).
+pub enum Has<'t> {
+    Type(TyId),
+    Number(&'t Count),
+    Func(FuncId),
+}
+
 /// What a generic type whose body is a brand is given.
 pub enum BrandArg {
     Type(TyId),
@@ -2526,6 +2533,39 @@ impl Types {
             }
         }
         out
+    }
+
+    /// What a type is made with, one step in: each type it names, each number
+    /// that is a length or a bound of it, and each function it was made with.
+    /// It is read as it is written, so a name has what it names and what its
+    /// generic type was applied to. Every kind of type says here what it has:
+    /// the match has no arm for the rest, so a kind that is added does not
+    /// compile until it says so too. What asks whether something is in a type
+    /// asks here (`Checker::mentions`), and forgets no part.
+    pub fn has(&self, ty: TyId) -> Vec<Has<'_>> {
+        let types = |of: &[TyId]| of.iter().map(|&ty| Has::Type(ty)).collect();
+        fn fields(of: &Fields) -> impl Iterator<Item = Has<'_>> {
+            of.iter().map(|field| Has::Type(field.ty))
+        }
+        match self.written(ty) {
+            TyKind::Error | TyKind::Unsure | TyKind::Bool | TyKind::F32 | TyKind::F64 | TyKind::Lit(_) | TyKind::None => Vec::new(),
+            // (a parameter is itself, and a type that names itself is the
+            // one around it)
+            TyKind::Param { .. } | TyKind::Rec { .. } => Vec::new(),
+            TyKind::Int { bound, .. } => bound.iter().map(Has::Number).collect(),
+            TyKind::Array { len, elem } => vec![Has::Number(len), Has::Type(*elem)],
+            TyKind::Named { of, brand, .. } => match brand {
+                Brand::No | Brand::Declared => types(&[*of]),
+                Brand::Applied(given) | Brand::Table(given) => types(&[*of, *given]),
+            },
+            TyKind::Made { of, with } => with.iter().map(|&(id, _)| Has::Func(id)).chain([Has::Type(*of)]).collect(),
+            TyKind::Either(of) | TyKind::Unlaid(of) | TyKind::Optional(of) | TyKind::Slice { of, .. } => types(&[*of]),
+            TyKind::Pointer { to, .. } | TyKind::Many { to, .. } => types(&[*to]),
+            TyKind::Terminated { elem } => types(&[*elem]),
+            TyKind::Tuple(of) => fields(of).collect(),
+            TyKind::Func { params, results } => fields(params).chain(fields(results)).collect(),
+            TyKind::Enum(variants) => variants.iter().filter_map(|variant| variant.payload).map(Has::Type).collect(),
+        }
     }
 
     /// The names written in a type, each once, and nothing of what they name.

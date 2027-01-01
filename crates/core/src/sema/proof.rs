@@ -360,8 +360,17 @@ impl<'a> Checker<'a> {
     /// Whether something is so for some number, in a proof. Where it is not
     /// for all, that is noted: what the proof gives is there in some
     /// instances of a generic alone (`TyKind::Either`).
+    ///
+    /// Only the look at a generic's declaration has a number that is open: an
+    /// instance and a plain function have each of theirs. An answer for some
+    /// number anywhere else would be a proof for code that is written, so it
+    /// is none, and is said as a mistake of the compiler's (`OPEN_OUTSIDE`).
     fn for_some(&self, answer: Answer) -> bool {
         if answer == Answer::Some {
+            if !self.look {
+                self.open_outside.set(Some(self.heard.0.start));
+                return false;
+            }
             self.by_some.set(true);
         }
         answer.may()

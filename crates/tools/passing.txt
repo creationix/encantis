@@ -2018,6 +2018,7 @@ spec/generics.md 94ebaea5904b1f28
 spec/generics.md 95614be263ac1276
 spec/generics.md 958af4d7634d298b
 spec/generics.md 9598b0f17189adf4
+spec/generics.md 95a90c0889db1064
 spec/generics.md 974d33001621cb7a
 spec/generics.md 9755182b494da01f
 spec/generics.md 97fb14934b21ad01
@@ -2045,6 +2046,7 @@ spec/generics.md a13ee1310d7863ae
 spec/generics.md a31d284981723347
 spec/generics.md a3be32d30c740af0
 spec/generics.md a437e6f8f50ccf25
+spec/generics.md a4e72d6671ef6a88
 spec/generics.md a6383fd9aa2570cf
 spec/generics.md a64ff3a804bce595
 spec/generics.md a6ccdb8e423b221f

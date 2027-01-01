@@ -57,19 +57,29 @@ impl<'a> Checker<'a> {
     /// once `n` is known. One whose type needs its own number is not among
     /// them.
     pub(super) fn in_type_order(&self, params: &'a [ast::Param]) -> Vec<usize> {
-        let mut left: Vec<usize> = (0..params.len()).filter(|&i| params[i].comptime).collect();
-        let mut order = Vec::with_capacity(left.len());
-        loop {
-            let (next, rest): (Vec<usize>, Vec<usize>) = left.iter().partition(|&&i| {
-                let ParamKind::Value { ty, .. } = &params[i].kind else { return true };
-                !left.iter().any(|&other| self.type_names(*ty, param_name(&params[other])))
-            });
-            if next.is_empty() {
-                return order;
-            }
-            order.extend(next);
-            left = rest;
+        let named = self.named_by_params(params);
+        // (how many each still waits for, and which wait for each)
+        let mut waits: Vec<usize> = named.iter().map(Vec::len).collect();
+        let mut waited = vec![Vec::new(); params.len()];
+        for (i, named) in named.iter().enumerate().filter(|&(i, _)| params[i].comptime) {
+            named.iter().for_each(|&of| waited[of].push(i));
         }
+        let mut next: Vec<usize> = (0..params.len()).filter(|&i| params[i].comptime && waits[i] == 0).collect();
+        let mut order = Vec::with_capacity(params.len());
+        while !next.is_empty() {
+            let known = std::mem::take(&mut next);
+            for &of in &known {
+                for &i in &waited[of] {
+                    waits[i] -= 1;
+                    if waits[i] == 0 {
+                        next.push(i);
+                    }
+                }
+            }
+            next.sort_unstable();
+            order.extend(known);
+        }
+        order
     }
 
     /// What is wrong with a number parameter as it is declared: the `i`th of
