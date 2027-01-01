@@ -81,6 +81,7 @@ pub enum Stored {
 }
 
 /// A variable that holds a copy of a value in memory.
+#[derive(Clone)]
 pub struct Copied {
     /// What it is a copy of, as written
     pub of: String,

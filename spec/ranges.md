@@ -582,6 +582,24 @@ func b(x: u32) -> u8 {
 runtime index on *mut [16]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }): assigning 'k' ends its initial range, u32#16: a let with that range in its type keeps it, and is assigned only values in it
 ```
 
+The same of a variable of a nested function, whichever variables the function around it has.
+
+```ents
+data buf = mut [0:u8; 12]
+func around(x: u32) -> u8 {
+  func at(m: u32) -> u8 {
+    let i = x % 12
+    i = m % 12
+    return buf[i]
+  }
+  return at(3)
+}
+```
+
+```errors
+runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }): assigning 'i' ends its initial range: write let i: u32#12 = ... to keep it
+```
+
 ```ents
 data buf = mut [0:u8; 16]
 func c(x: u32) -> u8 {
