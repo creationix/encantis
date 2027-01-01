@@ -2156,7 +2156,7 @@ impl<'a> Checker<'a> {
         let mut best_distance = 3;
         // What a body sees, from the block it is in outwards and through
         // the functions around a nested one: each block's functions, then
-        // its variables, in the order declared, a name once
+        // its variables, in the order declared
         let mut locals: Vec<&str> = Vec::new();
         let levels = std::iter::once((&self.scopes, &self.cx));
         for (scopes, cx) in levels.chain(self.outer.iter().rev().map(|outer| (&outer.scopes, &outer.cx))) {
@@ -2174,12 +2174,7 @@ impl<'a> Checker<'a> {
                     declared.push((binding.at, binding.name.as_str()));
                 }
                 declared.extend(behind);
-                // (a name has the place it was first given)
-                for (_, name) in declared {
-                    if !locals.contains(&name) {
-                        locals.push(name);
-                    }
-                }
+                locals.extend(declared.into_iter().map(|(_, name)| name));
             }
         }
         // (and what a generic is given has a name as its other parameters do)
