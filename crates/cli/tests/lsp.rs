@@ -174,14 +174,16 @@ fn what_takes_too_long_ends_the_server() {
     let ents = || Command::new(env!("CARGO_BIN_EXE_ents"));
     let client = started(ents().env("ENTS_LSP_LONGEST_MS", "1000"));
     assert_eq!(ended(client), "ents lsp ends: after 1s there is no end of the check of file:///slow.ents\n");
-    // The client asks something that needs the check, and is gone
+    // The client asks something that needs the check, and is gone. (Where the
+    // question comes a moment later, the check has begun without it.)
     let mut client = started(&mut ents());
     let place = json!({ "textDocument": { "uri": "file:///slow.ents" }, "position": { "line": 0, "character": 5 } });
     client.send(json!({ "id": 1, "method": "textDocument/hover", "params": place }));
     drop(client.server.stdin.take());
     let said = ended(client);
-    assert!(said.starts_with("ents lsp ends: the client is gone, and after 2s there is no end of the message {"), "{said}");
-    assert!(said.contains("textDocument/hover"), "{said}");
+    let at = said.strip_prefix("ents lsp ends: the client is gone, and after 2s there is no end of the ").unwrap_or_default();
+    let asked = at.starts_with("message {") && at.contains("textDocument/hover");
+    assert!(asked || at == "check of file:///slow.ents\n", "{said}");
 }
 
 #[test]
