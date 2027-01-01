@@ -173,13 +173,8 @@ packages/cli/src/const-address.test.ts fb4442442a8ccd4a	decision: what a def's n
 packages/cli/src/const-address.test.ts fd44d6539b10dd19	decision: what a def's number is not is said at the use
 packages/cli/src/const-address.test.ts ff75c7b4f780dfb8	decision: a literal that is refused is said as it is written
 packages/compiler/advice.test.ts 1bb31d3b1a50d133	decision: a literal that is refused is said as it is written
-packages/compiler/advice.test.ts 204080f77ad0a79f	open: the type to write for a literal that decides a type parameter
-packages/compiler/advice.test.ts 24df18aedbc58bee	open: the type to write for a literal that decides a type parameter
 packages/compiler/advice.test.ts 2a8e5b6539eb3b9b	decision: a literal that is refused is said as it is written
 packages/compiler/advice.test.ts 2b54571eaf5437be	decision: a literal that is refused is said as it is written
-packages/compiler/advice.test.ts 30b9d2e9f8e8113b	open: the type to write for a literal that decides a type parameter
-packages/compiler/advice.test.ts 35869986cf6025ca	open: the type to write for a literal that decides a type parameter
-packages/compiler/advice.test.ts 365bb46ef117eebb	open: the type to write for a literal that decides a type parameter
 packages/compiler/advice.test.ts 476a0c7d7a335f64	decision: a literal that is refused is said as it is written
 packages/compiler/advice.test.ts 4a74a0c659ee1970	decision: a literal that is refused is said as it is written
 packages/compiler/advice.test.ts 5493f0076eb2572c	decision: a literal that is refused is said as it is written
@@ -187,63 +182,30 @@ packages/compiler/advice.test.ts 698375440ed73da8	decision: a literal that is re
 packages/compiler/advice.test.ts 6d344227fee7d14f	decision: a literal that is refused is said as it is written
 packages/compiler/advice.test.ts 70817f8c4e10e629	decision: a literal that is refused is said as it is written
 packages/compiler/advice.test.ts 7daafeb1f9fb7932	decision: a literal that is refused is said as it is written
-packages/compiler/advice.test.ts 84e7a40ba48f8aa9	open: the type to write for a literal that decides a type parameter
-packages/compiler/advice.test.ts 86ef3565e0c1e964	open: the type to write for a literal that decides a type parameter
-packages/compiler/advice.test.ts 8fa6081a94286438	open: the type to write for a literal that decides a type parameter
-packages/compiler/advice.test.ts 935cfbfb528cbae5	open: the type to write for a literal that decides a type parameter
 packages/compiler/advice.test.ts 9a41818e63b51083	decision: a literal that is refused is said as it is written
 packages/compiler/advice.test.ts 9b1d92d7f29e2042	decision: a literal that is refused is said as it is written
 packages/compiler/advice.test.ts b5034bd0ec199c34	decision: a literal that is refused is said as it is written
-packages/compiler/advice.test.ts c4e2dcab66b4fa9f	open: the type to write for a literal that decides a type parameter
 packages/compiler/advice.test.ts c78f20c0b86dbedd	decision: a literal that is refused is said as it is written
-packages/compiler/advice.test.ts cb53733ca95eeb38	open: the type to write for a literal that decides a type parameter
-packages/compiler/advice.test.ts cf07f7c133f99fd5	open: the type to write for a literal that decides a type parameter
 packages/compiler/advice.test.ts e049e3937e034eeb	decision: a literal that is refused is said as it is written
-packages/compiler/advice.test.ts e1ce99cccc39237c	open: the type to write for a literal that decides a type parameter
 packages/compiler/advice.test.ts e9801a4b4d985d55	decision: a literal that is refused is said as it is written
 packages/compiler/advice.test.ts e9caf588311d5e9b	decision: a literal that is refused is said as it is written
-packages/compiler/advice.test.ts eb5190c169f135d8	open: the type to write for a literal that decides a type parameter
 packages/compiler/advice.test.ts ec2141280055636b	decision: a literal that is refused is said as it is written
-packages/compiler/array-length.test.ts 0b59e793d0dcb67f	open: generics
-packages/compiler/array-length.test.ts 109b9e322e37dce4	open: generics
 packages/compiler/array-length.test.ts 1cd8292cc460f0d9	open: generics
-packages/compiler/array-length.test.ts 2b7a6a0e568d6f67	open: generics
-packages/compiler/array-length.test.ts 2c618865dacb6ec3	open: generics
-packages/compiler/array-length.test.ts 2f07d60854acb8d7	open: generics
-packages/compiler/array-length.test.ts 3d3f9f0665f81386	open: generics
-packages/compiler/array-length.test.ts 3ea18f1d0b939666	open: generics
-packages/compiler/array-length.test.ts 4873e8ed3e123fad	open: generics
+packages/compiler/array-length.test.ts 389cbc52439f5ee3	decision or issue on generics: #974; design page
 packages/compiler/array-length.test.ts 4e6fe32f241b9870	open: generics
-packages/compiler/array-length.test.ts 6606c86f81dbf844	open: generics
-packages/compiler/array-length.test.ts 6fc8a714040cca6e	open: generics
-packages/compiler/array-length.test.ts 8194aa9b6aa54a43	open: generics
-packages/compiler/array-length.test.ts 83a02f2a94add3df	open: generics
-packages/compiler/array-length.test.ts a7d174b2ff2f911c	open: generics
-packages/compiler/array-length.test.ts ae547ebbd0afdbb0	open: generics
-packages/compiler/array-length.test.ts bcdb139437f3132b	open: generics
 packages/compiler/array-length.test.ts c0ca4cc6124d23c3	open: generics
 packages/compiler/array-length.test.ts c5ed9219b2508e7c	open: generics
-packages/compiler/array-length.test.ts d29bce9372642d5e	open: generics
-packages/compiler/array-length.test.ts e2a9dd8ca9c341ca	open: generics
-packages/compiler/array-rows.test.ts 626ad066b7cbb599	decision: a literal that is refused is said as it is written
 packages/compiler/assignment.test.ts edaf3f7271806dd9	less code here for what never runs, or is known
-packages/compiler/cast-checks.test.ts 3613cf6c87b29e62	open: generics
-packages/compiler/cast-checks.test.ts 3a0b2d71924b9d75	open: generics
 packages/compiler/checker.test.ts 285742d0f04b2f38	decision: a literal that is refused is said as it is written
+packages/compiler/checker.test.ts 2c8ab2bcc4cc36c9	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/checker.test.ts 2d354bf9e1dc5259	#934, #943: the order of cells
-packages/compiler/checker.test.ts 2dc13095700a87dc	open: generics
-packages/compiler/checker.test.ts 62ac841dcd18a7ea	decision: a literal that is refused is said as it is written
-packages/compiler/checker.test.ts 6a93e3a74dd2bdb8	decision: a literal that is refused is said as it is written
 packages/compiler/checker.test.ts 6da365ac2618ea48	decision: a literal that is refused is said as it is written
 packages/compiler/checker.test.ts 732521b74e7bef51	#948
 packages/compiler/checker.test.ts 751d1fb1afbf0dc0	#1006
 packages/compiler/checker.test.ts 798dfc413f340161	decision: what a def's number is not is said at the use
-packages/compiler/checker.test.ts 807dc3c7c88c781f	decision: a literal that is refused is said as it is written
-packages/compiler/checker.test.ts 93ac0b3a24a7365e	open: a string where none goes, without the reason
-packages/compiler/checker.test.ts 9f72e5c922963015	decision: a literal that is refused is said as it is written
+packages/compiler/checker.test.ts 9f72e5c922963015	a prefix of an argument is said of the argument, and not of an element in it
 packages/compiler/checker.test.ts 9fab7e36e82591c5	decision: a literal that is refused is said as it is written
-packages/compiler/checker.test.ts a55be35fcaff2b19	decision: a literal that is refused is said as it is written
-packages/compiler/checker.test.ts be2caf220b577919	open: a string where none goes, without the reason
+packages/compiler/checker.test.ts be2caf220b577919	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/checker.test.ts c173a57574f779a2	#948
 packages/compiler/checker.test.ts da4834686af98f0a	decision: a literal that is refused is said as it is written
 packages/compiler/checker.test.ts f20272d36738fa9b	decision: a literal that is refused is said as it is written
@@ -255,28 +217,17 @@ packages/compiler/codegen.test.ts aae1bebf33069683	#934, #943: the order of cell
 packages/compiler/codegen.test.ts b547fd42feb596c0	#938
 packages/compiler/codegen.test.ts cf3937fa0815f562	#934, #943: the order of cells
 packages/compiler/codegen.test.ts ef76f77e8b64dbff	a limit that the released compiler says only when it writes the module
-packages/compiler/comptime-values.test.ts e3858cca4560281e	decision or issue on generics: #974; design page
-packages/compiler/comptime-values.test.ts f5bf5be3da4fe4bf	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
-packages/compiler/const-address.test.ts 6db86e06ab3a3b6a	open: types declared in any order
+packages/compiler/comptime-values.test.ts b5d3e77e68adb9c0	open: generics
 packages/compiler/const-address.test.ts 97061ff615dab9b8	#921
-packages/compiler/data-cells.test.ts 00a3f0982ad7bbaf	open: a string where none goes, without the reason
 packages/compiler/data-cells.test.ts 0382531e8face47e	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 03def7ba971d4a76	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts 0678cf4ffaa31f3f	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts 07d354a2375fa16e	open: a string where none goes, without the reason
 packages/compiler/data-cells.test.ts 07fb308c00c4afa4	#940
 packages/compiler/data-cells.test.ts 08935245ce58221d	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 091afd282fdf938e	open: a string where none goes, without the reason
 packages/compiler/data-cells.test.ts 096f3b69717ce443	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 09fa512f4fe95f51	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 0abe9ff257c90097	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts 0abe9ff257c90097	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts 0ac9afb12fd0f9d6	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 0be34110cc917e44	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 0de4f2bc2aa61df8	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 0de8b9dd32f67682	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 0de957894aa23399	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 105a67a5d86016b3	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts 10c63fb16a629c45	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts 0de957894aa23399	decision: what a def's number is not is said at the use
 packages/compiler/data-cells.test.ts 112fe34c6bc23197	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 118cfeb288536add	#940
 packages/compiler/data-cells.test.ts 11e97383887cab05	decision: a literal that is refused is said as it is written
@@ -287,262 +238,225 @@ packages/compiler/data-cells.test.ts 17572d2aa74b4415	decision: a literal that i
 packages/compiler/data-cells.test.ts 17e1b85aa5adc494	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 18a40b4e8ee51d2d	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 18f29815c1555d97	#940
-packages/compiler/data-cells.test.ts 1919ff1f5e586234	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts 1919ff1f5e586234	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts 1b1dd39695e54a9e	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 1b7b39597a6efb60	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 1bbc23a0bacd6262	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 1e59cc9fca4f3d49	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 2025531534def50f	#934, #943: the order of cells
-packages/compiler/data-cells.test.ts 2122425f6e28438e	open: a string where none goes, without the reason
 packages/compiler/data-cells.test.ts 22cc8f64b9054257	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 2372557e6a16f5c4	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 241c7064b3821524	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts 25612c76e5923e4f	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts 2564eed2476cfcc5	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 256d8f0d17b2dd8e	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts 25c31e07b51d2613	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts 238250845c8b6df7	decision: a string with its type written is a value of that type, and an array is refused as what it is
+packages/compiler/data-cells.test.ts 241c7064b3821524	decision: a string with its type written is a value of that type, and an array is refused as what it is
+packages/compiler/data-cells.test.ts 25612c76e5923e4f	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts 25f7564b8223273b	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 2707e98ac1e03efa	#940, #944
 packages/compiler/data-cells.test.ts 27b27df443e850f1	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 27ba0794f4123a27	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts 29117cd319c63ca7	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts 29117cd319c63ca7	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts 292f791f4dcb18eb	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 2a8f6e39fe7cab28	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts 2b8c23c8d5df513e	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts 29bad9b7618a66b5	decision: a string with its type written is a value of that type, and an array is refused as what it is
+packages/compiler/data-cells.test.ts 2a8f6e39fe7cab28	decision: a string with its type written is a value of that type, and an array is refused as what it is
+packages/compiler/data-cells.test.ts 2b8c23c8d5df513e	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts 2f580c4243d4cca9	#940, #944
 packages/compiler/data-cells.test.ts 314d52b87307f863	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 3255522b4c472d86	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 34b23682beac159b	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 36487f858b46c036	open: a string where none goes, without the reason
 packages/compiler/data-cells.test.ts 366634a4c94a4189	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 36b048350c152cbe	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 36fd75253930fdfb	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 3ab63a6cbae8fa7d	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts 3ab63a6cbae8fa7d	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts 3c19af094bd1ddfb	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 3d7c951badbfa1ba	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 3e381258f607cda6	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts 3e9fef34bc7e4066	decision: a literal that is refused is said as it is written
+packages/compiler/data-cells.test.ts 3e381258f607cda6	decision: a string with its type written is a value of that type, and an array is refused as what it is
+packages/compiler/data-cells.test.ts 3e9fef34bc7e4066	a literal with its type written on it, after `&`, is given to what the pointer points to, as a string is
 packages/compiler/data-cells.test.ts 3eec6d2d7ef5454c	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 3efb7d0da75bd2a1	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 4039668b807b2e7b	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 42fa618e143b8a90	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 453e2863a334b586	open: a string where none goes, without the reason
 packages/compiler/data-cells.test.ts 461920d44d2c2cb0	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 4710b98e3c1d5cb4	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts 4710b98e3c1d5cb4	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts 472074c0dbd7f195	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 47abbc6c7be7771c	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 481e4ff195e62b6f	decision: a literal that is refused is said as it is written
+packages/compiler/data-cells.test.ts 481e4ff195e62b6f	decision: what a def's number is not is said at the use
 packages/compiler/data-cells.test.ts 4934456fc6dde557	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 49e8b983f52b9a7d	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 4a1ec55c9347e631	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 4ad4a64de8976ac5	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 4bd64acc5916b753	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts 4c35f4040d49d1b5	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 4c5f4f01d281f89c	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts 4cd0b021b42ee184	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts 4bd64acc5916b753	decision: a string with its type written is a value of that type, and an array is refused as what it is
+packages/compiler/data-cells.test.ts 4cd0b021b42ee184	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts 4d52097071cf64e2	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 4d65acc7623b7f3d	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts 4d65acc7623b7f3d	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts 4d74e1e82f8f3e37	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 4e6b1326e12e6cc6	#940
-packages/compiler/data-cells.test.ts 4ef55ff6bcd30d62	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts 4ef55ff6bcd30d62	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts 4f917fc66090b2f6	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 50efae6969d9935d	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 51285997941b219f	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts 51689570bc57bbb4	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts 519fdd4ff58a7e1b	decision: a literal that is refused is said as it is written
+packages/compiler/data-cells.test.ts 51285997941b219f	decision: a string with its type written is a value of that type, and an array is refused as what it is
+packages/compiler/data-cells.test.ts 51689570bc57bbb4	decision: a string with its type written is a value of that type, and an array is refused as what it is
+packages/compiler/data-cells.test.ts 519fdd4ff58a7e1b	decision: what a def's number is not is said at the use
 packages/compiler/data-cells.test.ts 5569064b4109c773	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 5579d499124036d1	#940, #944
 packages/compiler/data-cells.test.ts 55a4a449c6f40da2	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 566d82c8c0b3ee8d	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 57dbcc7cc9703855	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 5894a6620b62e244	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts 5894a6620b62e244	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts 58b35ba60b45d612	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 5a3735071ac4b478	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 5a3796b7ade71795	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 5b17811299bd3766	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 5ced4eec2589519d	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 5d317c0723f60488	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 5e3247e65a4ce348	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts 5e3247e65a4ce348	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts 5e3feeb2cbc6fce5	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 600823a1a07efe7d	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 61a3736ca5a16a3b	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 629837965fa7433d	open: a string where none goes, without the reason
 packages/compiler/data-cells.test.ts 64b2f483d8cb2864	#934, #943: the order of cells
 packages/compiler/data-cells.test.ts 64d7d8372d05c9b5	#940
 packages/compiler/data-cells.test.ts 660a0baefa4fed29	decision: a literal that is refused is said as it is written
+packages/compiler/data-cells.test.ts 667a7b3face8b672	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts 6938bf7b7b148c01	decision: a literal that is refused is said as it is written
+packages/compiler/data-cells.test.ts 696850e3aabb8e0f	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts 6ade9a8920717fd3	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 6bd24f5975020839	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts 6c420c667180f3e3	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts 6bd24f5975020839	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts 6dc38ee7725a65d9	#940
 packages/compiler/data-cells.test.ts 6e77e898eb156a8c	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 6e9c05fd4d1a119a	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts 6eb2f28fcc8427c9	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts 6e9c05fd4d1a119a	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts 6fc1acda3e368ba9	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 702a01df05ebe2be	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 711f37eb6a038589	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 72d467762366306b	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts 7459a6b8bd986a57	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts 72d467762366306b	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts 74a8ec9349ce3063	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 750e5cd60137a304	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 75a31718813c2c59	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 75d072755d272254	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 77729850ce6ea740	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 7788b946443ab24a	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 77b06eee08ee5e82	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts 77b06eee08ee5e82	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts 794023d82d6dc249	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 7967d27401119339	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts 7967d27401119339	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts 79f946a02d0b6143	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 7bd388543847c0e8	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts 7f8bf004a89d98f7	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts 7bd388543847c0e8	decision: a string with its type written is a value of that type, and an array is refused as what it is
+packages/compiler/data-cells.test.ts 7f8bf004a89d98f7	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts 7fcc68af11c0cdaf	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 80bbc55e7b3212f3	#940
-packages/compiler/data-cells.test.ts 81410688a18bbce1	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts 8170fb70c4886bbe	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts 8194ec9842bd44e7	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts 8170fb70c4886bbe	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts 81ff7a92899a3601	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 8206755fd5b6eed9	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts 832d8894c0093a72	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts 82b3a906c6431937	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts 8339ec48fc0d4bd7	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 83506191d72556ea	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 842a8b6b936b2405	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts 842a8b6b936b2405	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts 846eddaeae7ed5d3	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 84710d9a2ffc1829	decision: what a def's number is not is said at the use
 packages/compiler/data-cells.test.ts 88a40fac5e8f13cf	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 8a3fd46929e3596f	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 8b5cd4b37f812ef1	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts 8cf786383dbed8b9	decision: a literal that is refused is said as it is written
+packages/compiler/data-cells.test.ts 8b5cd4b37f812ef1	decision: a string with its type written is a value of that type, and an array is refused as what it is
+packages/compiler/data-cells.test.ts 8c3f54499a916264	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts 8dfd1dafc019037a	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 8e6f4e0eb1dab826	#940
 packages/compiler/data-cells.test.ts 90659951f9582f5a	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 90a0d730bce9b6bb	decision: a literal that is refused is said as it is written
+packages/compiler/data-cells.test.ts 90a0d730bce9b6bb	decision: what a def's number is not is said at the use
 packages/compiler/data-cells.test.ts 921f11c61481ee20	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 92cb77952334ee92	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts 92cb77952334ee92	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts 9359d1d15c12a19d	decision: a literal that is refused is said as it is written
+packages/compiler/data-cells.test.ts 94401ddf7c0b8055	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts 96214ff7dc2f00c6	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 96c9d8e54dfe088a	#940
-packages/compiler/data-cells.test.ts 96edd15bea8ddfaf	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts 970a8e93f7574ed8	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts 96edd15bea8ddfaf	decision: a string with its type written is a value of that type, and an array is refused as what it is
+packages/compiler/data-cells.test.ts 970a8e93f7574ed8	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts 98b6bca86b0a0818	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 9935345e1e089c2c	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 9947c27b775cf0e4	open: a string where none goes, without the reason
 packages/compiler/data-cells.test.ts 9afca42fa11601e4	#940
-packages/compiler/data-cells.test.ts 9b28d90f6089cede	open: a string where none goes, without the reason
 packages/compiler/data-cells.test.ts 9b6af8e53179488d	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 9b989c3281fc6bab	decision: a literal that is refused is said as it is written
+packages/compiler/data-cells.test.ts 9dadc3723cf51d5b	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts 9e3ee127126cc7ff	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts 9e51d00cf8939a71	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts 9f4e46bd3784bb84	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts a01e7fda0ca9b1b2	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts 9e51d00cf8939a71	decision: a string with its type written is a value of that type, and an array is refused as what it is
+packages/compiler/data-cells.test.ts 9f4e46bd3784bb84	decision: a string with its type written is a value of that type, and an array is refused as what it is
+packages/compiler/data-cells.test.ts a01e7fda0ca9b1b2	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts a043b114cd695e77	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts a0448d4ab7002e0a	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts a0b4cd52cb6f071c	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts a0c9b9e42a6e8e7f	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts a107e88b74bdfeb9	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts a222f23bb09499dc	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts a2429a8393581c98	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts a34002167818c95e	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts a5f6ff2cf87b2ae6	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts a2429a8393581c98	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts a67dc3f5b910be6d	open: generics
-packages/compiler/data-cells.test.ts a85ac5dac5f6a8e3	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts abc2a25454b08727	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts acd1c3fc83458f5a	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts ad0ef73d6e7be156	open: a string where none goes, without the reason
 packages/compiler/data-cells.test.ts ad5deaf72bfcdfc3	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts aef4e8a3ea57fbe2	open: a string where none goes, without the reason
 packages/compiler/data-cells.test.ts b140660c68eccdf5	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts b33f6be303a2fbd4	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts b427e731af61b000	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts b427e731af61b000	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts b60b799295ac61bf	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts b75176362b225239	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts b7b5c3d0cbce9dd3	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts b85d1406859bff5e	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts b7b5c3d0cbce9dd3	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts b8affb24553a0294	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts bb15812ff9f9d37b	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts bb832a5c95418deb	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts bc0a43d35bd6a0ed	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts bc0a43d35bd6a0ed	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts bc9901280dbcfe09	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts bd87d0e23df0c935	decision: a literal that is refused is said as it is written
+packages/compiler/data-cells.test.ts bd9c8500e0986d54	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts be17582707c6121b	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts be287885ce2a2043	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts bf8664d76bf88684	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts bf8664d76bf88684	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts c015f41b92f1be1f	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts c0e2dae72aefa851	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts c36ea4d57346ddaf	open: a string where none goes, without the reason
 packages/compiler/data-cells.test.ts c44391a1adfdd8df	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts c4afac04b9a72f6a	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts c4afac04b9a72f6a	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts c7dd406a4ea06022	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts c7f339df13c094be	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts c995d50c9b7fc6a1	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts ca4113c589b324aa	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts caa58c320ee8d951	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts cb9c5c3dfaf17111	decision: a literal that is refused is said as it is written
+packages/compiler/data-cells.test.ts cb9c5c3dfaf17111	decision: what a def's number is not is said at the use
 packages/compiler/data-cells.test.ts cc0dfbdbbc9f6628	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts cd3b088e5227bdcc	open: a string where none goes, without the reason
 packages/compiler/data-cells.test.ts d099b08d7088a4c9	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts d0e0e1411da782e6	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts d13b5ef9a9cfa6c7	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts d169589e6c688af8	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts d1f97e0ee009925d	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts d2c76a5d780c1966	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts d13b5ef9a9cfa6c7	decision: a string with its type written is a value of that type, and an array is refused as what it is
+packages/compiler/data-cells.test.ts d1f97e0ee009925d	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts d619de68db1b20ca	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts d631b2f548874762	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts d78f01da7d285591	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts d78f01da7d285591	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts d8af9242d46c53eb	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts d9186ba1b3a85cff	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts db8cc52b06fcba2f	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts dbd07f8631f5003d	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts dd1527380e0bbf29	open: a string where none goes, without the reason
 packages/compiler/data-cells.test.ts ded2063906592f71	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts e09fa00249a9e357	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts e1f0737d1ed67be5	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts e26da3ff19040e06	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts e3a349c12833c128	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts e50c8e9fe4dcd348	decision: a literal that is refused is said as it is written
+packages/compiler/data-cells.test.ts e4cca86c05bcc148	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts e57681f41b74ae4c	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts e6465e2b45e97883	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts e748d6fdef0a59f3	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts e88e90eacb4968b1	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts e7e6f93ea4c88953	decision: a string with its type written is a value of that type, and an array is refused as what it is
+packages/compiler/data-cells.test.ts e922680f1cbc29ac	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts e98340d73166aa1f	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts e9d99cd863ce96bb	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts e9dc927df98620a2	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts ed9791c236b49748	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts eddf7a33604fca83	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts eddf7a33604fca83	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts ee17a3f7691a219b	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts ee6a601fadb78b1a	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts ef200bd7738e1f5c	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts efcace71e680c616	#940, #944
 packages/compiler/data-cells.test.ts f0fdb3e03c7c28bf	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts f17bbab4ec56b5ea	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts f1df9f6344cc7221	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts f1df9f6344cc7221	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts f2fa8e19b49ddd36	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts f32984ca6ebc830b	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts f3928d4d6243330e	open: a string where none goes, without the reason
 packages/compiler/data-cells.test.ts f3a411288e0ec361	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts f4585432911e3c9b	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts f5b4f01624fbfe8c	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts f5e7a4208d902d27	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts f6b10081c0bbdac9	decision: a literal that is refused is said as it is written
+packages/compiler/data-cells.test.ts f6b10081c0bbdac9	decision: what a def's number is not is said at the use
 packages/compiler/data-cells.test.ts f6d12c38191525f7	#934, #943: the order of cells
 packages/compiler/data-cells.test.ts f6d191379cd0d086	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts f73a543b59bd739b	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts f73b5cde1e81bb30	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts f74375be7b83e7de	#940
-packages/compiler/data-cells.test.ts f892ccd10be08287	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts fa0657521da77b64	#940
 packages/compiler/data-cells.test.ts fa85a7d8e855426f	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts faa5e8b0ce0f2c3d	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts fb1b08dbcb8e5536	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts fb1b08dbcb8e5536	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts fb68d72db342c2ff	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts fb971415f42e47b4	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts fb9d6066dd252afd	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts fb9d6066dd252afd	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-cells.test.ts fcb0ed8a70d1efa1	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts fd86e079d5903de3	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts fe37df17bac57147	#940, #944
-packages/compiler/data-cells.test.ts fe54b7009bafded0	open: a string where none goes, without the reason
-packages/compiler/data-cells.test.ts ff4bf17beb2e63fb	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts ff89a1d5448c1b35	decision: a literal that is refused is said as it is written
-packages/compiler/data-cells.test.ts ffd908d44f4169f1	open: a string where none goes, without the reason
+packages/compiler/data-cells.test.ts ffd908d44f4169f1	decision: a string with its type written is a value of that type, and an array is refused as what it is
 packages/compiler/data-limits.test.ts 01b4693bf11a0364	#934, #943: the order of cells
 packages/compiler/data-limits.test.ts 0ce9c9d6ce84b57b	#934, #943: the order of cells
 packages/compiler/data-limits.test.ts 10e3a4be6428c460	decision: a literal that is refused is said as it is written
@@ -621,10 +535,8 @@ packages/compiler/export-def.test.ts 0221781ab68faffd	the released compiler look
 packages/compiler/export-def.test.ts 05d0fa352dbc5699	decision: a literal that is refused is said as it is written
 packages/compiler/export-def.test.ts 07fb7948b1db369e	the released compiler looks for a field of a def's number (reference 3.1: it is not a variable)
 packages/compiler/export-def.test.ts 0bf1ed0cb15e29f3	the released compiler looks for a field of a def's number (reference 3.1: it is not a variable)
-packages/compiler/export-def.test.ts 0f8d3c65f59b3dbb	decision: a literal that is refused is said as it is written
 packages/compiler/export-def.test.ts 0fe0356d5fa91d2e	the released compiler looks for a field of a def's number (reference 3.1: it is not a variable)
 packages/compiler/export-def.test.ts 119a85b67134e7d9	the released compiler looks for a field of a def's number (reference 3.1: it is not a variable)
-packages/compiler/export-def.test.ts 11f2dd353045e7d7	decision: a literal that is refused is said as it is written
 packages/compiler/export-def.test.ts 12fdf3853251d106	the released compiler looks for a field of a def's number (reference 3.1: it is not a variable)
 packages/compiler/export-def.test.ts 15c0b6bc02d330d3	decision: what a def's number is not is said at the use
 packages/compiler/export-def.test.ts 16491d33dc90e7fb	the released compiler looks for a field of a def's number (reference 3.1: it is not a variable)
@@ -691,7 +603,6 @@ packages/compiler/export-def.test.ts 9fa7f315b5b6864e	#1007
 packages/compiler/export-def.test.ts a1c318492335fd0b	the released compiler looks for a field of a def's number (reference 3.1: it is not a variable)
 packages/compiler/export-def.test.ts a254297932cacd0b	the released compiler looks for a field of a def's number (reference 3.1: it is not a variable)
 packages/compiler/export-def.test.ts a5a77bc517ee6139	the released compiler looks for a field of a def's number (reference 3.1: it is not a variable)
-packages/compiler/export-def.test.ts a6e8142b5114f925	decision: a literal that is refused is said as it is written
 packages/compiler/export-def.test.ts a6ec2590f91f7290	the released compiler looks for a field of a def's number (reference 3.1: it is not a variable)
 packages/compiler/export-def.test.ts ab3ee3981fa4d439	#1010
 packages/compiler/export-def.test.ts abaea11a477f25a9	the released compiler looks for a field of a def's number (reference 3.1: it is not a variable)
@@ -700,7 +611,6 @@ packages/compiler/export-def.test.ts b5195a79098d024b	the released compiler look
 packages/compiler/export-def.test.ts b69f154363c256d8	the released compiler looks for a field of a def's number (reference 3.1: it is not a variable)
 packages/compiler/export-def.test.ts bbc44739d62802c8	#1010
 packages/compiler/export-def.test.ts bea46968d089d92c	decision: a literal that is refused is said as it is written
-packages/compiler/export-def.test.ts c78cd97111b52e1e	decision: a literal that is refused is said as it is written
 packages/compiler/export-def.test.ts c8fc5d96de20ab92	#1007
 packages/compiler/export-def.test.ts ce3cf93604f0ebae	the released compiler looks for a field of a def's number (reference 3.1: it is not a variable)
 packages/compiler/export-def.test.ts d1b7240f6ac4d7d9	the released compiler looks for a field of a def's number (reference 3.1: it is not a variable)
@@ -708,7 +618,7 @@ packages/compiler/export-def.test.ts d340bd4ec2076df1	the released compiler look
 packages/compiler/export-def.test.ts d391d989aa3b8b68	the released compiler looks for a field of a def's number (reference 3.1: it is not a variable)
 packages/compiler/export-def.test.ts d51bebf572d7d781	the released compiler looks for a field of a def's number (reference 3.1: it is not a variable)
 packages/compiler/export-def.test.ts d67d80e6756c9502	the released compiler looks for a field of a def's number (reference 3.1: it is not a variable)
-packages/compiler/export-def.test.ts d8d38825a9c547ab	decision: a literal that is refused is said as it is written
+packages/compiler/export-def.test.ts d8d38825a9c547ab	the released compiler refuses the address of a def whose type names a def below it
 packages/compiler/export-def.test.ts dbffada997f88c20	the released compiler looks for a field of a def's number (reference 3.1: it is not a variable)
 packages/compiler/export-def.test.ts dcccab951acd151b	the released compiler looks for a field of a def's number (reference 3.1: it is not a variable)
 packages/compiler/export-def.test.ts df5297a97552bcab	the released compiler looks for a field of a def's number (reference 3.1: it is not a variable)
@@ -728,141 +638,125 @@ packages/compiler/export-def.test.ts f881c4edd35a8a66	the released compiler look
 packages/compiler/export-def.test.ts fe002889a942c229	the released compiler looks for a field of a def's number (reference 3.1: it is not a variable)
 packages/compiler/export-def.test.ts ff29e6e59c2e0c71	the released compiler looks for a field of a def's number (reference 3.1: it is not a variable)
 packages/compiler/generic-declared.test.ts 07fff214497225f7	open: generics
-packages/compiler/generic-declared.test.ts 0a092ed522a0b414	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
-packages/compiler/generic-declared.test.ts 0b430dccd08fbbcf	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
-packages/compiler/generic-declared.test.ts 0b6cd2735a38d378	open: generics
-packages/compiler/generic-declared.test.ts 0be49ef75ca8f2df	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
-packages/compiler/generic-declared.test.ts 0c2bf124cab751de	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
-packages/compiler/generic-declared.test.ts 0c48af0049e0d93a	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
-packages/compiler/generic-declared.test.ts 0d3f75d3a25d7b1b	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
-packages/compiler/generic-declared.test.ts 0e9c282db14425f9	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
-packages/compiler/generic-declared.test.ts 0f160c35df6727e2	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
-packages/compiler/generic-declared.test.ts 11efd2d88d0d0f94	open: generics
+packages/compiler/generic-declared.test.ts 0a092ed522a0b414	the released compiler loses that two elements hold one value
+packages/compiler/generic-declared.test.ts 0b430dccd08fbbcf	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
+packages/compiler/generic-declared.test.ts 0be49ef75ca8f2df	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
+packages/compiler/generic-declared.test.ts 0c2bf124cab751de	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
+packages/compiler/generic-declared.test.ts 0c48af0049e0d93a	open: generics, wrong for every number and said in the instances alone
+packages/compiler/generic-declared.test.ts 0d3f75d3a25d7b1b	the released compiler loses that two elements hold one value
+packages/compiler/generic-declared.test.ts 0e9c282db14425f9	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
+packages/compiler/generic-declared.test.ts 0f160c35df6727e2	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
+packages/compiler/generic-declared.test.ts 15c1fdee7e3b6698	decision or issue on generics: #974; design page
 packages/compiler/generic-declared.test.ts 165bea2e82279de3	open: generics
 packages/compiler/generic-declared.test.ts 17e98ed2c7094099	open: generics
 packages/compiler/generic-declared.test.ts 19562d365a6cba2d	decision or issue on generics: the smallest of each kind was looked at
 packages/compiler/generic-declared.test.ts 1b5739054718480d	decision or issue on generics: the smallest of each kind was looked at
 packages/compiler/generic-declared.test.ts 1c2c0067f210f5ea	open: generics
+packages/compiler/generic-declared.test.ts 1dda4b40d3c96016	decision or issue on generics: #974; design page
 packages/compiler/generic-declared.test.ts 1e561dd3368c80fd	decision or issue on generics: #974; design page
 packages/compiler/generic-declared.test.ts 1e68a375f89aea1c	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
-packages/compiler/generic-declared.test.ts 1e72311a8f8878e9	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
+packages/compiler/generic-declared.test.ts 1e72311a8f8878e9	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
 packages/compiler/generic-declared.test.ts 204407d94a275e54	open: generics
 packages/compiler/generic-declared.test.ts 233bbf4abe379dc0	decision or issue on generics: #974; design page
-packages/compiler/generic-declared.test.ts 2702dcb294eb917b	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
-packages/compiler/generic-declared.test.ts 2aa89e17b0212531	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
+packages/compiler/generic-declared.test.ts 2702dcb294eb917b	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
+packages/compiler/generic-declared.test.ts 2aa89e17b0212531	open: generics, wrong for every number and said in the instances alone
 packages/compiler/generic-declared.test.ts 2f9a997712afdb4c	open: generics
-packages/compiler/generic-declared.test.ts 303067be087064ef	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
+packages/compiler/generic-declared.test.ts 303067be087064ef	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
 packages/compiler/generic-declared.test.ts 30d2575469d5dacb	open: generics
-packages/compiler/generic-declared.test.ts 30d770ac53c59af9	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
+packages/compiler/generic-declared.test.ts 30d770ac53c59af9	the length of a range is known from its bounds, also as an element
+packages/compiler/generic-declared.test.ts 3314a6a5b53243c5	decision or issue on generics: #974; design page
 packages/compiler/generic-declared.test.ts 336e666a5334c060	open: generics
 packages/compiler/generic-declared.test.ts 34de07537e835826	open: generics
 packages/compiler/generic-declared.test.ts 368f3bfb7acb2380	decision or issue on generics: #974; design page
-packages/compiler/generic-declared.test.ts 3828ed40f2036be9	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
-packages/compiler/generic-declared.test.ts 3897bf769807e2b9	open: generics
+packages/compiler/generic-declared.test.ts 3828ed40f2036be9	the smallest number that has no element is no index
+packages/compiler/generic-declared.test.ts 38e2aeb4fe14cebb	decision or issue on generics: #974; design page
 packages/compiler/generic-declared.test.ts 3917fdc2015c550d	open: generics
 packages/compiler/generic-declared.test.ts 3f3eb22a1677360e	open: generics
-packages/compiler/generic-declared.test.ts 4273568204e3a26f	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
+packages/compiler/generic-declared.test.ts 4273568204e3a26f	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
 packages/compiler/generic-declared.test.ts 433fb1b19674413a	decision or issue on generics: the smallest of each kind was looked at
 packages/compiler/generic-declared.test.ts 45ce0d2b4308799c	open: generics
 packages/compiler/generic-declared.test.ts 47057d43aab4caa3	decision or issue on generics: the smallest of each kind was looked at
 packages/compiler/generic-declared.test.ts 480d9d369964a472	open: generics
-packages/compiler/generic-declared.test.ts 482a139348bccf46	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
+packages/compiler/generic-declared.test.ts 482a139348bccf46	the released compiler loses that two elements hold one value
 packages/compiler/generic-declared.test.ts 48705603dc74d4a6	decision or issue on generics: the smallest of each kind was looked at
 packages/compiler/generic-declared.test.ts 521bdf1bd9646baa	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-declared.test.ts 5510967fefd08673	open: generics
-packages/compiler/generic-declared.test.ts 568d52a7cda3816b	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
+packages/compiler/generic-declared.test.ts 568d52a7cda3816b	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
 packages/compiler/generic-declared.test.ts 56c27f6d48d40292	open: generics
 packages/compiler/generic-declared.test.ts 56e2c7789089439a	open: generics
-packages/compiler/generic-declared.test.ts 582f8e462fc62fa0	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
+packages/compiler/generic-declared.test.ts 582f8e462fc62fa0	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
 packages/compiler/generic-declared.test.ts 5bb4a4eddf9281db	open: generics
-packages/compiler/generic-declared.test.ts 5d84f3828b3ce134	open: generics
 packages/compiler/generic-declared.test.ts 5fa71690ad8ba04e	open: generics
 packages/compiler/generic-declared.test.ts 60c77a541d1cf7d9	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-declared.test.ts 6161944e002805be	open: generics
-packages/compiler/generic-declared.test.ts 692c982963592bfd	open: generics
 packages/compiler/generic-declared.test.ts 69c0868227ca5dbb	decision or issue on generics: #974; design page
+packages/compiler/generic-declared.test.ts 6da18864c5f02da4	open: generics
 packages/compiler/generic-declared.test.ts 6f816ceef24ec28b	open: generics
 packages/compiler/generic-declared.test.ts 70a2810f882e7bb5	open: generics
 packages/compiler/generic-declared.test.ts 72d76fc88f577f2f	open: generics
-packages/compiler/generic-declared.test.ts 74cb4dd17361c9e5	open: generics
 packages/compiler/generic-declared.test.ts 773281448c783c54	open: generics
 packages/compiler/generic-declared.test.ts 7883a68a193b7cb8	open: generics
 packages/compiler/generic-declared.test.ts 79fad23679b73020	decision or issue on generics: #974; design page
-packages/compiler/generic-declared.test.ts 7d9386c370b8750a	open: generics
 packages/compiler/generic-declared.test.ts 804b4d2cb3d57e34	open: generics
 packages/compiler/generic-declared.test.ts 807c7f24ec5f91d9	open: generics
-packages/compiler/generic-declared.test.ts 80f6a26feee3959b	open: generics
-packages/compiler/generic-declared.test.ts 82ac92db45e3db93	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
+packages/compiler/generic-declared.test.ts 82ac92db45e3db93	open: generics, wrong for every number and said in the instances alone
 packages/compiler/generic-declared.test.ts 82c1303c77276295	open: generics
-packages/compiler/generic-declared.test.ts 856016da10fede2e	open: generics
-packages/compiler/generic-declared.test.ts 8753fe201b28162e	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
-packages/compiler/generic-declared.test.ts 8923fa59710d382c	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
-packages/compiler/generic-declared.test.ts 8d505430b0bcb56e	decision or issue on generics: #974; design page
+packages/compiler/generic-declared.test.ts 8753fe201b28162e	the released compiler loses that two elements hold one value
+packages/compiler/generic-declared.test.ts 8923fa59710d382c	the released compiler loses that two elements hold one value
 packages/compiler/generic-declared.test.ts 91403b36d70ac957	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
-packages/compiler/generic-declared.test.ts 9296efead7d0a388	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
-packages/compiler/generic-declared.test.ts 945711bd908632c2	open: generics
+packages/compiler/generic-declared.test.ts 9296efead7d0a388	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
 packages/compiler/generic-declared.test.ts 94f2eeaefc33216b	open: generics
-packages/compiler/generic-declared.test.ts 950771537b879e44	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
+packages/compiler/generic-declared.test.ts 950771537b879e44	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
 packages/compiler/generic-declared.test.ts 960775fa24ebf6fd	open: generics
-packages/compiler/generic-declared.test.ts 9643685948caad7b	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
-packages/compiler/generic-declared.test.ts 96d2ad79808f122e	open: generics
+packages/compiler/generic-declared.test.ts 9643685948caad7b	open: generics, wrong for every number and said in the instances alone
 packages/compiler/generic-declared.test.ts 97f2337f5593e8fc	open: generics
 packages/compiler/generic-declared.test.ts 9ce6c1a3ac83696b	decision or issue on generics: the smallest of each kind was looked at
 packages/compiler/generic-declared.test.ts 9e96cdd415ccb633	open: generics
 packages/compiler/generic-declared.test.ts 9fcb499c3b47b089	open: generics
 packages/compiler/generic-declared.test.ts a06ab28199982748	open: generics
 packages/compiler/generic-declared.test.ts a073e44ffebb3474	open: generics
-packages/compiler/generic-declared.test.ts a1068d75c1a8c565	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
+packages/compiler/generic-declared.test.ts a1068d75c1a8c565	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
 packages/compiler/generic-declared.test.ts a2368c54ee2ac0c6	open: generics
-packages/compiler/generic-declared.test.ts a29f0a6cc23c51a7	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
+packages/compiler/generic-declared.test.ts a29f0a6cc23c51a7	the length of a range is known from its bounds, also as an element
 packages/compiler/generic-declared.test.ts a41295571b122d20	decision or issue on generics: the smallest of each kind was looked at
-packages/compiler/generic-declared.test.ts a432dfa3f78ba818	open: generics
 packages/compiler/generic-declared.test.ts a5a4c1ab1e9f213f	open: generics
-packages/compiler/generic-declared.test.ts a6193bae816eb781	open: generics
-packages/compiler/generic-declared.test.ts a8642ca5e4507e2d	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
-packages/compiler/generic-declared.test.ts aa2482f12caf22dc	open: generics
+packages/compiler/generic-declared.test.ts a8642ca5e4507e2d	the released compiler loses the ranges of an array that is copied
 packages/compiler/generic-declared.test.ts aadd88fa45ade7c0	open: generics
 packages/compiler/generic-declared.test.ts acc48aa943cc6b59	decision or issue on generics: the smallest of each kind was looked at
 packages/compiler/generic-declared.test.ts ae6ffae2f26462bf	open: generics
-packages/compiler/generic-declared.test.ts af55d369a16d9b0e	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
+packages/compiler/generic-declared.test.ts aed06d3a7f4915e4	decision or issue on generics: #974; design page
+packages/compiler/generic-declared.test.ts af55d369a16d9b0e	open: generics, wrong for every number and said in the instances alone
 packages/compiler/generic-declared.test.ts affedd6e8db7110e	open: generics
 packages/compiler/generic-declared.test.ts b40ae7911ff30e54	open: generics
-packages/compiler/generic-declared.test.ts b432ab6d92698a16	open: generics
 packages/compiler/generic-declared.test.ts b6e91ed4ee2f71ea	open: generics
-packages/compiler/generic-declared.test.ts b6e9c038563fd069	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
-packages/compiler/generic-declared.test.ts ba97e4de0feec687	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
+packages/compiler/generic-declared.test.ts b6e9c038563fd069	open: generics, wrong for every number and said in the instances alone
+packages/compiler/generic-declared.test.ts ba97e4de0feec687	the released compiler loses the ranges of an array that is copied
 packages/compiler/generic-declared.test.ts bb166369a8259a44	open: generics
-packages/compiler/generic-declared.test.ts bc41742a2828ec1d	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
+packages/compiler/generic-declared.test.ts bc41742a2828ec1d	the length of a range is known from its bounds, also as an element
 packages/compiler/generic-declared.test.ts bc8cf13be1e857c8	open: generics
 packages/compiler/generic-declared.test.ts bd9de41bb052e699	decision or issue on generics: #974; design page
-packages/compiler/generic-declared.test.ts c80a77e0bb872381	open: generics
-packages/compiler/generic-declared.test.ts c8752e9d42792433	open: generics
 packages/compiler/generic-declared.test.ts c98656e24d9ca3d0	open: generics
-packages/compiler/generic-declared.test.ts c9d946bd4dd46924	decision or issue on generics: #974; design page
-packages/compiler/generic-declared.test.ts cb1755d0c1104b22	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
+packages/compiler/generic-declared.test.ts cb1755d0c1104b22	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
 packages/compiler/generic-declared.test.ts cc30279c572fd7c6	open: generics
-packages/compiler/generic-declared.test.ts cdd76ffdca95c262	open: generics
 packages/compiler/generic-declared.test.ts d15b86d0c69b1729	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
-packages/compiler/generic-declared.test.ts d1a31f49c3234447	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
+packages/compiler/generic-declared.test.ts d1a31f49c3234447	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
 packages/compiler/generic-declared.test.ts d1da8aadc5efbab0	decision or issue on generics: the smallest of each kind was looked at
 packages/compiler/generic-declared.test.ts d2429ac2af50669b	open: generics
 packages/compiler/generic-declared.test.ts d9568a299d7bb524	open: generics
 packages/compiler/generic-declared.test.ts d9f062fa6c47697c	decision or issue on generics: #974; design page
 packages/compiler/generic-declared.test.ts da864e84ebdc2934	open: generics
 packages/compiler/generic-declared.test.ts dbffb65416ff3de0	open: generics
+packages/compiler/generic-declared.test.ts e0e5ed097f9d4b6c	decision or issue on generics: #974; design page
 packages/compiler/generic-declared.test.ts e30b631916c93cbb	open: generics
-packages/compiler/generic-declared.test.ts e4ea0b0490591721	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
-packages/compiler/generic-declared.test.ts e646d13c0388b1ae	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
+packages/compiler/generic-declared.test.ts e4ea0b0490591721	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
+packages/compiler/generic-declared.test.ts e646d13c0388b1ae	open: generics
 packages/compiler/generic-declared.test.ts e8a96bb6284a6182	open: generics
-packages/compiler/generic-declared.test.ts e97aa0c0faabc5a0	open: generics
-packages/compiler/generic-declared.test.ts e97f9f52aef793bf	open: generics
-packages/compiler/generic-declared.test.ts e9cce0f117dfda2b	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
+packages/compiler/generic-declared.test.ts e9cce0f117dfda2b	the released compiler loses that two elements hold one value
+packages/compiler/generic-declared.test.ts e9f6c6f6b9378023	decision or issue on generics: #974; design page
 packages/compiler/generic-declared.test.ts eb5c8f61f1883027	open: generics
-packages/compiler/generic-declared.test.ts effe96a652f4a394	open: generics
 packages/compiler/generic-declared.test.ts f269c572c1bd94a6	open: generics
-packages/compiler/generic-declared.test.ts f3dc79cac51de328	open: generics
 packages/compiler/generic-declared.test.ts f7fe06d75425400f	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
-packages/compiler/generic-declared.test.ts fa39f5cb5dd013c7	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
+packages/compiler/generic-declared.test.ts fa39f5cb5dd013c7	open: generics, wrong for every number and said in the instances alone
 packages/compiler/generic-declared.test.ts fa83c167ddd07bac	decision or issue on generics: #974; design page
 packages/compiler/generic-declared.test.ts fcc0d2c6c467c3b8	decision or issue on generics: the smallest of each kind was looked at
 packages/compiler/generic-numbers.test.ts 007ef9fedd995745	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
@@ -911,7 +805,6 @@ packages/compiler/generic-numbers.test.ts 25b85d104bf1858c	decision or issue on 
 packages/compiler/generic-numbers.test.ts 26a27018d2e39f9c	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-numbers.test.ts 27564831d8476da9	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-numbers.test.ts 292475d30c6595b9	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
-packages/compiler/generic-numbers.test.ts 295db436f8c0d4fe	open: generics
 packages/compiler/generic-numbers.test.ts 29d0e3a06629c976	open: generics
 packages/compiler/generic-numbers.test.ts 2a5c2fee32fef1a5	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-numbers.test.ts 2eb4beff070bce4e	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
@@ -998,7 +891,7 @@ packages/compiler/generic-numbers.test.ts 7a3a0b31eeb75157	decision or issue on 
 packages/compiler/generic-numbers.test.ts 7a6fa448b4bda1be	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-numbers.test.ts 7b6b1041aa6eb1cb	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-numbers.test.ts 7c2a91cc9ef7ceb1	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
-packages/compiler/generic-numbers.test.ts 7cfa9c1999fac036	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
+packages/compiler/generic-numbers.test.ts 7cfa9c1999fac036	open: generics
 packages/compiler/generic-numbers.test.ts 7d3f3f74cdaf12e6	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-numbers.test.ts 7d84e80a17c583fd	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-numbers.test.ts 7f4d9e46c9f772c1	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
@@ -1050,6 +943,7 @@ packages/compiler/generic-numbers.test.ts a2a6703a92c8b967	decision or issue on 
 packages/compiler/generic-numbers.test.ts a2c61c035ada18b9	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-numbers.test.ts a30abe32229e9300	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-numbers.test.ts a40f7f031a22055e	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
+packages/compiler/generic-numbers.test.ts a41d62d15fd3f467	decision or issue on generics: #974; design page
 packages/compiler/generic-numbers.test.ts a58531b57970175f	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-numbers.test.ts a587b7f565159477	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-numbers.test.ts a8bd057d1d723e57	open: generics
@@ -1095,7 +989,7 @@ packages/compiler/generic-numbers.test.ts db4d17ebe45814ef	decision or issue on 
 packages/compiler/generic-numbers.test.ts dc51b5457b505fa7	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-numbers.test.ts dcd619b09ffad7ea	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-numbers.test.ts de0a4c078db8ed5c	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
-packages/compiler/generic-numbers.test.ts de0d7d66b530605a	decision or issue on generics: design page, "An element of an array of `n` is any element"; the smallest has to be looked at
+packages/compiler/generic-numbers.test.ts de0d7d66b530605a	open: generics
 packages/compiler/generic-numbers.test.ts dedcaeca7582bbfa	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-numbers.test.ts df148094dd2c1d34	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-numbers.test.ts e08a50293e1c6e95	open: generics
@@ -1141,17 +1035,9 @@ packages/compiler/generic-numbers.test.ts fcb4461694bd86e3	decision or issue on 
 packages/compiler/generic-numbers.test.ts fe857f8ff45cb103	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-numbers.test.ts feae136bda7d5ae8	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-numbers.test.ts ffc81f66e4bfa7e3	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
-packages/compiler/generics.test.ts 044b8120479ca849	open: generics
-packages/compiler/generics.test.ts 0960e9d31d0162ff	open: generics
-packages/compiler/generics.test.ts 1f6bdb91c3d7fcd0	open: generics
-packages/compiler/generics.test.ts 6c754d20abb54e39	open: generics
-packages/compiler/generics.test.ts 821e3ad981f25b80	open: generics
-packages/compiler/generics.test.ts 96f14b381a29c53d	open: generics
 packages/compiler/generics.test.ts ac6c71ca21631174	open: generics
-packages/compiler/generics.test.ts d51c99b6290ebdb9	open: generics
 packages/compiler/generics.test.ts e444a793f2128689	open: generics
 packages/compiler/generics.test.ts edd182335eadb91f	open: generics
-packages/compiler/inline.test.ts 2bac2e34e701a9e9	decision: a literal that is refused is said as it is written
 packages/compiler/joins.test.ts 6ce80c53ded826c3	decision: an index that a program tests and that is proven is not tested
 packages/compiler/joins.test.ts 74848f0ffbf29d97	#934, #943: the order of cells
 packages/compiler/joins.test.ts 776af42fd1247beb	decision: a literal that is refused is said as it is written
@@ -1159,24 +1045,22 @@ packages/compiler/joins.test.ts 9634dfb8fc0f4f21	#934, #943: the order of cells
 packages/compiler/literal-types.test.ts 026f2eccea759dcf	decision: a string of which only the length is asked is not laid out
 packages/compiler/literal-types.test.ts 7638b959745bca74	reference 2.12: an expression nests 2000 deep
 packages/compiler/literal-types.test.ts 7ba7d8fa50ed7b28	decision: what stands after a condition that never arrives is checked
-packages/compiler/literal-types.test.ts 98b887a75b6eb89a	one block more here around a part of a choice
 packages/compiler/literal-types.test.ts 9dc369e7ff111179	decision: a string of which only the length is asked is not laid out
 packages/compiler/literal-types.test.ts a4a7e9e3a1ee5525	decision: what stands after a condition that never arrives is checked
 packages/compiler/literal-types.test.ts c87ba561e44b3007	decision: what stands after a condition that never arrives is checked
 packages/compiler/literal-types.test.ts c9ccb709d1ea9770	the second literal alone is past every f32, and is named where it is
 packages/compiler/literal-types.test.ts eb43ec99b57974f8	decision: what stands after a condition that never arrives is checked
 packages/compiler/literal-types.test.ts f2f7e013547b3f60	decision: a string of which only the length is asked is not laid out
-packages/compiler/narrow-bounds.test.ts 10ab6a2e2f479c11	decision: a literal that is refused is said as it is written
+packages/compiler/narrow-bounds.test.ts 10ab6a2e2f479c11	more is proven: a compared register holds the value of another
 packages/compiler/narrow-bounds.test.ts 17eab1151be953d3	decision: the binary is written directly (nesting)
 packages/compiler/narrow-bounds.test.ts 18206048c9d393cc	decision: the binary is written directly (nesting)
-packages/compiler/narrow-bounds.test.ts 3c3e5ae1e2332dc4	decision: a literal that is refused is said as it is written
-packages/compiler/narrow-bounds.test.ts 65cac0842e00dcdf	decision: a literal that is refused is said as it is written
+packages/compiler/narrow-bounds.test.ts 3c3e5ae1e2332dc4	more is proven: a compared register holds the value of another
+packages/compiler/narrow-bounds.test.ts 65cac0842e00dcdf	more is proven: a compared register holds the value of another
 packages/compiler/narrow-bounds.test.ts 78e9c7d62992a29c	decision: a literal that is refused is said as it is written
 packages/compiler/narrow-bounds.test.ts 8a6c950c4f0f4c75	decision: an index that a program tests and that is proven is not tested
 packages/compiler/narrow-bounds.test.ts d444cb8f85591343	decision: a literal that is refused is said as it is written
 packages/compiler/narrow-bounds.test.ts ff68b26f07d89adc	decision: the binary is written directly (nesting)
 packages/compiler/narrow-index.test.ts 0d61ed63c1a4b699	decision: a literal that is refused is said as it is written
-packages/compiler/narrow-index.test.ts 3d0d14e8fb8ea1b7	open: a range kept in a nested function
 packages/compiler/narrow-index.test.ts 7178f7cbedd15194	decision: an index that a program tests and that is proven is not tested
 packages/compiler/narrow-index.test.ts 8f5062ca0017660a	decision: an index that a program tests and that is proven is not tested
 packages/compiler/nested.test.ts 7bb34da2839a3f66	decision: an index that a program tests and that is proven is not tested
@@ -1191,32 +1075,25 @@ packages/compiler/optional-pointers.test.ts 0b595b6a95f2b5cb	decision: a literal
 packages/compiler/optional-pointers.test.ts 0f11b299e7cf8612	the length of a none, which no program sees
 packages/compiler/optional-pointers.test.ts 3962e36547a8f33b	decision: a literal that is refused is said as it is written
 packages/compiler/optional-pointers.test.ts 4ace4d612296522b	decision: a literal that is refused is said as it is written
-packages/compiler/optional-pointers.test.ts 5e485bb972387940	open: a string where none goes, without the reason
 packages/compiler/optional-pointers.test.ts 8c74ac76fb1056ff	decision: a literal that is refused is said as it is written
-packages/compiler/optional-pointers.test.ts bc53a81fbf751a45	open: a string where none goes, without the reason
 packages/compiler/optional-pointers.test.ts cbde551e3f7f2b15	#934, #943: the order of cells
-packages/compiler/optional-pointers.test.ts d3a7021317659ab6	open: a string where none goes, without the reason
 packages/compiler/parser.test.ts 2af7f5927d60d2ec	decision: the binary is written directly (nesting)
 packages/compiler/parser.test.ts 397364e518ee23b6	reference 2.12: an expression nests 2000 deep
 packages/compiler/parser.test.ts f64f4d0510430f84	less code here for what never runs, or is known
 packages/compiler/range-proofs.test.ts 07d1923280f19d47	decision: an index that a program tests and that is proven is not tested
 packages/compiler/range-proofs.test.ts 3547da0a93e3094e	decision: a literal that is refused is said as it is written
 packages/compiler/range-proofs.test.ts 532845c6c27900c0	decision: an index that a program tests and that is proven is not tested
-packages/compiler/range-proofs.test.ts 5dba50a4d59484be	open: a range kept in a nested function
-packages/compiler/range-proofs.test.ts 63bd8c5c562c71da	open: a range kept in a nested function
 packages/compiler/range-proofs.test.ts 6f11ec70b12427ce	decision: an index that a program tests and that is proven is not tested
 packages/compiler/range-proofs.test.ts 819532f7193189e8	reference 2.12: an expression nests 2000 deep
 packages/compiler/range-proofs.test.ts 830737029257a9b0	decision: a literal that is refused is said as it is written
 packages/compiler/range-proofs.test.ts 98b81c170e2f72ff	decision: an index that a program tests and that is proven is not tested
 packages/compiler/range-proofs.test.ts a8fe07ee43c2ed16	decision: a literal that is refused is said as it is written
-packages/compiler/range-proofs.test.ts af52f52a53183639	open: a range kept in a nested function
+packages/compiler/range-proofs.test.ts af52f52a53183639	#974
 packages/compiler/range-proofs.test.ts c83f9157d8785be8	decision: a literal that is refused is said as it is written
 packages/compiler/range-proofs.test.ts c9e56651b117919f	reference 2.12: an expression nests 2000 deep
 packages/compiler/range-proofs.test.ts cee31676b78144da	decision: an index that a program tests and that is proven is not tested
 packages/compiler/range-proofs.test.ts fb9effb0799781a5	decision: an index that a program tests and that is proven is not tested
 packages/compiler/unset-globals.test.ts 3694cbf335305730	decision: a literal that is refused is said as it is written
-packages/compiler/unset-globals.test.ts 3761908cd0b13c1b	open: a number that is 0 for every n, cast to a pointer
-packages/compiler/unset-globals.test.ts e5039ee1d3a9c405	open: a number that is 0 for every n, cast to a pointer
 packages/compiler/written-literals.test.ts 04779eab65d49445	decision: a literal that is refused is said as it is written
 packages/compiler/written-literals.test.ts 3c70221af2913297	decision: a literal that is refused is said as it is written
 packages/compiler/written-literals.test.ts b9d962f50ecf63d8	decision: an index that is proven is not tested; what is dropped has no block
