@@ -4,36 +4,78 @@
 //! does for no wide integer.
 
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 use std::fmt;
+use std::sync::{Mutex, PoisonError};
 
 use num_bigint::{BigInt, BigUint};
 
-const LIMBS: usize = 9;
-
-/// A number that is not negative, its least significant 64 bits first. What
-/// is computed stops at its ends: no type has as many values as its most,
-/// and nothing is less than none.
+/// A number that is not negative. What is computed stops at its ends: no
+/// type has as many values as its most, and nothing is less than none.
+///
+/// Every range, fact and proof holds some and copies them, and few programs
+/// have one past 128 bits. So one of up to 128 bits lies in place, which two
+/// of 64 bits added or multiplied do too, and a larger one is a reference.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Whole([u64; LIMBS]);
+pub struct Whole(Held);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Held {
+    Small(Packed),
+    /// Only one that is not small, so that a number is held in one way
+    Large(&'static Limbs),
+}
+
+/// (A `u128` by itself is aligned to 16 bytes, and what holds it as well.)
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(C, packed(8))]
+struct Packed(u128);
+
+/// The least significant 64 bits first.
+type Limbs = [u64; 9];
+
+/// Each large number that was made, once, for as long as the compiler runs:
+/// a program has as many as it has types and constants so large, and what
+/// is computed of them.
+static LARGE: Mutex<BTreeSet<&'static Limbs>> = Mutex::new(BTreeSet::new());
+
+fn kept(limbs: Limbs) -> &'static Limbs {
+    let mut large = LARGE.lock().unwrap_or_else(PoisonError::into_inner);
+    large.get(&limbs).copied().unwrap_or_else(|| {
+        let limbs: &'static Limbs = Box::leak(Box::new(limbs));
+        large.insert(limbs);
+        limbs
+    })
+}
 
 impl Whole {
-    pub const ZERO: Whole = Whole([0; LIMBS]);
-    pub const ONE: Whole = Whole([1, 0, 0, 0, 0, 0, 0, 0, 0]);
-    const MOST: Whole = Whole([u64::MAX; LIMBS]);
+    pub const ZERO: Whole = Whole::small_of(0);
+    pub const ONE: Whole = Whole::small_of(1);
+    const MOST: Whole = Whole(Held::Large(&[u64::MAX; 9]));
+
+    const fn small_of(n: u128) -> Whole {
+        Whole(Held::Small(Packed(n)))
+    }
 
     /// 2 to the power of `bits`: how many values a type of so many bits has.
     pub fn power(bits: u16) -> Whole {
-        let mut limbs = [0; LIMBS];
-        match limbs.get_mut(usize::from(bits / 64)) {
-            Some(limb) => *limb = 1 << (bits % 64),
-            None => return Whole::MOST,
+        match 1u128.checked_shl(bits.into()) {
+            Some(n) => n.into(),
+            None => Whole::stopped(&(BigUint::from(1u32) << bits)),
         }
-        Whole(limbs)
+    }
+
+    /// The number where 128 bits hold it.
+    fn in_place(self) -> Option<u128> {
+        match self.0 {
+            Held::Small(n) => Some(n.0),
+            Held::Large(_) => None,
+        }
     }
 
     /// The number where a `u64` holds it.
     pub fn small(self) -> Option<u64> {
-        self.0[1..].iter().all(|&limb| limb == 0).then_some(self.0[0])
+        self.in_place().and_then(|n| n.try_into().ok())
     }
 
     /// The number, and the most of a `u64` for a larger one: no memory holds
@@ -44,85 +86,88 @@ impl Whole {
 
     /// Its lowest 32 bits: the number as a sum has it.
     pub fn low(self) -> u32 {
-        self.0[0] as u32
+        match self.0 {
+            Held::Small(n) => n.0 as u32,
+            Held::Large(limbs) => limbs[0] as u32,
+        }
     }
 
     pub fn is_zero(self) -> bool {
         self == Whole::ZERO
     }
 
+    /// What `small` gives of two that lie in place, where 128 bits hold it,
+    /// and `large` of any two.
+    fn with(self, other: Whole, small: fn(u128, u128) -> Option<u128>, large: fn(BigUint, BigUint) -> BigUint) -> Whole {
+        match self.in_place().zip(other.in_place()).and_then(|(a, b)| small(a, b)) {
+            Some(n) => n.into(),
+            None => Whole::stopped(&large(self.into(), other.into())),
+        }
+    }
+
     pub fn plus(self, other: Whole) -> Whole {
-        let (mut sum, mut carry) = ([0; LIMBS], false);
-        for (i, limb) in sum.iter_mut().enumerate() {
-            let (partial, past) = self.0[i].overflowing_add(other.0[i]);
-            let (whole, past_too) = partial.overflowing_add(carry.into());
-            (*limb, carry) = (whole, past || past_too);
-        }
-        if carry {
-            Whole::MOST
-        } else {
-            Whole(sum)
-        }
+        self.with(other, u128::checked_add, |a, b| a + b)
     }
 
     pub fn less(self, other: Whole) -> Whole {
-        let (mut difference, mut borrow) = ([0; LIMBS], false);
-        for (i, limb) in difference.iter_mut().enumerate() {
-            let (partial, below) = self.0[i].overflowing_sub(other.0[i]);
-            let (whole, below_too) = partial.overflowing_sub(borrow.into());
-            (*limb, borrow) = (whole, below || below_too);
+        if self <= other {
+            return Whole::ZERO;
         }
-        if borrow {
-            Whole::ZERO
-        } else {
-            Whole(difference)
-        }
+        self.with(other, u128::checked_sub, |a, b| a - b)
     }
 
     pub fn times(self, other: Whole) -> Whole {
-        if let (Some(a), Some(b)) = (self.small(), other.small()) {
-            return (u128::from(a) * u128::from(b)).into();
-        }
-        Whole::stopped(&(BigUint::from(self) * BigUint::from(other)))
+        self.with(other, u128::checked_mul, |a, b| a * b)
     }
 
     /// How many times the other goes into it: none for a 0.
     pub fn over(self, other: Whole) -> Whole {
-        match (self.small(), other.small()) {
-            (_, Some(0)) => Whole::ZERO,
-            (Some(a), Some(b)) => (a / b).into(),
-            _ => Whole::stopped(&(BigUint::from(self) / BigUint::from(other))),
+        if other.is_zero() {
+            return Whole::ZERO;
         }
+        self.with(other, u128::checked_div, |a, b| a / b)
     }
 
     /// It without so many of its low bits.
     pub fn shifted(self, by: Whole) -> Whole {
-        match by.small() {
-            Some(by) if by < 64 * LIMBS as u64 => Whole::stopped(&(BigUint::from(self) >> by)),
+        match (self.in_place(), by.small()) {
+            (Some(n), Some(by @ ..=127)) => (n >> by).into(),
+            (None, Some(by @ ..=575)) => Whole::stopped(&(BigUint::from(self) >> by)),
             _ => Whole::ZERO,
         }
     }
 
     fn stopped(n: &BigUint) -> Whole {
-        let mut limbs = [0; LIMBS];
+        if let Ok(n) = u128::try_from(n) {
+            return n.into();
+        }
+        let mut limbs = Limbs::default();
         for (i, limb) in n.iter_u64_digits().enumerate() {
             match limbs.get_mut(i) {
                 Some(place) => *place = limb,
                 None => return Whole::MOST,
             }
         }
-        Whole(limbs)
+        Whole(Held::Large(kept(limbs)))
     }
 
     /// An integer constant as one: none of a number below 0.
     pub fn of(n: &BigInt) -> Option<Whole> {
-        n.to_biguint().map(|n| Whole::stopped(&n))
+        match n.try_into() {
+            Ok(n) => Some(Whole::small_of(n)),
+            Err(_) => n.to_biguint().map(|n| Whole::stopped(&n)),
+        }
     }
 }
 
 impl Ord for Whole {
     fn cmp(&self, other: &Whole) -> Ordering {
-        self.0.iter().rev().cmp(other.0.iter().rev())
+        match (self.0, other.0) {
+            (Held::Small(a), Held::Small(b)) => { a.0 }.cmp(&{ b.0 }),
+            (Held::Small(_), Held::Large(_)) => Ordering::Less,
+            (Held::Large(_), Held::Small(_)) => Ordering::Greater,
+            (Held::Large(a), Held::Large(b)) => a.iter().rev().cmp(b.iter().rev()),
+        }
     }
 }
 
@@ -134,7 +179,7 @@ impl PartialOrd for Whole {
 
 impl From<u128> for Whole {
     fn from(n: u128) -> Whole {
-        Whole([n as u64, (n >> 64) as u64, 0, 0, 0, 0, 0, 0, 0])
+        Whole::small_of(n)
     }
 }
 
@@ -152,19 +197,25 @@ impl From<u32> for Whole {
 
 impl From<Whole> for BigUint {
     fn from(n: Whole) -> BigUint {
-        BigUint::new(n.0.iter().flat_map(|&limb| [limb as u32, (limb >> 32) as u32]).collect())
+        match n.0 {
+            Held::Small(n) => n.0.into(),
+            Held::Large(limbs) => BigUint::new(limbs.iter().flat_map(|&limb| [limb as u32, (limb >> 32) as u32]).collect()),
+        }
     }
 }
 
 impl From<Whole> for BigInt {
     fn from(n: Whole) -> BigInt {
-        BigUint::from(n).into()
+        match n.0 {
+            Held::Small(n) => n.0.into(),
+            Held::Large(_) => BigUint::from(n).into(),
+        }
     }
 }
 
 impl fmt::Display for Whole {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match self.small() {
+        match self.in_place() {
             Some(n) => n.fmt(f),
             None => BigUint::from(*self).fmt(f),
         }
@@ -208,6 +259,12 @@ mod tests {
             }
         }
         assert_eq!((Whole::power(576), Whole::of(&(-1).into())), (Whole::MOST, None));
+        // (a number is held in one way, however it was made)
+        let twice = || Whole::power(200).plus(5u32.into());
+        assert_eq!((twice(), Whole::power(128).less(Whole::ONE)), (twice(), u128::MAX.into()));
+        assert!(twice().0 == twice().0 && matches!(Whole::power(128).less(Whole::ONE).0, Held::Small(_)));
+        // (every range and fact holds one: this is what wide integers cost the others)
+        assert!(std::mem::size_of::<Option<super::super::count::Count>>() <= 24);
         assert_eq!((Whole::power(64).small(), Whole::power(64).narrow(), Whole::from(7u32).small()), (None, u64::MAX, Some(7)));
     }
 }

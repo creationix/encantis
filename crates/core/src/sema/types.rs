@@ -2161,10 +2161,11 @@ impl Types {
     /// is not known, the most that it may hold for some bound.
     pub fn int_range(&self, ty: TyId) -> Option<(BigInt, BigInt)> {
         match *self.kind(ty) {
+            // (one that holds nothing is below 0)
             TyKind::Int { bound: Some(Count::Known(n)), .. } => Some((0.into(), BigInt::from(n) - 1)),
             TyKind::Int { bits, signed, .. } => {
-                let values = BigInt::from(1) << (bits - u16::from(signed));
-                Some((if signed { -values.clone() } else { 0.into() }, values - 1))
+                let values = Whole::power(bits - u16::from(signed));
+                Some((if signed { -BigInt::from(values) } else { 0.into() }, values.less(Whole::ONE).into()))
             }
             _ => None,
         }
