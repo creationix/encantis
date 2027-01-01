@@ -14,6 +14,7 @@ use crate::order::{sort, sort_by_key};
 use crate::span::Span;
 use crate::syntax::ast;
 use crate::syntax::parser::is_primitive;
+use crate::syntax::walk::Part;
 
 /// The names of a source text.
 #[derive(Clone, Default)]
@@ -37,16 +38,15 @@ pub struct Names {
     pub in_instances: Vec<(u32, u32, TyId)>,
     /// The instance that a call calls, by the place of the name called
     pub calls: Vec<(u32, u32)>,
+    /// The comptime parameters that take a function, by where each is
+    /// declared: an import's too
+    pub functions: Vec<u32>,
     /// Each comptime function parameter with a function that it is in an
     /// instance, by where the two are declared
     pub given: Vec<(u32, u32)>,
 }
 
 impl Names {
-    /// What the name that starts here stands for.
-    pub fn thing(&self, at: u32) -> Option<Thing> {
-        let found = self.all.binary_search_by_key(&(at, false), |name| (name.at.start, name.label)).ok()?;
-        Some(self.all[found].thing)
     /// The names that start here: of a `x:` for a field and a variable two.
     pub fn at(&self, at: u32) -> &[Named] {
         let from = self.all.partition_point(|name| name.at.start < at);
@@ -54,6 +54,10 @@ impl Names {
         &self.all[from..from + many]
     }
 
+    /// What the name that starts here stands for.
+    pub fn thing(&self, at: u32) -> Option<Thing> {
+        let found = self.all.binary_search_by_key(&(at, false), |name| (name.at.start, name.label)).ok()?;
+        Some(self.all[found].thing)
     }
 
     /// The name that is declared here.
@@ -403,6 +407,8 @@ impl<'a> Checker<'a> {
             self.symbol_typed(at, symbol);
         }
         self.literals_typed();
+        let taken = self.types_of_functions_taken();
+        self.naming.types.extend(taken);
         let Naming { mut all, declared, mut types, mut values, data, mut in_instances, mut calls, .. } = std::mem::take(&mut self.naming);
         last_of_each(&mut all, |name| (name.at.start, name.label));
         // (a literal that no type is given declares the fields it names)
@@ -423,7 +429,13 @@ impl<'a> Checker<'a> {
         sort(&mut calls);
         calls.dedup();
         let (instances, given) = (self.instance_labels(), self.functions_given());
-        Names { all, declared, types, values, data, instances, in_instances, calls, given }
+        let mut functions = Vec::new();
+        self.ast.every(&mut |part| {
+            let Part::Param(ast::Param { comptime: true, kind: ast::ParamKind::Value { name: Some(name), ty }, .. }) = part else { return };
+            functions.extend(self.leads_to_func(*ty).then_some(name.span.start));
+        });
+        sort(&mut functions);
+        Names { all, declared, types, values, data, instances, in_instances, calls, functions, given }
     }
 }
 

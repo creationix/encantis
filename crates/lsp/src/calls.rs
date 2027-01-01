@@ -5,8 +5,9 @@ use std::collections::HashMap;
 
 use encantis_core::order::sort_by_key;
 use encantis_core::sema::names::{Kind, Thing};
+use encantis_core::sema::types::{Field, Fields};
 use encantis_core::span::Span;
-use encantis_core::syntax::ast::*;
+use encantis_core::syntax::ast::{Decl, DeclKind, Expr, ExprKind, FuncDecl, FuncSig, ImportItem, ImportKind, Param};
 use encantis_core::syntax::lexer::{Kw, Tok, Token, P};
 use encantis_core::syntax::parser::is_primitive;
 use encantis_core::syntax::walk::Part;
@@ -31,27 +32,38 @@ pub fn signatures(document: &Document) -> HashMap<u32, &FuncSig> {
     found
 }
 
+/// Whether a call of a generic that writes no types leaves this parameter out
+/// too, which is found in its arguments then: a type and a number are, and a
+/// function that is of the type of another parameter.
+fn left_out(document: &Document, sig: &FuncSig, param: &Param) -> bool {
+    let function = || param.name().is_some_and(|name| document.names().functions.binary_search(&name.span.start).is_ok());
+    param.comptime && (!function() || document.reading().ast.of_type(sig, param))
+}
+
 /// The parameters that the arguments of a call are for, all of them or those
 /// that are not left out of it, and which of these the receiver of a method
 /// call is for: the first that takes a value.
-pub fn taking<'a>(ast: &Ast, sig: &'a FuncSig, all: bool) -> (Vec<&'a Param>, usize) {
-    let taking: Vec<&Param> = sig.params.iter().filter(|param| all || !ast.left_out(sig, param)).collect();
+pub fn taking<'a>(document: &Document, sig: &'a FuncSig, all: bool) -> (Vec<&'a Param>, usize) {
+    let taking: Vec<&Param> = sig.params.iter().filter(|param| all || !left_out(document, sig, param)).collect();
     let receiver = taking.iter().position(|param| !param.comptime).unwrap_or(0);
     (taking, receiver)
 }
 
 /// What a function that a generic is given takes and gives, by where its
-/// parameter is declared: the type of that says it, or the one it names.
-fn given(ast: &Ast, at: u32) -> Option<(&[Field], TypeId)> {
-    let mut of_param = None;
-    ast.every(&mut |part| {
-        if let Part::Param(Param { kind: ParamKind::Value { name: Some(name), ty }, .. }) = part {
-            of_param = of_param.or((name.span.start == at).then_some(*ty));
-        }
-    });
-    let (param, result) = ast.func_type(of_param?)?;
-    let TypeKind::Composite(fields) = &ast.ty(param).kind else { return None };
-    Some((fields, result))
+/// parameter is declared.
+fn given(document: &Document, at: u32) -> Option<(Vec<String>, String)> {
+    let names = document.names();
+    names.functions.binary_search(&at).ok()?;
+    let (takes, gives) = document.compiled().program.types.signature(names.type_at(at)?)?;
+    let shown = |parts: &Fields| -> Vec<String> {
+        let shown = |part: &Field| part.name.iter().map(|name| format!("{name}: ")).chain([document.type_written(part.ty)]).collect();
+        parts.iter().map(shown).collect()
+    };
+    let gives = match &gives[..] {
+        [one] if one.name.is_none() => document.type_written(one.ty),
+        _ => format!("({})", shown(gives).join(", ")),
+    };
+    Some((shown(takes), gives))
 }
 
 /// The call that a place is in the arguments of, by the brackets before it,
@@ -111,7 +123,7 @@ fn help(document: &Document, params: &Value) -> Option<Value> {
     let declared = scope::seen(&scopes, name, tokens[called].span.start).map(|seen| seen.name.span.start);
     let sig = declared.and_then(|at| signatures(document).remove(&at));
     let outline = Outline { ast, source };
-    let (params, receiver, result) = match (sig, declared.and_then(|at| given(ast, at))) {
+    let (params, receiver, result) = match (sig, declared.and_then(|at| given(document, at))) {
         (Some(sig), _) => {
             // The types a generic is given are written or left out. The count
             // of the arguments says so, and while they are being written a
@@ -122,17 +134,14 @@ fn help(document: &Document, params: &Value) -> Option<Value> {
                 None => is_primitive(word(i)),
             };
             let alone = |i: usize| is_type(i) && tokens[i + 1].kind != Tok::P(P::LParen);
-            let (all, receiver) = taking(ast, sig, true);
+            let (all, receiver) = taking(document, sig, true);
             let argument = |i: usize| given.get(i - usize::from(method && receiver < i));
-            let typed = (0..all.len()).any(|i| ast.left_out(sig, all[i]) && argument(i).is_some_and(|&i| alone(i)));
-            let written = typed || given.len() + usize::from(method) > taking(ast, sig, false).0.len();
-            let (params, receiver) = taking(ast, sig, written);
+            let typed = (0..all.len()).any(|i| left_out(document, sig, all[i]) && argument(i).is_some_and(|&i| alone(i)));
+            let written = typed || given.len() + usize::from(method) > taking(document, sig, false).0.len();
+            let (params, receiver) = taking(document, sig, written);
             (params.into_iter().map(|param| outline.param(param)).collect(), receiver, sig.result.map(|result| outline.ty(result)))
         }
-        (None, Some((takes, result))) => {
-            let shown = |field: &Field| field.name.iter().map(|name| format!("{}: ", name.text)).chain([outline.ty(field.ty)]).collect();
-            (takes.iter().map(shown).collect(), 0, Some(outline.ty(result)))
-        }
+        (None, Some((takes, gives))) => (takes, 0, Some(gives)),
         (None, None) => {
             let (_, signature, _) = BUILTINS.iter().find(|(builtin, ..)| *builtin == name)?;
             let (params, result) = signature.trim_start_matches('(').split_once(") -> ")?;

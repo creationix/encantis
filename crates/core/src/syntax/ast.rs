@@ -47,17 +47,6 @@ impl Ast {
         &self.blocks[id.index()]
     }
 
-    /// Whether a call of a generic that writes no types leaves this parameter
-    /// out too, which is found in its arguments then: a type and a number
-    /// are, and a function that is of the type of another parameter.
-    pub fn left_out(&self, sig: &FuncSig, param: &Param) -> bool {
-        let found = match param.kind {
-            ParamKind::Type { .. } => true,
-            ParamKind::Value { ty, .. } => self.func_type(ty).is_none() || self.of_type(sig, param),
-        };
-        param.comptime && found
-    }
-
     /// Whether a generic type of another parameter is given this one, a
     /// function: `t: Tally(K, hash)`.
     pub fn of_type(&self, sig: &FuncSig, param: &Param) -> bool {
@@ -66,27 +55,6 @@ impl Ast {
             _ => false,
         };
         param.name().is_some_and(|name| sig.params.iter().any(|other| given(name, other)))
-    }
-
-    /// What the functions of a type take and give, where it is a function's,
-    /// written out or by its name.
-    pub fn func_type(&self, ty: TypeId) -> Option<(TypeId, TypeId)> {
-        let mut declared = self.decls.iter().filter_map(|decl| match &decl.kind {
-            DeclKind::Type(of) => Some(of),
-            DeclKind::Export { item, .. } => match &item.kind {
-                DeclKind::Type(of) => Some(of),
-                _ => None,
-            },
-            _ => None,
-        });
-        let ty = match &self.ty(ty).kind {
-            TypeKind::Named(name) => declared.find(|of| of.name.text == name.text)?.ty,
-            _ => ty,
-        };
-        match self.ty(ty).kind {
-            TypeKind::Func { param, result } => Some((param, result)),
-            _ => None,
-        }
     }
 
     /// The application in a parameter's type that is given a comptime

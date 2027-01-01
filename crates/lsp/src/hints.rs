@@ -78,7 +78,7 @@ fn parameters(document: &Document, asked: Span) -> Vec<(u32, Value)> {
         let Some(Thing::Declared(declared)) = names.thing(name.span.start) else { return };
         let Some(sig) = signatures.get(&declared) else { return };
         let given = args.len() + usize::from(method);
-        let (mut params, receiver) = calls::taking(ast, sig, given == sig.params.len());
+        let (mut params, receiver) = calls::taking(document, sig, given == sig.params.len());
         if given != params.len() {
             return;
         }

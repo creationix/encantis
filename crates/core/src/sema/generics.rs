@@ -2395,6 +2395,16 @@ impl<'a> Checker<'a> {
         self.instances.all.iter().map(|instance| instance.label.clone()).collect()
     }
 
+    /// The type of each comptime function parameter, by where it is declared.
+    pub(super) fn types_of_functions_taken(&self) -> Vec<(u32, TyId)> {
+        let params = self.generics.iter().flat_map(|generic| &generic.params);
+        let taken = params.filter_map(|param| match param.kind {
+            Kind::Func(func) => Some((param.at, self.funcs[func.0 as usize].ty)),
+            _ => None,
+        });
+        taken.collect()
+    }
+
     /// The functions that the comptime function parameters are in the
     /// instances, by where the two are declared.
     pub(super) fn functions_given(&self) -> Vec<(u32, u32)> {

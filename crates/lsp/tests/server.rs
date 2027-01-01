@@ -1037,8 +1037,25 @@ fn the_signature_of_the_call_that_is_written() {
     let text = "func at(comptime T: type, xs: []T, x: T, comptime eq: (T, y: T) -> bool) -> u32 {\n  return 1 when ";
     assert_eq!(help(&format!("{text}eq(x, $x)\n  return 0\n}}\n")), "eq(T, y: T) -> bool [y: T]");
     assert_eq!(help(&format!("{text}x.eq($x)\n  return 0\n}}\n")), "eq(T, y: T) -> bool [y: T]");
-    let text = "type Scale = (u32) -> u32\nfunc twice(comptime f: Scale, x: u32) -> u32 => f($x)\n";
-    assert_eq!(help(text), "f(u32) -> u32 [u32]");
+    // (which may have a name, and that another one)
+    let types = "type Op = (u32) -> u32\ntype Scale = Op\ntype At = (i: u32, *[1]u8) -> (x: u32, ok: bool)\nfunc id(x: u32) -> u32 => x\n";
+    for (ty, shown) in [("Op", "u32"), ("Scale", "u32"), ("(u32) -> u32", "u32"), ("u32 -> u32", "u32"), ("((u32 -> u32))", "u32")] {
+        let text = format!("{types}func twice(comptime f: {ty}, x: u32) -> u32 => ");
+        assert_eq!(help(&format!("{text}f($x)\n")), format!("f({shown}) -> u32 [{shown}]"), "{ty}");
+        let label = format!("twice(comptime f: {ty}, x: u32) -> u32");
+        assert_eq!(help(&format!("{text}x\nfunc g() -> u32 => twice($id, 1)\n")), format!("{label} [comptime f: {ty}]"));
+    }
+    let text = format!("{types}func g(comptime f: At) -> u32 => f(1, $&[2]).x\n");
+    assert_eq!(help(&text), "f(i: u32, *[1]u8) -> (x: u32, ok: bool) [*[1]u8]");
+    // (or be made by a generic one, and be written in an import)
+    let types = "func Fn(comptime T: type) -> type => (T) -> T\n";
+    let at = |call: &str| {
+        format!("import \"./lib\" \"twice\" func twice(comptime f: Fn(u32), x: u32) -> u32\n{types}func g() -> u32 => {call}\n")
+    };
+    let lib = format!("{types}export func twice(comptime f: Fn(u32), x: u32) -> u32 => f(f(x))\nfunc id(x: u32) -> u32 => x\n");
+    let said = asked_beside(&[("file:///w/lib.ents", &lib)], &at("twice($"), "signatureHelp", json!({})).unwrap();
+    assert_eq!(said["signatures"][0]["label"], "twice(comptime f: Fn(u32), x: u32) -> u32");
+    assert_eq!(help(&lib.replacen("f(x)", "f($x)", 1)), "f(u32) -> u32 [u32]");
     // The places in a label are counted in UTF-16
     let text = "func f(a: *['\u{e9}']u8, b: u32) {}\nfunc g(p: *[233]u8) { f(p, $1) }\n";
     assert_eq!(help(text), "f(a: *['\u{e9}']u8, b: u32) [b: u32]");
@@ -1284,6 +1301,8 @@ fn what_can_be_written_where_a_name_starts() {
     assert_eq!(names("break $"), ["early", "out", "p", "f", "g", "wide"]);
     assert_eq!(names("do once { break $ }"), ["early", "once", "out", "p", "f", "g", "wide"]);
     assert_eq!(names("do once { continue $ }"), ["early", "out", "p", "f", "g", "wide"]);
+    // (from a function in this one nothing goes out of it)
+    assert_eq!(names("func own() { loop in_own { break $ } }"), ["early", "in_own", "own", "p", "f", "g", "wide"]);
     // After a value come the words that convert it
     assert_eq!(names("p = p $"), ["as", "asbits", "early", "p", "to", "within", "f", "g", "wide"]);
     // In a comment and in a string there are no names
@@ -1301,8 +1320,6 @@ fn what_can_be_written_where_a_name_starts() {
     assert_eq!(offered("type P = (x: u32)\nfunc f(p: $")[..2], ["P", "abs"]);
     let text = "/* the */ enum /* of */ Color { Red }\nfunc f() { loop /* a do */ out { continue $ } }\n";
     let found = asked(text, "completion", json!({})).unwrap();
-    // (from a function in this one nothing goes out of it)
-    assert_eq!(names("func own() { loop in_own { break $ } }"), ["early", "in_own", "own", "p", "f", "g", "wide"]);
     let detail = |name: &str| found.as_array().unwrap().iter().find(|item| item["label"] == name).map(|item| item["detail"].clone());
     assert_eq!((detail("Color"), detail("out")), (Some(json!("enum Color { Red }")), Some(json!("loop out"))));
 }
