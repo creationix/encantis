@@ -111,6 +111,17 @@ export func f(i: u32#4) -> u32 {
 }
 "##;
 
+/// Imports that nothing calls, which an optimized build leaves out.
+const UNUSED: &str = r#"type Id = brand u32
+import "env" (
+  "log" func log(level: u32#4, at: Id)
+  "now" func now(at: u32#9) -> u32
+)
+export func plain(a: u32) -> u32 => a
+export func ranged(i: u32#7) -> u32 => i
+export func branded(id: Id) -> u32 => id as u32
+"#;
+
 /// The command lines both commands answer alike.
 const LINES: &[&[&str]] = &[
     &["check"],
@@ -207,6 +218,7 @@ const OPTIMIZED: &[&[&str]] = &[
     &["wasm", "a.ents", "--strict-opt", "--size", "--json"],
     &["lib", "a.ents", "-o", "release"],
     &["lib", "a.ents", "-O", "--checks", "bounds", "-o", "oz"],
+    &["lib", "unused.ents", "-o", "unused"],
 ];
 #[cfg(not(feature = "binaryen"))]
 const OPTIMIZED: &[&[&str]] = &[];
@@ -218,6 +230,7 @@ fn files(dir: &Path) {
     std::fs::write(dir.join("trusted.ents"), TRUSTED).unwrap();
     std::fs::write(dir.join("told.ents"), TOLD).unwrap();
     std::fs::write(dir.join("taken.ents"), TAKEN).unwrap();
+    std::fs::write(dir.join("unused.ents"), UNUSED).unwrap();
     let word = "export memory\nexport func at(p: [*]u32, i: u32) -> u32 {\n  return p[i]\n}\nexport func cell(n: u32) -> *u8 => n as *u8\n";
     std::fs::write(dir.join("word.ents"), word).unwrap();
     std::fs::write(dir.join("err.ents"), "func f(a: i32) -> i64 => a + nope\n\nfunc g() -> i32 => 1.5\n").unwrap();

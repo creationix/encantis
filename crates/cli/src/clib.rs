@@ -879,7 +879,9 @@ pub fn ffi_files(name: &str, header: &str, threads: bool, shared: &[Shared], che
     let n = name;
     let upper = n.to_ascii_uppercase();
     let c_type = |t: &str| ffi_type(t).unwrap_or("void");
-    let funcs: Vec<&Shared> = shared.iter().filter(|item| matches!(item.held, Held::Func { .. })).collect();
+    // (an import that the optimizer took out is shared, and not in the header)
+    let exported = |item: &&Shared| item.from.is_none() && matches!(item.held, Held::Func { .. });
+    let funcs: Vec<&Shared> = shared.iter().filter(exported).collect();
     // A number of a brand is a C type of its own name (reference 2.13), a
     // typedef of the type it is of, which nothing checks.
     let mut typedefs: Vec<String> = Vec::new();
@@ -1290,6 +1292,11 @@ mod tests {
             " * the memory a pointer points to, since either may write it.\n *   m_a0x2A0x2Fb (export \"a*\\2Fb\"): a0 (i) in 0..2 (u32#3), kept by the caller\n */\n"
         ));
         assert!(files.h.contains("\ntypedef uint32_t m_Id;\nM_FFI_API uint32_t m_a0x2A0x2Fb(m_ffi* p, m_Id a0);\n"));
+        // (an import is none of the header's functions)
+        let import =
+            Shared { name: "log".into(), from: Some("env".into()), held: Held::Func { takes: vec![None], gives: vec![] }, ranges: vec![] };
+        let export_alone = ffi_files("m", header, true, &[import, export.clone()], false).unwrap().unwrap();
+        assert_eq!(export_alone.h, files.h);
         // (C has one name for a type and a function)
         let same = ffi_files("m", &header.replace("a0x2A0x2Fb(", "Id("), true, std::slice::from_ref(&export), false);
         assert_eq!(same.err(), Some(LibError("the export Id has the name of the C type of a brand (m_Id)".to_string())));
