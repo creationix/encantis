@@ -2351,13 +2351,23 @@ impl<'a> Checker<'a> {
 
     /// The value of a `def`, checked where it is first asked for.
     pub fn def_value(&mut self, id: usize) -> Option<hir::Expr> {
-        match &self.defs[id].state {
-            DefState::Done(value) => return value.clone(),
+        let at = match self.defs[id].state {
+            DefState::Done(ref value) => return value.clone(),
             DefState::Busy => return None,
-            DefState::Pending(..) => {}
-        }
+            DefState::Pending(_, at) => at,
+        };
+        // (a type with a length that is a def has no size that the def may
+        // ask for, and of the two it is the one written last that is wrong.
+        // What the body of a generic type says may be dropped and the def is
+        // looked at once: there it is always the def)
+        let length = self.length_at.filter(|&(length, _)| at < length && !self.making_application());
         let said = self.diagnostics.len();
-        let value = self.declared_alone(|checker| checker.in_module(None, |checker| checker.value_of_def(id)));
+        let value = self.declared_alone(|checker| {
+            checker.in_module(None, |checker| {
+                checker.length_at = length;
+                checker.value_of_def(id)
+            })
+        });
         self.said_of_declaration(said);
         value
     }
@@ -2390,7 +2400,11 @@ impl<'a> Checker<'a> {
         let data_before = std::mem::replace(&mut self.data_before, at);
         // (what the value takes in is its own, not the body's that names the def)
         let around = std::mem::take(&mut self.cx.takes);
+        // (what is no constant in it is for the def to say, and not for a
+        // length that names it)
+        let said = self.diagnostics.len();
         let mut expr = self.infer(value);
+        let unsaid = std::mem::take(&mut self.unsaid) && !self.errors_since(said);
         let takes = std::mem::replace(&mut self.cx.takes, around);
         self.defs[id].written_bool = self.written_bool(&expr);
         self.constant = was;
@@ -2425,9 +2439,9 @@ impl<'a> Checker<'a> {
             Some(number) => hir::Expr { kind: hir::ExprKind::Const(number), ty: expr.ty, span: expr.span },
             None => expr,
         };
-        let value = if over || expr.is_error() || self.holds_refused(expr.span) {
+        let value = if over || (expr.is_error() && !unsaid) || self.holds_refused(expr.span) {
             None
-        } else if self.is_constant(&expr) {
+        } else if !unsaid && self.is_constant(&expr) {
             Some(expr)
         } else if self.types().variants(expr.ty()).is_some() {
             // A variant is no number: that is its one error, and each use

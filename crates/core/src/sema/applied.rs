@@ -1398,10 +1398,10 @@ impl<'a> Checker<'a> {
         use std::mem::{replace, take};
         let around = (take(&mut self.scopes), take(&mut self.outer), take(&mut self.cx), replace(&mut self.signature, signature));
         let place = (replace(&mut self.constant, false), self.length_at.take(), replace(&mut self.needs, Need::Whole));
-        let declaration = replace(&mut self.of_declaration, true);
+        let (declaration, unsaid) = (replace(&mut self.of_declaration, true), take(&mut self.unsaid));
         self.scopes.push(Default::default());
         let found = check(self);
-        self.of_declaration = declaration;
+        (self.of_declaration, self.unsaid) = (declaration, unsaid);
         (self.constant, self.length_at, self.needs) = place;
         (self.scopes, self.outer, self.cx, self.signature) = around;
         found

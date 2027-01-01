@@ -32,6 +32,31 @@ fn a_refused_member_has_no_type() {
     );
 }
 
+/// A call in a def's value is no constant, and that is for the def to say:
+/// not for the length that asks for it first, where the TypeScript compiler
+/// does not know the function yet.
+#[test]
+fn a_def_says_itself_that_it_is_no_constant() {
+    let alone = ["def value must be a compile-time constant"];
+    let of = |rest: &str| said(&format!("func h() -> u32 => 2\ndef n = h()\n{rest}"));
+    assert_eq!(of("func f() -> u32 => n\n"), alone);
+    assert_eq!(of("type Row = [n]u8\nfunc f(p: *Row) -> u32 => 1\n"), alone);
+    assert_eq!(of("func f(p: *[n]u8) -> u32 => 1\n"), alone);
+    assert_eq!(of("func Row(comptime T: type) -> type => [n]T\nfunc f(p: *Row(u8)) -> u32 => 1\n"), alone);
+}
+
+/// A def that asks for the size of a type whose length it is: one error,
+/// where the TypeScript compiler may say too that the def is no constant.
+#[test]
+fn a_ring_of_a_def_and_a_type_is_one_error() {
+    let alone = ["sizeof: cannot compute size of dynamically sized type"];
+    let (row, n) = ("type Row = [n]u8\n", "def n = sizeof(Row)\n");
+    assert_eq!(said(&format!("{n}{row}func f() -> u32 => n\n")), alone);
+    assert_eq!(said(&format!("{row}{n}func f() -> u32 => n\n")), alone);
+    let all = "func Two(comptime T: type) -> type => [2]T\nfunc Of(comptime T: type) -> type => (a: Two(T), b: [n]T)\n";
+    assert_eq!(said(&format!("{all}type Row = (a: Of(u8), b: u8)\n{n}func f() -> u32 => n\n")), alone);
+}
+
 /// A none in a literal that is refused is shown as what it is, where the
 /// TypeScript compiler shows the type it made up for one, `i32`; and it is
 /// said of each none, in its place, that nothing gives it a type.
