@@ -13,16 +13,16 @@
 #
 # What the tests make of the repository's own programs is not taken, as it
 # changes with each case that the spec gets, and `spec --diff` and
-# `spec --made-generic` hold those: two tests of nothing else are left out,
-# and two others make none of their variants (for which generic-modules says
-# that it does not pass).
+# `spec --made-generic` hold those. So what tests nothing else is left out:
+# two files, and by its name (`-t`) a part of generic-modules and of
+# generic-numbers, which reads and checks the whole spec before it makes any.
 set -eu
 dir=$1 part=${2:-0} parts=${3:-1}
-export TEXTS="$dir" GENERIC_VARIANTS=0 GENERIC_SPLITS=0
+export TEXTS="$dir"
 find packages -name '*.test.ts' -not -path '*/node_modules/*' -not -name 'sourcemap*' -not -name 'rounds*' | xargs ls -S |
   awk -v p="$part" -v n="$parts" 'NR % n == p % n' |
   xargs -P "${JOBS:-4}" -n 1 sh -c '
-    said=$(timeout 600 bun test --preload ./crates/tools/test-texts.ts "./$1" 2>&1)
+    said=$(timeout 600 bun test --preload ./crates/tools/test-texts.ts -t "^(?!a (function|generic) of the repository )" "./$1" 2>&1)
     ended=$?
     has() { printf "%s\n" "$said" | grep -qE "$1"; }
     # (1 is a test that fails, and an error outside of one as well)
