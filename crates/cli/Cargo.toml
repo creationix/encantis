@@ -29,5 +29,10 @@ wasmparser = "0.264"
 wasmprinter = { version = "0.264", optional = true }
 wasmtime = { version = "52", default-features = false, features = ["cranelift", "runtime", "std"] }
 
+# (two paths to one file are told by the file's number, which the standard
+# library gives on Unix only)
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+
 [dev-dependencies]
 wat = "1.264"
