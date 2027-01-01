@@ -138,15 +138,17 @@ fn names(document: &Document, at: u32) -> Items {
     let mut seen: Vec<_> = scope::scopes(ast, document.source().len() as u32);
     // (it may be written where a name is declared)
     seen.retain(|seen| seen.within.start <= at && at <= seen.within.end && seen.name.span.start != at);
-    let (mut enums, mut loops) = (HashSet::new(), HashSet::new());
+    let (mut enums, mut loops, mut inside) = (HashSet::new(), HashSet::new(), 0);
     ast.every(&mut |part| match part {
         Part::Decl(Decl { kind: DeclKind::Enum(decl), .. }) => drop(enums.insert(decl.name.span.start)),
+        Part::Decl(Decl { kind: DeclKind::Func(_), span }) if span.start <= at && at <= span.end => inside = span.start.max(inside),
         Part::Stmt(Stmt { kind: StmtKind::Loop { label: Some(label), .. }, .. }) => drop(loops.insert(label.span.start)),
         _ => {}
     });
-    // A `break` goes to a `do` or a loop, and a `continue` to a loop
+    // A `break` goes to a `do` or a loop, and a `continue` to a loop, of the
+    // function that it is in
     let to = last.map(|token| token.kind);
-    for label in seen.iter().rev().filter(|seen| seen.kind == Kind::Label) {
+    for label in seen.iter().rev().filter(|seen| seen.kind == Kind::Label && seen.name.span.start > inside) {
         let is_loop = loops.contains(&label.name.span.start);
         if to == Some(Tok::Kw(Kw::Break)) || to == Some(Tok::Kw(Kw::Continue)) && is_loop {
             let word = if is_loop { "loop" } else { "do" };

@@ -1301,6 +1301,8 @@ fn what_can_be_written_where_a_name_starts() {
     assert_eq!(offered("type P = (x: u32)\nfunc f(p: $")[..2], ["P", "abs"]);
     let text = "/* the */ enum /* of */ Color { Red }\nfunc f() { loop /* a do */ out { continue $ } }\n";
     let found = asked(text, "completion", json!({})).unwrap();
+    // (from a function in this one nothing goes out of it)
+    assert_eq!(names("func own() { loop in_own { break $ } }"), ["early", "in_own", "own", "p", "f", "g", "wide"]);
     let detail = |name: &str| found.as_array().unwrap().iter().find(|item| item["label"] == name).map(|item| item["detail"].clone());
     assert_eq!((detail("Color"), detail("out")), (Some(json!("enum Color { Red }")), Some(json!("loop out"))));
 }
