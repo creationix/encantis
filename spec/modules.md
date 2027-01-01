@@ -1374,6 +1374,30 @@ Ring(u8) cannot be applied: -1 does not fit u32: a constant does not wrap (rings
 last is refused where it is declared (bytes.ents:5:46): Vec expects 1 type argument, got 2
 ```
 
+A function that a type is made with has its own name in a message, also where another file reads the type.
+
+```ents
+// tallies.ents
+func Tally(comptime K: type, comptime hash: (K) -> u32) -> type => (mask: u32)
+func first(k: u32) -> u32 => k
+export type Counted = Tally(u32, first)
+export func wide(comptime hash: (u64) -> u32, t: Tally(u32, hash)) -> u32 => t.mask
+```
+
+```errors
+'hash' is (u64) -> u32, but 'Tally' needs hash: (u32) -> u32
+```
+
+```ents known-bug=#991
+import "./tallies" ("Counted" "wide")
+func f(t: Counted) -> u32 => t.wide()
+```
+
+```errors
+'hash' is (u64) -> u32, but 'Tally' needs hash: (u32) -> u32
+'first' is (u32) -> u32, but 'wide' needs hash: (u64) -> u32
+```
+
 The types that an import writes may name each other in any order, as types do, also in what a generic type is given.
 
 ```ents

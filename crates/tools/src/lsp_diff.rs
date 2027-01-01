@@ -7,7 +7,7 @@ use std::io::{BufRead, BufReader};
 
 use encantis_core::diag::{Diagnostic, Severity};
 use encantis_core::span::{LineIndex, Span};
-use encantis_core::syntax::ast::{DeclKind, ImportKind, StmtKind};
+use encantis_core::syntax::ast::{Decl, DeclKind, ImportKind, StmtKind};
 use encantis_core::syntax::lexer::{lex, lex_noting, Tok};
 use encantis_core::syntax::walk::Part;
 use encantis_core::syntax::{parse, read};
@@ -401,6 +401,9 @@ impl Answers<'_> {
             Part::Import(item) if matches!(item.kind, ImportKind::Name(_)) => drop(alone.insert(item.name.bytes.clone())),
             _ => {}
         });
+        let mut seen = HashSet::new();
+        let again = |decl: &&Decl| !declared(decl).into_iter().all(|name| seen.insert(name));
+        let again: Vec<Span> = ast.decls.iter().filter(again).map(|decl| decl.span).collect();
         ast.every(&mut |part| {
             let (span, said) = match part {
                 Part::Import(item) => (item.span, "the names in what an import declares"),
@@ -409,6 +412,8 @@ impl Answers<'_> {
                     _ if declared(decl).iter().any(|name| alone.contains(name.as_bytes())) => {
                         (decl.span, "a declaration whose name is imported alone too")
                     }
+                    // (which is an error that waits for what the file imports)
+                    _ if again.contains(&decl.span) => (decl.span, "a second declaration of a name"),
                     DeclKind::Func(func) if func.sig.params.iter().any(|param| param.comptime) => {
                         (decl.span, "the variables of a generic function that nothing calls")
                     }
