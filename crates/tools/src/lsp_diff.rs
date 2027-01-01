@@ -181,10 +181,13 @@ const FOLLOWS: &[(&str, &[&str], &str)] = &[
     ("array elements must agree", &[": cannot assign ["], "elements of different types are no array"),
     ("?? requires an optional", &[" to [0]i32"], EMPTY_INDEX),
     ("out of bounds for [0]int()", &["int()", "cannot assign ["], EMPTY_INDEX),
+    ("unknown identifier ", &COUNTS, COUNTED),
 ];
 const FOLLOWS_BOTH: &str = "what is said after a mistake that both say, in its declaration or in one that names that";
 const ONE_CELL: &str = "a literal after `mut` is one cell";
 const MORE_DIGITS: &str = "the digits after a tuple index are read as more of it there";
+const COUNTS: [&str; 2] = [" argument, got ", " arguments, got "];
+const COUNTED: &str = "the arguments of a method are counted there, whatever its receiver is";
 const AS_ONE: &str = "an array is refused as one, and not each of its elements";
 const EMPTY_INDEX: &str = "an empty index is no index (#968)";
 
@@ -381,6 +384,11 @@ impl Answers<'_> {
         for one in alone {
             let why = follows(one).or_else(|| match one {
                 _ if left.iter().any(|other| other[1] == one[1]) => Some(AS_ONE),
+                _ if message(one).starts_with("unknown identifier ")
+                    && left.iter().any(|other| COUNTS.iter().any(|count| message(other).contains(count))) =>
+                {
+                    Some(COUNTED)
+                }
                 _ => self.said_alone(place(one), message(one)),
             });
             differ(&mut out, why.or(self.known_bug()), &json!([one]), &json!([]));
