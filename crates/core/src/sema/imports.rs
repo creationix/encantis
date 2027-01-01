@@ -112,9 +112,10 @@ impl<'a> Checker<'a> {
                         continue;
                     }
                     let id = FuncId(self.funcs.len() as u32);
-                    let func = self.by_name.get(&name.text).is_some_and(|&first| matches!(self.symbols[first].1, Symbol::Func(_)));
+                    let first = self.by_name.get(&name.text).map(|&first| self.symbols[first].1);
                     // (a second function of a name is looked at as the first is)
-                    let taken = self.declare(&name, Symbol::Func(id), if func { item.at } else { at }).is_some();
+                    let func = matches!(first, Some(Symbol::Func(_)));
+                    let taken = self.declare(&name, Symbol::Func(id), if func || first.is_none() { item.at } else { at }).is_some();
                     if taken && !func {
                         continue;
                     }

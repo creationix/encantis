@@ -186,4 +186,7 @@ export func f() -> u32 => used()
     let expected = [("a.b", "func() -> u3"), ("now", "func(at: u32"), ("own", "func own(at:"), ("size", "global size:")];
     let expected: Vec<(String, String)> = expected.map(|(name, at)| (format!("'{name}' is never used"), at.to_string())).into();
     assert_eq!(warned(source, true), expected);
+    let said =
+        ["'min' replaces the builtin min in this module", "'min' is never used"].map(|said| (said.to_string(), "func min(a: ".to_string()));
+    assert_eq!(warned("import \"env\" \"min\" func min(a: u32) -> u32\n", true), said);
 }
