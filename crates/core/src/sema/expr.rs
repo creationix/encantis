@@ -4689,7 +4689,7 @@ fn refused_operator(op: BinOp, span: Span) -> Expr {
 
 /// Whether an expression is literals and operations on them alone: nothing
 /// in it runs.
-fn literals_alone(value: &Expr) -> bool {
+pub(super) fn literals_alone(value: &Expr) -> bool {
     match &value.kind {
         ExprKind::Const(_) => true,
         ExprKind::Neg(a) | ExprKind::Complement(a) => literals_alone(a),

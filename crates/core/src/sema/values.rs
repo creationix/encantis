@@ -895,10 +895,11 @@ impl<'a> Checker<'a> {
     }
 
     /// The number a length, a count or an index is written as: a literal's
-    /// one value, or a constant's that nothing runs for.
+    /// one value, or a constant's that nothing runs for. (The branches of an
+    /// `if` that all give 1 are a literal of one value, and no constant.)
     pub(super) fn number_of(value: &Expr) -> Option<Const> {
         match &value.ty {
-            Ty::Lit(set) => set.single(),
+            Ty::Lit(set) => set.single().filter(|_| super::expr::literals_alone(value)),
             Ty::Is(_) => value.number(),
         }
     }

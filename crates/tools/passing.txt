@@ -1100,6 +1100,7 @@ spec/checks.md 79a66929a9c6c1bd
 spec/checks.md 79c72f9bae0b25d5
 spec/checks.md 7a6ff4648fedff08
 spec/checks.md 7a9d4658eafcac07
+spec/checks.md 7afb01026dee5458
 spec/checks.md 7b072d744a0fcfbc
 spec/checks.md 7d1864154c8b9c5a
 spec/checks.md 7d2468d2393e5fcc
@@ -1208,6 +1209,7 @@ spec/checks.md e6bd1eb75903724c
 spec/checks.md e731dc22747de7e0
 spec/checks.md e93c7f78d725bdd3
 spec/checks.md e9c3c6ac99a40991
+spec/checks.md ea6b533da346d5d6
 spec/checks.md ed0937f2d2068143
 spec/checks.md ed492de21252f257
 spec/checks.md ee84b7c01d8aa7b5
