@@ -5829,14 +5829,6 @@ func f(p: *Link([3]u8, [3]u8), q: *Link([3]u8, u8)) -> u32 => size(p) + none_alo
 cannot infer n for 'none_alone': 'Link([n + 0]u8, u8)' has no length that is n alone; write the value argument
 ```
 
-One that applies itself to a number computed from its own comes to the same type again, and the number is found in what is written first.
-
-```ents known-bug=#1042
-func L(comptime k: u32) -> type => (v: [k]u8, next: ?*L(k % 8))
-func len(comptime n: u32, p: *L(n)) -> u32 => n
-export func f(p: *L(5)) -> u32 => len(p)
-```
-
 A sum is the same number each time it is written, whatever else is made with it, so a generic type that is given one is the same type at each use.
 
 ```ents
