@@ -5819,6 +5819,40 @@ func all() -> u32 => [(1, y: 2), (y: 30, x: 4)].pairs(three) + pairs([(1, y: 2),
 test "the type is the parameter's at once" { assert all() == 34 + 34 + 3 + 43 + 7 }
 ```
 
+A length that is computed is the length it comes to: `[n + 0]u8` is the type that `[n]u8` is, and `Ix(n + 0)` the brand that `Ix(n)` is. Each is given where the other is taken, behind an address and in the type of a function, and the two are one type for the branches of an `if`. Only what decides `n` tells them apart.
+
+```ents
+func Ix(comptime n: u32) -> type => brand u32
+func pick(comptime n: u32, comptime make: (*[n]u8) -> Ix(n + 0), a: *[n + 0]u8) -> Ix(n) => make(a)
+func same(comptime n: u32, a: *[n]u8, b: *[n + 0]u8, i: Ix(n), j: Ix(n + 0), flip: bool) -> u32 {
+  let c: *[n + 0]u8 = a
+  let d: *[(n)]u8 = b
+  let e = if flip { a } else { b }
+  let x: Ix(n) = j
+  let y: Ix(n + 0) = if flip { i } else { j }
+  return (c[0] + d[0] + e[0]) as u32 + (x as u32) + (y as u32) + n
+}
+func first(p: *[3]u8) -> Ix(3) => p[0] as Ix(3)
+data three = [5:u8, 6, 7]
+func all() -> u32 => same(three, three, 1 as Ix(3), 2 as Ix(3), true) + same(3 + 0, three, three, 1 as Ix(3), 2 as Ix(3), false) + (pick(first, three) as u32)
+
+test "a length that is computed is the length it comes to" { assert all() == 21 + 22 + 5 }
+```
+
+A length in a type that a generic type is given is as it is written there: `items: T` is `[n]u8`, which decides, and `more: V(n + 0)` is a `[n]u8` that does not.
+
+```ents
+func V(comptime n: u32) -> type => (items: [n]u8)
+func U(comptime T: type, comptime n: u32) -> type => (items: T, more: V(n))
+func d(comptime n: u32, p: *U([n * 1]u8, n)) -> u32 => n
+func e(comptime n: u32, p: *U([n]u8, n + 0)) -> u32 => n
+func h(comptime n: u32, comptime k: ([n]u8) -> u32) -> u32 => n
+func k4(a: [4]u8) -> u32 => 4
+data u = [1:u8, 2, 3, 4, 5, 6, 7, 8]
+
+test "the length that is the name alone decides" { assert d(u as *U([4]u8, 4)) + e(u as *U([4]u8, 4)) + h(k4) == 12 }
+```
+
 ### Rejected at the declaration
 
 Each of these is one mistake and one error.
@@ -6419,6 +6453,24 @@ argument 1: cannot assign Ix(5) to Ix(4)
 argument 1: cannot assign Ix(5) to Ix(4)
 argument 2: cannot assign Ix(5) to Ix(4)
 argument 3: cannot assign Ix(5) to Ix(4)
+```
+
+A length decides a number where it is the name alone, each length by itself: in one parameter's type, the one beside a length that is computed decides, whichever comes first, also in the body of a generic type. The computed one is then held to the number.
+
+```ents
+func f(comptime n: u32, a: (*[n + 0]u8, ?*[n]u8)) -> u32 => n
+func h(comptime n: u32, a: (*[min(n, n + 1)]u8, *[n]u8)) -> u32 => n
+func V(comptime n: u32) -> type => (items: [n]u8)
+func k(comptime n: u32, a: (*V(n + 0), *V(n))) -> u32 => n
+export memory 1
+export func g(p: *[3]u8, q: *[4]u8, r: ?*[4]u8, v: *V(3), w: *V(4)) -> u32 => f((q, r)) + h((q, q)) + k((w, w))
+export func bad(p: *[3]u8, q: *[4]u8, r: ?*[4]u8, v: *V(3), w: *V(4)) -> u32 => f((p, r)) + h((p, q)) + k((v, w))
+```
+
+```errors
+argument 1: cannot assign *[3]u8 to *[4]u8
+argument 1: cannot assign *[3]u8 to *[4]u8
+argument 1: cannot assign *V(3) to *V(4)
 ```
 
 ### Rejected in an instance
