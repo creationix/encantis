@@ -365,6 +365,7 @@ dependencies = [
  "miniz_oxide",
  "serde_json",
  "wasmparser",
+ "wasmprinter",
  "wasmtime",
  "wat",
 ]
