@@ -2163,6 +2163,25 @@ cannot infer element type of empty array literal
 cannot infer element type of empty array literal
 ```
 
+A statement gives a value no type either.
+
+```ents known-bug=#968
+func a() { [] }
+func b() { [[]] }
+func c() { &[] }
+func d() { ([], 1) }
+func e() { defer &[] }
+```
+
+```errors
+cannot infer element type of empty array literal
+cannot infer element type of empty array literal
+cannot infer element type of empty array literal
+cannot infer element type of empty array literal
+defer takes a call: defer f(x)
+cannot infer element type of empty array literal
+```
+
 ```ents
 func f(c: bool) -> u32 {
   let v: [2][0][0]u8 = [[]; 2]

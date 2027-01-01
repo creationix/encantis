@@ -13,7 +13,8 @@ use num_traits::{ToPrimitive, Zero};
 use super::check::{Checker, Symbol};
 use super::consts::Const;
 use super::count::Count;
-use super::expr::Taken;
+use super::expr::{ungrouped_span, Taken};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -22,9 +23,12 @@ use super::hir::{part_of, Claim, DataId, Datum, Expr, ExprKind, Lay, LocalId, Ty
 use super::optionals::NONE_OF_OPTIONALS;
 use super::sums::Side;
 use super::types::{Class, TyId, TyKind, Types};
+use super::unchecked::Unchecked;
 use super::values::{branch_values, Need, Set};
+use crate::order::sort_by_key;
 use crate::span::Span;
 use crate::syntax::ast::{self, ExprId, TypeKind, UnOp};
+use crate::syntax::lexer::{lex, without_comments, Tok, P};
 
 /// Whether slices are checked yet.
 const SLICES: bool = true;
@@ -89,7 +93,7 @@ fn type_text(source: &str) -> String {
     // (a `*` or a `-` is an operator but where a type or a number begins)
     let begins = |written: &str| written.is_empty() || written.ends_with(['(', '[', ',', ':']);
     let mut computes = false;
-    for word in source.split_whitespace() {
+    for word in without_comments(source).split_whitespace() {
         let after = written.ends_with(',') || written.ends_with(':') || written.ends_with("mut") || written.ends_with("->");
         let operator = matches!(word, "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "<<" | ">>" | "as" | "to") && !begins(&written);
         if after || operator || computes || word.starts_with("->") {
@@ -278,6 +282,7 @@ impl<'a> Checker<'a> {
     /// `value.*` (`deref`).
     #[inline(never)]
     fn deref_of(&mut self, value: Expr, operand: ExprId, span: Span) -> Expr {
+        let written = self.show_declared(&value);
         let value = self.decided(value);
         if value.is_error() {
             return Expr::unknown(&[value], span);
@@ -305,14 +310,12 @@ impl<'a> Checker<'a> {
             }
             // (an array held by value is its value already)
             TyKind::Array { .. } => {
-                let (shown, text) = (self.show(ty), self.expr_text(operand, 0));
-                let text = text.unwrap_or_else(|| "this".to_string());
-                self.error(span.start, format!("cannot use .* on {shown}: {text} is the array's value already, so drop the .*"));
+                let text = self.expr_text(operand).unwrap_or_else(|| "this".to_string());
+                self.error(span.start, format!("cannot use .* on {written}: {text} is the array's value already, so drop the .*"));
                 Expr::error(span)
             }
             _ => {
-                let shown = self.show(ty);
-                self.error(span.start, format!("cannot dereference non-pointer type {shown}"));
+                self.error(span.start, format!("cannot dereference non-pointer type {written}"));
                 Expr::error(span)
             }
         }
@@ -580,7 +583,7 @@ impl<'a> Checker<'a> {
                 }
                 return address;
             }
-            ExprKind::Element { loads: false, .. } => return Expr { span, ..value },
+            ExprKind::Element { loads: false, .. } if place => return Expr { span, ..value },
             _ => {}
         }
         // (a string for a cell that holds its address or its slice)
@@ -721,12 +724,9 @@ impl<'a> Checker<'a> {
     /// the def's value. No variable can have the name of a def.
     pub fn standing(&self, e: ExprId) -> ExprId {
         let mut e = self.ungrouped(e);
-        // (a def names no def after it, so the walk ends: the count is
-        // for a program that is refused for one that does)
-        for _ in 0..64 {
-            let ast::ExprKind::Ident(name) = &self.ast.expr(e).kind else { break };
+        while let ast::ExprKind::Ident(name) = &self.ast.expr(e).kind {
             let Some(Symbol::Def(def)) = self.lookup_symbol(name) else { break };
-            let Some(&value) = self.def_exprs.get(def) else { break };
+            let Some(value) = self.written_as(def) else { break };
             e = self.ungrouped(value);
         }
         e
@@ -842,7 +842,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether what is read from memory is written as the place it is read
-    /// from. A cast, a type written on it, a `??` and an `if` give a value,
+    /// from. A cast, a type written on it, a `??`, a `&` and an `if` give a value,
     /// and so does the `.len` or the `.ptr` of a slice.
     fn written_place(&mut self, e: ExprId) -> bool {
         let e = self.ungrouped(e);
@@ -857,6 +857,7 @@ impl<'a> Checker<'a> {
                     ast::ExprKind::Cast { .. }
                         | ast::ExprKind::Annotation { .. }
                         | ast::ExprKind::Binary { op: ast::BinOp::Coalesce, .. }
+                        | ast::ExprKind::Unary { op: UnOp::Ref, .. }
                         | ast::ExprKind::If { .. }
                 )
             }
@@ -960,6 +961,7 @@ impl<'a> Checker<'a> {
         self.laying -= 1;
         // (a function's count asks what each literal was given as)
         self.saw(e, &value);
+        self.met(&value);
         let inner = self.ungrouped(e);
         if inner != e {
             self.saw(inner, &value);
@@ -1431,6 +1433,8 @@ impl<'a> Checker<'a> {
             TyKind::Int { bits: 8, .. } => {
                 let over = |bound: u64| bytes.iter().position(|&byte| byte as u64 >= bound);
                 let Some(i) = self.types().bound(elem).and_then(|bound| bound.known()).and_then(over) else {
+                    let row = self.program.types.array(bytes.len() as u32, elem);
+                    self.met_at(span, row);
                     return Some(bytes.iter().map(|&byte| self.byte_value(byte, elem, span)).collect());
                 };
                 self.error(span.start, format!("byte {i} value 0x{:x} exceeds {shown} range", bytes[i]));
@@ -1512,6 +1516,7 @@ impl<'a> Checker<'a> {
         if self.filled(row).is_some_and(|filled| self.string_over(bytes, filled, span)) {
             return Expr::error(span);
         }
+        self.met_at(span, row);
         self.bytes_value(bytes, row, span).unwrap_or_else(|| Expr::error(span))
     }
 
@@ -1790,7 +1795,7 @@ impl<'a> Checker<'a> {
             // the cell of one value is declared as one that is written)
             let listed = matches!(ast.expr(self.addressed(operand)).kind, ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. });
             // (data is never none)
-            let want = want.map(|(want, _)| self.types().there(want));
+            let want = want.map(|(want, _)| self.types().there(want)).filter(|&want| !want.is_error());
             let want = want.map(|want| match *self.types().kind(want) {
                 TyKind::Pointer { to, .. } if !listed => self.program.types.pointer(true, to),
                 _ if self.types().is_pointer(want) => want,
@@ -2025,6 +2030,7 @@ impl<'a> Checker<'a> {
             _ => None,
         };
         let Some(swapped) = order else { return Err(value) };
+        self.takes_at_word(span.start, Unchecked::Length);
         let ExprKind::Tuple { mut parts, .. } = value.kind else { unreachable!() };
         let second = parts.pop().unwrap();
         let first = parts.pop().unwrap();
@@ -2040,23 +2046,28 @@ impl<'a> Checker<'a> {
         Ok(Expr { kind: ExprKind::Tuple { parts, order, literal: None, constants: false }, ty: is(want), span })
     }
 
+    /// How many elements of a type an array literal is written with: a
+    /// string among bytes is as many as it has bytes.
+    fn elements_laid(&mut self, e: ExprId, of: TyId) -> Option<Count> {
+        let ast = self.ast;
+        let each = |checker: &Self, element: ExprId| checker.spread(element, of).map_or(1, |bytes| bytes.len() as u64);
+        match &ast.expr(self.ungrouped(e)).kind {
+            ast::ExprKind::Array(elements) => Some(elements.iter().map(|&element| each(self, element)).sum::<u64>().into()),
+            ast::ExprKind::Repeat { value, count } => Some(self.repeat_count(*count)?.times(each(self, *value))),
+            _ => None,
+        }
+    }
+
     /// The elements of an array literal given where a slice of `of` is
     /// wanted: an array of as many as are written.
     fn laid_elements(&mut self, e: ExprId, of: TyId, shown: TyId, prefix: &str) -> Expr {
         let ast = self.ast;
         let span = ast.expr(e).span;
-        // (a string among bytes is as many elements as it has bytes)
-        let each = |checker: &Self, element: ExprId| checker.spread(element, of).map_or(1, |bytes| bytes.len() as u64);
-        let count = match &ast.expr(self.ungrouped(e)).kind {
-            ast::ExprKind::Array(elements) => elements.iter().map(|&element| each(self, element)).sum::<u64>().into(),
-            ast::ExprKind::Repeat { value, count } => match self.repeat_count(*count) {
-                Some(n) => n.times(each(self, *value)),
-                None => {
-                    self.infer(*value);
-                    return Expr::error(span);
-                }
-            },
-            _ => return Expr::error(span),
+        let Some(count) = self.elements_laid(e, of) else {
+            if let ast::ExprKind::Repeat { value, .. } = ast.expr(self.ungrouped(e)).kind {
+                self.infer(value);
+            }
+            return Expr::error(span);
         };
         if count.at_most(u32::MAX).no() {
             self.unsupported(span, "a literal of so many elements");
@@ -2714,17 +2725,17 @@ impl<'a> Checker<'a> {
     /// that they are in; with none, nothing in it has a type to meet.
     fn given_by_default(&mut self, written: ExprId) -> Expr {
         let value = self.infer(written);
-        let Ty::Is(ty) = value.ty else { return self.declared_as(value) };
+        let Ty::Is(ty) = value.ty else { return self.declared_as(value, Taken::Any) };
         let (array, open) = (self.types().is_array(ty), self.types().undecided(ty));
         let turns = self.turns.len();
         self.placing += array as u32;
-        let value = self.declared_as(value);
+        let value = self.declared_as(value, Taken::Any);
         self.placing -= array as u32;
         if let (true, ExprKind::Tuple { parts, .. }) = (open && !array, &value.kind) {
             let mut given = self.turns.split_off(turns);
             given.extend(self.slices_unmet(&value));
             let parts: Vec<u32> = parts.iter().map(|part| part.span.start).collect();
-            given.sort_by_key(|id| parts.partition_point(|&at| at <= self.program.data[id.0 as usize].span.start));
+            sort_by_key(&mut given, |id| parts.partition_point(|&at| at <= self.program.data[id.0 as usize].span.start));
             for id in given {
                 if self.strings.contains_key(&id) {
                     self.string_met(id);
@@ -2756,7 +2767,7 @@ impl<'a> Checker<'a> {
             ExprKind::Data(id) if self.strings.contains_key(&id) => Some(id),
             _ => None,
         };
-        let written = |part: &&Expr| part.span.text(self.source).trim_end_matches([')', ' ', '\n']).ends_with('"');
+        let written = |part: &&Expr| ungrouped_span(self.source, part.span).text(self.source).ends_with('"');
         parts.iter().filter(written).filter_map(string).collect()
     }
 
@@ -3537,12 +3548,7 @@ impl<'a> Checker<'a> {
         }
         let around = self.string_prefix.clone();
         let prefix = if prefix.is_empty() { around.as_str() } else { prefix };
-        let ExprKind::Data(id) = value.kind else { return Err(value) };
-        // (a string written here: data that has a name is the type it has)
-        if self.program.data[id.0 as usize].name.is_some() {
-            return Err(value);
-        }
-        let Some(bytes) = self.strings.get(&id).cloned() else { return Err(value) };
+        let Some((id, bytes)) = self.string_itself(&value) else { return Err(value) };
         let written = self.open_literals.get(&id).map(|open| open.written);
         let span = self.string_span(id, value.span);
         // (what it gives is the whole's: with the `&`)
@@ -3663,6 +3669,9 @@ impl<'a> Checker<'a> {
         let align = self.types().align(filled) as u8;
         let datum = &mut self.program.data[id.0 as usize];
         (datum.ty, datum.align) = (laid, align);
+        if let Some(open) = self.open_literals.get(&id) {
+            self.met_at(open.value.span, want);
+        }
         Ok(match *self.types().held(want) {
             TyKind::Slice { of, .. } => {
                 value.ty = is(self.program.types.many(writable, of));
@@ -3679,12 +3688,8 @@ impl<'a> Checker<'a> {
     /// laid out with the zero after it, before the other data, as every
     /// array that a zero ends is (reference 9.0).
     pub fn terminated_string(&mut self, value: &Expr, want: TyId, prefix: &str) -> Option<Expr> {
-        let ExprKind::Data(id) = value.kind else { return None };
-        if self.program.data[id.0 as usize].name.is_some() {
-            return None;
-        }
+        let (id, bytes) = self.string_itself(value)?;
         let TyKind::Terminated { elem } = *self.types().held(want) else { return None };
-        let bytes = self.strings.get(&id)?.clone();
         let span = self.string_span(id, value.span);
         if let Some(refused) = self.string_apart(want, span, prefix) {
             return Some(refused);
@@ -3803,7 +3808,9 @@ impl<'a> Checker<'a> {
         let listed = matches!(ast.expr(literal).kind, ast::ExprKind::Array(_) | ast::ExprKind::Repeat { .. });
         let written_string = matches!(ast.expr(literal).kind, ast::ExprKind::Str(_));
         if declared == Some(TyId::ERROR) {
+            let was = std::mem::replace(&mut self.in_data, true);
             self.elements_alone(written);
+            self.in_data = was;
             self.datas[id] = DataState::Refused;
             return;
         }
@@ -3850,7 +3857,7 @@ impl<'a> Checker<'a> {
                 if let (true, ast::ExprKind::Call { callee, .. }) = (mutable, &ast.expr(literal).kind) {
                     if !self.makes_a_struct(*callee) {
                         let at = ast.expr(literal).span.start;
-                        let text = self.expr_text(literal, 0).unwrap_or_else(|| "a call".to_string());
+                        let text = self.expr_text(literal).unwrap_or_else(|| "a call".to_string());
                         self.late_errors.push((
                             at,
                             format!("mut goes before a literal (an array, a string, a tuple or a constructor), not before {text}"),
@@ -3962,7 +3969,9 @@ impl<'a> Checker<'a> {
             let datum = &mut self.program.data[data.0 as usize];
             datum.name = Some(d.name.text.clone());
             datum.own |= mutable;
-            self.datas[id] = DataState::Done(named.unwrap_or(ty), data);
+            let ty = named.unwrap_or(ty);
+            self.met_at(ast.expr(literal).span, ty);
+            self.datas[id] = DataState::Done(ty, data);
             self.place_data(id, place, &d.name.text, TyId::U8);
             return;
         }
@@ -4043,6 +4052,7 @@ impl<'a> Checker<'a> {
             _ => 0,
         };
         if slice && fields == 2 {
+            self.infer(written);
             self.error(span.start, "data value must be a literal to lay out: a (ptr, len) pair is a slice already");
             return Expr::error(at);
         }
@@ -4086,6 +4096,13 @@ impl<'a> Checker<'a> {
         };
         let laid = match *self.types().kind(pointer) {
             TyKind::Pointer { to, .. } => to,
+            // (as long as it is written)
+            TyKind::Slice { of, .. } => {
+                let said = self.diagnostics.len();
+                let count = self.elements_laid(self.below_mut(d.value), of).filter(|count| count.at_most(u32::MAX).may());
+                self.diagnostics.truncate(said);
+                count.map_or(TyId::UNIT, |count| self.program.types.array(count, of))
+            }
             _ => TyId::UNIT,
         };
         let size = self.types().laid(laid);
@@ -4389,10 +4406,11 @@ impl<'a> Checker<'a> {
         let (elem, mutable, len) = match *self.types().kind(ty) {
             TyKind::Slice { mutable, of } => (of, mutable, None),
             TyKind::Many { mutable, to: elem } => {
-                if to.is_none() {
+                let Some(to) = to else {
                     self.error(span.start, "a range on a many-pointer needs an end: it has no length");
                     return Expr::error(span);
-                }
+                };
+                self.takes_at_word(self.ast.expr(to).span.start, Unchecked::Length);
                 (elem, mutable, None)
             }
             TyKind::Terminated { .. } => {
@@ -4696,7 +4714,10 @@ impl<'a> Checker<'a> {
                     return Ok(Indexed::Element(self.place_at(value, to, span)));
                 }
             },
-            TyKind::Many { to, .. } => (to, None, ty),
+            TyKind::Many { to, .. } => {
+                self.takes_at_word(self.ast.expr(index).span.start, Unchecked::Index);
+                (to, None, ty)
+            }
             TyKind::Slice { of, .. } => {
                 // (its length where it has just been computed: what the
                 // index writes is not in it)
@@ -4787,66 +4808,44 @@ impl<'a> Checker<'a> {
             }
             _ => return None,
         };
-        fn short(text: &str) -> Option<&str> {
-            (text.len() <= 60 && !text.contains('\n')).then_some(text)
+        fn short(text: &str) -> Option<Cow<'_, str>> {
+            Some(without_comments(text)).filter(|text| text.len() <= 60 && !text.contains('\n'))
         }
-        fn ungrouped(text: &str) -> &str {
-            let mut text = text.trim();
-            while text.starts_with('(') && closes(text, 0) == Some(text.len() - 1) {
-                text = text[1..text.len() - 1].trim();
-            }
-            text
-        }
-        /// Where the bracket opened at `open` is closed
-        fn closes(text: &str, open: usize) -> Option<usize> {
+        /// What a `??` outside every bracket stands between
+        fn coalesced(source: &str, span: Span) -> Option<(Span, Span)> {
             let mut depth = 0;
-            for (i, c) in text.char_indices().skip(open) {
-                match c {
-                    '(' | '[' | '{' => depth += 1,
-                    ')' | ']' | '}' => {
-                        depth -= 1;
-                        if depth == 0 {
-                            return Some(i);
-                        }
-                    }
+            let tokens = lex(span.text(source));
+            let at = tokens.iter().position(|token| {
+                match token.kind {
+                    Tok::P(P::LParen | P::LBracket | P::LBrace) => depth += 1,
+                    Tok::P(P::RParen | P::RBracket | P::RBrace) => depth -= 1,
                     _ => {}
                 }
-            }
-            None
+                depth == 0 && token.kind == Tok::P(P::Coalesce)
+            })?;
+            let (end, start) = (tokens[at - 1].span.end, tokens[at + 1].span.start);
+            Some((Span::new(span.start, span.start + end), Span::new(span.start + start, span.end)))
         }
-        /// Where a `??` stands outside every bracket
-        fn coalesce(text: &str) -> Option<usize> {
-            let mut depth = 0;
-            let bytes = text.as_bytes();
-            for (i, c) in bytes.iter().enumerate() {
-                match c {
-                    b'(' | b'[' | b'{' => depth += 1,
-                    b')' | b']' | b'}' => depth -= 1,
-                    b'?' if depth == 0 && bytes.get(i + 1) == Some(&b'?') => return Some(i),
-                    _ => {}
+        fn written(source: &str, span: Span) -> Option<String> {
+            let span = ungrouped_span(source, span);
+            if let Some((a, b)) = coalesced(source, span) {
+                return Some(format!("({}) ?? ({})", written(source, a)?, written(source, b)?));
+            }
+            let text = span.text(source);
+            match lex(text).as_slice() {
+                [.., pointer, dot, star, _] if dot.kind == Tok::P(P::Dot) && star.kind == Tok::P(P::Star) => {
+                    short(&text[..pointer.span.end as usize]).map(Cow::into_owned)
                 }
-            }
-            None
-        }
-        fn written(text: &str) -> Option<String> {
-            let text = ungrouped(text);
-            if let Some(at) = coalesce(text) {
-                let (a, b) = (written(&text[..at])?, written(&text[at + 2..])?);
-                return Some(format!("({a}) ?? ({b})"));
-            }
-            match text.strip_suffix(".*") {
-                Some(pointer) => short(pointer.trim_end()).map(str::to_string),
-                None => short(text).map(|text| format!("&{text}")),
+                _ => short(text).map(|text| format!("&{text}")),
             }
         }
-        let text = value.span.text(self.source);
         // (a part of an element or its fallback, `(a ?? b).x`, is of a
         // value that is in one of two places)
         let of_two = matches!(&value.kind, ExprKind::At { address, .. } if matches!(address.kind, ExprKind::Coalesce { place: true, .. }));
-        if of_two && coalesce(ungrouped(text)).is_none() {
+        if of_two && coalesced(self.source, ungrouped_span(self.source, value.span)).is_none() {
             return None;
         }
-        Some((address, written(text)))
+        Some((address, written(self.source, value.span)))
     }
 
     /// The address that an array has which was read whole, where it lies in
@@ -4925,7 +4924,7 @@ impl<'a> Checker<'a> {
             return Some(super::check::Copied { of, address: first.address, write: first.write.clone() });
         }
         let (address, text) = self.address_written(value)?;
-        let of = value.span.text(self.source);
+        let of = self.quoted(value.span);
         let of = if of.len() <= 60 && !of.contains('\n') { of.to_string() } else { "a value in memory".to_string() };
         let text = text.unwrap_or_else(|| "&xs[i]".to_string());
         Some(super::check::Copied { of, address, write: format!("write {word} {name} = {text}") })
@@ -5119,10 +5118,18 @@ impl<'a> Checker<'a> {
     /// The bytes of a string literal, where the value is one written here,
     /// by its address or as a slice.
     pub(super) fn written_string(&self, value: &Expr) -> Option<Vec<u8>> {
-        match &self.slice_of_literal(value).unwrap_or(value).kind {
-            ExprKind::Data(id) if self.program.data[id.0 as usize].name.is_none() => self.strings.get(id).cloned(),
-            _ => None,
+        self.string_itself(self.slice_of_literal(value).unwrap_or(value)).map(|(_, bytes)| bytes)
+    }
+
+    /// The string that a value is, and its bytes. Data that has a name has a
+    /// type, and so has a string that one is written on, by a cast or by a
+    /// view (`"abcd".u32`): neither takes one from its place.
+    fn string_itself(&self, value: &Expr) -> Option<(DataId, Vec<u8>)> {
+        let ExprKind::Data(id) = value.kind else { return None };
+        if self.type_written(value) || self.program.data[id.0 as usize].name.is_some() {
+            return None;
         }
+        Some((id, self.strings.get(&id)?.clone()))
     }
 
     /// Whether a value is a string that is written there, one of several
@@ -5228,8 +5235,8 @@ impl<'a> Checker<'a> {
         // ...and a single-quoted literal is a codepoint, never a string:
         // compared with an address it would be taken for one
         let quoted = |checker: &Self, value: &Expr| -> Option<u32> {
-            let text = value.span.text(checker.source).trim_start_matches(['(', ' ']);
-            match (text.starts_with('\''), value.number()) {
+            let first = checker.words(value.span.start).find(|word| *word != "(");
+            match (first.is_some_and(|word| word.starts_with('\'')), value.number()) {
                 (true, Some(Const::Int(n))) => u32::try_from(n).ok(),
                 _ => None,
             }
@@ -5551,7 +5558,7 @@ impl<'a> Checker<'a> {
             return Ok(Expr { kind: ExprKind::Convert(super::hir::Conversion::Widen, Box::new(value)), ty: is(to), span });
         }
         let number = !types.is_address(from);
-        let at = self.cast_at(&value);
+        let at = self.conversion_word(value.span, span).unwrap_or(span.start);
         self.seen_as(&value);
         let mut value = value;
         value.ty = is(to);
@@ -5580,15 +5587,8 @@ impl<'a> Checker<'a> {
             self.laid_ranged = (plain != ty).then_some(ty);
             value.ty = is(plain);
         }
+        self.met(&value);
         value
-    }
-
-    /// Where the `as` or `to` of a cast is written: after its operand and
-    /// what closes it.
-    pub fn cast_at(&self, operand: &Expr) -> u32 {
-        let after = operand.span.end as usize;
-        let rest = self.source.as_bytes().get(after..).unwrap_or_default();
-        (after + rest.iter().take_while(|b| b.is_ascii_whitespace() || **b == b')').count()) as u32
     }
 
     /// The value of a cast that says of it what no code of the program

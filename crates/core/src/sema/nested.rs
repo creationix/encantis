@@ -10,20 +10,24 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::check::{Assigned, Binding, Checker, Frame, FuncInfo, Named, NestedName, Scope, Symbol, Takes};
+use super::check::{Assigned, Binding, Checker, Frame, FuncInfo, Named, Scope, Symbol, Takes};
 use super::consts::LitSet;
 use super::flow::{Flow, Registers};
 use super::hints::{Cause, Hints};
 use super::hir::{self, FuncId, LocalId, Stmt};
 use super::modules::Called;
+use super::names::Kind;
+use super::numbers::param_name;
 use super::sums::Sums;
 use super::types::TyId;
 use super::writes::{BlockAt, Capturing, Frozen, Part, Setting};
 use crate::diag::Diagnostic;
+use crate::order::sort_by_key;
 use crate::span::Span;
 use crate::syntax::ast::{
     self, Ast, Body, Cond, Decl, ExprId, ExprKind, LetPatternElem, LetPatternKind, ParamKind, PatternElem, PatternKind, StmtId, StmtKind,
 };
+use crate::syntax::parser::is_primitive;
 
 /// A name a function declares itself, wherever in its body: a parameter, a
 /// variable or a nested function, with the block it is declared in.
@@ -468,7 +472,7 @@ impl<'a> Checker<'a> {
     /// Whether a `do` or a `loop` of a function around this one has the
     /// name: a nested function's `break` and `continue` stay in it.
     pub fn names_outside(&self, label: &str) -> bool {
-        self.outer.iter().any(|outer| outer.frames.iter().any(|f| f.label.as_deref() == Some(label)))
+        self.outer.iter().any(|outer| outer.frames.iter().any(|f| f.named(label)))
     }
 
     /// A call of a nested function passes what it captures and takes back
@@ -563,12 +567,18 @@ impl<'a> Checker<'a> {
         own.iter().filter(|own| own.at < at).map(|own| own.at).min()
     }
 
+    /// The function whose body is checked, as a message names it.
+    fn shown_function(&self) -> String {
+        match &self.cx.test {
+            Some(test) => format!("test \"{test}\""),
+            None if self.cx.path.is_empty() => "'anonymous'".to_string(),
+            None => format!("'{}'", self.cx.path),
+        }
+    }
+
     pub fn own_name_error(&self, name: &str, first: u32) -> String {
-        let (shown, whole) = match &self.cx.test {
-            Some(test) => (format!("test \"{test}\""), "test"),
-            None => (format!("'{}'", self.cx.path), "function"),
-        };
-        let first = self.line_col(first);
+        let whole = if self.cx.test.is_some() { "test" } else { "function" };
+        let (shown, first) = (self.shown_function(), self.line_col(first));
         format!("'{name}' is already declared in {shown}: a nested function's name is its own in the whole {whole} that declares it (first declared at {first})")
     }
 
@@ -606,11 +616,11 @@ impl<'a> Checker<'a> {
             None => {}
         }
         if self.given_func(name).is_some() {
-            return Some(("a parameter", self.given_at(name.text)));
+            return Some(("a parameter", self.given_at(name)));
         }
         let at = self.module_at(name.at).declared(name.text).map(|declared| declared.at);
         if matches!(self.lookup_symbol(name)?, Symbol::Number) {
-            return Some(("a comptime value parameter", self.given_at(name.text)));
+            return Some(("a comptime value parameter", self.given_at(name)));
         }
         declared_as(self.lookup_symbol(name)?).map(|kind| (kind, at))
     }
@@ -642,7 +652,7 @@ impl<'a> Checker<'a> {
             self.error(at, format!("a generic function is declared at module level, not inside {inside}"));
             // Known by name all the same, so that its uses say nothing more
             if let Some(name) = &f.name {
-                self.scopes.last_mut().unwrap().funcs.push(NestedName { name: name.text.clone(), id: None, at: name.span.start });
+                self.bind_func(name, None);
             }
             return;
         }
@@ -679,8 +689,12 @@ impl<'a> Checker<'a> {
                 let message = self.own_name_error(&name.text, first);
                 self.error(name_at, message);
                 self.notes.body.refused_nested.insert(name_at, None);
-            } else {
+            } else if is_primitive(&name.text) {
                 self.no_primitive(name, name_at);
+            } else {
+                self.watched.nested.insert(name_at, name.text.clone());
+                let place = format!("the body of {}", self.shown_function());
+                self.replaces_builtin(&name.text, name_at, &place);
             }
         }
         // Its signature
@@ -708,7 +722,7 @@ impl<'a> Checker<'a> {
             self.unsupported(decl.span, "a function declared in an inline function");
         }
         if bound {
-            self.scopes.last_mut().unwrap().funcs.push(NestedName { name: name.text.clone(), id: Some(id), at: name_at });
+            self.bind_func(name, Some(id));
         }
         if deeper {
             // (it is known by its name, so that its calls say nothing more)
@@ -807,7 +821,7 @@ impl<'a> Checker<'a> {
             self.diagnostics.extend(first);
             self.diagnostics.extend(rest.into_iter().flatten());
         }
-        captures.sort_by_key(|c| c.outer);
+        sort_by_key(&mut captures, |c| c.outer);
         // Its wasm function takes its parameters and the registers of what
         // it captures, and gives back its results and those of what it writes
         {
@@ -846,6 +860,7 @@ impl<'a> Checker<'a> {
             stmts: hir::in_source_order(cx.stmts),
             name: format!("{}{path}", self.names().prefix),
             params: count,
+            ty: TyId::ERROR,
             locals,
             result,
             body,
@@ -864,8 +879,8 @@ impl<'a> Checker<'a> {
     /// told of each that is.
     pub(super) fn param_names(&mut self, sig: &'a ast::FuncSig, mut once: impl FnMut(&mut Self, &'a ast::Name)) {
         let mut names = HashSet::new();
-        // (the parameters of a generic have rules of their own: `generics`)
-        let generic = sig.params.iter().any(|p| p.comptime || matches!(p.kind, ParamKind::Type { .. }));
+        // (a comptime one that has the name of another says so: `generics`)
+        let comptime = |name: &str| sig.params.iter().any(|param| param.comptime && param_name(param) == name);
         for param in &sig.params {
             let ParamKind::Value { name: Some(name), ty } = &param.kind else { continue };
             let first = names.insert(name.text.as_str());
@@ -874,7 +889,7 @@ impl<'a> Checker<'a> {
             }
             if first {
                 once(self, name);
-            } else if !generic {
+            } else if !comptime(&name.text) {
                 self.error(name.span.start, format!("parameter '{}' is declared twice", name.text));
             }
         }
@@ -933,6 +948,7 @@ impl<'a> Checker<'a> {
             let local = self.new_local(name.as_ref().map_or("", |n| n.text.as_str()), ty, name.as_ref().map_or(0, |n| n.span.start));
             self.assign(local);
             if let Some(name) = name {
+                self.variable_declared(name, Kind::Param, local);
                 let binding =
                     Binding { name: name.text.clone(), local, at: name.span.start, loop_var: false, param: true, own: None, first: None };
                 self.bind_in_body(binding);
@@ -951,6 +967,7 @@ impl<'a> Checker<'a> {
                 _ => result,
             };
             let local = self.new_local(&name.text, result, at);
+            self.variable_declared(name, Kind::Variable, local);
             self.locals[local.0 as usize].result = true;
             self.locals[local.0 as usize].plain_if_one = true;
             // (one refused a parameter's name is the variable of the name
@@ -992,6 +1009,7 @@ impl<'a> Checker<'a> {
                 body
             }
         };
+        self.widened_late(&body);
         (params, body)
     }
 }

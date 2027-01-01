@@ -19,6 +19,9 @@ use crate::spec::repo_root;
 pub struct Program {
     pub id: String,
     pub source: String,
+    /// The issue of the TypeScript compiler that its fence names
+    /// (`known-bug=#123`)
+    pub known_bug: Option<String>,
 }
 
 fn files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -47,24 +50,22 @@ pub fn programs(root: &Path) -> Vec<Program> {
         let Ok(text) = std::fs::read_to_string(&path) else { continue };
         let file = path.strip_prefix(root).unwrap_or(&path).display().to_string();
         if file.ends_with(".ents") {
-            out.push(Program { id: file, source: text });
+            out.push(Program { id: file, source: text, known_bug: None });
             continue;
         }
-        let mut open: Option<(usize, String)> = None;
+        let mut open: Option<Program> = None;
         for (n, line) in text.lines().enumerate() {
             match &mut open {
-                Some((at, source)) if line.starts_with("```") => {
-                    out.push(Program { id: format!("{file}:{at}"), source: std::mem::take(source) });
-                    open = None;
-                }
-                Some((_, source)) => {
-                    source.push_str(line);
-                    source.push('\n');
+                Some(_) if line.starts_with("```") => out.extend(open.take()),
+                Some(program) => {
+                    program.source.push_str(line);
+                    program.source.push('\n');
                 }
                 None => {
-                    let lang = line.strip_prefix("```").and_then(|rest| rest.split_whitespace().next());
-                    if matches!(lang, Some("ents" | "encantis")) {
-                        open = Some((n + 1, String::new()));
+                    let mut words = line.strip_prefix("```").unwrap_or_default().split_whitespace();
+                    if matches!(words.next(), Some("ents" | "encantis")) {
+                        let known_bug = words.find_map(|word| word.strip_prefix("known-bug=")).map(String::from);
+                        open = Some(Program { id: format!("{file}:{}", n + 1), source: String::new(), known_bug });
                     }
                 }
             }

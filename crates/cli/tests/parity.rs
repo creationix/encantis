@@ -60,6 +60,68 @@ test "out of range" {
 }
 "#;
 
+/// What crosses to the host with a range or a brand, in each way. (The slices
+/// are of bytes: of wider elements the released compiler checks more, #946.)
+const TOLD: &str = r##"export memory
+type Size = (w: u32#100, h: u32#100)
+type RopeId = brand u32
+type Small = brand u32#9
+type Flag = brand bool
+type Wrap = (id: RopeId)
+type Node = (v: u8#4, next: ?*Node, prev: ?*Node)
+enum Shape { Dot, Circle(r: u8#16), Box(s: Size) }
+export "q\"x" func area(s: Size) -> u32 => s.w * s.h
+export "é" func first(xs: []u8#6) -> u32 => xs[0] ?? 0
+export func radius(s: Shape) -> u32 => if let Circle(r) = s { r } else { 0 }
+export func clamp(i: u32) -> u32#6 => if i < 6 { i as u32#6 } else { 5 }
+export func split(n: u32#36) -> (u32#6, u32#6) => ((n / 6) as u32#6, (n % 6) as u32#6)
+export global level: u32#4 = 0
+export global size: Size = (1, 2)
+export func plain(i: u32) -> u32 => i
+export "a-b" func f1(i: u32#3) -> u32 => i
+export func rope(id: RopeId, s: Small, f: Flag) -> RopeId => id
+export func wrap(w: Wrap) -> Wrap => w
+export func named() -> (id: RopeId) => 3 as RopeId
+export func ranged() -> (n: u32#6) => 3
+export func sized() -> Size => (1, 2)
+export func size_named() -> (s: Size) => (1, 2)
+export func bare u32#9 -> u32 => 0
+export func elems(k: [2]u8#3, p: [2]*u8#5) -> u32 => k[0] + p[1].*
+export func many(p: [*]u8#3, q: *[!]u8, r: *[4]u32#6, n: *Node, m: *Node, o: ?[]u8#7) -> u32 => 0
+export "a|b`c" func tick(x: u64#3) -> u32 => 1
+export func opt(x: ?*Size) -> u32 => 1
+"##;
+
+/// The same of what the program takes of the host.
+const TAKEN: &str = r##"type Size = (w: u32#100, h: u32#100)
+type Id = brand u32#7
+import "env" (
+  "put" func put(i: u32#6, s: Size, p: *mut [4]u32#9) -> u32#3
+  "a|b" func two(u32) -> (n: u8#5, id: Id)
+  "one" func one() -> (n: u32#6)
+  "limit" global limit: u32#8
+  "size" global size: Size
+  "none" func none(x: u32) -> u32
+)
+import "`m`" "é" func other(xs: []u8#6) -> (u32#6, bool)
+memory 1
+export func f(i: u32#4) -> u32 {
+  let (n, _) = two(put(i, size, 16 as *mut [4]u32#9))
+  return n + limit + one() + none(1) + other([1, 2]).0
+}
+"##;
+
+/// Imports that nothing calls, which an optimized build leaves out.
+const UNUSED: &str = r#"type Id = brand u32
+import "env" (
+  "log" func log(level: u32#4, at: Id)
+  "now" func now(at: u32#9) -> u32
+)
+export func plain(a: u32) -> u32 => a
+export func ranged(i: u32#7) -> u32 => i
+export func branded(id: Id) -> u32 => id as u32
+"#;
+
 /// Two functions alike but for a number, which binaryen makes one of.
 #[cfg(feature = "binaryen")]
 const ALIKE: &str = r#"export memory 1
@@ -114,6 +176,13 @@ const SEVERAL: &[(&str, &str)] = &[
     ("wrong.ents", "import \"./lib/bad\" (\"f\")\n\nfunc g() -> bool => f()\n"),
     ("lib/bad.ents", "export func f() -> u32 => 1.5\n"),
     ("lost.ents", "import \"./lib/nowhere\" (\"f\")\n\nfunc g() -> bool => f()\n"),
+    (
+        "brands.ents",
+        "import \"./lib/ropes\" \"RopeId\" type Rope = brand u32\nimport \"./lib/cells\" (\"CellId\" \"RopeId\" type CellRope = brand u32)\n\
+         export func keep(r: Rope, c: CellId, i: u32#6) -> Rope => r\nexport func cell(r: CellRope) -> CellRope => r\n",
+    ),
+    ("lib/ropes.ents", "export type RopeId = brand u32\n"),
+    ("lib/cells.ents", "export type RopeId = brand u32\nexport type CellId = brand u32\n"),
     ("round.ents", "import \"./back\" (\"b\")\nexport def a = 1\n"),
     ("back.ents", "import \"./round\" (\"a\")\nexport def b = 2\n"),
     ("lib/many.ents", "func many(comptime T: type, x: T) -> T => [x; 40000][1]\nfunc twice(comptime T: type, x: T) -> T => many(x)\nexport func pair(p: (u32, u32)) -> u32 => twice(p).0\n"),
@@ -130,6 +199,12 @@ const LINES: &[&[&str]] = &[
     &["check", "a.ents", "--frob"],
     &["check", "a.ents", "--chekcs"],
     &["check", "a.ents", "--size"],
+    &["check", "a.ents", "--unchecked"],
+    &["check", "word.ents", "--unchecked"],
+    &["check", "./sub/../word.ents", "--unchecked"],
+    &["check", "word.ents", "--unchecked", "--json"],
+    &["check", "err.ents", "--unchecked"],
+    &["wasm", "word.ents", "--unchecked"],
     &["check", "err.ents"],
     &["check", "err.ents", "--json"],
     &["compile", "err.ents"],
@@ -169,6 +244,10 @@ const LINES: &[&[&str]] = &[
     &["test", "--check-host", "trusted.ents", "--only", "null"],
     &["wasm", "trusted.ents", "--check-host"],
     &["lib", "a.ents", "--debug", "--check-host", "-o", "host"],
+    &["lib", "told.ents", "--debug", "-o", "told"],
+    &["lib", "told.ents", "--debug", "--check-host", "-o", "told-host"],
+    &["lib", "taken.ents", "--debug", "-o", "taken"],
+    &["lib", "taken.ents", "--debug", "--check-host", "-o", "taken-host"],
     &["test", "sub"],
     &["test", "sub", "--only", "adds"],
     &["wasm", "a.ents", "-o", "new/a.wasm"],
@@ -206,6 +285,7 @@ const LINES: &[&[&str]] = &[
     &["wasm", "several/wrong.ents"],
     &["wasm", "several/lost.ents"],
     &["lib", "several/main.ents", "--debug", "-o", "several-lib"],
+    &["lib", "several/brands.ents", "--debug", "-o", "several-brands"],
     &["lib", "several/lost.ents", "--debug"],
     &["test", "several/main.ents"],
     &["test", "several/main.ents", "--only", "traps", "--json"],
@@ -270,6 +350,7 @@ const OPTIMIZED: &[&[&str]] = &[
     &["wasm", "a.ents", "--strict-opt", "--size", "--json"],
     &["lib", "a.ents", "-o", "release"],
     &["lib", "a.ents", "-O", "--checks", "bounds", "-o", "oz"],
+    &["lib", "unused.ents", "-o", "unused"],
     &["wasm", "a.ents", "-O", "--functions", "--size"],
     &["wasm", "several/main.ents", "--release", "--functions", "--json", "-o", "f.wasm"],
     &["wasm", "a.ents", "--release", "--compare", "r.wasm"],
@@ -297,6 +378,11 @@ fn files(dir: &Path) {
     }
     std::fs::write(dir.join("a.ents"), AREA).unwrap();
     std::fs::write(dir.join("trusted.ents"), TRUSTED).unwrap();
+    std::fs::write(dir.join("told.ents"), TOLD).unwrap();
+    std::fs::write(dir.join("taken.ents"), TAKEN).unwrap();
+    std::fs::write(dir.join("unused.ents"), UNUSED).unwrap();
+    let word = "export memory\nexport func at(p: [*]u32, i: u32) -> u32 {\n  return p[i]\n}\nexport func cell(n: u32) -> *u8 => n as *u8\n";
+    std::fs::write(dir.join("word.ents"), word).unwrap();
     // (with a byte order mark)
     std::fs::write(dir.join("marked.ents"), "\u{feff}export func f(a: u32, b: u32) -> u32 => a / b\n").unwrap();
     std::fs::write(dir.join("marked-err.ents"), "\u{feff}func f(a: u32) -> u32 => a / c\n").unwrap();
@@ -336,6 +422,20 @@ fn named(text: &[u8], dir: &Path) -> String {
         .replace("encantis --help", "ents --help")
 }
 
+/// What a run of tests says with its results sorted, each with the lines
+/// below it that say what failed.
+fn in_any_order(said: String) -> String {
+    let mut results: Vec<String> = Vec::new();
+    for line in said.split_inclusive('\n') {
+        match results.last_mut() {
+            Some(result) if line.starts_with("     ") => result.push_str(line),
+            _ => results.push(line.to_string()),
+        }
+    }
+    results.sort();
+    results.concat()
+}
+
 #[test]
 fn the_released_command_and_this_one_answer_alike() {
     if std::env::var_os("ENTS_PARITY").is_none() {
@@ -343,11 +443,14 @@ fn the_released_command_and_this_one_answer_alike() {
         return;
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
-    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    let (theirs, ours) = (tmp.join("parity-released"), tmp.join("parity-ents"));
+    // (a folder of this run's own, which is there after it only where it fails)
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("parity-{}", std::process::id()));
+    let (theirs, ours) = (tmp.join("released"), tmp.join("ents"));
     files(&theirs);
     files(&ours);
     let mut differ = Vec::new();
+    // (a file is there for each line after the one that wrote it)
+    let mut unlike = std::collections::HashSet::new();
     for line in LINES.iter().chain(OPTIMIZED) {
         let released = Command::new("bun")
             .arg(root.join("packages/cli/src/cli.ts"))
@@ -356,12 +459,18 @@ fn the_released_command_and_this_one_answer_alike() {
             .output()
             .expect("bun runs the released command");
         let here = Command::new(env!("CARGO_BIN_EXE_ents")).args(*line).current_dir(&ours).output().unwrap();
+        // (the released command runs the files of a directory in an order that
+        // varies, #1002)
+        let varies = line[0] == "test" && line.iter().any(|arg| theirs.join(arg).is_dir());
         let mut said = |what: &str, a: String, b: String| {
+            let [a, b] = [a, b].map(|said| if varies { in_any_order(said) } else { said });
             if a != b {
-                differ.push(format!("{line:?} {what}\n--- released\n{a}\n--- ents\n{b}"));
+                let shown = |said: &str| if said.is_empty() { "(nothing)".to_string() } else { said.to_string() };
+                differ.push(format!("{line:?} {what}\n--- released\n{}\n--- ents\n{}", shown(&a), shown(&b)));
             }
         };
-        said("status", format!("{:?}", released.status.code()), format!("{:?}", here.status.code()));
+        // (which names the signal, where one ended the command)
+        said("status", released.status.to_string(), here.status.to_string());
         // (the usage lists what each command has)
         if !matches!(line, [_]) {
             said("standard output", named(&released.stdout, &theirs), named(&here.stdout, &ours));
@@ -379,10 +488,18 @@ fn the_released_command_and_this_one_answer_alike() {
         for ((name, a), (_, b)) in a.iter().zip(&b) {
             let text = name.ends_with(".c") || name.ends_with(".h") || name.ends_with(".md") || name.ends_with(".inc");
             let same = if text { named(a, &theirs) == named(b, &ours) } else { a == b };
-            if !same {
+            if !same && unlike.insert(name.clone()) {
                 differ.push(format!("{line:?} wrote another {name}"));
             }
         }
     }
-    assert!(differ.is_empty(), "{} of {} command lines differ:\n{}", differ.len(), LINES.len() + OPTIMIZED.len(), differ.join("\n\n"));
+    let lines = LINES.len() + OPTIMIZED.len();
+    assert!(
+        differ.is_empty(),
+        "{} differences in {lines} command lines, whose files are in {}:\n{}",
+        differ.len(),
+        tmp.display(),
+        differ.join("\n\n")
+    );
+    std::fs::remove_dir_all(&tmp).unwrap();
 }

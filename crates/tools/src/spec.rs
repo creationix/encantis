@@ -31,8 +31,7 @@ impl Block {
     }
 
     pub fn is_expectation(&self) -> bool {
-        self.lang == "errors"
-            || self.lang == "wat"
+        matches!(self.lang.as_str(), "errors" | "warnings" | "wat")
             || (self.lang == "json" && self.meta.eq_ignore_ascii_case("ast"))
             || (self.lang == "ents" && self.meta == "same-wasm")
     }
@@ -59,6 +58,11 @@ pub struct Case {
     /// The other files of its program, by their paths. None where one that
     /// the source itself imports is not there: it is checked alone then.
     pub files: BTreeMap<String, String>,
+}
+
+/// FNV-1a: a number for a text, the same on every machine.
+pub fn hash(bytes: impl Iterator<Item = u8>) -> u64 {
+    bytes.fold(0xcbf29ce484222325, |hash, b| (hash ^ b as u64).wrapping_mul(0x100000001b3))
 }
 
 impl Case {
@@ -115,12 +119,7 @@ impl Case {
     /// A name for the case that an edit elsewhere in its file does not
     /// change: the file and a hash of the source.
     pub fn key(&self) -> String {
-        // FNV-1a
-        let mut hash: u64 = 0xcbf29ce484222325;
-        for b in self.block.meta.bytes().chain([0]).chain(self.block.content.bytes()) {
-            hash ^= b as u64;
-            hash = hash.wrapping_mul(0x100000001b3);
-        }
+        let hash = hash(self.block.meta.bytes().chain([0]).chain(self.block.content.bytes()));
         format!("{} {hash:016x}", self.file)
     }
 
@@ -134,7 +133,15 @@ impl Case {
     }
 
     pub fn errors(&self) -> Option<Vec<&str>> {
-        let block = self.expectations.iter().find(|e| e.lang == "errors")?;
+        self.lines("errors")
+    }
+
+    pub fn warnings(&self) -> Option<Vec<&str>> {
+        self.lines("warnings")
+    }
+
+    fn lines(&self, lang: &str) -> Option<Vec<&str>> {
+        let block = self.expectations.iter().find(|e| e.lang == lang)?;
         Some(block.content.lines().map(str::trim).filter(|l| !l.is_empty()).collect())
     }
 
@@ -455,7 +462,7 @@ mod tests {
 
     #[test]
     fn an_expectation_needs_an_example_under_its_heading() {
-        for lang in ["wat", "errors", "json ast", "ents same-wasm"] {
+        for lang in ["wat", "errors", "warnings", "json ast", "ents same-wasm"] {
             let md = doc(&["<!-- spec:begin -->", &module(ONE, ""), "## Next", &format!("```{lang}\nx\n```"), "<!-- spec:end -->"]);
             let word = lang.split(' ').next().unwrap();
             assert!(read_spec(&md, true).unwrap_err().contains(&format!("a {word} block with no example before it under its heading")));

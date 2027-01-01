@@ -23,8 +23,10 @@ use std::collections::{HashMap, HashSet};
 
 use super::check::Checker;
 use super::hir::{self, Expr, ExprKind, Stmt, Ty};
+use super::names::{is_literal, is_read};
 use super::types::{TyId, TyKind};
 use super::values::MAX_REGISTERS;
+use crate::order::sort_by_key;
 use crate::span::Span;
 use crate::syntax::ast::{self, Body, Cond, DeclKind, ExprId, StmtId, StmtKind};
 
@@ -123,6 +125,19 @@ struct Counter<'c, 'a> {
 impl<'a> Checker<'a> {
     /// Records what an expression was inferred to be.
     pub(super) fn saw(&mut self, id: ExprId, value: &Expr) {
+        let e = self.ast.expr(id);
+        match value.ty {
+            Ty::Is(ty) if is_literal(&e.kind) => self.met_at(value.span, self.types().base(ty)),
+            Ty::Is(ty) if is_read(&e.kind) => {
+                // (an element that `&` tests is there as its address)
+                let read = match (&value.kind, self.types().held(ty)) {
+                    (hir::ExprKind::Element { loads: false, .. }, &TyKind::Pointer { to, .. }) => to,
+                    _ => ty,
+                };
+                self.typed(e.span.end - 1, read);
+            }
+            _ => {}
+        }
         self.saw_type(id, &value.ty)
     }
 
@@ -133,18 +148,7 @@ impl<'a> Checker<'a> {
             Ty::Lit(set) => (if set.is_int() { TyId::I32 } else { TyId::F64 }, 1, set.len() == 1),
         };
         // (a def's name is its value, written out where it is used)
-        let def = match &self.ast.expr(id).kind {
-            ast::ExprKind::Ident(name) => {
-                let named = match self.symbol_named(name) {
-                    Some(super::check::Symbol::Def(id)) => Some(id),
-                    _ => None,
-                };
-                // (one that has a value: what is refused is written out nowhere)
-                let valued = named.filter(|&id| matches!(self.defs[id].state, super::check::DefState::Done(Some(_))));
-                valued.and_then(|id| self.def_exprs.get(id).copied())
-            }
-            _ => None,
-        };
+        let def = self.def_written(id);
         self.notes.see(id, Seen { ty, registers, literal, def, typed: false });
     }
 
@@ -222,7 +226,7 @@ impl<'a> Checker<'a> {
             return;
         }
         // Over the limit: said once, where it goes over
-        uses.sort_by_key(|u| u.at);
+        sort_by_key(&mut uses, |u| u.at);
         let mut total: u64 = 0;
         for u in uses {
             total = total.saturating_add(u.n);

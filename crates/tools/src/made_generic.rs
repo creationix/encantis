@@ -594,10 +594,11 @@ fn by_itself(source: &str) -> String {
 
 /// Those of the programs that the TypeScript compiler says something else
 /// of: where they are refused as a `T` meets another type, the first error
-/// has to be the same, at the same place, but for the bounds it shows. (What else is said of a program
-/// that is refused may differ.)
-pub fn against_released(programs: &[(String, String)], workers: usize) -> Vec<String> {
-    let (next, wrong) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+/// has to be the same, at the same place, but for the bounds it shows. (What
+/// else is said of a program that is refused may differ.) With them how many
+/// it cannot answer, which import a name from another file.
+pub fn against_released(programs: &[(String, String)], workers: usize) -> (Vec<String>, usize) {
+    let (next, wrong, partial) = (AtomicUsize::new(0), Mutex::new(Vec::new()), AtomicUsize::new(0));
     let rust = crate::fuzz::shared_rust();
     std::thread::scope(|scope| {
         for _ in 0..workers {
@@ -607,7 +608,9 @@ pub fn against_released(programs: &[(String, String)], workers: usize) -> Vec<St
                     let program = &by_itself(program);
                     let (ours, theirs) = pair.answers(program, false);
                     let first = |errors: &[(String, u32, u32)]| errors.first().map(|(said, line, col)| (without_bounds(said), *line, *col));
-                    if first(&ours.errors) != first(&theirs.errors) {
+                    if theirs.partial {
+                        partial.fetch_add(1, Ordering::Relaxed);
+                    } else if first(&ours.errors) != first(&theirs.errors) {
                         let said = |errors: &[(String, u32, u32)]| {
                             errors.iter().map(|(message, line, col)| format!("  {line}:{col} {message}\n")).collect::<String>()
                         };
@@ -618,7 +621,7 @@ pub fn against_released(programs: &[(String, String)], workers: usize) -> Vec<St
             });
         }
     });
-    wrong.into_inner().unwrap()
+    (wrong.into_inner().unwrap(), partial.into_inner())
 }
 
 /// An error without the bounds that it shows of numbers which each instance
@@ -643,7 +646,7 @@ fn without_bounds(message: &str) -> String {
 /// another type, and nothing more. That it is right to say so is not known
 /// from the program: `against_released` asks the TypeScript compiler.
 fn is_opaque(why: &str) -> bool {
-    // (without what it says to write, also of the variable that it names)
+    // (without what it says to write, and of which variable)
     let why =
         [": give the value", ": a value of the type parameter", ": '"].iter().fold(why, |why, hint| why.split(hint).next().unwrap_or(why));
     // (a number of its size is of no type parameter)

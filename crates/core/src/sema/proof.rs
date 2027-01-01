@@ -1051,6 +1051,29 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// How a message shows the type of a value where its number is not
+    /// asked: a variable's without what is known of it there.
+    pub(super) fn show_declared(&self, value: &Expr) -> String {
+        match value.kind {
+            ExprKind::Local(local, _) if self.types().is_number(self.locals[local.0 as usize].ty) => {
+                self.show(self.locals[local.0 as usize].ty)
+            }
+            _ => self.show_ty(&value.ty),
+        }
+    }
+
+    /// How a message shows the type of a value with the ranges it was read
+    /// with.
+    pub(super) fn show_read(&mut self, value: &Expr) -> String {
+        match value.ty {
+            Ty::Is(ty) => {
+                let read = self.type_read(ty, Some(value));
+                self.show(read)
+            }
+            Ty::Lit(_) => self.show_ty(&value.ty),
+        }
+    }
+
     /// The type of a value that is one of `ty` and at most `most`: the
     /// type itself, and its name, where that says no more than it does.
     fn at_most_in(&mut self, ty: TyId, most: Count) -> TyId {
@@ -1316,10 +1339,16 @@ impl<'a> Checker<'a> {
             _ => {
                 let mut in_order = None;
                 let range = operator_range(op, a, b, width, || *in_order.insert(true));
-                // (asked only where the answer decides something)
-                match in_order {
-                    Some(_) if !self.in_order(&value, a, b) => operator_range(op, a, b, width, || false),
-                    _ => range,
+                // (asked only where the answer decides something: the range,
+                // or whether a wider type would hold more: `widened_late`)
+                let widens = op == BinOp::Sub && b.known.is_none() && width < 1 << 64 && self.instance_checked().is_none();
+                if (in_order.is_some() || widens) && self.in_order(&value, a, b) {
+                    self.watched.ordered.insert(value.span);
+                    range
+                } else if in_order.is_some() {
+                    operator_range(op, a, b, width, || false)
+                } else {
+                    range
                 }
             }
         };

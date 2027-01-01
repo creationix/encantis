@@ -348,6 +348,21 @@ cannot assign (int(1), int(2)) to A
 cannot assign (int(1), int(2)) to A
 ```
 
+A slice that is refused is as long as it is written, so an index into it says nothing more.
+
+```ents
+data a: []u8 = [1, 2, true]
+data b: []mut u8 = mut [true; 4]
+data c: [][]u8 = ["ab", 1]
+func f() -> u32 => (a[2] as u32) + (b[3] as u32) + c[1].len
+```
+
+```errors
+cannot assign bool to u8
+cannot assign bool to u8
+cannot assign int(1) to []u8
+```
+
 ## The order of data
 
 A literal is laid out when it meets the type of its place. One given no type is laid out where its function ends, after those that were, and the strings that met no type after it.
@@ -1022,6 +1037,17 @@ func a() -> *u32 => &(4096 as *u32)
 
 ```errors
 '(4096 as *u32)' is already a pointer (*u32): drop the &
+```
+
+The address of an element that may not be there is an address too, or none.
+
+```ents
+data buf = mut [0:u8; 12]
+func a(i: u32) -> ?**mut u8 => & &buf[i]
+```
+
+```errors
+'&buf[i]' is already a pointer (?*mut u8): drop the &
 ```
 
 ```ents
@@ -5573,6 +5599,27 @@ a literal is constant, and a *mut u32 is writable: declare a cell, `data name: *
 a literal is constant, and a *mut [2]u32 is writable: declare a cell, `data name: *mut [2]u32 = mut [1, 3]`, and use its name, or allocate the memory (lib/stack.ents)
 a literal is constant, and a *mut i32 is writable: declare a cell, `data name = mut -3`, and use its name, or allocate the memory (lib/stack.ents)
 a literal is constant, and a *mut [2]u32 is writable: declare a `data` cell, store the values into it and use its name, or allocate the memory (lib/stack.ents)
+```
+
+One that is refused stands for nothing. So it is where a def names itself, or one below it.
+
+```ents
+def low = -low
+def high = high + 1
+def left = -right
+def right = left
+func f() -> i32 {
+  let p = &low
+  let q: *i32 = &(~high)
+  let r = &[left, right]
+  return p.* + q.* + r[0]
+}
+```
+
+```errors
+unknown identifier 'low'
+unknown identifier 'high'
+unknown identifier 'right' — did you mean 'high'?
 ```
 
 A branch, or what is taken of a literal, among the elements of an array is an element as any other: its addresses wait with the rest, and its strings meet the type of the array in the order written. Branches that are of two types, or one of which is a value that exists, met their type before.

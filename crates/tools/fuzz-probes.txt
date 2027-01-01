@@ -4490,7 +4490,7 @@ func f(a: u32, b: u32) {
 func f() {
   let x: (u8, u8) = (late(), 300, 5)
 }
---- vi-refused-pattern on purpose: what the TypeScript compiler says of a type it made up
+--- vi-refused-pattern
 func f(a: u32) {
   (a, nope) = (1.5, late())
 }
@@ -10479,7 +10479,7 @@ global g5 = [true as B2, true as B2, true as B2]
 func t(c: bool) {
   g5 = [g5[1], if c { 1 } else { true }, if 1 { false } else { true }]
 }
---- settled-numbers-with-a-refused-member on purpose: a set does not have to agree where one of its members is refused
+--- settled-numbers-with-a-refused-member
 func three(a: f64, c: u8) -> [3]u16 => [c, nope, a]
 --- settled-set-refused-for-its-place on purpose: what follows from an error in a literal is not said too
 func f() -> [3]u32 => [0x1:u8, 1.0, 4294967295]

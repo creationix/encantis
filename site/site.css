@@ -83,6 +83,7 @@ pre code { font-size: inherit; background: none; border: 0; padding: 0; white-sp
 .c { color: var(--s-comment); font-style: italic; }
 .f { color: var(--s-func); font-weight: 600; }
 pre.language-errors, pre:has(> code.language-errors) { border-left: 3px solid var(--s-error); color: var(--s-error); background: var(--sheet); }
+pre.language-warnings, pre:has(> code.language-warnings) { border-left: 3px solid var(--gold); background: var(--sheet); }
 pre:has(> code.language-wat), pre.wat { background: var(--wash); }
 
 /* Header and footer */

@@ -19,6 +19,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::diag::Diagnostic;
+use crate::order::{sort, sort_by_key};
 use crate::sema::hir::{self, DataId, Datum, ExprKind, Lay, Program};
 use crate::sema::worked::Worked;
 use crate::span::Span;
@@ -456,7 +457,7 @@ struct Reserved {
 
 impl Reserved {
     fn new(mut ranges: Vec<(u64, u64)>) -> Reserved {
-        ranges.sort_unstable();
+        sort(&mut ranges);
         let mut merged: Vec<(u64, u64)> = Vec::with_capacity(ranges.len());
         for (start, end) in ranges {
             match merged.last_mut() {
@@ -841,7 +842,7 @@ impl<'a> Laying<'a> {
     fn steps(&mut self, lay: &'a Lay, at: u64, fresh: bool, bytes: &mut [u8]) -> Vec<Step<'a>> {
         let mut steps = Vec::new();
         self.plan(lay, at, fresh, bytes, &mut steps);
-        steps.sort_by_key(|(turn, _)| *turn);
+        sort_by_key(&mut steps, |(turn, _)| *turn);
         steps.into_iter().rev().map(|(_, step)| step).collect()
     }
 
@@ -970,7 +971,7 @@ fn tests_in_the_way(program: &Program, hit: &BTreeMap<u32, Lies>) -> Vec<Diagnos
         Some(Diagnostic::error(Span::new(at, at), why))
     };
     let mut errors: Vec<Diagnostic> = hit.iter().filter_map(said).collect();
-    errors.sort_by_key(|error| error.span.start);
+    sort_by_key(&mut errors, |error| error.span.start);
     errors
 }
 
@@ -1044,11 +1045,11 @@ pub fn lay_out(program: &Program, tests: bool) -> Result<Layout, Vec<Diagnostic>
         }
     }
     if !alone.is_empty() {
-        alone.sort_by_key(|error| error.span.start);
+        sort_by_key(&mut alone, |error| error.span.start);
         return Err(alone);
     }
     let mut turns: Vec<usize> = (0..data.len()).collect();
-    turns.sort_by_key(|&i| data[i].order);
+    sort_by_key(&mut turns, |&i| data[i].order);
     // The writable data of the program together: the first literal it is
     // over a limit with says so, with what all of it takes
     let mut all = Need::default();
@@ -1080,7 +1081,7 @@ pub fn lay_out(program: &Program, tests: bool) -> Result<Layout, Vec<Diagnostic>
             }
         }
     }
-    of_tests.sort_unstable_by_key(|(at, ..)| *at);
+    sort_by_key(&mut of_tests, |(at, ..)| *at);
     let mut all = reserved.iter().copied().chain(of_tests.iter().map(|&(at, end, _)| (at, end))).collect();
     let placed_end = reserved.iter().map(|(_, end)| *end).max().unwrap_or(0);
     let mut laying = Laying {
@@ -1127,13 +1128,13 @@ pub fn lay_out(program: &Program, tests: bool) -> Result<Layout, Vec<Diagnostic>
         }
     }
     if !refused.is_empty() {
-        refused.sort_by_key(|said| said.span.start);
+        sort_by_key(&mut refused, |said| said.span.start);
         return Err(refused);
     }
     let builder = laying.builder;
     let end = if builder.any { builder.end() } else { 0 };
     let mut segments: Vec<Segment> =
         builder.entries.into_iter().filter(|e| !e.head.is_empty()).map(|e| Segment { offset: e.offset as u32, bytes: e.head }).collect();
-    segments.sort_by_key(|s| s.offset);
+    sort_by_key(&mut segments, |s| s.offset);
     Ok(Layout { addresses: laying.addresses, segments, end })
 }

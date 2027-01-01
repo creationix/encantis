@@ -53,13 +53,31 @@ pub(super) fn known_as(item: &ast::ImportItem) -> ast::Name {
         | ImportKind::TypeFunc { name, .. }
         | ImportKind::Name(name) => name.clone(),
         ImportKind::Func { name: None, .. } => {
-            let text = text(&item.name);
+            let ast::Name { text, span } = item.quoted();
             let callable = text.starts_with(|c: char| c.is_ascii_lowercase())
                 && text.chars().all(|c| c.is_ascii_digit() || c == '_' || c.is_alphabetic());
-            let text = if callable { text } else { format!("%{text}") };
-            // (it is declared where its declaration is)
-            ast::Name { text, span: Span::new(item.at, item.at) }
+            ast::Name { text: if callable { text } else { format!("%{text}") }, span }
         }
+    }
+}
+
+/// Where a message says that an import is declared: at its name, and where it
+/// has none of its own where its declaration starts.
+pub(super) fn said_at(item: &ast::ImportItem, name: &ast::Name) -> u32 {
+    if let ImportKind::Func { name: None, .. } = item.kind {
+        item.at
+    } else {
+        name.span.start
+    }
+}
+
+/// Where a warning of what an import takes is: at its declaration, and of a
+/// generic where the item begins.
+pub(super) fn warned_at(item: &ast::ImportItem, symbol: Option<Symbol>) -> u32 {
+    if let Some(Symbol::Generic(_)) = symbol {
+        item.span.start
+    } else {
+        item.at
     }
 }
 
@@ -100,7 +118,7 @@ impl<'a> Checker<'a> {
             self.declare(&name, Symbol::Other, at);
             return None;
         }
-        self.imported_at.insert(name.span.start);
+        self.imported_at.insert(name.span.start, said_at(item, &name));
         if let Of::File(file) = of {
             return self.name_of_file(import, item, name, file);
         }
@@ -111,9 +129,10 @@ impl<'a> Checker<'a> {
                     return None;
                 }
                 let id = FuncId(self.funcs.len() as u32);
-                let func = matches!(self.names().symbol(&name.text), Some(Symbol::Func(_)));
+                let held = self.names().symbol(&name.text);
                 // (a second function of a name is looked at as the first is)
-                let taken = self.declare(&name, Symbol::Func(id), if func { item.at } else { at }).is_some();
+                let func = matches!(held, Some(Symbol::Func(_)));
+                let taken = self.declare(&name, Symbol::Func(id), if func || held.is_none() { item.at } else { at }).is_some();
                 if taken && !func {
                     return None;
                 }
@@ -138,9 +157,8 @@ impl<'a> Checker<'a> {
                 return None;
             }
             ImportKind::TypeFunc { .. } => {
-                if self.names().symbol(&name.text).is_none() {
+                if self.declare(&name, Symbol::Other, name.span.start).is_none() {
                     self.error(at, "a host import cannot have comptime parameters");
-                    self.declare(&name, Symbol::Other, at);
                 }
                 return None;
             }
@@ -161,7 +179,7 @@ impl<'a> Checker<'a> {
             return Of::File(file);
         }
         if import.items.first().is_some_and(|first| first.span == item.span) {
-            self.unsupported(span, "an import of another file");
+            self.unsupported(span, "this file is not checked: reading the files that it imports");
         }
         Of::Nothing
     }
@@ -275,7 +293,7 @@ impl<'a> Checker<'a> {
                     });
                     let params: Vec<(String, TyId)> = named.zip(info.params.iter().copied()).collect();
                     let name = format!("{}{}", self.names().prefix, info.name);
-                    let func = hir::HostFunc { id, name, params, result: info.result, at: item.span.start };
+                    let func = hir::HostFunc { id, name, ty: info.ty, params, result: info.result, at: item.span.start };
                     self.funcs_above = id.0 + 1;
                     hir::Imported::Func(func)
                 }
@@ -334,7 +352,7 @@ impl<'a> Checker<'a> {
             if self.taken_in_test(&name, at) {
                 continue;
             }
-            self.imported_at.insert(name.span.start);
+            self.imported_at.insert(name.span.start, said_at(item, &name));
             let (symbol, what) = match &item.kind {
                 ImportKind::Func { sig, .. } => {
                     if is_generic(sig) {
@@ -380,7 +398,7 @@ impl<'a> Checker<'a> {
     /// as their messages say it: a function or a global that is imported is
     /// an import.
     pub(super) fn kind_declared(&self, kind: &'static str, first: Option<u32>) -> &'static str {
-        let imported = first.is_some_and(|first| self.imported_at.contains(&first));
+        let imported = first.is_some_and(|first| self.imported_at.contains_key(&first));
         if imported && matches!(kind, "a global" | "a function of the module") {
             "an import"
         } else {

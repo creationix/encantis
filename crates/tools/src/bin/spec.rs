@@ -25,11 +25,28 @@
 //!                           N programs made from them
 //!   spec --format ORACLE    compare the formatter with the released one;
 //!                           with --known, what is known to differ too
+//!   spec --names ORACLE     compare which places of a program are one name
+//!                           with the released library (names-oracle.ts, on
+//!                           the rows of --format-cases); --known as with
+//!                           --format
+//!   spec --comments         every program with comments between its tokens,
+//!                           which has to be the program without them; with
+//!                           --every N, one program of N
+//!   spec --edited           every program as a document that came to its text
+//!                           by edits, which has to answer as the one that is
+//!                           opened with it; with --every as above
+//!   spec --fixes            every fix that is offered for a program without
+//!                           errors, which has to leave one without errors, of
+//!                           --count N programs from --seed S too
 //!   spec --lsp-cases        every program as a document that is opened and
 //!                           edited, as JSON lines for lsp-oracle.ts, with
 //!                           --seed S and --edits N
 //!   spec --lsp ORACLE       compare the language server with the released
 //!                           one; --known as with --format
+//!   spec --ask-cases        every program with questions about its names, as
+//!                           JSON lines for ask-oracle.ts, with --seed S
+//!   spec --ask ORACLE       compare what the two servers answer to them;
+//!                           --known as with --format
 
 use std::collections::BTreeMap;
 
@@ -99,12 +116,14 @@ fn run() {
                 println!("{line}");
             }
             println!(
-                "compared {}: unsupported {}, same errors {}, other places {}, other errors {}; of the modules built: same wasm {}, other wasm {}, other on purpose {}, built here alone {}; not answered {}; known bugs of the TypeScript compiler {}",
+                "compared {}: unsupported {}, same errors {}, other places {}, other errors {}, same warnings {}, other warnings {}; of the modules built: same wasm {}, other wasm {}, other on purpose {}, built here alone {}; not answered {}; known bugs of the TypeScript compiler {}",
                 tally.compared,
                 tally.unsupported,
                 tally.same_errors,
                 tally.other_places,
                 tally.other_errors,
+                tally.same_warnings,
+                tally.other_warnings,
                 tally.same_wasm,
                 tally.other_wasm,
                 tally.listed,
@@ -114,7 +133,8 @@ fn run() {
             );
             // What differs and is not listed is a bug, or a decision to
             // record; a case with no answer is compared with nothing
-            if tally.other_places + tally.other_errors + tally.other_wasm + tally.only_built_here + tally.unanswered > 0 {
+            let other = tally.other_places + tally.other_errors + tally.other_warnings + tally.other_wasm;
+            if other + tally.only_built_here + tally.unanswered > 0 {
                 std::process::exit(1);
             }
         }
@@ -147,16 +167,17 @@ fn run() {
             }
             // (whether a `T` that meets another type is refused as it has to
             // be is what the released compiler says)
-            let otherwise = against_released(&tally.opaque, 2);
+            let (otherwise, partial) = against_released(&tally.opaque, 2);
             for line in tally.wrong.iter().chain(&otherwise) {
                 println!("WRONG {line}\n");
             }
             println!(
-                "made generic: {} functions accepted, {} refused as a type of the class makes them wrong, {} as it meets another type (the TypeScript compiler says something else of {}), {} types, {} constants made a number and {} that make the function wrong; not supported yet {}; wrong {}; {:.1} s",
+                "made generic: {} functions accepted, {} refused as a type of the class makes them wrong, {} as it meets another type (the TypeScript compiler says something else of {}, and cannot tell of {}), {} types, {} constants made a number and {} that make the function wrong; not supported yet {}; wrong {}; {:.1} s",
                 tally.accepted,
                 tally.refused,
                 tally.opaque.len(),
                 otherwise.len(),
+                partial,
                 tally.types,
                 tally.numbers,
                 tally.not_numbers,
@@ -213,6 +234,8 @@ fn run() {
                 std::process::exit(1);
             }
         }
+        Some("--ask-cases") => encantis_tools::ask_diff::cases(&args[1..]),
+        Some("--ask") => encantis_tools::ask_diff::main(&args[1..]),
         Some("--maps") => {
             let (part, parts) = part_of(&args).unwrap_or_else(|why| {
                 eprintln!("{why}");
@@ -249,6 +272,10 @@ fn run() {
         Some("--lsp") => encantis_tools::lsp_diff::main(&args[1..]),
         Some("--format-cases") => encantis_tools::format_diff::cases(&args[1..]),
         Some("--format") => encantis_tools::format_diff::main(&args[1..]),
+        Some("--names") => encantis_tools::names_diff::main(&args[1..]),
+        Some("--comments") => encantis_tools::comments::main(&args[1..]),
+        Some("--edited") => encantis_tools::edited::main(&args[1..]),
+        Some("--fixes") => encantis_tools::fixes::main(&args[1..]),
         Some("--syntax") => encantis_tools::syntax_diff::main(&cases, &args[1..]),
         None | Some("--list") | Some("--update") => {
             let list = args.first().is_some_and(|a| a == "--list");
@@ -299,7 +326,7 @@ fn run() {
             }
         }
         _ => {
-            eprintln!("usage: spec [--list | --update | --proofs | --diff oracle.jsonl | --release oracle.jsonl | --syntax oracle.jsonl | --cases | --parse | --format-cases | --format oracle.jsonl]");
+            eprintln!("usage: spec [--list | --update | --proofs | --made-generic | --diff oracle.jsonl | --release oracle.jsonl | --syntax oracle.jsonl | --cases | --parse | --format-cases | --format oracle.jsonl | --names oracle.jsonl | --comments | --edited | --fixes | --lsp-cases | --lsp oracle.jsonl | --ask-cases | --ask oracle.jsonl]");
             std::process::exit(2);
         }
     }

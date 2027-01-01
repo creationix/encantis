@@ -634,8 +634,9 @@ pub struct Flow {
     /// other path, and nothing that is assumed of another place is held to
     /// what is here. It is no way out of a block all the same, as a
     /// `return` is: what stands there has its type, and is a branch's
-    /// value (reference 4.2).
-    pub trapped: bool,
+    /// value (reference 4.2). How many there are tells a branch that traps
+    /// from one in code that nothing reaches.
+    pub trapped: u32,
     /// Whether it is past a way out of the block: code that is read as if
     /// what is before it had gone on
     unreached: bool,
@@ -657,7 +658,7 @@ impl Flow {
     /// past a trap does, and what is said there is so of no place that is
     /// reached.
     pub fn reached(&self) -> bool {
-        !self.unreached && !self.trapped
+        !self.unreached && self.trapped == 0
     }
 
     /// Whether a variable has a value wherever this runs.
@@ -688,7 +689,7 @@ impl Flow {
         let assigned =
             (0..n).map(|i| self.assigned.get(i).copied().unwrap_or(false) && other.assigned.get(i).copied().unwrap_or(false)).collect();
         // (of two on which nothing runs, nothing does either)
-        let (trapped, unreached) = (self.trapped || other.trapped, self.unreached || other.unreached);
+        let (trapped, unreached) = (self.trapped.max(other.trapped), self.unreached || other.unreached);
         Flow { assigned, facts: self.facts.meet(&other.facts, made, one_sided), trapped, unreached }
     }
 }

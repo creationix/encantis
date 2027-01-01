@@ -1376,6 +1376,32 @@ Second is u32, which has no constructor: to convert a number write x as Second
 B is bool, which has no constructor: to convert a number write x as B
 ```
 
+So it does for a value that is no number.
+
+```ents
+type Point = (x: i32, y: i32)
+type Real = f32
+enum Side { Left, Right }
+func nothing() {}
+func f(p: Point, s: []u8, a: [2]f64, side: Side, b: bool) {
+  let c = f32(p)
+  let d = f64(s)
+  let e = Real(a)
+  let g = f32(side)
+  let h = f32(nothing())
+  let i = f32(b)
+}
+```
+
+```errors
+f32 is a primitive type, which has no constructor: to convert a value write x as f32
+f64 is a primitive type, which has no constructor: to convert a value write x as f64
+Real is f32, which has no constructor: to convert a number write x as Real
+f32 is a primitive type, which has no constructor: to convert a value write x as f32
+f32 is a primitive type, which has no constructor: to convert a value write x as f32
+f32 is a primitive type, which has no constructor: to convert a value write x to f32
+```
+
 Nor is an array made by calling its name.
 
 ```ents

@@ -9,7 +9,7 @@ use encantis_cli::optimize::{binaryen_version, optimize_by_plan, Mode};
 use encantis_cli::sourcemap::{with_source_map, Build, Mapped};
 use encantis_core::load::{Given, Loader, Sources};
 use encantis_core::wasm::emit::emit;
-use encantis_core::{compile_sources, Options};
+use encantis_core::{compile_placed, Options};
 use encantis_tools::maps::{check, printed, read, wrong, MODES};
 use encantis_tools::spec::{all_cases, repo_root};
 use wasmtime::{Config, Engine, Linker, Module, OptLevel, Store, Val, WasmBacktrace};
@@ -158,14 +158,14 @@ fn sources(files: &[(&str, &str)]) -> Sources {
 
 /// The module of a program, and with its map.
 fn built(sources: &Sources, mode: Option<Mode>, options: Options) -> (Vec<u8>, Mapped) {
-    let compiled = compile_sources(sources, Options { places: true, ..options });
+    let (compiled, places) = compile_placed(sources, options);
     let module = compiled.module.unwrap_or_else(|| panic!("{:?}", compiled.diagnostics));
     let unoptimized = emit(&module);
     let (wasm, plan) = match mode {
         None => (unoptimized.clone(), None),
         Some(mode) => optimize_by_plan(&unoptimized, mode).unwrap(),
     };
-    let build = Build { sources, module: &module, places: &compiled.places, unoptimized: &unoptimized, wasm: &wasm, plan };
+    let build = Build { sources, module: &module, places: &places, unoptimized: &unoptimized, wasm: &wasm, plan };
     let mapped = with_source_map(&build, "/app/out/a.wasm").unwrap();
     (wasm, mapped)
 }

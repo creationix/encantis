@@ -8,13 +8,22 @@
 //! (`encantis/readFile`). A request that needs one waits, and is answered
 //! again from its start once that is there, so nothing is half done.
 
+mod branches;
+mod calls;
+mod complete;
 mod document;
 mod folding;
+mod hints;
+mod hover;
 mod links;
+mod names;
+mod others;
 mod outline;
+mod scope;
 mod text;
 mod tokens;
 pub mod uri;
+mod words;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -22,11 +31,14 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use serde_json::{json, Value};
 
 use document::Document;
+use encantis_core::load::Given;
+use others::{Files, Imports};
 use outline::Kind;
 use text::Encoding;
 
 /// The two requests the server makes: `{ folders }` in and a list of URIs
-/// out, and `{ uri }` in and a text or null out.
+/// out, and `{ uri }` in and `{ text, uri }` or null out. That second URI is
+/// the file's own, where links are followed.
 pub const FIND_FILES: &str = "encantis/findFiles";
 pub const READ_FILE: &str = "encantis/readFile";
 
@@ -43,7 +55,10 @@ enum Code {
     InvalidParams = -32602,
     InternalError = -32603,
     NotInitialized = -32002,
+    /// A request that is right, of something that cannot be done
+    RequestFailed = -32803,
     Cancelled = -32800,
+    ContentModified = -32801,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,9 +85,17 @@ struct Request {
     method: String,
     params: Value,
     files: Option<Vec<String>>,
-    texts: BTreeMap<String, Option<String>>,
+    /// What was read, by the URIs it was asked for by
+    texts: BTreeMap<String, Option<Given>>,
     /// The questions not answered yet, by the ids they went out with
     waits_for: BTreeMap<u64, Question>,
+}
+
+impl Request {
+    /// The document it is about.
+    fn about(&self) -> Option<&str> {
+        ["/textDocument/uri", "/item/uri"].iter().find_map(|path| self.params.pointer(path)?.as_str())
+    }
 }
 
 /// Why a request has no answer.
@@ -84,6 +107,8 @@ enum Stop {
 pub struct Server {
     phase: Phase,
     encoding: Encoding,
+    /// Whether an edit can say which version of a document it is of
+    versioned: bool,
     /// The workspace's folders, by their URIs
     folders: Vec<String>,
     /// The open documents, by their URIs, and the version of each
@@ -109,6 +134,7 @@ impl Server {
         Server {
             phase: Phase::New,
             encoding: Encoding::default(),
+            versioned: false,
             folders: Vec::new(),
             documents: BTreeMap::new(),
             changed: BTreeSet::new(),
@@ -187,7 +213,7 @@ impl Server {
             (Phase::Running, "initialize") => (Code::InvalidRequest, "initialize is asked once"),
             (Phase::Running, "shutdown") => {
                 self.phase = Phase::Shut;
-                self.cancel(|_| true, out);
+                self.end(|_| true, Code::Cancelled, "cancelled", out);
                 out.push(response(id, Value::Null));
                 return;
             }
@@ -204,6 +230,7 @@ impl Server {
         let offered = params.pointer("/capabilities/general/positionEncodings").and_then(Value::as_array);
         let known = offered.into_iter().flatten().filter_map(Value::as_str).find_map(Encoding::named);
         self.encoding = known.unwrap_or_default();
+        self.versioned = params.pointer("/capabilities/workspace/workspaceEdit/documentChanges") == Some(&json!(true));
         self.folders = uris(params.get("workspaceFolders"));
         if self.folders.is_empty() {
             self.folders.extend(params.get("rootUri").and_then(Value::as_str).map(String::from));
@@ -213,14 +240,24 @@ impl Server {
                 "positionEncoding": self.encoding.name(),
                 // (2: each change is sent as the range it replaces)
                 "textDocumentSync": { "openClose": true, "change": 2 },
+                "callHierarchyProvider": true,
+                "codeActionProvider": { "codeActionKinds": ["quickfix"] },
+                "completionProvider": { "triggerCharacters": ["."] },
+                "definitionProvider": true,
                 "documentFormattingProvider": true,
+                "documentHighlightProvider": true,
                 "documentLinkProvider": { "resolveProvider": false },
                 "documentSymbolProvider": true,
                 "foldingRangeProvider": true,
+                "hoverProvider": true,
+                "inlayHintProvider": true,
+                "referencesProvider": true,
+                "renameProvider": { "prepareProvider": true },
                 "semanticTokensProvider": {
                     "legend": { "tokenTypes": tokens::TYPES, "tokenModifiers": tokens::MODIFIERS },
                     "full": true,
                 },
+                "signatureHelpProvider": { "triggerCharacters": ["(", ","] },
                 "workspaceSymbolProvider": true,
                 "workspace": { "workspaceFolders": { "supported": true, "changeNotifications": true } },
             },
@@ -237,6 +274,11 @@ impl Server {
         }
         let uri = params.pointer("/textDocument/uri").and_then(Value::as_str);
         let version = params.pointer("/textDocument/version").cloned().unwrap_or_default();
+        // (what is asked of a text names places in it, and its answer may
+        // write in it)
+        if uri.is_some() {
+            self.end(|request| request.about() == uri, Code::ContentModified, "the document has changed", out);
+        }
         match (method, uri) {
             ("textDocument/didOpen", Some(uri)) => {
                 let text = params.pointer("/textDocument/text").and_then(Value::as_str).unwrap_or_default();
@@ -246,8 +288,7 @@ impl Server {
             ("textDocument/didChange", Some(uri)) => {
                 let changes = params.get("contentChanges").and_then(Value::as_array);
                 if let (Some(open), Some(changes)) = (self.documents.get_mut(uri), changes) {
-                    open.0 = version;
-                    open.1.change(changes);
+                    *open = (version, open.1.changed(changes));
                     self.changed.insert(uri.to_string());
                 }
             }
@@ -259,7 +300,7 @@ impl Server {
             }
             ("$/cancelRequest", _) => {
                 let id = params.get("id");
-                self.cancel(|request| Some(request) == id, out);
+                self.end(|request| Some(&request.id) == id, Code::Cancelled, "cancelled", out);
             }
             ("workspace/didChangeWorkspaceFolders", _) => {
                 let removed = uris(params.pointer("/event/removed"));
@@ -270,15 +311,15 @@ impl Server {
         }
     }
 
-    /// Ends the requests that wait. One that is answered already is no
-    /// longer here, and a cancel of it says nothing.
-    fn cancel(&mut self, which: impl Fn(&Value) -> bool, out: &mut Vec<Value>) {
+    /// Ends requests that wait. One that is answered already is no longer
+    /// here, and a cancel of it says nothing.
+    fn end(&mut self, which: impl Fn(&Request) -> bool, code: Code, why: &str, out: &mut Vec<Value>) {
         self.waiting.retain(|request| {
-            let cancelled = which(&request.id);
-            if cancelled {
-                out.push(refusal(request.id.clone(), Code::Cancelled, "cancelled"));
+            let ended = which(request);
+            if ended {
+                out.push(refusal(request.id.clone(), code, why));
             }
-            !cancelled
+            !ended
         });
     }
 
@@ -309,7 +350,7 @@ impl Server {
     fn answered(&mut self, id: &Value, result: Value, out: &mut Vec<Value>) {
         let mut waiting = self.waiting.iter_mut().enumerate();
         let found = id.as_u64().and_then(|id| waiting.find_map(|(i, request)| Some((i, request.waits_for.remove(&id)?, request))));
-        // (the request it was for may be cancelled)
+        // (the request it was for may have ended)
         let Some((i, question, request)) = found else { return };
         match question {
             Question::Files => {
@@ -317,7 +358,9 @@ impl Server {
                 request.files = Some(listed.map(String::from).collect());
             }
             Question::Text(uri) => {
-                request.texts.insert(uri, result.as_str().map(String::from));
+                let said = |what: &str| result[what].as_str().map(String::from);
+                let file = said("text").map(|text| Given { text, is: said("uri").unwrap_or(uri.clone()) });
+                request.texts.insert(uri, file);
             }
         }
         if request.waits_for.is_empty() {
@@ -327,23 +370,125 @@ impl Server {
     }
 
     fn answer(&self, request: &Request) -> Result<Value, Stop> {
-        let about: fn(&Document) -> Value = match request.method.as_str() {
+        let about: fn(&Document, &Value) -> Result<Value, String> = match request.method.as_str() {
             "workspace/symbol" => return self.workspace_symbols(request),
-            "textDocument/documentLink" => links::links,
-            "textDocument/documentSymbol" => outline::symbols,
-            "textDocument/foldingRange" => folding::folding,
-            "textDocument/formatting" => Document::formatting,
-            "textDocument/semanticTokens/full" => tokens::tokens,
+            "callHierarchy/incomingCalls" => |document, params| Ok(calls::incoming(document, params)),
+            "callHierarchy/outgoingCalls" => |document, params| Ok(calls::outgoing(document, params)),
+            "textDocument/codeAction" => |document, params| Ok(document.code_actions(params)),
+            "textDocument/completion" => |document, params| Ok(complete::completion(document, params)),
+            "textDocument/definition" => |document, params| Ok(names::definition(document, params)),
+            "textDocument/documentHighlight" => |document, params| Ok(names::highlights(document, params)),
+            "textDocument/documentLink" => |document, _| Ok(links::links(document)),
+            "textDocument/documentSymbol" => |document, _| Ok(outline::symbols(document)),
+            "textDocument/foldingRange" => |document, _| Ok(folding::folding(document)),
+            "textDocument/formatting" => |document, _| Ok(document.formatting()),
+            "textDocument/hover" => |document, params| Ok(hover::hover(document, params)),
+            "textDocument/inlayHint" => |document, params| Ok(hints::hints(document, params)),
+            "textDocument/prepareCallHierarchy" => |document, params| Ok(calls::prepare(document, params)),
+            "textDocument/prepareRename" => names::prepare_rename,
+            "textDocument/references" => |document, params| Ok(names::references(document, params)),
+            "textDocument/rename" => names::rename,
+            "textDocument/semanticTokens/full" => |document, _| Ok(tokens::tokens(document)),
+            "textDocument/signatureHelp" => |document, params| Ok(calls::signature_help(document, params)),
             method => return Err(Stop::Error(Code::MethodNotFound, format!("there is no {method} here"))),
         };
-        let Some(uri) = request.params.pointer("/textDocument/uri").and_then(Value::as_str) else {
+        let Some(uri) = request.about() else {
             return Err(Stop::Error(Code::InvalidParams, "a request about a document names it: textDocument.uri".to_string()));
         };
         // A document that is not open is answered for as an empty one
-        Ok(match self.documents.get(uri) {
-            Some((_, document)) => about(document),
-            None => about(&Document::new(uri, String::new(), self.encoding)),
-        })
+        let empty = (Value::Null, Document::new(uri, String::new(), self.encoding));
+        let (version, document) = self.documents.get(uri).unwrap_or(&empty);
+        let program = match request.method.as_str() {
+            "textDocument/prepareRename" | "textDocument/rename" => self.in_its_program(request, document)?,
+            _ => None,
+        };
+        let document = program.as_ref().unwrap_or(document);
+        let mut answer = about(document, &request.params).map_err(|why| Stop::Error(Code::RequestFailed, why))?;
+        match request.method.as_str() {
+            "textDocument/rename" if !answer.is_null() => {
+                self.hold_others(request, document, &answer)?;
+                answer = self.edit(uri, version, answer);
+            }
+            "textDocument/codeAction" => {
+                for action in answer.as_array_mut().into_iter().flatten() {
+                    action["edit"] = self.edit(uri, version, action["edit"].take());
+                }
+            }
+            _ => {}
+        }
+        Ok(answer)
+    }
+
+    /// Some files with all that they import, and the open ones: each as it is
+    /// open, or as it was read.
+    fn files(&self, request: &Request, root: &str, from: &[String]) -> Result<(Files, Imports), Stop> {
+        let here = |uri: &str| uri::path(uri).filter(|(other, _)| *other == root).map(|(_, path)| path);
+        let mut files = Files::new();
+        for (uri, file) in &request.texts {
+            let Some(path) = here(uri) else { continue };
+            let is = |file: &Given| here(&file.is).unwrap_or(path.clone());
+            let file = file.as_ref().map(|file| Given { text: file.text.clone(), is: is(file) });
+            files.insert(path, file);
+        }
+        let read: BTreeSet<String> = files.keys().cloned().collect();
+        // (one that is open may have no file yet, or is read by a link)
+        let mut open: Vec<String> = Vec::new();
+        for (path, document) in self.documents.iter().filter_map(|(uri, (_, document))| Some((here(uri)?, document))) {
+            let text = document.source().to_string();
+            let is = files.get(&path).and_then(Option::as_ref).map_or(path.clone(), |file| file.is.clone());
+            files.values_mut().flatten().filter(|file| file.is == is).for_each(|file| file.text = text.clone());
+            files.insert(path.clone(), Some(Given { text, is }));
+            open.push(path);
+        }
+        let imports = others::imports(&files);
+        let wanted = others::reached(&imports, from.iter().chain(&open).map(String::as_str));
+        let unread = wanted.iter().filter(|path| !read.contains(**path));
+        let unread: Vec<Question> = unread.map(|path| Question::Text(uri::at(root, path))).collect();
+        match unread.is_empty() {
+            true => Ok((files, imports)),
+            false => Err(Stop::Needs(unread)),
+        }
+    }
+
+    /// The document with the files that it imports, where it imports any. A
+    /// name of it may be one of theirs.
+    fn in_its_program(&self, request: &Request, document: &Document) -> Result<Option<Document>, Stop> {
+        let Some((root, own)) = uri::path(&document.uri) else { return Ok(None) };
+        if others::imported(document.reading(), &own).is_some_and(|files| files.is_empty()) {
+            return Ok(None);
+        }
+        let (files, _) = self.files(request, root, &[])?;
+        Ok(Some(document.beside(own, files)))
+    }
+
+    /// Refuses a rename that would leave another file behind: of the open
+    /// documents as they are open, of the workspace's other files, and of
+    /// what these import.
+    fn hold_others(&self, request: &Request, document: &Document, edits: &Value) -> Result<(), Stop> {
+        let Some(name) = names::goes_out(document, &request.params) else { return Ok(()) };
+        let Some((root, own)) = uri::path(&document.uri) else { return Ok(()) };
+        let listed: &[String] = match &request.files {
+            Some(files) => files,
+            None if self.folders.is_empty() => &[],
+            None => return Err(Stop::Needs(vec![Question::Files])),
+        };
+        let listed = listed.iter().filter_map(|uri| uri::path(uri)).filter(|(other, _)| *other == root).map(|(_, path)| path);
+        let (files, imports) = self.files(request, root, &listed.collect::<Vec<_>>())?;
+        let written = edits.as_array().into_iter().flatten().rev();
+        let changes: Vec<Value> = written.map(|edit| json!({ "range": edit["range"], "text": edit["newText"] })).collect();
+        let new = request.params["newName"].as_str().unwrap_or_default();
+        let after = document.changed(&changes);
+        others::hold(&files, &imports, (&own, after.source()), &name, new).map_err(|why| Stop::Error(Code::RequestFailed, why))
+    }
+
+    /// The edits of a document as a client takes them: with the version
+    /// they are of, where it can.
+    fn edit(&self, uri: &str, version: &Value, edits: Value) -> Value {
+        if self.versioned {
+            json!({ "documentChanges": [{ "textDocument": { "uri": uri, "version": version }, "edits": edits }] })
+        } else {
+            json!({ "changes": { uri: edits } })
+        }
     }
 
     /// The declarations whose names have the letters of the query, in their
@@ -367,8 +512,8 @@ impl Server {
             if found.len() >= MOST_SYMBOLS {
                 break;
             }
-            if let Some(Some(text)) = request.texts.get(uri) {
-                search(&Document::new(uri, text.clone(), self.encoding), &query, &mut found);
+            if let Some(Some(file)) = request.texts.get(uri) {
+                search(&Document::new(uri, file.text.clone(), self.encoding), &query, &mut found);
             }
         }
         Ok(Value::Array(found))

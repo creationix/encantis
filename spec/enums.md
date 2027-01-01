@@ -1031,6 +1031,40 @@ enum Box { Full(n: Missing), Empty }
 unknown type 'Missing'
 ```
 
+The variants of the enum itself are no names there yet: not in a length, nor in a range.
+
+```ents
+enum Shape { Dot, Line(points: *[Line]u8) }
+```
+
+```errors
+unknown identifier 'Line'
+```
+
+```ents
+enum Shape { Dot, Line(points: *[Dot as u32]u8) }
+```
+
+```errors
+unknown identifier 'Dot'
+```
+
+```ents
+enum Shape { Dot, Line(points: *[Line(1)]u8) }
+```
+
+```errors
+unknown identifier 'Line'
+```
+
+```ents
+enum Shape { Dot, Line(points: u32#(Dot)) }
+```
+
+```errors
+unknown identifier 'Dot'
+```
+
 ## Operators
 
 An enum whose variants are all unit variants is compared with `==` and `!=`: two values are equal where they are the same variant.

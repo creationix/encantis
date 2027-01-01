@@ -17,7 +17,7 @@ use super::amount::{Amount, Ends, FloatStep, Side, Step};
 use super::consts::LitSet;
 use super::count::{Answer, Count};
 use super::hir::FuncId;
-use crate::syntax::ast::BinOp;
+use crate::syntax::ast::{BinOp, Name};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TyId(u32);
@@ -40,6 +40,10 @@ pub enum Brand {
     /// `[Name]T`: the brand is what indexes the table
     Table(TyId),
 }
+
+/// What stands in a message for a type that is refused: no source has it,
+/// and no message with it is said.
+pub const NO_TYPE: char = '\u{3}';
 
 /// So far below 0 lies the least number of a type.
 const BELOW: u64 = 1 << 63;
@@ -251,12 +255,30 @@ pub struct Variant {
     pub name: String,
     /// Of a payload variant: the struct of its fields, a `Tuple`
     pub payload: Option<TyId>,
+    /// Where it is declared (`Field::at`)
+    pub at: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Field {
     pub name: Option<String>,
     pub ty: TyId,
+    /// Where its name is declared, as a type or a literal is written. It is
+    /// a name as a type's is: taken out it is 0, which no field is at, and
+    /// two types that are written apart are the same.
+    pub at: u32,
+}
+
+impl Field {
+    /// A field that is written.
+    pub fn new(name: Option<&Name>, ty: TyId) -> Field {
+        Field { name: name.map(|name| name.text.clone()), ty, at: name.map_or(0, |name| name.span.start) }
+    }
+
+    /// A part of a tuple.
+    pub fn part(ty: TyId) -> Field {
+        Field::new(None, ty)
+    }
 }
 
 /// The fields of a tuple or a struct, and how they lie in memory (reference
@@ -330,7 +352,7 @@ impl Fields {
 
     /// The same fields with other types, laid out the same way.
     pub fn with(&self, mut ty: impl FnMut(&Field) -> TyId) -> Fields {
-        self.of(self.list.iter().map(|f| Field { name: f.name.clone(), ty: ty(f) }).collect())
+        self.of(self.list.iter().map(|f| Field { ty: ty(f), ..f.clone() }).collect())
     }
 
     /// Other fields, laid out the way these are.
@@ -467,8 +489,9 @@ pub struct Types {
     /// For the plain form of a declared type that names itself: the name's
     /// own stand-in (`TyKind::Rec`), which a pointer to that form points to
     folded: HashMap<TyId, TyId>,
-    /// The name each brand is declared by, by the number of its declaration
-    brands: HashMap<u32, String>,
+    /// The name each brand is declared by, and the file that declares it, by
+    /// the number of its declaration
+    brands: HashMap<u32, (String, String)>,
     /// The type each stand-in is, once that is known
     closed: HashMap<TyId, TyId>,
     /// The types that are open, in the order they are made: each is of
@@ -683,7 +706,8 @@ impl Types {
             open: false,
         };
         match kind {
-            TyKind::Error | TyKind::Unsure => scalar(0, 0),
+            // (it has some size)
+            TyKind::Error | TyKind::Unsure => scalar(0, 1),
             TyKind::Bool => scalar(1, 1),
             TyKind::Int { bits, signed, bound: Some(bound) } => {
                 let unranged = self.intern(TyKind::Int { bits: *bits, signed: *signed, bound: None });
@@ -711,7 +735,7 @@ impl Types {
                 // it is declared by, and its range where a variable holds
                 // it: it is the brand of the plain type it is of
                 let declared = match brand {
-                    Brand::Declared(id) => &self.brands[id],
+                    Brand::Declared(id) => &self.brands[id].0,
                     _ => name,
                 };
                 let plain = if (declared, facts.plain, plain_brand) == (name, *of, *brand) {
@@ -775,7 +799,7 @@ impl Types {
                 }
                 facts.held = facts.parts;
                 // (its parts end a type that names itself, as an address does)
-                let plain = |parts: &Fields| parts.of(parts.iter().map(|f| Field { name: None, ty: self.behind(f.ty) }).collect());
+                let plain = |parts: &Fields| parts.of(parts.iter().map(|f| Field::part(self.behind(f.ty))).collect());
                 let plain = TyKind::Func { params: plain(params), results: plain(results) };
                 if plain != *kind {
                     facts.plain = self.intern(plain);
@@ -851,7 +875,7 @@ impl Types {
                     facts.unsure |= of.is_some_and(|of| of.unsure);
                     facts.address |= of.is_some_and(|of| of.address);
                     facts.open |= of.is_some_and(|of| of.open);
-                    plain.push(Variant { name: variant.name.clone(), payload: of.map(|of| of.plain) });
+                    plain.push(Variant { name: variant.name.clone(), payload: of.map(|of| of.plain), at: 0 });
                 }
                 facts.registers = widest.saturating_add(1);
                 facts.laid = laid.saturating_add(tag);
@@ -886,7 +910,8 @@ impl Types {
                 // (each element of an array of it is aligned too)
                 facts.laid = fields.next(facts.laid, facts.align);
                 facts.size = known.then_some(facts.laid);
-                let plain = fields.with(|f| self.facts[f.ty.0 as usize].plain);
+                let mut plain = fields.with(|f| self.facts[f.ty.0 as usize].plain);
+                plain.iter_mut().for_each(|field| field.at = 0);
                 let unranged = fields.with(|f| self.facts[f.ty.0 as usize].unranged);
                 if plain != *fields {
                     facts.plain = self.intern(TyKind::Tuple(plain));
@@ -1199,8 +1224,10 @@ impl Types {
     fn holds(&self, asked: Asked, from: TyId, to: TyId) -> bool {
         let mut todo = vec![(asked, from, to)];
         let mut met: Option<std::collections::HashSet<(Asked, TyId, TyId)>> = None;
+        // (what is refused converts as anything would)
+        let widens = asked == Asked::Widens;
         while let Some((asked, from, to)) = todo.pop() {
-            if self.alike(from, to) {
+            if self.alike(from, to) || widens && (from.is_error() || to.is_error()) {
                 continue;
             }
             let (f, t) = (&self.facts[from.0 as usize], &self.facts[to.0 as usize]);
@@ -1750,8 +1777,9 @@ impl Types {
     }
     /// `type Name = brand T`: a type of its own, held as `of` is.
     /// `declared`: the number of the declaration, among those of types.
-    pub fn branded(&mut self, name: &str, of: TyId, declared: u32) -> TyId {
-        self.brands.insert(declared, name.to_string());
+    /// `file`: whose it is, as a message names that.
+    pub fn branded(&mut self, name: &str, of: TyId, declared: u32, file: String) -> TyId {
+        self.brands.insert(declared, (name.to_string(), file));
         self.intern(TyKind::Named { name: name.to_string(), of, brand: Brand::Declared(declared) })
     }
     /// A declared type under another name, which another module has for it.
@@ -1776,7 +1804,7 @@ impl Types {
                 self.array(units.count().expect("a number of a type"), TyId::UNIT)
             }
         });
-        let args = args.map(|ty| Field { name: None, ty }).collect();
+        let args = args.map(|ty| Field::new(None, ty)).collect();
         let args = self.tuple(Fields::packed(args));
         self.intern(TyKind::Named { name: name.to_string(), of, brand: Brand::Applied(number, args) })
     }
@@ -1834,9 +1862,14 @@ impl Types {
     /// name there: none for one that a generic type gives, or a table.
     pub fn declared_brand(&self, ty: TyId) -> Option<(u32, &str)> {
         match self.written(self.brand(ty)?) {
-            TyKind::Named { brand: Brand::Declared(id), .. } => Some((*id, &self.brands[id])),
+            TyKind::Named { brand: Brand::Declared(id), .. } => Some((*id, &self.brands[id].0)),
             _ => None,
         }
+    }
+
+    /// The file that declares the brand with a number, as a message names it.
+    pub fn brand_file(&self, declared: u32) -> &str {
+        &self.brands[&declared].1
     }
 
     /// The first two declared brands, at one place of two types, that are
@@ -2383,7 +2416,7 @@ impl Types {
     /// Whether a value of `from` is a value of `to` with nothing written: the
     /// same type, or a number that widens within its kind (reference 2.10).
     pub fn widens(&self, from: TyId, to: TyId) -> bool {
-        from.is_error() || to.is_error() || self.holds(Asked::Widens, from, to)
+        self.holds(Asked::Widens, from, to)
     }
 
     /// Whether a `from` is given where a `to` is wanted: a value of it is
@@ -2661,7 +2694,7 @@ impl Types {
     /// is written by.
     fn brand_in_key(&self, brand: Brand, name: &str, home: &dyn Fn(Home) -> String) -> String {
         match brand {
-            Brand::Declared(id) => format!("~{}:{}", home(Home::Declared(id)), self.brands[&id]),
+            Brand::Declared(id) => format!("~{}:{}", home(Home::Declared(id)), self.brands[&id].0),
             Brand::Applied(id, _) => format!("~{}:{}", home(Home::Applied(id)), in_key(name)),
             _ => format!("~:{}", in_key(name)),
         }
@@ -2690,7 +2723,7 @@ impl Types {
         names
     }
 
-    /// The type as a message shows it.
+    /// The type as a message shows it, with `NO_TYPE` for what is refused.
     pub fn show(&self, ty: TyId) -> String {
         // What is still to write: a type, or text between types
         enum Piece {
@@ -2716,7 +2749,8 @@ impl Types {
                 Piece::Type(ty) => ty,
             };
             match self.written(ty) {
-                TyKind::Error | TyKind::Unsure => out.push('?'),
+                TyKind::Error => out.push(NO_TYPE),
+                TyKind::Unsure => out.push('?'),
                 TyKind::None => out.push_str("none"),
                 TyKind::Bool => out.push_str("bool"),
                 TyKind::F32 => out.push_str("f32"),
@@ -2798,7 +2832,7 @@ impl Types {
                     // parentheses of its own: `() -> ((u32, u32))`)
                     match &results[..] {
                         [] => {}
-                        [Field { name: None, ty }] if !matches!(self.written(*ty), TyKind::Tuple(_)) => todo.push(Piece::Type(*ty)),
+                        [Field { name: None, ty, .. }] if !matches!(self.written(*ty), TyKind::Tuple(_)) => todo.push(Piece::Type(*ty)),
                         results => {
                             listed(results, &mut todo);
                             todo.push(Piece::Text("(".into()));

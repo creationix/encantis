@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 use super::check::{Assigned, Binding, Checker, Named, Scope, Symbol, TypeState};
 use super::consts::Const;
 use super::hir::{Expr, ExprKind, Init, LocalId, Place, Stmt, Ty};
+use super::names::{Kind, Thing};
 use super::types::{Brand, Field, Fields, TyId, TyKind, Variant};
 use super::values::{is_place, spoken, spoken_with, Given, GivenValue};
 use super::worked::Worked;
@@ -98,10 +99,12 @@ impl<'a> Checker<'a> {
                 let ty = self.type_part(field.ty);
                 refused |= ty.is_error();
                 self.payload_checks.push((ty, self.begins(field.name.as_ref(), field.ty), &variant.name.text));
-                fields.push(Field { name: field.name.as_ref().map(|n| n.text.clone()), ty });
+                fields.push(Field::new(field.name.as_ref(), ty));
             }
-            let payload = if fields.is_empty() || refused { None } else { Some(self.program.types.tuple(Fields::packed(fields))) };
-            variants.push(Variant { name: variant.name.text.clone(), payload });
+            let payload = if fields.is_empty() { None } else { Some(self.program.types.tuple(Fields::packed(fields))) };
+            variants.push(Variant { name: variant.name.text.clone(), payload, at: variant.name.span.start });
+            self.fields_declared(&variant.fields);
+            self.name_declared(&variant.name, Kind::Variant);
         }
         // A payload's fields are a struct's: each name once. (The enum is
         // still one: the first field of a name has it.)
@@ -118,14 +121,9 @@ impl<'a> Checker<'a> {
             self.error(decl.name.span.start, format!("enum '{}' has no variants", decl.name.text));
             return TyId::ERROR;
         }
-        if refused {
-            // (one that holds itself has said so, and is no enum to anything)
-            if let Some(Symbol::Type(id)) = self.lookup_symbol(&decl.name) {
-                if !matches!(self.type_decls[id], TypeState::Done(_)) {
-                    let names: Vec<String> = decl.variants.iter().map(|v| v.name.text.clone()).collect();
-                    self.payload_refused.insert(id, spoken_with(&names, "or"));
-                }
-            }
+        // (one that holds itself has said so, and is no enum to anything)
+        if refused && matches!(self.lookup_symbol(&decl.name), Some(Symbol::Type(id)) if matches!(self.type_decls[id], TypeState::Done(_)))
+        {
             return TyId::ERROR;
         }
         self.program.types.enumeration(variants)
@@ -162,14 +160,6 @@ impl<'a> Checker<'a> {
         Some(format!("'{}' is an enum: a value of it is one of its variants ({})", self.show(ty), spoken_with(&names, "or")))
     }
 
-    /// The same of the name of an enum that is refused for the type of a
-    /// payload's field: its variants are the ones it is written with.
-    pub fn refused_enum_as_value(&self, name: &ast::Name) -> Option<String> {
-        let Some(Symbol::Type(id)) = self.visible_symbol(name) else { return None };
-        let variants = self.payload_refused.get(&id)?;
-        Some(format!("'{}' is an enum: a value of it is one of its variants ({variants})", name.text))
-    }
-
     /// How a payload variant is written with its payload: its fields by
     /// name, or by type where they have none (`Rgb(r, g, b)`, `Number(f64)`).
     fn variant_form(&self, name: &str, payload: TyId) -> String {
@@ -178,8 +168,13 @@ impl<'a> Checker<'a> {
         format!("{name}({})", parts.join(", "))
     }
 
-    /// The variant of an enum of the module, where its enum has a type.
-    fn variant_of(&mut self, of: usize, index: u32) -> Option<(TyId, Variant)> {
+    /// The variant of an enum of the module, where its enum has a type. In
+    /// the enum's own payload it has none yet, and its variants are no names.
+    fn variant_of(&mut self, of: usize, index: u32, at: Span) -> Option<(TyId, Variant)> {
+        if matches!(self.type_decls[of], TypeState::Busy(..)) && !self.looking_below {
+            self.error(at.start, format!("unknown identifier '{}'", at.text(self.source)));
+            return None;
+        }
         let ty = self.type_decl(of);
         self.refused_there(ty);
         let variant = self.types().variants(ty)?.get(index as usize)?.clone();
@@ -189,7 +184,7 @@ impl<'a> Checker<'a> {
     /// A variant's name where a value is written: a unit variant is a value
     /// of its enum, and a payload variant's name alone is none.
     pub fn variant_value(&mut self, of: usize, index: u32, span: Span) -> Expr {
-        let Some((ty, variant)) = self.variant_of(of, index) else { return Expr::error(span) };
+        let Some((ty, variant)) = self.variant_of(of, index, span) else { return Expr::error(span) };
         if let Some(payload) = variant.payload {
             let form = self.variant_form(&variant.name, payload);
             self.error(span.start, format!("{} carries a payload: write {form}", variant.name));
@@ -201,7 +196,7 @@ impl<'a> Checker<'a> {
     /// `Rgb(1, 2, 3)`: a value of a payload variant, its fields given as a
     /// struct's are, by position or by name.
     pub fn variant_call(&mut self, name: &ast::Name, of: usize, index: u32, args: &'a [ast::Arg], span: Span) -> Expr {
-        let Some((ty, variant)) = self.variant_of(of, index) else {
+        let Some((ty, variant)) = self.variant_of(of, index, name.span) else {
             self.infer_args(args);
             return Expr::error(span);
         };
@@ -355,6 +350,7 @@ impl<'a> Checker<'a> {
             self.assign(local);
             self.bind_let(name, local);
             if let Some(copy) = self.copy_of(&value, ty, &name.text, word) {
+                self.holds_copy(name, &copy);
                 self.copies.insert(local, copy);
             }
             self.locals[local.0 as usize].reads = self.reads_in(branch, &name.text);
@@ -488,9 +484,12 @@ impl<'a> Checker<'a> {
         at: u32,
     ) -> Found {
         let none = Found { index: None, fields: None };
+        // (a pattern finds its variant in the type of the value)
         if value.is_error() {
+            self.name_of(name, Thing::Unknown);
             return none;
         }
+        self.name_used(name);
         let shown = self.show_ty(&value.ty);
         let of = match value.ty {
             Ty::Is(ty) if self.types().variants(ty).is_some() => Some(ty),
@@ -541,6 +540,8 @@ impl<'a> Checker<'a> {
             return none;
         };
         let found = |fields| Found { index: Some(index as u32), fields };
+        let declared = self.types().variants(ty).map_or(0, |variants| variants[index].at);
+        self.name_of(name, Thing::declared(declared));
         // A name alone tests the variant, whatever it carries
         if !called {
             return found(Some(Vec::new()));
@@ -577,7 +578,9 @@ impl<'a> Checker<'a> {
         let mut taken: HashSet<usize> = HashSet::new();
         for elem in elems {
             let LetPatternElem::Named { field: written, binding } = elem else { continue };
-            let Some(field) = self.types().field_named(payload, &written.text) else {
+            let field = self.types().field_named(payload, &written.text);
+            self.label_used(written, payload);
+            let Some(field) = field else {
                 let names: Vec<Option<String>> = self.types().fields(payload).unwrap_or_default().iter().map(|f| f.name.clone()).collect();
                 let hint = if names.iter().all(Option::is_none) {
                     ", whose fields have no names: give the parts by position".to_string()
@@ -668,6 +671,7 @@ impl<'a> Checker<'a> {
     /// Declares a name an `if let` binds, in the scope of its branch. What
     /// is wrong with the name is said already (`binding_clash`).
     fn bind_let(&mut self, name: &ast::Name, local: LocalId) {
+        self.variable_declared(name, Kind::Variable, local);
         let variable = &mut self.locals[local.0 as usize];
         (variable.bound, variable.plain_if_one) = (true, true);
         let first = self.taken(name).filter(|(kind, _)| *kind != "a function of the module");

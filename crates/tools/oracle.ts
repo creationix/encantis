@@ -77,8 +77,11 @@ const ofFiles = async (c: Case, out: Record<string, unknown>) => {
     return
   }
   const check = typecheckProgram(load.modules, c.path, { includeTests: true })
-  out.errors = [...check.results].flatMap(([file, { errors }]) => errors.map((e) => ({ message: e.message, file, ...lineCol(texts.get(file) as string, e.offset) })))
+  const said = (of: 'errors' | 'warnings') => [...check.results].flatMap(([file, result]) =>
+    result[of].map((e) => ({ message: e.message, file, ...lineCol(texts.get(file) as string, e.offset) })))
+  out.errors = said('errors')
   if (check.errors.length > 0) return
+  out.warnings = said('warnings')
   try {
     const { modules } = await loaded(false)
     const plain = typecheckProgram(modules, c.path, { includeTests: false })
@@ -100,6 +103,7 @@ for (const row of input.split('\n').filter(Boolean)) {
       const check = typecheck(parsed.module as never, { source: c.content })
       out.errors = check.errors.map((e: { message: string; offset: number }) => ({ message: e.message, ...lineCol(c.content, e.offset) }))
       if (check.errors.length === 0) {
+        out.warnings = check.warnings.map((w: { message: string; offset: number }) => ({ message: w.message, ...lineCol(c.content, w.offset) }))
         try {
           await writeModule(c, watOfSource(c.content, { checkHost: c.checkHost }), out)
           const tests = await runTestsOfSource(c.content, {}, { checkHost: c.checkHost })

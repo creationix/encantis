@@ -152,6 +152,8 @@ const ofOne = async (source: string, out: Record<string, unknown>) => {
   out.parse = parsed.errors.length > 0 ? parsed.errors[0].message : null
   if (parsed.errors.length > 0 || !parsed.module) return null
   const check = typecheck(parsed.module as never, { source })
+  // (it cannot tell, without the file that a name is imported from)
+  out.partial = check.partial
   out.errors = check.errors.map((e: { message: string; offset: number }) => ({ message: e.message, ...lineCol(source, e.offset) }))
   return async (checkHost: boolean) => {
     // (a module that has no test is checked the same without them)

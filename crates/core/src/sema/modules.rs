@@ -14,10 +14,13 @@ use std::collections::{HashMap, HashSet};
 use super::check::{Checker, DefState, Named, Symbol, TypeOfImport, TypeState};
 use super::generics::{is_generic, Given};
 use super::hir::{Func, FuncId, GlobalId, Import};
-use super::imports::{as_wat, known_as, text, Imported, What};
+use super::imports::{as_wat, known_as, said_at, text, warned_at, Imported, What};
 use super::memory::DataState;
+use super::names::Kind;
 use super::types::{Brand, Home, TyId, TyKind};
+use crate::diag::{Diagnostic, Severity};
 use crate::load::{name_of, path_from};
+use crate::order::sort_by_key;
 use crate::syntax::ast::{self, ImportKind};
 
 /// A name as it is written: its text, and where.
@@ -166,14 +169,17 @@ impl<'a> Checker<'a> {
         self.wasm_limits();
     }
 
-    /// What is wrong with the program, by its files: those a file imports
-    /// before it, with what the tests import where they do.
+    /// What is said of the program, by its files: those a file imports
+    /// before it, with what the tests import where they do. Of a file the
+    /// errors are in the order found, and the warnings in that of its text.
     pub(super) fn by_file(&mut self) {
         let mut rank = vec![0; self.sources.files.len()];
         for (i, file) in self.sources.in_order(true).into_iter().enumerate() {
             rank[file] = i;
         }
-        self.diagnostics.sort_by_key(|said| rank[self.sources.file_at(said.span.start)]);
+        let sources = self.sources;
+        let place = |said: &Diagnostic| if said.severity == Severity::Warning { said.span.start } else { 0 };
+        sort_by_key(&mut self.diagnostics, |said| (rank[sources.file_at(said.span.start)], place(said)));
     }
 
     /// The module being checked.
@@ -257,6 +263,7 @@ impl<'a> Checker<'a> {
     /// A place as a message says it: with its file where that is another
     /// than the one being checked.
     pub fn line_col(&self, at: u32) -> String {
+        let at = self.imported_at.get(&at).copied().unwrap_or(at);
         let (line, col) = self.sources.line_col(at);
         if self.is_here(at) {
             format!("{line}:{col}")
@@ -344,10 +351,22 @@ impl<'a> Checker<'a> {
     /// Declares a name of the module. Gives what has the name already, if
     /// something does, having said so.
     pub(super) fn declare(&mut self, name: &ast::Name, symbol: Symbol, at: u32) -> Option<Symbol> {
-        self.declare_as(name, symbol, at, None)
+        let held = self.declare_as(name, symbol, at, None);
+        if held.is_none() {
+            self.replaced_by(name, symbol, at);
+        }
+        held
+    }
+
+    /// A function of the module has the name of a builtin.
+    fn replaced_by(&mut self, name: &ast::Name, symbol: Symbol, at: u32) {
+        if matches!(symbol, Symbol::Func(_) | Symbol::Generic(_)) {
+            self.replaces_builtin(&name.text, at, "this module");
+        }
     }
 
     fn declare_as(&mut self, name: &ast::Name, symbol: Symbol, at: u32, imported: Option<(u32, &'a ast::ImportDecl)>) -> Option<Symbol> {
+        self.name_declared(name, Kind::of(symbol));
         let declared = Declared { name: name.text.clone(), symbol, at: name.span.start, imported };
         let module = self.names_mut();
         let Some(&first) = module.by_name.get(&name.text) else {
@@ -508,10 +527,14 @@ impl<'a> Checker<'a> {
             }
         };
         let is_new = !again && self.declare_as(&name, symbol.unwrap_or(Symbol::Other), place, Some((at, import))).is_none();
-        if let Some(Symbol::Func(_)) = symbol.filter(|_| is_new) {
-            self.no_primitive(&name, item.at);
+        let symbol = symbol?;
+        if is_new {
+            if let Symbol::Func(_) = symbol {
+                self.no_primitive(&name, item.at);
+            }
+            self.replaced_by(&name, symbol, warned_at(item, Some(symbol)));
         }
-        self.written_of(import, item, symbol?)
+        self.written_of(import, item, symbol)
     }
 
     /// What an import writes of a function or a global, for `import_types`.
@@ -555,7 +578,7 @@ impl<'a> Checker<'a> {
                 None
             }
         };
-        self.imported_at.insert(name.span.start);
+        self.imported_at.insert(name.span.start, said_at(item, &name));
         let mut symbol = symbol.unwrap_or(Symbol::Other);
         if let Some(imported) = self.written_of(import, item, symbol) {
             match imported.what {

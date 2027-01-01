@@ -139,7 +139,7 @@ pub fn called(source: &str, rng: &mut Rng) -> String {
     let options = options(&out);
     let Some(module) = compile(&out, options).module else { return out };
     let Ok(sources) = Sources::of("main.ents", &out) else { return out };
-    let program = sema::check(&sources, &sema::Options { tests: false, tested: &[] }).program;
+    let program = sema::check(&sources, &sema::Options { tests: false, tested: &[], asked: None }).program;
     let types = &program.types;
     let end = module.memory.map_or(0, |memory| u64::from(memory.pages) << 16);
     let mut value = |ty: TyId, edges: bool| -> Vec<String> {

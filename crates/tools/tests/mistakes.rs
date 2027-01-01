@@ -17,19 +17,50 @@ fn a_refused_test_is_a_bool() {
     assert_eq!(said("func f() -> i16 => 1 == 1.5\n"), ["integer and float literals do not mix: write 1.0", "cannot assign bool to i16"]);
 }
 
-/// A member that is refused is of no type, and none is shown for it.
+/// A member that is refused is of no type, and nothing is said that would
+/// show the type of what it is in, in an error or in the hint of one.
 #[test]
 fn a_refused_member_has_no_type() {
-    let alone = ["unknown identifier 'nope'"];
-    assert_eq!(said("func f() -> u32 => [nope]\n"), alone);
-    assert_eq!(said("func f(b: u64) -> bool => (b, nope)\n"), alone);
+    let unknown = "unknown identifier 'nope'";
+    assert_eq!(said("func f() -> [1]u32 => [nope]\n"), [unknown]);
+    assert_eq!(said("func f() -> u32 => [nope]\n"), [unknown]);
+    assert_eq!(said("func f(b: u64) -> bool => (b, nope)\n"), [unknown]);
+    for body in [
+        "let v = (nope, 1)  return v.x",
+        "let v = (1:u32, nope)  return v()",
+        "let v = [(nope, 1)]  return v + 1",
+        "let v = &(1, nope, 2.0)  return v.x",
+        "let v = if c { 1 } else { (nope, 1) }  return 1",
+        "return c.missing(nope)",
+    ] {
+        assert_eq!(said(&format!("func f(c: bool) -> u32 {{ {body} }}\n")), [unknown], "{body}");
+    }
+    assert_eq!(
+        said("func f(a: *[4]u8, i: u32#4, n: u32) -> u8 {\n  let v = (nope, i)\n  v.1 = n\n  return a[v.1]\n}\n"),
+        [unknown, "runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })"]
+    );
     assert_eq!(
         said("func f(a: *[4]u8, x: u32) { let v = if x == 1 { nope } elif x == 2 { a[0] } else { a } }\n"),
         [
-            "unknown identifier 'nope'",
+            unknown,
             "branches have different types: *[4]u8 and u8: give the value its type, as in let v: T = ..., and each branch is checked against T"
         ]
     );
+}
+
+/// What is read of a value whose type is refused where it is written has
+/// nothing of its own to say.
+#[test]
+fn what_a_refused_type_is_of_says_no_more() {
+    let program = |line: &str| said(&format!("data w = [nope, no]\nfunc is(p: *u8) -> bool => p.* == 1\nfunc f() {{ {line} }}\n"));
+    for line in ["let a = w[0]", "let b = &w[1]", "let c = w.u8[0]", "if is(&w[0]) { }"] {
+        assert_eq!(program(line), ["unknown identifier 'nope'", "unknown identifier 'no'"], "{line}");
+    }
+    let program =
+        |line: &str| said(&format!("func Vec(comptime T: type) -> type => (ptr: [*]mut U, len: T)\nfunc f(p: [*]mut u8) {{ {line} }}\n"));
+    for line in ["let a = sizeof(Vec(u32))", "let b = Vec(u32)(p, 0)", "let c = p as *Vec(u32)", "let d = (p, 0):Vec(u32)"] {
+        assert_eq!(program(line), ["unknown type 'U'"], "{line}");
+    }
 }
 
 /// A none in a literal that is refused is shown as what it is, where the

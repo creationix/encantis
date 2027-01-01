@@ -34,7 +34,7 @@ pub fn disturbed(source: &str, rng: &mut Rng) -> String {
 }
 
 /// What stands before a piece instead, and which piece it is.
-type Edit = (usize, String);
+pub(crate) type Edit = (usize, String);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Way {
@@ -81,7 +81,7 @@ impl Way {
 }
 
 /// The places of the tokens and comments, and of what is after the last.
-fn pieces(source: &str) -> Vec<Span> {
+pub(crate) fn pieces(source: &str) -> Vec<Span> {
     let mut pieces = Vec::new();
     let tokens = lex_noting(source, |comment| pieces.push(comment));
     pieces.extend(tokens.iter().map(|t| t.span));
@@ -90,12 +90,12 @@ fn pieces(source: &str) -> Vec<Span> {
 }
 
 /// The text before each piece.
-fn gaps<'a>(source: &'a str, pieces: &[Span]) -> Vec<&'a str> {
+pub(crate) fn gaps<'a>(source: &'a str, pieces: &[Span]) -> Vec<&'a str> {
     let ends = std::iter::once(0).chain(pieces.iter().map(|span| span.end));
     ends.zip(pieces).map(|(end, next)| &source[end as usize..next.start as usize]).collect()
 }
 
-fn apply(source: &str, pieces: &[Span], gaps: &[&str], edits: &[Edit]) -> String {
+pub(crate) fn apply(source: &str, pieces: &[Span], gaps: &[&str], edits: &[Edit]) -> String {
     let mut out = String::with_capacity(source.len() * 2);
     let mut edits = edits.iter().peekable();
     for (i, (piece, gap)) in pieces.iter().zip(gaps).enumerate() {
@@ -107,7 +107,7 @@ fn apply(source: &str, pieces: &[Span], gaps: &[&str], edits: &[Edit]) -> String
 
 /// Keeps the edits that all together change nothing the test looks at,
 /// leaving out one by one those that do.
-fn settle(edits: &[Edit], kept: &mut Vec<Edit>, same: &mut dyn FnMut(&[Edit]) -> bool) {
+pub(crate) fn settle(edits: &[Edit], kept: &mut Vec<Edit>, same: &mut dyn FnMut(&[Edit]) -> bool) {
     if edits.is_empty() {
         return;
     }

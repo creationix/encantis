@@ -10,6 +10,7 @@
 use num_traits::ToPrimitive;
 
 use crate::diag::Diagnostic;
+use crate::order::{sort, sort_by_key};
 use crate::sema::consts::{low_bits, Const};
 use crate::sema::count::Count;
 use std::collections::HashMap;
@@ -180,7 +181,7 @@ pub fn lower(program: &Program, build: &Build) -> Result<Module, Vec<Diagnostic>
     // value until the program sets it)
     let mut unset: Vec<Option<hir::Unset>> = vec![None; imported_globals as usize];
     let mut globals: Vec<(usize, &hir::Global)> = program.globals.iter().enumerate().filter(|(_, global)| !global.from_host).collect();
-    globals.sort_by_key(|(_, global)| global.at);
+    sort_by_key(&mut globals, |(_, global)| global.at);
     for (id, global) in globals {
         global_first[id] = global_types.len() as u32;
         let registers = program.types.val_types(global.ty);
@@ -327,7 +328,7 @@ pub fn lower(program: &Program, build: &Build) -> Result<Module, Vec<Diagnostic>
             module.memory = Some(Memory { pages: needed as u32, export: None });
         }
     }
-    exports.sort_by_key(|(at, _)| *at);
+    sort_by_key(&mut exports, |(at, _)| *at);
     module.exports = exports.into_iter().map(|(_, export)| export).collect();
     for helper in helpers {
         module.funcs.push(match helper {
@@ -538,7 +539,7 @@ const LENGTH_PLACE: u32 = 3;
 /// Assignments to memory, each before the ones it is inside of.
 fn innermost_first(stored: &[(u32, u32, u32)]) -> Vec<(u32, u32, u32)> {
     let mut stored = stored.to_vec();
-    stored.sort_by_key(|&(start, mid, end)| (end - start, start, mid));
+    sort_by_key(&mut stored, |&(start, mid, end)| (end - start, start, mid));
     stored.dedup();
     stored
 }
@@ -770,10 +771,10 @@ impl<'a> FuncLower<'a> {
         // function around it declares them), then the variables of the body
         // in the order they are declared
         let mut captures: Vec<&hir::Capture> = func.captures.iter().collect();
-        captures.sort_by_key(|c| c.outer);
+        sort_by_key(&mut captures, |c| c.outer);
         let captured = |i: usize| func.captures.iter().any(|c| c.local.0 as usize == i);
         let mut rest: Vec<usize> = (func.params..func.locals.len()).filter(|&i| !captured(i)).collect();
-        rest.sort_by_key(|&i| (func.locals[i].temp, func.locals[i].at, i));
+        sort_by_key(&mut rest, |&i| (func.locals[i].temp, func.locals[i].at, i));
         let order: Vec<(usize, u8)> = (0..func.params)
             .map(|i| (i, 0))
             .chain(captures.iter().map(|c| (c.local.0 as usize, 1)))
@@ -1044,7 +1045,7 @@ impl<'a> FuncLower<'a> {
         let class = |class: u8| (0..self.slots.len()).filter(|&i| self.slots[i].order.0 == class).filter(kept).collect::<Vec<usize>>();
         let mut declared = class(1);
         let stored = innermost_first(&self.stored_to);
-        declared.sort_by_key(|&i| (stands_at(&stored, self.slots[i].order.1), self.slots[i].order));
+        sort_by_key(&mut declared, |&i| (stands_at(&stored, self.slots[i].order.1), self.slots[i].order));
         // A local of a body put in at a call goes before the first declared
         // one that a `let` written at the call would go before
         let put_in = class(3);
@@ -1067,12 +1068,12 @@ impl<'a> FuncLower<'a> {
             let before = stamps.iter().position(|&stamp| stamp > call).unwrap_or(stamps.len());
             among.push((before as u32, first[&call], nth, i));
         }
-        among.sort();
+        sort(&mut among);
         for (nth, (before, _, _, i)) in among.into_iter().enumerate() {
             order.push((i, (1, 2 * before, nth as u32)));
         }
         order.extend(class(2).into_iter().map(|i| (i, (2, self.slots[i].order.1, self.slots[i].order.2))));
-        order.sort_by_key(|&(_, key)| key);
+        sort_by_key(&mut order, |&(_, key)| key);
         let mut to = vec![0; self.slots.len()];
         let (mut params, mut locals, mut temps) = (Vec::new(), Vec::new(), 0);
         let mut names = std::collections::HashSet::new();
@@ -1191,7 +1192,7 @@ impl<'a> FuncLower<'a> {
         let mut locals = vec![Vec::new(); callee.locals.len()];
         let (mut params, mut own) = (Vec::new(), Vec::new());
         let mut rest: Vec<usize> = (callee.params..callee.locals.len()).collect();
-        rest.sort_by_key(|&i| (callee.locals[i].at, i));
+        sort_by_key(&mut rest, |&i| (callee.locals[i].at, i));
         let mut claims = Claims::default();
         for i in (0..callee.params).chain(rest) {
             let local = &callee.locals[i];
@@ -1256,7 +1257,7 @@ impl<'a> FuncLower<'a> {
         // source, then what was added while it was written
         let mut own = replace(&mut self.own, was_own);
         let stored = innermost_first(&self.stored_to);
-        own.sort_by_key(|&(at, nth, slot)| (stands_at(&stored, at), nth, slot));
+        sort_by_key(&mut own, |&(at, nth, slot)| (stands_at(&stored, at), nth, slot));
         let added = replace(&mut self.scratch, scratch);
         let group: Vec<u32> = params.into_iter().chain(own.into_iter().map(|(.., slot)| slot)).chain(added).collect();
         for &slot in &group {

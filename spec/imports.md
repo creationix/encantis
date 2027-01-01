@@ -240,6 +240,24 @@ export func f() {
 'g' is already declared: a nested function cannot reuse the name of an import (first declared at 2:25)
 ```
 
+A type's name is taken in the same way, whatever the host cannot give:
+
+```ents
+type Size = u32
+import "env" "Size" type Size = u8
+enum Shape { Dot }
+import "env" (
+  "Shape" func Shape(comptime T: type) -> type
+  "Dot" func Dot(comptime T: type) -> type
+)
+```
+
+```errors
+'Size' is already declared (first declared at 1:6)
+'Shape' is already declared (first declared at 3:6)
+'Dot' is already declared (first declared at 3:14)
+```
+
 Each parameter of a signature has a name of its own, and so has each result, though no body reads the names of an import's:
 
 ```ents known-bug=#979

@@ -3682,6 +3682,38 @@ a function needs a name: func name(x: T) -> R => ...
 a function needs a name: func name(x: T) -> R => ...
 ```
 
+What is not written whole is one mistake: the body of a function with no name is checked, a variable with no type and no value is declared, and of two variables of one name the last has it.
+
+```ents
+func (x: bool) -> u32 {
+  let c = x + 1
+  return nope
+}
+func f() -> u32 {
+  let a u32 = 1
+  let b
+  return a + b
+}
+func g(c: bool) -> u32 {
+  if c {
+    let t: u32 = 1
+    let t: f32 = 1.0
+  }
+  return t
+}
+```
+
+```errors
+a function needs a name: func name(x: T) -> R => ...
+'+' cannot be applied to bool: cast it to an integer first
+unknown identifier 'nope'
+a declaration needs a type or a value
+'u32' is a type; a type can only be passed for a comptime parameter
+a declaration needs a type or a value
+'t' is already declared in this scope (first declared at 12:9)
+unknown identifier 't': the let at 13:9 is seen to the end of its block only
+```
+
 ## Operands that are no bool, and bools that are operands
 
 Each operand of `&&` and `||` is a bool, and each that is none is said. An operator says what it does not take of its left operand before its right, and a compound assignment of its variable first. A refused comparison is a bool all the same.

@@ -3,14 +3,17 @@
 //! where, and how it ends are the released command's
 //! (docs/design/rust-compiler.md, "Commands", lists each and what differs).
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
+use encantis_core::crosses::shared;
 use encantis_core::diag::Severity;
 use encantis_core::load::{path_from, Sources};
+use encantis_core::places::Code;
+use encantis_core::sema::{hir::Program, unchecked::Unchecked};
 use encantis_core::syntax::ast::{Ast, Decl, DeclKind, StmtKind};
-use encantis_core::wasm::{emit::emit, wat};
-use encantis_core::{compile_sources, syntax, Options};
+use encantis_core::wasm::{emit::emit, wat, Module};
+use encantis_core::{compile_placed, compile_sources, syntax, Options};
 use serde_json::json;
 
 use crate::args::{edit_distance, Args};
@@ -32,6 +35,7 @@ Usage: {COMMAND} <command> [options]
 
 Commands:
   check <file>                    Parse and check file for errors
+  check <file> --unchecked        List the places where the program is taken at its word
   compile <file> [-o out]         Compile file to WAT
   wasm <file> [-o out] [-O]       Compile file to WASM binary (-O optimizes)
   wasm <file> --release [--size]  Compile to the smallest WASM binary, or fail
@@ -78,8 +82,11 @@ Options:
                   a.wasm), for a browser's DevTools to show, step through and break in the
                   .ents source. The code is the same as without it, in every mode; the
                   module also gets its functions' names and the map's address
-  --json          Output as JSON (for check, test, --size, --functions, --compare
-                  and --expect)
+  --unchecked     With check: list each place of the program that nothing checks, in any
+                  build: an index of a many-pointer, a length stated for a slice, a
+                  pointer made from a number or to another type, and a cast to a range
+  --json          Output as JSON (for check, --unchecked, test, --size, --functions,
+                  --compare and --expect)
   --checks <mode> With lib: how memory accesses are checked (default auto: guard pages
                   on 64-bit, else bounds checks; none checks no load or store)
   --only <name>   With test: run only the test of this name, as the report prints it, or the
@@ -94,7 +101,7 @@ Options:
   --help          Show this help
   --version       Show the compiler version and the binaryen it optimizes with
 
-Not in this compiler yet: {}; --unchecked, -s
+Not in this compiler yet: {}; -s
 ",
         WAITING.join(", ")
     )
@@ -144,6 +151,9 @@ pub fn main(args: Vec<String>) -> ExitCode {
     if !args.only.is_empty() && command != "test" {
         return fail("--only is for test");
     }
+    if args.unchecked && command != "check" {
+        return fail("--unchecked is for check");
+    }
     // --strict-opt is a request to optimize; a release build is always strict.
     if args.strict_opt {
         args.optimize.get_or_insert(Mode::Optimize);
@@ -190,7 +200,7 @@ pub fn main(args: Vec<String>) -> ExitCode {
         return ExitCode::FAILURE;
     };
     match command.as_str() {
-        "check" => check(&input, args.json),
+        "check" => check(&input, &args),
         "compile" | "wasm" | "lib" => build(&input, &args),
         "run" => run(&input, &args),
         "test" => test(&args),
@@ -278,31 +288,32 @@ impl Said {
 /// A program that has a module.
 struct Built {
     sources: Sources,
-    module: encantis_core::wasm::Module,
-    /// (`Options::places`)
-    places: Vec<encantis_core::places::Code>,
+    module: Module,
+    program: Program,
+    /// (`compile_placed`, where they are asked for)
+    places: Vec<Code>,
     /// Its warnings: those of a file in the order of its text, after those of
     /// the files it imports
     warnings: Vec<Said>,
+    /// Where it is taken at its word
+    unchecked: Vec<(u32, Unchecked)>,
 }
 
 /// What the compiler makes of the program of an entry. Or what is wrong with
 /// its files; and where they can all be read its errors, and what the new
 /// compiler does not support yet, in the order found.
-fn checked(entry: &str, options: Options) -> Result<Built, Vec<Said>> {
+fn checked(entry: &str, options: Options, placed: bool) -> Result<Built, Vec<Said>> {
     let sources = crate::program::load(&resolve(entry), options.tests || options.test_proofs).map_err(|errors| {
         errors.into_iter().map(|e| Said { file: e.path, place: None, message: e.message, from: Vec::new() }).collect::<Vec<_>>()
     })?;
-    let compiled = compile_sources(&sources, options);
+    let (compiled, places) = match placed {
+        true => compile_placed(&sources, options),
+        false => (compile_sources(&sources, options), Vec::new()),
+    };
     let said = |warnings: bool| -> Vec<Said> {
-        let mut found: Vec<_> = compiled.diagnostics.iter().filter(|d| (d.severity == Severity::Warning) == warnings).collect();
-        if warnings {
-            for of_file in found.chunk_by_mut(|a, b| sources.file_at(a.span.start) == sources.file_at(b.span.start)) {
-                of_file.sort_by_key(|d| d.span.start);
-            }
-        }
+        let found = compiled.diagnostics.iter().filter(|d| (d.severity == Severity::Warning) == warnings);
         let place = |at: u32| (sources.files[sources.file_at(at)].path.clone(), sources.line_col(at));
-        let found = found.into_iter().map(|d| {
+        let found = found.map(|d| {
             let (file, at) = place(d.span.start);
             let from = d.required_from.iter().map(|&at| place(at)).collect();
             Said { file, place: Some(at), message: d.message.clone(), from }
@@ -311,7 +322,9 @@ fn checked(entry: &str, options: Options) -> Result<Built, Vec<Said>> {
     };
     let (errors, warnings) = (said(false), said(true));
     match compiled.module {
-        Some(module) if errors.is_empty() => Ok(Built { sources, module, places: compiled.places, warnings }),
+        Some(module) if errors.is_empty() => {
+            Ok(Built { sources, module, program: compiled.program, places, warnings, unchecked: compiled.unchecked })
+        }
         _ => Err(errors),
     }
 }
@@ -319,8 +332,8 @@ fn checked(entry: &str, options: Options) -> Result<Built, Vec<Said>> {
 /// The program of an entry, with its errors or its warnings printed to
 /// standard error: `file:line:col: message`. Warnings never fail the
 /// command, and are left out where there are errors.
-fn built(entry: &str, options: Options) -> Result<Built, ExitCode> {
-    match checked(entry, options) {
+fn built(entry: &str, options: Options, placed: bool) -> Result<Built, ExitCode> {
+    match checked(entry, options, placed) {
         Ok(built) => {
             built.warnings.iter().for_each(|said| said.print("warning: "));
             Ok(built)
@@ -332,33 +345,76 @@ fn built(entry: &str, options: Options) -> Result<Built, ExitCode> {
     }
 }
 
-fn check(input: &str, as_json: bool) -> ExitCode {
+/// A whole path as it is from the directory the command runs in. One on
+/// another drive stays whole.
+fn relative(path: &str) -> String {
+    let here = resolve(".");
+    let (from, to): (Vec<_>, Vec<_>) = (Path::new(&here).components().collect(), Path::new(path).components().collect());
+    let shared = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    if shared == 0 {
+        return path.to_string();
+    }
+    let up = from[shared..].iter().map(|_| Component::ParentDir);
+    up.chain(to[shared..].iter().copied()).collect::<PathBuf>().to_string_lossy().into_owned()
+}
+
+fn check(input: &str, args: &Args) -> ExitCode {
     if let Err(ended) = is_there(input) {
         return ended;
     }
-    let tests = Options { tests: true, ..Options::default() };
-    let counted = |built: &Built| (built.sources.files.len(), built.sources.ast.decls.len());
-    if as_json {
-        let all = |said: &[Said]| said.iter().map(Said::json).collect::<Vec<_>>();
-        return match checked(input, tests) {
-            Ok(built) => {
-                let (modules, declarations) = counted(&built);
-                println!("{}", json!({ "ok": true, "modules": modules, "declarations": declarations, "warnings": all(&built.warnings) }));
-                ExitCode::SUCCESS
-            }
-            Err(errors) => {
+    let all = |said: &[Said]| said.iter().map(Said::json).collect::<Vec<_>>();
+    // (what a program is taken at its word for is the program's, without its
+    // tests)
+    let built = match checked(input, Options { tests: !args.unchecked, ..Options::default() }, false) {
+        Ok(built) => built,
+        Err(errors) => {
+            if args.json {
                 println!("{}", json!(all(&errors)));
-                ExitCode::FAILURE
+            } else {
+                errors.iter().for_each(|said| said.print(""));
             }
-        };
-    }
-    match built(input, tests) {
-        Ok(built) => {
-            let (modules, declarations) = counted(&built);
-            println!("OK: {declarations} declarations across {modules} module{}", if modules > 1 { "s" } else { "" });
-            ExitCode::SUCCESS
+            return ExitCode::FAILURE;
         }
-        Err(ended) => ended,
+    };
+    if args.unchecked {
+        list_unchecked(&built, args.json);
+        return ExitCode::SUCCESS;
+    }
+    let (modules, declarations) = (built.sources.files.len(), built.sources.ast.decls.len());
+    if args.json {
+        println!("{}", json!({ "ok": true, "modules": modules, "declarations": declarations, "warnings": all(&built.warnings) }));
+    } else {
+        built.warnings.iter().for_each(|said| said.print("warning: "));
+        println!("OK: {declarations} declarations across {modules} module{}", if modules > 1 { "s" } else { "" });
+    }
+    ExitCode::SUCCESS
+}
+
+/// Where a program is taken at its word: in the entry, and then in the files
+/// it imports, each after those it imports itself.
+fn list_unchecked(built: &Built, as_json: bool) {
+    let Built { sources, unchecked, .. } = built;
+    let (mut listed, mut files) = (Vec::new(), 0);
+    for file in std::iter::once(0).chain(sources.in_order(false).into_iter().filter(|file| *file != 0)) {
+        let before = listed.len();
+        listed.extend(unchecked.iter().filter(|(at, _)| sources.file_at(*at) == file).map(|(at, what)| {
+            let (line, col) = sources.line_col(*at);
+            (sources.files[file].path.as_str(), line, col, what.text(), sources.line_text(*at).trim())
+        }));
+        files += usize::from(listed.len() > before);
+    }
+    if as_json {
+        let place = |(file, line, col, what, text): &(&str, u32, u32, &str, &str)| json!({ "file": file, "line": line, "col": col, "what": what, "text": text });
+        println!("{}", json!(listed.iter().map(place).collect::<Vec<_>>()));
+        return;
+    }
+    for (file, line, col, what, text) in &listed {
+        println!("{}:{line}:{col}: {what}: {text}", relative(file));
+    }
+    let s = |n: usize| if n > 1 { "s" } else { "" };
+    match listed.len() {
+        0 => println!("Nothing is unchecked"),
+        n => println!("{n} unchecked place{} in {files} file{}", s(n), s(files)),
     }
 }
 
@@ -447,9 +503,9 @@ fn build(input: &str, args: &Args) -> ExitCode {
     let test_proofs = shown.as_ref().is_some_and(|which| which == "proofs");
     // (what a module's functions are called is also known by where their
     // code is from: binaryen has only their numbers)
-    let places = args.source_map || args.functions || args.other.is_some();
-    let options = Options { tests: shown.is_some(), test_proofs, check_host: args.check_host, places, ..Options::default() };
-    let Built { sources, module, places, .. } = match built(input, options) {
+    let placed = args.source_map || args.functions || args.other.is_some();
+    let options = Options { tests: shown.is_some(), test_proofs, check_host: args.check_host, ..Options::default() };
+    let Built { sources, module, program, places, .. } = match built(input, options, placed) {
         Ok(built) => built,
         Err(ended) => return ended,
     };
@@ -510,6 +566,7 @@ fn build(input: &str, args: &Args) -> ExitCode {
             wasm2c: &wasm2c,
             version: VERSION,
             build,
+            shared: &shared(&program),
             check_host: args.check_host,
         };
         let written = clib::write_lib(&wasm, &lib).and_then(|files| Ok((files, lib.sources_written()?)));
@@ -670,7 +727,7 @@ fn run(input: &str, args: &Args) -> ExitCode {
         }
     } else {
         let options = Options { check_host: args.check_host, ..Options::default() };
-        match is_there(input).and_then(|()| built(input, options)) {
+        match is_there(input).and_then(|()| built(input, options, false)) {
             Ok(built) => emit(&built.module),
             Err(ended) => return ended,
         }
@@ -846,7 +903,7 @@ fn test(args: &Args) -> ExitCode {
     for file in &files {
         // A file that is not there or does not check prints its errors and
         // counts as one failure
-        let Ok(Built { sources, module, .. }) = built(file, options) else {
+        let Ok(Built { sources, module, .. }) = built(file, options, false) else {
             failed += 1;
             continue;
         };
@@ -940,6 +997,13 @@ mod tests {
     }
 
     #[test]
+    fn a_path_is_shown_from_here() {
+        for path in ["a.ents", "in/a.ents", "../a.ents"] {
+            assert_eq!(Path::new(&relative(&resolve(path))), Path::new(path));
+        }
+    }
+
+    #[test]
     fn what_is_written_is_beside_the_source() {
         assert_eq!(beside("dir/a.ents", ".wasm"), "dir/a.wasm");
         assert_eq!(beside("dir/a.ents", "-lib"), "dir/a-lib");
@@ -953,7 +1017,7 @@ mod tests {
         let file = |name: &str| dir.join(name).to_str().unwrap().to_string();
         std::fs::write(file("a.ents"), "export func f() -> u32 => 1").unwrap();
         std::fs::write(file("a.wasm.map"), "{}").unwrap();
-        let Ok(Built { sources, module, .. }) = built(&file("a.ents"), Options::default()) else { panic!("it compiles") };
+        let Ok(Built { sources, module, .. }) = built(&file("a.ents"), Options::default(), false) else { panic!("it compiles") };
         let wasm = emit(&module);
         // (built without places: what a map needs is not there)
         let build = sourcemap::Build { sources: &sources, module: &module, places: &[], unoptimized: &wasm, wasm: &wasm, plan: None };

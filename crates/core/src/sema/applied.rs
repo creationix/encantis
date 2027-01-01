@@ -20,12 +20,15 @@ use super::amount::{Side, Unknown};
 use super::check::{Checker, Symbol, TypeSource, TypeState};
 use super::generics::{joined_class, Given, GivenName};
 use super::hir::{Builtin, Expr, FuncId};
+use super::names::{Kind, Thing};
 use super::numbers::ForNumber;
 use super::types::{BrandArg, Class, Itself, TyId, TyKind, MAX_PARTS};
 use super::values::{need_between, Need};
 use crate::diag::{Diagnostic, Severity};
+use crate::order::sort;
 use crate::span::Span;
 use crate::syntax::ast::{self, ExprId, ParamKind, TypeArg, TypeKind};
+use crate::syntax::walk;
 
 /// How many applications may be inside one another, and how many characters
 /// the name of one may have, with the names of its arguments.
@@ -325,6 +328,7 @@ impl<'a> Checker<'a> {
     fn type_func_declared(&mut self, id: usize) {
         let (f, at) = (self.type_funcs[id].f, self.type_funcs[id].at);
         let said = self.diagnostics.len();
+        self.params_declared(&f.params);
         let lower = |name: &ast::Name| !name.text.starts_with(|c: char| c.is_ascii_uppercase());
         let mut taken = true;
         let params: Vec<TypeParam> = f
@@ -383,6 +387,7 @@ impl<'a> Checker<'a> {
             }
             let mut used = Vec::new();
             self.names_used(f.body, &mut used);
+            self.body_named(f, &used);
             let own = |name: &str| {
                 f.params.iter().any(
                     |p| matches!(&p.kind, ParamKind::Type { name: own, .. } | ParamKind::Value { name: Some(own), .. } if own.text == name),
@@ -741,7 +746,7 @@ impl<'a> Checker<'a> {
             let mut used = Vec::new();
             self.names_used(*ty, &mut used);
             let mut named: Vec<usize> = used.iter().filter_map(|used| index.get(used.name()).copied()).collect();
-            named.sort_unstable();
+            sort(&mut named);
             named.dedup();
             named
         };
@@ -900,13 +905,14 @@ impl<'a> Checker<'a> {
     /// Whether a type is an address or a slice, or an optional of one. None
     /// where that is not known from what is written.
     pub(super) fn leads_to_address(&self, ty: ast::TypeId) -> Option<bool> {
-        let mut ty = ty;
+        let (mut ty, mut met) = (ty, HashSet::new());
         loop {
             match self.led_by(ty) {
                 Lead::Known(ty) => return Some(self.types().takes_pointer(ty)),
                 Lead::Nothing => return None,
                 Lead::Written(written) => match &self.ast.ty(written).kind {
-                    TypeKind::Optional(of) => ty = *of,
+                    // (an optional of itself is of no address)
+                    TypeKind::Optional(of) if met.insert(*of) => ty = *of,
                     TypeKind::Pointer { .. } | TypeKind::ManyPointer { .. } | TypeKind::Slice { .. } => return Some(true),
                     TypeKind::Array { len: ast::ArrayLen::Expr(len), .. } => {
                         let slice = matches!(&self.ast.expr(*len).kind, ast::ExprKind::TypeName(brand) if self.names_a_slice(brand));
@@ -1005,6 +1011,7 @@ impl<'a> Checker<'a> {
         if self.applied.attempt.as_ref().is_some_and(|attempt| attempt.failed) {
             return TyId::ERROR;
         }
+        self.name_used(name);
         if self.given_type(name).is_some() {
             self.error(span.start, "a type parameter cannot be applied");
             return TyId::ERROR;
@@ -1197,6 +1204,23 @@ impl<'a> Checker<'a> {
         given.into_iter().collect()
     }
 
+    /// The names in the body of a generic type, which is resolved only
+    /// where it is applied.
+    fn body_named(&mut self, f: &'a ast::TypeFuncDecl, used: &[Used<'a>]) {
+        for Used::Type(name) | Used::Applied(name, ..) | Used::Value(name) in used {
+            match f.params.iter().filter_map(ast::Param::name).find(|param| param.text == name.text) {
+                Some(param) => self.name_of(name, Thing::Declared(param.span.start)),
+                None => self.name_used(name),
+            }
+        }
+        let ast = self.ast;
+        ast.all_of(walk::Part::Type(ast.ty(f.body)), &mut |part| {
+            if let walk::Part::Field(ast::Field { name: Some(name), .. }) = part {
+                self.name_declared(name, Kind::Field);
+            }
+        });
+    }
+
     /// The type that a parameter of a generic type declares. One that applies
     /// the generic type itself would be asked for again to find it, without
     /// end.
@@ -1229,7 +1253,8 @@ impl<'a> Checker<'a> {
         let generic = &self.type_funcs[id];
         let named = |i: usize| {
             let given = given[i].as_ref().filter(|given| !matches!(given, Given::Func(_)))?.clone();
-            Some(GivenName { name: generic.param_name(i).to_string(), at: generic.f.params[i].span.start, given })
+            let at = generic.f.params[i].name().map_or(0, |name| name.span.start);
+            Some(GivenName { name: generic.param_name(i).to_string(), at, given })
         };
         // (those that one names are listed with it: no other is looked at)
         match of {
@@ -1719,22 +1744,6 @@ impl<'a> Checker<'a> {
 
     // ------------------------------- a function that an argument's type names
 
-    /// The application in a parameter's type that is given a comptime
-    /// function parameter of the same function.
-    pub(super) fn application_given(&self, ty: ast::TypeId, func: &str) -> Option<ast::TypeId> {
-        match &self.ast.ty(ty).kind {
-            TypeKind::Apply { args, .. } => args.iter().any(|arg| self.names_ident(arg, func)).then_some(ty),
-            TypeKind::Pointer { to, .. } | TypeKind::ManyPointer { to, .. } => self.application_given(*to, func),
-            TypeKind::Optional(of) | TypeKind::Slice { of, .. } | TypeKind::Array { of, .. } => self.application_given(*of, func),
-            TypeKind::Composite(fields) => fields.iter().find_map(|field| self.application_given(field.ty, func)),
-            _ => None,
-        }
-    }
-
-    fn names_ident(&self, arg: &TypeArg, func: &str) -> bool {
-        matches!(arg, TypeArg::Value(e) if matches!(&self.ast.expr(*e).kind, ast::ExprKind::Ident(name) if name.text == func))
-    }
-
     /// The function that the type of an argument was made with, where the
     /// parameter's type writes this comptime function parameter.
     pub(super) fn function_in(&self, pattern: ast::TypeId, actual: TyId, func: &str) -> Option<FuncId> {
@@ -1755,7 +1764,7 @@ impl<'a> Checker<'a> {
             TypeKind::Composite(fields) => match (fields.as_slice(), types.kind(actual)) {
                 ([ast::Field { name: None, ty }], _) => self.function_in(*ty, actual, func),
                 (fields, TyKind::Tuple(held)) => {
-                    let gives = |field: &ast::Field| self.application_given(field.ty, func).is_some();
+                    let gives = |field: &ast::Field| self.ast.application_given(field.ty, func).is_some();
                     fields
                         .iter()
                         .zip(held.iter())
@@ -1766,7 +1775,7 @@ impl<'a> Checker<'a> {
             },
             TypeKind::Apply { name, args } => {
                 let Some(Symbol::TypeFunc(id)) = self.module_symbol(name) else { return None };
-                let at = args.iter().position(|arg| self.names_ident(arg, func))?;
+                let at = args.iter().position(|arg| self.ast.names_ident(arg, func))?;
                 let params = &self.type_funcs[id].params;
                 let nth = params.get(..at)?.iter().filter(|param| matches!(param, TypeParam::Func(_))).count();
                 types.functions_of(actual)?.get(nth).map(|&(id, _)| id)

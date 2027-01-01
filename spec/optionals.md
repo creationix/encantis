@@ -134,6 +134,15 @@ type R = ?R
 cannot make R optional: only a pointer or a slice has a none
 ```
 
+```ents
+func Maybe(comptime T: type) -> type => ?R
+type R = Maybe(u32)
+```
+
+```errors
+cannot make R optional: only a pointer or a slice has a none, in Maybe(u32)
+```
+
 Anything else after `?` is a syntax error.
 
 ```ents

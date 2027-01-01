@@ -3,6 +3,7 @@
 //! the variants a pattern asks for. What a name in an expression is, is for
 //! the checker to say, and is left to the editor's grammar until it does.
 
+use encantis_core::order::sort_by_key;
 use encantis_core::span::Span;
 use encantis_core::syntax::ast::*;
 use encantis_core::syntax::walk::Part;
@@ -90,7 +91,7 @@ pub fn tokens(document: &Document) -> Value {
             _ => {}
         }
     });
-    found.sort_by_key(|(span, ..)| span.start);
+    sort_by_key(&mut found, |(span, ..)| span.start);
 
     // Each token by how far it is from the one before it
     let mut data = Vec::new();

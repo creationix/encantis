@@ -93,7 +93,7 @@ fn help_and_the_version() {
     let help = ents(&dir, &["--help"]);
     assert_eq!((help.code, help.err.as_str()), (0, ""));
     assert!(help.out.starts_with("Encantis Compiler\n\nUsage: ents <command> [options]\n\nCommands:\n  check <file> "));
-    assert!(help.out.ends_with("--unchecked, -s\n\n"));
+    assert!(help.out.ends_with("rename; -s\n\n"));
     for args in [&[][..], &["wasm", "a.ents", "--help"], &["--help", "--json"]] {
         let ran = ents(&dir, args);
         assert_eq!((ran.code, ran.out.as_str(), ran.err.as_str()), (0, help.out.as_str(), ""), "{args:?}");
@@ -118,6 +118,7 @@ fn what_is_wrong_with_the_arguments() {
         (1, "Error: --checks is one of auto, guard, bounds, none, not foo\n".to_string())
     );
     assert_eq!(said(&["compile", "a.ents", "--only", "x"]), (1, "Error: --only is for test\n".to_string()));
+    assert_eq!(said(&["wasm", "a.ents", "--unchecked"]), (1, "Error: --unchecked is for check\n".to_string()));
     assert_eq!(
         said(&["wasm", "a.ents", "--debug"]),
         (1, "Error: --debug is for lib (the other commands do not optimize unless asked)\n".to_string())
@@ -130,7 +131,7 @@ fn what_is_wrong_with_the_arguments() {
     assert_eq!(said(&["run", "missing.wasm"]), (1, "Error: File not found: missing.wasm\n".to_string()));
     // What the released command has and this one waits for is said so
     assert_eq!(said(&["ast", "a.ents"]), (1, "Error: ast is not supported by the new compiler yet\n".to_string()));
-    assert_eq!(said(&["check", "a.ents", "--unchecked"]), (1, "Error: --unchecked is not supported by the new compiler yet\n".to_string()));
+    assert_eq!(said(&["check", "a.ents", "-s", "Expr"]), (1, "Error: -s is not supported by the new compiler yet\n".to_string()));
     // The usage goes to standard output, the error to standard error
     let help = ents(&dir, &["--help"]).out;
     let none = ents(&dir, &["check"]);

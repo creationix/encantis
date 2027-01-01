@@ -98,8 +98,8 @@ impl<'a> Checker<'a> {
 
     /// Whose a declared brand is, `ropes.ents's`.
     fn brands_file(&self, ty: TyId) -> String {
-        let id = self.types().declared_brand(ty).map_or(0, |(id, _)| id);
-        format!("{}'s", self.sources.shown(self.file_of_type(id)))
+        let types = self.types();
+        format!("{}'s", types.declared_brand(ty).map_or("", |(id, _)| types.brand_file(id)))
     }
 
     /// What is said of a function or a global that an import writes as it
@@ -142,7 +142,7 @@ impl<'a> Checker<'a> {
     /// one as it is, without the parentheses around it, and anything else
     /// in one pair of them.
     fn read_before_as(&self, span: Span) -> String {
-        as_operand(super::expr::ungrouped_span(self.source, span).text(self.source))
+        as_operand(&self.quoted(super::expr::ungrouped_span(self.source, span)))
     }
 
     /// The type a brand is of, as a message shows it.
@@ -165,8 +165,7 @@ impl<'a> Checker<'a> {
         if !matches!(value.kind, ExprKind::Const(_)) || value.ty() != TyId::BOOL {
             return false;
         }
-        let text = value.span.text(self.source).trim_matches(|c: char| c == '(' || c == ')' || c.is_whitespace());
-        match text {
+        match super::expr::ungrouped_span(self.source, value.span).text(self.source) {
             "true" | "false" => true,
             name => matches!(self.symbol_named((name, value.span.start)), Some(Symbol::Def(id)) if self.defs[id].written_bool),
         }
@@ -555,7 +554,7 @@ impl<'a> Checker<'a> {
         if self.types().brand(from).is_none() && self.types().brand(to).is_none() {
             return Err(value);
         }
-        let cannot = format!("cannot cast {} to {}", self.show(from), self.show(to));
+        let cannot = format!("cannot cast {} to {}", self.show_read(&value), self.show(to));
         if how != ast::Conversion::As {
             let with = match how {
                 ast::Conversion::To => "to",
@@ -580,13 +579,13 @@ impl<'a> Checker<'a> {
         let of_to = if types.bound(of_to).is_some() { types.base(of_to) } else { of_to };
         value.ty = is(of_from);
         let (operand, said) = (value.span, self.diagnostics.len());
+        let refused = format!("cannot cast {} to {}", self.show_read(&value), self.show(to));
         let named = self.cast_as;
         self.cast_as = named.or(Some(to));
         let mut cast = self.cast_value(value, how, of_to, span);
         self.cast_as = named;
-        let what = cast_named(shown(operand.text(self.source)), "as", &self.show(to));
-        let of_what =
-            [format!("cannot cast {} to {}", self.show(of_from), self.show(to)), format!("{what} on {}", self.types().show_a(of_from))];
+        let what = cast_named(shown(&self.quoted(operand)), "as", &self.show(to));
+        let of_what = [refused, format!("{what} on {}", self.types().show_a(of_from))];
         for told in &mut self.diagnostics[said..] {
             let Some(rest) = of_what.iter().find_map(|what| told.message.strip_prefix(what.as_str())) else { continue };
             // (what the cast does to the number is no reason a brand has)
@@ -647,12 +646,15 @@ impl<'a> Checker<'a> {
         let from = match &value.ty {
             Ty::Lit(set) if set.is_int() => TyId::I32,
             Ty::Lit(_) => TyId::F64,
+            Ty::Is(TyId::ERROR) => TyId::I32,
             Ty::Is(from) => self.default_of(*from),
         };
         let types = self.types();
         let (from, to) = (types.bare(from), types.bare(ty));
+        // (a struct, an array or a slice is no number in either way)
+        let number = types.is_number(from) || types.is_bool(from) || types.is_word(from);
         let takes = |how| cast_rule(types, from, to, to, how, "").is_ok();
-        match !takes(ast::Conversion::As) && takes(ast::Conversion::To) {
+        match number && !takes(ast::Conversion::As) && takes(ast::Conversion::To) {
             true => "to",
             false => "as",
         }

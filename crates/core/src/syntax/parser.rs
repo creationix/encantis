@@ -23,6 +23,7 @@ use std::collections::{HashMap, HashSet};
 use super::advice::{self, Tried};
 use super::ast::*;
 use super::lexer::{codepoint_value, is_ident_char, lex, string_bytes, Kw, Tok, Token, P};
+use crate::order::{sort, sort_by_key};
 use crate::span::{LineIndex, Span};
 
 mod recover;
@@ -414,7 +415,7 @@ impl<'a> Defs<'a> {
             }
         }
         let mut order: Vec<&Known> = known.iter().collect();
-        order.sort_by_key(|k| (k.from, k.at));
+        sort_by_key(&mut order, |k| (k.from, k.at));
         let mut declared = HashSet::new();
         let (mut tests, mut bodies) = (Vec::new(), Vec::new());
         for decl in &ast.decls {
@@ -684,7 +685,7 @@ impl<'a> Defs<'a> {
     }
 }
 
-const PRIMITIVES: &[&str] = &["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "u128", "u256", "u512", "f32", "f64", "bool"];
+pub const PRIMITIVES: &[&str] = &["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "u128", "u256", "u512", "f32", "f64", "bool"];
 const UNSIGNED: &[&str] = &["u8", "u16", "u32", "u64", "u128", "u256", "u512"];
 const CLASSES: &[&str] = &["int", "float", "eq", "ord"];
 
@@ -723,7 +724,7 @@ impl<'a> Parser<'a> {
             from = index.checked_sub(1).map_or(0, |before| self.tokens[before].span.end as usize);
         }
         self.cuts.push(at);
-        self.cuts.sort_unstable();
+        sort(&mut self.cuts);
         let ends: Vec<usize> = self.cuts.iter().copied().filter(|&cut| cut > from).chain([self.source.len()]).collect();
         self.tokens.truncate(index);
         for to in ends {

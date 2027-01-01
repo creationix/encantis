@@ -27,9 +27,33 @@ pub struct Diagnostic {
     /// Where in the message a sentence begins that says what to write in
     /// place of what is wrong
     pub hint: Option<usize>,
+    /// The ways to write what may be meant, the likeliest first
+    pub fixes: Vec<Fix>,
+}
+
+/// What mends a diagnostic: edits of the source, in their order.
+#[derive(Clone, Debug)]
+pub struct Fix {
+    pub title: String,
+    pub edits: Vec<(Span, String)>,
+}
+
+impl Fix {
+    /// What a part of the source is once it is mended: all edits are in it.
+    pub fn written(&self, source: &str, part: Span) -> String {
+        let mut text = part.text(source).to_string();
+        for (at, new) in self.edits.iter().rev() {
+            text.replace_range((at.start - part.start) as usize..(at.end - part.start) as usize, new);
+        }
+        text
+    }
 }
 
 impl Diagnostic {
+    fn new(severity: Severity, span: Span, message: String) -> Diagnostic {
+        Diagnostic { severity, span, message, required_from: Vec::new(), whole: false, hint: None, fixes: Vec::new() }
+    }
+
     /// Names what it is an error of, an instance: `, in f(n = 2)`.
     /// (A number of its name that is written nowhere is a `_`, with what
     /// it depends on, as one in the message is.)
@@ -40,15 +64,14 @@ impl Diagnostic {
     }
 
     pub fn error(span: Span, message: impl Into<String>) -> Diagnostic {
-        Diagnostic { severity: Severity::Error, span, message: message.into(), required_from: Vec::new(), whole: false, hint: None }
+        Diagnostic::new(Severity::Error, span, message.into())
     }
 
     pub fn warning(span: Span, message: impl Into<String>) -> Diagnostic {
-        Diagnostic { severity: Severity::Warning, span, message: message.into(), required_from: Vec::new(), whole: false, hint: None }
+        Diagnostic::new(Severity::Warning, span, message.into())
     }
 
     pub fn unsupported(span: Span, what: impl AsRef<str>) -> Diagnostic {
-        let message = format!("{} is not supported by the new compiler yet", what.as_ref());
-        Diagnostic { severity: Severity::Unsupported, span, message, required_from: Vec::new(), whole: false, hint: None }
+        Diagnostic::new(Severity::Unsupported, span, format!("{} is not supported by the new compiler yet", what.as_ref()))
     }
 }

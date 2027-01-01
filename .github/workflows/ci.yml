@@ -110,18 +110,30 @@ jobs:
           ./target/release/spec --format-cases | bun crates/tools/format-oracle.ts > "$RUNNER_TEMP/format.jsonl"
           ./target/release/spec --format-cases --seed 1 --count 5000 | bun crates/tools/format-oracle.ts >> "$RUNNER_TEMP/format.jsonl"
           ./target/release/spec --format "$RUNNER_TEMP/format.jsonl" | tail -n 40 | tee -a "$GITHUB_STEP_SUMMARY"
+      # Which places are one name, in every program of the repository
+      - name: Compare what the names are with the released library
+        shell: bash   # with pipefail
+        run: |
+          ./target/release/spec --format-cases | bun crates/tools/names-oracle.ts > "$RUNNER_TEMP/names.jsonl"
+          ./target/release/spec --names "$RUNNER_TEMP/names.jsonl" | tail -n 40 | tee -a "$GITHUB_STEP_SUMMARY"
       # Every program of the repository, opened and then edited
       - name: Compare the language server with the released one
         shell: bash   # with pipefail
         run: |
           ./target/release/spec --lsp-cases | bun crates/tools/lsp-oracle.ts > "$RUNNER_TEMP/lsp.jsonl"
           ./target/release/spec --lsp "$RUNNER_TEMP/lsp.jsonl" | tail -n 40 | tee -a "$GITHUB_STEP_SUMMARY"
+      # What an editor asks about the names of the same programs
+      - name: Compare the editor's questions with the released server
+        shell: bash   # with pipefail
+        run: |
+          ./target/release/spec --ask-cases | bun crates/tools/ask-oracle.ts > "$RUNNER_TEMP/ask.jsonl"
+          ./target/release/spec --ask "$RUNNER_TEMP/ask.jsonl" | tail -n 40 | tee -a "$GITHUB_STEP_SUMMARY"
       # The same documents in the module an editor's web worker loads
       - name: Compare the web worker with the command
         run: |
           cargo build --release -p encantis-cli
           cargo build -p encantis-web --profile web --target wasm32-unknown-unknown
-          node crates/web/test.mjs target/wasm32-unknown-unknown/web/encantis_web.wasm target/release/ents "$RUNNER_TEMP/lsp.jsonl"
+          seq 6 | xargs -P 6 -I{} node crates/web/test.mjs target/wasm32-unknown-unknown/web/encantis_web.wasm target/release/ents "$RUNNER_TEMP/lsp.jsonl" {}/6
       - name: Install wabt (its wasm2c writes the C library)
         run: sudo apt-get update -q && sudo apt-get install -y -q wabt
       - name: Compare the command with the released one

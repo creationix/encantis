@@ -4,6 +4,8 @@
 //! the same (`12a`, `''`, `x"abc"`) is a token of its kind that says why: the
 //! parser says so once the rest of the source has been read.
 
+use std::borrow::Cow;
+
 use crate::span::Span;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +34,8 @@ macro_rules! keywords {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum Kw { $($name),* }
         impl Kw {
+            pub const ALL: &[Kw] = &[$(Kw::$name),*];
+
             pub fn of(text: &str) -> Option<Kw> {
                 match text { $($text => Some(Kw::$name),)* _ => None }
             }
@@ -103,6 +107,23 @@ pub fn is_ident_char(b: u8) -> bool {
 /// The tokens of a source text, ending with `Eof`.
 pub fn lex(source: &str) -> Vec<Token> {
     lex_noting(source, |_| {})
+}
+
+/// A piece of a source text without its comments: what a message quotes, and
+/// what is asked of the way something is written.
+pub fn without_comments(text: &str) -> Cow<'_, str> {
+    if !text.contains("/*") && !text.contains("//") {
+        return Cow::Borrowed(text);
+    }
+    let (mut written, mut from) = (String::new(), 0);
+    lex_noting(text, |comment| {
+        let (before, after) = (&text[from..comment.start as usize], &text[comment.end as usize..]);
+        // (the blanks before it go with it, but where they part two words)
+        let parted = after.starts_with(|c: char| !c.is_whitespace() && !",)]".contains(c));
+        written.push_str(if parted { before } else { before.trim_end() });
+        from = comment.end as usize;
+    });
+    Cow::Owned(written + &text[from..])
 }
 
 /// The tokens of a source text, and to `comment` the place of each comment
@@ -517,6 +538,15 @@ fn unescape(inner: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_written_beside_the_comments() {
+        let written = |text| without_comments(text).into_owned();
+        assert_eq!(written("a /* the rows */ + b"), "a + b");
+        assert_eq!(written("f(a /* rows */, /* columns */ b /* ) */) // so"), "f(a, b)");
+        assert_eq!(written("a/* \" */+ \"/* b */\""), "a+ \"/* b */\"");
+        assert_eq!(written("a // one\n  + b"), "a\n  + b");
+    }
 
     fn kinds(source: &str) -> Vec<Tok> {
         lex(source).into_iter().map(|t| t.kind).collect()

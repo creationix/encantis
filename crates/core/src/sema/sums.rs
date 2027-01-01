@@ -31,6 +31,7 @@ use super::count::Count;
 use super::flow::{Stand, Value, When};
 use super::hir::{Conversion, DataId, Expr, ExprKind, GlobalId, Ty};
 use super::types::{TyId, TyKind};
+use crate::order::sort;
 use crate::syntax::ast::BinOp;
 
 /// The most values a sum is of. A variable given a sum of others given
@@ -778,7 +779,7 @@ impl<'a> Checker<'a> {
                     // holds another value, and so does a place in memory)
                     _ => {
                         let mut of = [self.sum_id(&a), self.sum_id(&b)];
-                        of.sort_unstable();
+                        sort(&mut of);
                         let value = match self.sums.products.get(&of) {
                             Some(&value) => value,
                             None => {

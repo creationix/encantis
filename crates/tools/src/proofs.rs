@@ -92,7 +92,7 @@ fn shown(sources: &Sources, module: &Module, name: &str, (at, with): Claimed) ->
 fn try_functions(sources: &Sources, proofs: &mut Proofs) -> Result<(), String> {
     const MEMORY: &str = "proof:memory";
     let source = sources.text.as_str();
-    let checked = || sema::check(sources, &sema::Options { tests: true, tested: &[] }).program;
+    let checked = || sema::check(sources, &sema::Options { tests: true, tested: &[], asked: None }).program;
     let mut program = checked();
     let half = half_assigned(&program);
     let mut funcs = Vec::new();

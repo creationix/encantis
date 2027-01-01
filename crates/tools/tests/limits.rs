@@ -588,7 +588,8 @@ fn a_constant_that_is_refused_says_what_it_did() {
     let source = "inline func f() -> u32 => 1\ndef g = f()\nexport func h() -> u32 => g\n";
     assert_eq!(refused(source), Some(("def value must be a compile-time constant".to_string(), last(source, "def g"))));
     let source = "def k2 = k1\ndef k1 = 63\nglobal g: u32 = k2 as u32 << 1\n";
-    let said: Vec<String> = compile(source, Options::default()).diagnostics.into_iter().map(|d| d.message).collect();
+    let compiled = compile(source, Options::default());
+    let said: Vec<&str> = compiled.errors().map(|d| d.message.as_str()).collect();
     assert_eq!(said, ["unknown identifier 'k1'", "global initializer must be a compile-time constant"]);
 }
 
@@ -1008,15 +1009,16 @@ fn generic_types_nest_as_deep_as_the_limit_and_no_deeper() {
     let chain = |count: u32| {
         let link = |i: u32| format!("func C{i}(comptime T: type) -> type => (a: T, next: *C{}(T))\n", i + 1);
         let links: String = (0..count - 1).map(link).collect();
-        format!("{links}func C{}(comptime T: type) -> type => (a: T)\nfunc f(p: *C0(u32)) -> u32 => p.next.next.a\n", count - 1)
+        format!("{links}func C{}(comptime T: type) -> type => (a: T)\nexport func f(p: *C0(u32)) -> u32 => p.next.next.a\n", count - 1)
     };
     let doubled = |times: u32| {
         let twice = "func Two(comptime T: type) -> type => (a: T, b: T)\ntype D0 = Two(u8)\n";
         let types: String = (1..times).map(|i| format!("type D{i} = Two(D{})\n", i - 1)).collect();
-        format!("{twice}{types}func f(p: *D{}) -> u32 => 1\n", times - 1)
+        format!("{twice}{types}export func f(p: *D{}) -> u32 => 1\n", times - 1)
     };
     // As deep as brackets nest, of a type that is its argument
-    let written = format!("func Id(comptime T: type) -> type => T\nfunc f(x: {}u32{}) -> u32 => x\n", "Id(".repeat(120), ")".repeat(120));
+    let written =
+        format!("func Id(comptime T: type) -> type => T\nexport func f(x: {}u32{}) -> u32 => x\n", "Id(".repeat(120), ")".repeat(120));
     let programs = [
         (chain(1000), None),
         (chain(1001), Some("generic types are nested more than 1000 deep in 'C0(u32)'")),
@@ -1027,9 +1029,9 @@ fn generic_types_nest_as_deep_as_the_limit_and_no_deeper() {
     let part = if cfg!(debug_assertions) { 2 } else { 10 };
     for (source, message) in programs {
         let small = std::thread::Builder::new().stack_size(encantis_core::STACK / part);
-        let walked = small.spawn(move || compile(&source, Options::default()));
-        let compiled = walked.expect("a thread").join().expect("it is walked on that stack");
-        assert_eq!(compiled.diagnostics.first().map(|d| d.message.as_str()), message);
+        let walked = small.spawn(move || compile(&source, Options::default()).diagnostics);
+        let said = walked.expect("a thread").join().expect("it is walked on that stack");
+        assert_eq!(said.first().map(|d| d.message.as_str()), message);
     }
 }
 
@@ -1052,7 +1054,7 @@ fn no_data_holds_its_own_address() {
     ] {
         for tests in [false, true] {
             let sources = encantis_core::load::Sources::of("main.ents", source).expect("it parses");
-            let checked = encantis_core::sema::check(&sources, &encantis_core::sema::Options { tests, tested: &[] });
+            let checked = encantis_core::sema::check(&sources, &encantis_core::sema::Options { tests, tested: &[], asked: None });
             for (id, datum) in checked.program.data.iter().enumerate() {
                 assert!(!datum.bytes.names(encantis_core::sema::hir::DataId(id as u32)), "{source}");
             }

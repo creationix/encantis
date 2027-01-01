@@ -31,14 +31,15 @@ impl Client {
         client
     }
 
-    fn write(&mut self, bytes: &str) {
-        self.server.stdin.as_mut().unwrap().write_all(bytes.as_bytes()).unwrap();
+    fn write(&mut self, bytes: &[u8]) {
+        self.server.stdin.as_mut().unwrap().write_all(bytes).unwrap();
     }
 
     fn send(&mut self, mut message: Value) {
         message["jsonrpc"] = json!("2.0");
         let body = message.to_string();
-        self.write(&format!("Content-Length: {}\r\nContent-Type: application/vscode-jsonrpc; charset=utf-8\r\n\r\n{body}", body.len()));
+        let headers = format!("Content-Length: {}\r\nContent-Type: application/vscode-jsonrpc; charset=utf-8\r\n\r\n", body.len());
+        self.write((headers + &body).as_bytes());
     }
 
     fn next(&mut self) -> Value {
@@ -101,12 +102,13 @@ fn git(dir: &Path, args: &[&str]) {
 fn a_document_is_checked_as_it_changes_and_the_end_is_said() {
     let dir = workspace("session", &["other.ents"]);
     let mut client = Client::open(&dir);
-    let document = json!({ "uri": uri(&dir.join("main.ents")), "languageId": "encantis", "version": 1, "text": "func f() -> u32 => é" });
+    let document =
+        json!({ "uri": uri(&dir.join("main.ents")), "languageId": "encantis", "version": 1, "text": "export func f() -> u32 => é" });
     client.send(json!({ "method": "initialized", "params": {} }));
     client.send(json!({ "method": "textDocument/didOpen", "params": { "textDocument": document } }));
     let said = client.next();
     assert_eq!((&said["params"]["version"], said["params"]["diagnostics"].as_array().unwrap().len()), (&json!(1), 1));
-    let range = json!({ "start": { "line": 0, "character": 19 }, "end": { "line": 0, "character": 20 } });
+    let range = json!({ "start": { "line": 0, "character": 26 }, "end": { "line": 0, "character": 27 } });
     let document = json!({ "uri": document["uri"], "version": 2 });
     let changes = json!([{ "range": range, "text": "1" }]);
     client.send(json!({ "method": "textDocument/didChange", "params": { "textDocument": document, "contentChanges": changes } }));
@@ -129,12 +131,23 @@ fn a_client_that_is_gone_ends_the_server() {
     // In the middle of a message, and one that doesn't say how long it is
     for bytes in ["Content-Length: 100\r\n\r\n{}", "Content-Type: x\r\n\r\n{}", "\r\n"] {
         let mut client = Client::start();
-        client.write(bytes);
+        client.write(bytes.as_bytes());
         assert_eq!(client.ends(), 1, "{bytes:?}");
     }
     let mut client = Client::start();
     client.send(json!({ "method": "exit" }));
     assert_eq!(client.server.wait().unwrap().code(), Some(1));
+}
+
+/// An empty line before a message, and a header that is no text, are passed.
+#[test]
+fn what_stands_before_a_message_is_passed() {
+    for bytes in [&b"\r\n"[..], b"X-Name: \xff\r\n"] {
+        let mut client = Client::start();
+        client.write(bytes);
+        client.send(json!({ "id": 1, "method": "initialize", "params": { "capabilities": {} } }));
+        assert_eq!(client.next()["id"], 1, "{bytes:?}");
+    }
 }
 
 #[test]
@@ -154,6 +167,29 @@ fn the_files_of_a_workspace() {
     assert_eq!(found(&dir.join("sub")), ["b", "u"]);
     // (a folder git ignores is looked in where it is asked for)
     assert_eq!(found(&dir.join("out")), ["o", "p"]);
+}
+
+/// A file is one file, also where another imports it by a link to its folder.
+#[cfg(unix)]
+#[test]
+fn a_rename_finds_a_file_behind_a_link() {
+    let dir = workspace("link", &["real/geo.ents", "app.ents"]);
+    let geo = "export type Point = (x: u32, y: u32)\n";
+    std::fs::write(dir.join("real/geo.ents"), geo).unwrap();
+    std::fs::write(dir.join("app.ents"), "import \"./link/geo\" (\"Point\")\nfunc f(p: Point) -> u32 => p.x\n").unwrap();
+    std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
+    for folder in ["real", "link"] {
+        let mut client = Client::open(&dir);
+        let uri = uri(&dir.join(folder).join("geo.ents"));
+        let document = json!({ "uri": uri, "languageId": "encantis", "version": 1, "text": geo });
+        client.send(json!({ "method": "textDocument/didOpen", "params": { "textDocument": document } }));
+        client.next();
+        let position = json!({ "line": 0, "character": 21 });
+        let params = json!({ "textDocument": { "uri": uri }, "position": position, "newName": "k" });
+        client.send(json!({ "id": 1, "method": "textDocument/rename", "params": params }));
+        let why = "renamed to 'k' in this file alone, app.ents would not check: no field 'x' on type Point";
+        assert_eq!(client.next()["error"]["message"], why, "{folder}");
+    }
 }
 
 #[test]

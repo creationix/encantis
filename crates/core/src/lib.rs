@@ -4,11 +4,13 @@
 //! command. docs/design/rust-compiler.md says how it is laid out.
 
 pub mod claims;
+pub mod crosses;
 pub mod data;
 pub mod diag;
 pub mod host;
 pub mod load;
 pub mod lower;
+pub mod order;
 pub mod places;
 pub mod sema;
 pub mod span;
@@ -17,6 +19,7 @@ pub mod wasm;
 
 use diag::{Diagnostic, Severity};
 use load::Sources;
+use syntax::ast::Ast;
 
 /// The stack a compile needs, in bytes. The compiler walks a program as
 /// deep as it nests, which the parser bounds (`syntax::parser::MAX_DEPTH`,
@@ -27,6 +30,7 @@ use load::Sources;
 pub const STACK: usize = 64 << 20;
 
 /// What compiling one module's source gives.
+#[derive(Default)]
 pub struct Compiled {
     /// Errors, warnings and what is not supported yet, in the order found.
     pub diagnostics: Vec<Diagnostic>,
@@ -36,9 +40,14 @@ pub struct Compiled {
     /// Where the source tests an index or a range that is known to fit,
     /// and is not tested where the program runs (`compile_testing`).
     pub untested: Vec<u32>,
-    /// The module's functions with the place of each of their instructions,
-    /// where they are asked for (`Options::places`).
-    pub places: Vec<places::Code>,
+    /// Where the program is taken at its word (`check --unchecked`)
+    pub unchecked: Vec<(u32, sema::unchecked::Unchecked)>,
+    /// What each name in the source is, for an editor
+    pub names: sema::names::Names,
+    /// What could stand at the place that `Options::asked` names
+    pub offered: Option<sema::offered::Offered>,
+    /// The program as it is checked, as far as it is
+    pub program: sema::hir::Program,
 }
 
 impl Compiled {
@@ -70,19 +79,22 @@ pub struct Options {
     /// compared with 0 to be a condition. For telling these differences
     /// from any other, never what is shipped
     pub as_released: bool,
-    /// Where each instruction comes from in the source is told beside the
-    /// module, which is the same one
-    pub places: bool,
+    /// Where a name stands after a dot, for an editor that completes it
+    /// (`Compiled::offered`)
+    pub asked: Option<u32>,
 }
 
 /// Compiles one module that imports no other source.
 pub fn compile(source: &str, options: Options) -> Compiled {
     match Sources::of(ENTRY, source) {
         Ok(sources) => compile_sources(&sources, options),
-        Err(e) => {
-            Compiled { diagnostics: vec![Diagnostic::error(e.span, e.message)], module: None, untested: Vec::new(), places: Vec::new() }
-        }
+        Err(e) => Compiled { diagnostics: vec![Diagnostic::error(e.span, e.message)], ..Compiled::default() },
     }
+}
+
+/// The same of a text that is parsed already, or of what of it reads.
+pub fn compile_tree(ast: Ast, source: &str, options: Options) -> Compiled {
+    compile_sources(&Sources::of_tree(ENTRY, source, ast), options)
 }
 
 /// The path of a source text that no path was given for.
@@ -100,12 +112,27 @@ pub fn compile_sources(sources: &Sources, options: Options) -> Compiled {
 /// compiler that proves less: where its module is this one, the two differ
 /// in those tests and in nothing else.
 pub fn compile_testing(sources: &Sources, options: Options, tested: &[u32]) -> Compiled {
+    built(sources, options, tested, sema::check)
+}
+
+/// As `compile_sources`, and beside the module, which is the same one, its
+/// functions with where each of their instructions comes from in the source.
+pub fn compile_placed(sources: &Sources, options: Options) -> (Compiled, Vec<places::Code>) {
+    let compiled = built(sources, options, &[], sema::check_placed);
+    let marked = compiled.module.as_ref().and_then(|_| lower::lower(&compiled.program, &build(options, true)).ok());
+    let places = compiled.module.as_ref().zip(marked).map_or(Vec::new(), |(module, marked)| places::places(module, marked, sources));
+    (compiled, places)
+}
+
+fn build(options: Options, places: bool) -> lower::Build {
+    let Options { tests, test_proofs: proofs, check_host, as_released, .. } = options;
+    lower::Build { tests: tests || proofs, proofs, check_host, as_released, places }
+}
+
+fn built(sources: &Sources, options: Options, tested: &[u32], check: fn(&Sources, &sema::Options) -> sema::Checked) -> Compiled {
     let tests = options.tests || options.test_proofs;
-    let check = if options.places { sema::check_placed } else { sema::check };
-    let mut checked = check(sources, &sema::Options { tests, tested });
+    let mut checked = check(sources, &sema::Options { tests, tested, asked: options.asked });
     let mut diagnostics = checked.diagnostics;
-    let Options { test_proofs: proofs, check_host, as_released, .. } = options;
-    let build = |places: bool| lower::Build { tests, proofs, check_host, as_released, places };
     let stop = diagnostics.iter().any(|d| d.severity != Severity::Warning);
     let module = if stop {
         None
@@ -113,7 +140,7 @@ pub fn compile_testing(sources: &Sources, options: Options, tested: &[u32]) -> C
         if options.test_proofs {
             claims::claim(&mut checked.program);
         }
-        match lower::lower(&checked.program, &build(false)) {
+        match lower::lower(&checked.program, &build(options, false)) {
             Ok(module) => Some(module),
             Err(errors) => {
                 diagnostics.extend(errors);
@@ -121,7 +148,13 @@ pub fn compile_testing(sources: &Sources, options: Options, tested: &[u32]) -> C
             }
         }
     };
-    let marked = module.as_ref().filter(|_| options.places).and_then(|_| lower::lower(&checked.program, &build(true)).ok());
-    let places = module.as_ref().zip(marked).map_or(Vec::new(), |(module, marked)| places::places(module, marked, sources));
-    Compiled { diagnostics, module, untested: checked.untested, places }
+    Compiled {
+        diagnostics,
+        module,
+        untested: checked.untested,
+        unchecked: checked.unchecked,
+        names: checked.names,
+        offered: checked.offered,
+        program: checked.program,
+    }
 }

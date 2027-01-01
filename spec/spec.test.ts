@@ -114,7 +114,7 @@ function isSource(block: Block): boolean {
   return block.lang === 'ents' && block.meta !== 'same-wasm'
 }
 function isExpectation(block: Block): boolean {
-  return block.lang === 'errors' || block.lang === 'wat' || (block.lang === 'json' && block.meta.toLowerCase() === 'ast') ||
+  return block.lang === 'errors' || block.lang === 'warnings' || block.lang === 'wat' || (block.lang === 'json' && block.meta.toLowerCase() === 'ast') ||
     (block.lang === 'ents' && block.meta === 'same-wasm')
 }
 
@@ -251,27 +251,36 @@ async function runExample(file: string, page: string, above: Block[], block: Blo
   const parsed = parse(block.content, { startRule: rule })
   const parseErrors = parsed.errors.map(e => e.message)
   let errors = parseErrors
+  let warnings: string[] = []
   const isModule = parseErrors.length === 0 && rule === 'Module'
   const imports = isModule && hasSourceImport((parsed.module as AST.Module).decls)
   const program = isModule ? await programOf(page, above, block.content, true) : null
+  // (as the command line prints them, those of a file in the order of its text)
+  const warned = (check: { warnings: { message: string; offset: number }[] }) => [...check.warnings].sort((a, b) => a.offset - b.offset).map(w => w.message)
   if (program) {
     const { load, path } = program
-    errors = (load.errors.length > 0 ? load.errors : typecheckProgram(load.modules, path, { includeTests: true }).errors).map(e => e.message)
+    const check = typecheckProgram(load.modules, path, { includeTests: true })
+    errors = (load.errors.length > 0 ? load.errors : check.errors).map(e => e.message)
+    warnings = [...check.results.values()].flatMap(warned)
   } else if (isModule) {
     // With its text, as the command line checks a file: a message that says
     // where something is says it as line:column of the example.
-    errors = typecheck(parsed.module as AST.Module, { source: block.content }).errors.map(e => e.message)
+    const check = typecheck(parsed.module as AST.Module, { source: block.content })
+    errors = check.errors.map(e => e.message)
+    warnings = warned(check)
   }
 
-  const errorBlock = expectations.find(e => e.lang === 'errors')
-  if (errorBlock) {
-    // Each line is a substring of one reported error, in order.
-    const wanted = errorBlock.content.split('\n').map(l => l.trim()).filter(Boolean)
-    expect(errors.length).toBe(wanted.length)
-    for (const [j, w] of wanted.entries()) expect(errors[j]).toContain(w)
-  } else {
-    expect(errors).toEqual([])
+  // Each line of a block is a substring of one message, in order.
+  const expectSaid = (said: string[], block: Block) => {
+    const wanted = block.content.split('\n').map(l => l.trim()).filter(Boolean)
+    expect(said.length).toBe(wanted.length)
+    for (const [j, w] of wanted.entries()) expect(said[j]).toContain(w)
   }
+  const errorBlock = expectations.find(e => e.lang === 'errors')
+  if (errorBlock) expectSaid(errors, errorBlock)
+  else expect(errors).toEqual([])
+  const warningBlock = expectations.find(e => e.lang === 'warnings')
+  if (warningBlock) expectSaid(warnings, warningBlock)
 
   for (const exp of expectations) {
     if (exp.lang !== 'json' || exp.meta.toLowerCase() !== 'ast') continue
@@ -560,6 +569,20 @@ describe('the spec runner', () => {
     expect(() => cases(doc('<!-- spec:begin -->', module(ONE, 'known-bug=7'), '<!-- spec:end -->'))).toThrow('not a known-bug marker')
   })
 
+  test('a warnings block lists every warning, in the order of the source, and none where it is empty', async () => {
+    const says = (source: string, lines: string) => run(doc('<!-- spec:begin -->', module(source), `${fence}warnings\n${lines}\n${fence}`, '<!-- spec:end -->'))
+    const two = 'func f(a: u8) -> u16 => a * a\nfunc g() {}'
+    await says(two, "'f' is never used\na * a is computed as u8\n'g' is never used")
+    await says(ONE, '')
+    // (each once, in order, and all of them)
+    await expect(says(two, "a * a is computed as u8\n'f' is never used\n'g' is never used")).rejects.toThrow()
+    await expect(says(two, "'f' is never used\n'g' is never used")).rejects.toThrow()
+    await expect(says(two, '')).rejects.toThrow()
+    await expect(says(ONE, "'f' is never used")).rejects.toThrow()
+    // Without a block nothing is said of them
+    await run(doc('<!-- spec:begin -->', module(two), '<!-- spec:end -->'))
+  })
+
   test('same-wasm compares the bytes of the two modules', async () => {
     const pair = (a: string, b: string) => run(doc('<!-- spec:begin -->', module(a), module(b, 'same-wasm'), '<!-- spec:end -->'))
     expect((await pair(ONE, ONE))[0]).not.toBeNull()
@@ -650,7 +673,7 @@ describe('the spec runner', () => {
   })
 
   test('an expectation with no example before it under its heading is an error', () => {
-    for (const lang of ['wat', 'errors', 'json ast', 'ents same-wasm']) {
+    for (const lang of ['wat', 'errors', 'warnings', 'json ast', 'ents same-wasm']) {
       const md = doc('<!-- spec:begin -->', module(ONE), '## Next', `${fence}${lang}\nx\n${fence}`, '<!-- spec:end -->')
       expect(() => readSpec(md, true)).toThrow(`a ${lang.split(' ')[0]} block with no example before it under its heading`)
     }

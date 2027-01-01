@@ -38,7 +38,7 @@ pub struct Report {
 }
 
 impl Report {
-    /// The name of the test of an export, as it is written.
+    /// The name of the test that is exported so, as it is written.
     pub fn title<'a>(&'a self, export: &'a str) -> &'a str {
         self.tests.iter().find(|(name, _)| name == export).map_or(export, |(_, title)| title)
     }

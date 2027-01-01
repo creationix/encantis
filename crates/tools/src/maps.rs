@@ -13,7 +13,7 @@ use encantis_core::syntax::ast::{AssignOp, Ast, BinOp, DeclKind, ExprKind, StmtK
 use encantis_core::syntax::lexer::{lex, Kw, Tok, Token, P};
 use encantis_core::syntax::{parse, Rule};
 use encantis_core::wasm::emit::emit;
-use encantis_core::{compile_sources, Options};
+use encantis_core::{compile_placed, compile_sources, Options};
 use serde_json::Value;
 
 use crate::diff::read_listed;
@@ -224,7 +224,7 @@ pub fn check<'a>(cases: impl Iterator<Item = &'a Case>, modes: usize, oracle: Op
         // (beside the released command's, the module is the one it writes)
         let options = Options { check_host: case.block.check_host, as_released: row.is_some(), ..Options::default() };
         let Some(alone) = compile_sources(&sources, options).module else { continue };
-        let compiled = compile_sources(&sources, Options { places: true, ..options });
+        let (compiled, places) = compile_placed(&sources, options);
         let Some(module) = compiled.module else {
             tally.lines.push(format!("{} has no module where its places are asked for", case.id()));
             continue;
@@ -246,8 +246,7 @@ pub fn check<'a>(cases: impl Iterator<Item = &'a Case>, modes: usize, oracle: Op
                     }
                 },
             };
-            let build =
-                Build { sources: &sources, module: &module, places: &compiled.places, unoptimized: &unoptimized, wasm: &wasm, plan };
+            let build = Build { sources: &sources, module: &module, places: &places, unoptimized: &unoptimized, wasm: &wasm, plan };
             let mapped = match with_source_map(&build, OUTPUT) {
                 Ok(mapped) => mapped,
                 Err(why) => {

@@ -40,6 +40,7 @@ pub struct Args {
     pub help: bool,
     /// `fmt --check`
     pub check: bool,
+    pub unchecked: bool,
     /// The first flag given that this compiler does not have yet
     pub waits: Option<&'static str>,
 }
@@ -151,6 +152,7 @@ pub fn parse(args: Vec<String>) -> Result<Args, String> {
             Arg::Long("check-host") => out.check_host = true,
             Arg::Long("strict-opt") => out.strict_opt = true,
             Arg::Long("size") => out.size = true,
+            Arg::Long("unchecked") => out.unchecked = true,
             Arg::Long("functions") => out.functions = true,
             Arg::Long("source-map") => out.source_map = true,
             Arg::Long(flag @ ("compare" | "expect")) => {
@@ -178,7 +180,6 @@ pub fn parse(args: Vec<String>) -> Result<Args, String> {
             Arg::Long("wasm2c-runtime") => out.wasm2c_runtime = Some(value(&mut parser, "--wasm2c-runtime")?),
             // What the released command has and this one waits for: each is
             // read as it is there, and refused once all are read
-            Arg::Long("unchecked") => out.waits = out.waits.or(Some("--unchecked")),
             Arg::Short('s') | Arg::Long("start") => {
                 if parser.value().ok().and_then(|v| v.into_string().ok()).is_none_or(|rule| rule.starts_with('-')) {
                     return Err("-s/--start requires a rule name".to_string());
@@ -268,7 +269,7 @@ mod tests {
 
     #[test]
     fn a_flag_that_waits_is_read_and_remembered() {
-        let args = read("check a.ents --start Expr --unchecked").unwrap();
+        let args = read("check a.ents --start Expr").unwrap();
         assert_eq!((args.input.as_deref(), args.waits), (Some("a.ents"), Some("-s")));
     }
 

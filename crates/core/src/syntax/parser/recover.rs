@@ -27,24 +27,34 @@ pub struct Reading {
     /// The error `parse` gives. The tree is whole all the same where the
     /// language refuses something that reads (`12a`).
     pub error: Option<SyntaxError>,
-    /// The places in the text that are read afresh, for who reads its
-    /// tokens or its comments
-    pub cuts: Vec<usize>,
+    /// Its words and signs, and the comments between them
+    pub tokens: Vec<Token>,
+    pub comments: Vec<Span>,
 }
 
 /// Reads a source text, for an editor.
 pub fn read(source: &str) -> Reading {
+    let source = &*without_shebang(source);
     let error = match parse(source) {
-        Ok(ast) => return Reading { ast, ..Reading::default() },
+        Ok(ast) => {
+            let mut comments = Vec::new();
+            let tokens = lex_noting(source, |comment| comments.push(comment));
+            return Reading { ast, tokens, comments, error: None };
+        }
         Err(error) => Some(error),
     };
     if source.len() >= u32::MAX as usize {
         return Reading { error, ..Reading::default() };
     }
-    let source = without_shebang(source);
-    let mut p = Parser::new(&source);
+    let mut p = Parser::new(source);
     let (decls, broken) = p.that_read(Parser::decl_that_reads, |p| p.kind() == Tok::Eof);
-    Reading { ast: Ast { decls, broken, ..p.ast }, error, cuts: p.cuts }
+    // (each part that is read afresh has its own)
+    let (mut comments, mut from) = (Vec::new(), 0);
+    for to in p.cuts.into_iter().chain([source.len()]) {
+        lex_noting(&source[from..to], |comment| comments.push(Span::new(comment.start + from as u32, comment.end + from as u32)));
+        from = to;
+    }
+    Reading { ast: Ast { decls, broken, ..p.ast }, error, tokens: p.tokens, comments }
 }
 
 impl Parser<'_> {

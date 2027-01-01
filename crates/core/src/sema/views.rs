@@ -13,6 +13,7 @@
 use super::check::Checker;
 use super::expr::cast_rule;
 use super::hir::{Builtin, Expr, ExprKind, Ty};
+use super::names::{Kind, Thing};
 use super::types::{Field, Fields, TyId, TyKind, Types};
 use crate::span::Span;
 use crate::syntax::ast::{self, ExprId};
@@ -73,6 +74,10 @@ impl<'a> Checker<'a> {
             TyKind::Slice { of: held, .. } | TyKind::Many { to: held, .. } | TyKind::Pointer { to: held, .. } => held,
             _ => return Err(value),
         };
+        if self.types().holds_refused(held) {
+            self.heard.1 += 1;
+            return Ok(Expr::error(span));
+        }
         if self.types().open(held) {
             self.unsupported(span, "a type that names itself, read where it is declared");
             return Ok(Expr::error(span));
@@ -87,6 +92,7 @@ impl<'a> Checker<'a> {
             let (from, to) = (self.types().size(held), self.types().size(to));
             return Ok(Expr { kind: ExprKind::View { of: Box::new(value), from, to }, ty: is(ty), span });
         }
+        self.watched.typed.insert(span);
         value.ty = is(ty);
         value.span = span;
         Ok(value)
@@ -123,14 +129,18 @@ impl<'a> Checker<'a> {
     #[inline(never)]
     pub(super) fn type_view(&mut self, of: ExprId, name: &ast::Name, span: Span) -> Expr {
         let value = self.infer(of);
+        self.view_of(value, of, &name.text, span)
+    }
+
+    /// The same of a value that is checked: `of` is where it is written.
+    pub(super) fn view_of(&mut self, value: Expr, of: ExprId, view: &str, span: Span) -> Expr {
         if value.is_error() {
             return Expr::unknown(&[value], span);
         }
-        let Some(to) = Types::primitive(&name.text) else {
-            self.unsupported(span, &format!("the type {}", name.text));
+        let Some(to) = Types::primitive(view) else {
+            self.unsupported(span, &format!("the type {view}"));
             return Expr::error(span);
         };
-        let view = &name.text;
         // (`view(u32, ids)` names the type that brands are read as, as `as`
         // does: reference 2.13)
         let types = self.types();
@@ -175,7 +185,7 @@ impl<'a> Checker<'a> {
                 format!("cannot view {shown}: {}", why.unwrap_or_else(|| "its elements have no size in memory".to_string()))
             }
             kind => {
-                let text = self.expr_text(of, 0).unwrap_or_else(|| "it".to_string());
+                let text = self.expr_text(of).unwrap_or_else(|| "it".to_string());
                 let held = if matches!(kind, TyKind::Array { .. }) { "held by value" } else { "held in a register" };
                 let convert = if types.is_number(ty) {
                     let bits = cast_rule(types, ty, to, to, ast::Conversion::As, &text).is_ok();
@@ -206,7 +216,8 @@ impl<'a> Checker<'a> {
             return Expr::error(span);
         };
         let value = self.infer(of);
-        if to.is_error() || value.is_error() {
+        if self.types().holds_refused(to) || value.is_error() {
+            self.heard.1 += 1;
             return Expr::unknown(&[value], span);
         }
         let value = self.in_place(value);
@@ -261,13 +272,13 @@ impl<'a> Checker<'a> {
         match &written.kind {
             ast::ExprKind::Type(ty) => Some(self.resolve_type(*ty)),
             ast::ExprKind::TypeName(name) => Some(self.named_type(name)),
-            ast::ExprKind::Ident(name) if is_primitive(&name.text) => Some(match Types::primitive(&name.text) {
-                Some(ty) => ty,
-                None => {
+            ast::ExprKind::Ident(name) if is_primitive(&name.text) => {
+                self.name_of(name, Thing::Builtin);
+                Some(Types::primitive(&name.text).unwrap_or_else(|| {
                     self.unsupported(written.span, &format!("the type {}", name.text));
                     TyId::ERROR
-                }
-            }),
+                }))
+            }
             ast::ExprKind::Paren(inner) => match &ast.expr(*inner).kind {
                 // (`(at: Pt)`, the struct of that one field)
                 ast::ExprKind::Annotation { expr, ty } => {
@@ -344,14 +355,16 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The fields of a struct that is written, or None where one of them,
-    /// or a name, is refused.
+    /// The fields of a struct that is written, or None where a name is
+    /// refused. (One whose type is refused is a field all the same: what is
+    /// written of the others is checked.)
     fn struct_fields(&mut self, fields: &[(Option<&ast::Name>, TyId)]) -> Option<Vec<Field>> {
-        let mut refused = fields.iter().any(|(_, ty)| ty.is_error());
+        let mut refused = false;
         // Each name once, as in a literal: nothing would name the second
         // field (issue 866). Said after what is wrong in the fields' types
         let mut names = std::collections::HashSet::new();
         for name in fields.iter().filter_map(|(name, _)| *name) {
+            self.name_declared(name, Kind::Field);
             if !names.insert(name.text.as_str()) {
                 self.error(name.span.start, format!("field '{}' is declared twice", name.text));
                 refused = true;
@@ -360,6 +373,6 @@ impl<'a> Checker<'a> {
         if refused {
             return None;
         }
-        Some(fields.iter().map(|(name, ty)| Field { name: name.map(|name| name.text.clone()), ty: *ty }).collect())
+        Some(fields.iter().map(|(name, ty)| Field::new(*name, *ty)).collect())
     }
 }

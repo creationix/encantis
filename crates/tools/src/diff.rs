@@ -6,11 +6,13 @@
 
 use std::collections::HashMap;
 
+use encantis_core::diag::Severity;
 use encantis_core::syntax::Rule;
 use encantis_core::wasm::emit::emit;
 use encantis_core::{compile_sources, Compiled, Options};
 use serde_json::Value;
 
+use crate::lsp_diff::in_generic;
 use crate::spec::Case;
 
 #[derive(Default, Debug)]
@@ -26,6 +28,10 @@ pub struct Tally {
     pub other_wasm: usize,
     /// Other bytes that `differs.txt` lists, with why
     pub listed: usize,
+    /// Programs with no error whose warnings are the same, in the order of
+    /// the source, and those whose are not
+    pub same_warnings: usize,
+    pub other_warnings: usize,
     /// Cases the oracle has no answer for: no row, or one that says the
     /// TypeScript compiler threw, where that is no known bug of it
     pub unanswered: usize,
@@ -107,31 +113,37 @@ pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
         // What is said, and where: in which file, by its whole path, since
         // two files may have one name
         type Said = (String, String, u32, u32);
-        let ours: Vec<Said> = match case.sources(&case.block.content, true) {
-            Err(errors) => errors.into_iter().map(|e| (e.message, e.path, 0, 0)).collect(),
+        let (ours, mut warned, in_generics): (Vec<Said>, Vec<Said>, Vec<Said>) = match case.sources(&case.block.content, true) {
+            Err(errors) => (errors.into_iter().map(|e| (e.message, e.path, 0, 0)).collect(), Vec::new(), Vec::new()),
             Ok(sources) => {
                 let compiled = compile_sources(&sources, Options { tests: true, ..own });
                 if compiled.unsupported().next().is_some() {
                     tally.unsupported += 1;
                     continue;
                 }
-                let said = |d: &encantis_core::diag::Diagnostic| {
-                    let (line, col) = sources.line_col(d.span.start);
-                    (d.message.clone(), sources.files[sources.file_at(d.span.start)].path.clone(), line, col)
+                let said = |severity: Severity, generic: bool| -> Vec<Said> {
+                    let of = compiled.diagnostics.iter().filter(|d| d.severity == severity);
+                    let of = of.filter(|d| !generic || in_generic(&sources.ast, d.span.start));
+                    let placed = of.map(|d| {
+                        let (line, col) = sources.line_col(d.span.start);
+                        (d.message.clone(), sources.files[sources.file_at(d.span.start)].path.clone(), line, col)
+                    });
+                    placed.collect()
                 };
-                compiled.errors().map(said).collect()
+                (said(Severity::Error, false), said(Severity::Warning, false), said(Severity::Warning, true))
             }
         };
-        let theirs_list: Vec<Said> = their_errors
-            .iter()
-            .map(|e| {
+        let said_there = |list: &[Value]| -> Vec<Said> {
+            let placed = list.iter().map(|e| {
                 let n = |k: &str| e.get(k).and_then(Value::as_u64).unwrap_or(0) as u32;
                 let text = |k: &str| e.get(k).and_then(Value::as_str).unwrap_or("");
                 // (of a program of one file it says no file)
                 let file = if text("file").is_empty() { &case.path } else { text("file") };
                 (text("message").to_string(), file.to_string(), n("line"), n("col"))
-            })
-            .collect();
+            });
+            placed.collect()
+        };
+        let theirs_list = said_there(their_errors);
         let same_messages = ours.len() == theirs_list.len() && ours.iter().zip(&theirs_list).all(|(a, b)| a.0 == b.0);
         if !same_messages {
             tally.other_errors += 1;
@@ -146,6 +158,20 @@ pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
         }
         if !ours.is_empty() {
             continue;
+        }
+        let their_warnings = theirs.get("warnings").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+        let mut warned_there = said_there(their_warnings);
+        // (one in a generic is said once here, where it is declared, and there
+        // it may not be said at all, #975 and #1079)
+        warned.retain(|one| warned_there.contains(one) || !in_generics.contains(one));
+        for all in [&mut warned, &mut warned_there] {
+            all.sort_by(|(_, a, a_line, a_col), (_, b, b_line, b_col)| (a, a_line, a_col).cmp(&(b, b_line, b_col)));
+        }
+        if warned == warned_there {
+            tally.same_warnings += 1;
+        } else {
+            tally.other_warnings += 1;
+            tally.lines.push(format!("{} warnings differ\n    rust: {warned:?}\n    ts:   {warned_there:?}", case.id()));
         }
         let Some(module) = &built(case, own).and_then(|plain| plain.module) else { continue };
         let Some(their_wasm) = theirs.get("wasm").and_then(Value::as_str) else {

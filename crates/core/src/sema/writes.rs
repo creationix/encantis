@@ -48,6 +48,7 @@ use super::hir::{Builtin, LocalId, Place, Target};
 use super::modules::Called;
 use super::sums::Sum;
 use super::types::{TyId, TyKind};
+use crate::order::sort;
 use crate::syntax::ast::{self, BinOp, Body, Cond, DeclKind, ExprId, ExprKind, PatternElem, PatternKind, StmtId, StmtKind, UnOp};
 
 /// Registers of a variable, one after another.
@@ -140,7 +141,7 @@ impl BlockWrites {
         }
         let Some(parts) = self.parts.get(name) else { return Vec::new() };
         let mut out: Vec<Part> = parts.iter().filter(|(_, &last)| last > at).map(|(&part, _)| part).collect();
-        out.sort_unstable();
+        sort(&mut out);
         out
     }
 
@@ -1671,8 +1672,9 @@ export {f}
             BLIND.set(blind);
             let compiled = compile(&source, Options::default());
             BLIND.set(false);
-            assert_eq!(compiled.module.is_some(), compiled.diagnostics.is_empty(), "{f}");
-            compiled.diagnostics.into_iter().map(|d| d.message).collect()
+            let said: Vec<String> = compiled.errors().map(|d| d.message.clone()).collect();
+            assert_eq!(compiled.module.is_some(), said.is_empty(), "{f}");
+            said
         })
     }
 

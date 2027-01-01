@@ -16,6 +16,7 @@ use super::hir::{Expr, ExprKind, Ty};
 use super::modules::Called;
 use super::types::TyId;
 use crate::diag::Severity;
+use crate::order::sort;
 use crate::span::Span;
 use crate::syntax::ast::{self, BinOp, ExprId, ParamKind, TypeKind};
 use std::collections::HashSet;
@@ -92,7 +93,7 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            next.sort_unstable();
+            sort(&mut next);
             order.extend(known);
         }
         order

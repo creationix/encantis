@@ -4,7 +4,7 @@
 //! masked or wrapped when it is evaluated.
 
 use num_bigint::BigInt;
-use num_traits::{Signed, ToPrimitive, Zero};
+use num_traits::{FromPrimitive, Signed, ToPrimitive, Zero};
 
 use super::amount::{Amount, FloatStep, Side, Step};
 use super::count::Count;
@@ -338,6 +338,11 @@ pub fn int_fits(types: &Types, value: &BigInt, ty: TyId) -> bool {
     types.is_int(ty) && types.takes(ty, &Side::Known(value.clone())).may()
 }
 
+/// Whether a float constant, truncated, is a value of an integer type.
+pub fn truncated_fits(types: &Types, value: &Float, ty: TyId) -> bool {
+    BigInt::from_f64(value.value.trunc()).is_some_and(|n| int_fits(types, &n, ty))
+}
+
 /// Whether a float constant is a value of a float type. A literal as it is
 /// written rounds once, to a finite number; what literals were computed to
 /// has to be the number exactly.
@@ -629,7 +634,7 @@ mod tests {
 
     fn module(source: &str) -> Vec<u8> {
         let compiled = compile(source, Options::default());
-        assert!(compiled.diagnostics.is_empty(), "{source}: {:?}", compiled.diagnostics);
+        assert!(compiled.errors().next().is_none(), "{source}: {:?}", compiled.diagnostics);
         crate::wasm::emit::emit(&compiled.module.expect("a module"))
     }
 

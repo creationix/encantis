@@ -129,6 +129,9 @@ pub struct Answer {
     /// A syntax error: its line, its column, its sentence
     pub parse: Option<(u32, u32, String)>,
     pub errors: Vec<(String, u32, u32)>,
+    /// The program imports a name from another file, and the TypeScript
+    /// compiler says none of its errors without that file
+    pub partial: bool,
     pub unsupported: Vec<String>,
     /// The module without its tests, in hex
     pub wasm: Option<String>,
@@ -187,6 +190,7 @@ impl Answer {
             }
             _ => None,
         };
+        out.partial = value.get("partial").is_some_and(|partial| partial == true);
         if let Some(errors) = value.get("errors").and_then(Value::as_array) {
             out.errors = errors
                 .iter()

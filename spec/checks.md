@@ -4195,6 +4195,36 @@ func k() -> i64 {
 'u8' is a type
 ```
 
+A part that is refused is refused alone. Each other part of its literal is still held to the place, and so is how many there are; a struct with a field of an unknown type has its other fields; and the arguments of a call of what nothing declares are run all the same, so what one reads must be assigned.
+
+```ents
+type P = (x: u32, y: u8)
+type Q = (n: Nope, m: u32)
+func a() -> P => P(nope, 300)
+func b(x: u8) -> [3]u8 => [nope, x]
+func c() {
+  let (x, y, z) = (nope, 1)
+}
+func d(q: Q) -> u32 => q.m + q.o
+func e() -> u32 {
+  let k: u32
+  return nope(k)
+}
+```
+
+```errors
+unknown type 'Nope'
+unknown identifier 'nope'
+cannot assign int(300) to u8
+unknown identifier 'nope'
+cannot assign [2]u8 to [3]u8
+unknown identifier 'nope'
+tuple has 2 fields, but pattern has 3
+no field 'o' on type Q
+unknown identifier 'nope'
+'k' may be unassigned here
+```
+
 A generic type given the wrong number of arguments has that one error: which parameter each was meant for is not known.
 
 ```ents

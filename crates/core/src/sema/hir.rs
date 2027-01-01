@@ -12,6 +12,7 @@ pub use super::flow::When;
 use super::types::{TyId, Types};
 use super::worked::{Promise, Worked};
 use super::writes::Part;
+use crate::order::sort_by_key;
 use crate::span::Span;
 use crate::syntax::ast::BinOp;
 
@@ -373,6 +374,7 @@ pub struct HostFunc {
     /// What a call names it by
     pub id: FuncId,
     pub name: String,
+    pub ty: TyId,
     /// Each by the name it has in the source, or by none
     pub params: Vec<(String, TyId)>,
     pub result: TyId,
@@ -388,6 +390,8 @@ pub struct Func {
     pub name: String,
     /// The first `params` locals are the parameters.
     pub params: usize,
+    /// Of a function of the module: its type, with the names it writes
+    pub ty: TyId,
     pub locals: Vec<Local>,
     pub result: TyId,
     pub body: Vec<Stmt>,
@@ -1619,7 +1623,7 @@ pub fn exits(stmts: &[Stmt]) -> bool {
 /// the ones in it: the checker meets them in the order it checks them,
 /// which is another where a `when` is checked before its value.
 pub fn in_source_order(mut stmts: Vec<(u32, u32, u32)>) -> Vec<(u32, u32, u32)> {
-    stmts.sort_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
+    sort_by_key(&mut stmts, |&(start, end, _)| (start, std::cmp::Reverse(end)));
     stmts
 }
 
@@ -1651,7 +1655,7 @@ func h(x: u32) { }
 ";
         let checked = || {
             let sources = crate::load::Sources::of("main.ents", source).expect("it reads");
-            let checked = crate::sema::check::check(&sources, &crate::sema::check::Options { tests: false, tested: &[] });
+            let checked = crate::sema::check::check(&sources, &crate::sema::check::Options { tests: false, tested: &[], asked: None });
             assert!(checked.diagnostics.iter().all(|d| d.severity == crate::diag::Severity::Warning), "{:?}", checked.diagnostics);
             checked.program
         };

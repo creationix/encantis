@@ -72,18 +72,20 @@ pub fn serve() -> ExitCode {
 }
 
 /// The next message of the client: its headers, an empty line, and as many
-/// bytes as they say. None where there is none, or no length.
+/// bytes as they say. None where the client is gone. An empty line before
+/// them, or a header that is no text, is passed.
 fn message(input: &mut impl BufRead) -> Option<String> {
     let mut length: Option<u64> = None;
-    loop {
-        let mut line = String::new();
-        input.read_line(&mut line).ok().filter(|&read| read > 0)?;
-        let Some((name, value)) = line.trim_end().split_once(':') else { break };
-        if name.eq_ignore_ascii_case("content-length") {
-            length = value.trim().parse().ok();
+    let length = loop {
+        let mut line = Vec::new();
+        input.read_until(b'\n', &mut line).ok().filter(|&read| read > 0)?;
+        let line = String::from_utf8_lossy(&line);
+        match (line.trim_end().split_once(':'), length) {
+            (Some((name, value)), _) if name.eq_ignore_ascii_case("content-length") => length = value.trim().parse().ok(),
+            (None, Some(length)) => break length,
+            _ => {}
         }
-    }
-    let length = length?;
+    };
     let mut body = Vec::new();
     let read = input.take(length).read_to_end(&mut body).ok()?;
     (read as u64 == length).then(|| String::from_utf8_lossy(&body).into_owned())
@@ -113,10 +115,16 @@ fn answer(request: &Value) -> Value {
         folders.filter_map(|uri| path_of(uri.as_str()?)).for_each(|folder| list(&folder, &mut found));
         found.iter().map(|path| Value::from(uri_of(path))).collect()
     } else {
-        let bytes = params["uri"].as_str().and_then(path_of).and_then(|path| std::fs::read(path).ok());
-        bytes.map(|bytes| crate::program::text_of(&bytes)).into()
+        params["uri"].as_str().and_then(path_of).and_then(|path| read(&path)).into()
     };
     json!({ "jsonrpc": "2.0", "id": request["id"], "result": result })
+}
+
+/// A file, with its own URI, where links are followed.
+fn read(path: &Path) -> Option<Value> {
+    let bytes = std::fs::read(path).ok()?;
+    let is = std::fs::canonicalize(path).ok()?;
+    Some(json!({ "text": crate::program::text_of(&bytes), "uri": uri_of(&is) }))
 }
 
 /// The path of a `file:` URI: `file:///a`, and on Windows `file:///c:/a` and
@@ -131,7 +139,9 @@ fn path_of(uri: &str) -> Option<PathBuf> {
 
 fn uri_of(path: &Path) -> String {
     let path = path.to_string_lossy();
-    let path = if cfg!(windows) { path.replace('\\', "/") } else { path.into_owned() };
+    // (what Windows calls a path whose links are followed)
+    let path = path.trim_start_matches(r"\\?\");
+    let path = if cfg!(windows) { path.replace('\\', "/") } else { path.to_string() };
     let parts: Vec<String> = path.split('/').map(encoded).collect();
     let path = parts.join("/");
     match path.strip_prefix("//") {

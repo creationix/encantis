@@ -22,7 +22,7 @@ id!(TypeId);
 id!(StmtId);
 id!(BlockId);
 
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Ast {
     pub decls: Vec<Decl>,
     /// What stands among the declarations and does not read, as in `Block`
@@ -45,6 +45,32 @@ impl Ast {
     }
     pub fn block(&self, id: BlockId) -> &Block {
         &self.blocks[id.index()]
+    }
+
+    /// Whether a generic type of another parameter is given this one, a
+    /// function: `t: Tally(K, hash)`.
+    pub fn of_type(&self, sig: &FuncSig, param: &Param) -> bool {
+        let given = |name: &Name, other: &Param| match &other.kind {
+            ParamKind::Value { ty, .. } if !other.comptime => self.application_given(*ty, &name.text).is_some(),
+            _ => false,
+        };
+        param.name().is_some_and(|name| sig.params.iter().any(|other| given(name, other)))
+    }
+
+    /// The application in a parameter's type that is given a comptime
+    /// function parameter of the same function.
+    pub fn application_given(&self, ty: TypeId, func: &str) -> Option<TypeId> {
+        match &self.ty(ty).kind {
+            TypeKind::Apply { args, .. } => args.iter().any(|arg| self.names_ident(arg, func)).then_some(ty),
+            TypeKind::Pointer { to, .. } | TypeKind::ManyPointer { to, .. } => self.application_given(*to, func),
+            TypeKind::Optional(of) | TypeKind::Slice { of, .. } | TypeKind::Array { of, .. } => self.application_given(*of, func),
+            TypeKind::Composite(fields) => fields.iter().find_map(|field| self.application_given(field.ty, func)),
+            _ => None,
+        }
+    }
+
+    pub fn names_ident(&self, arg: &TypeArg, func: &str) -> bool {
+        matches!(arg, TypeArg::Value(e) if matches!(&self.expr(*e).kind, ExprKind::Ident(name) if name.text == func))
     }
 }
 
@@ -115,6 +141,19 @@ pub struct ImportItem {
     pub span: Span,
 }
 
+impl ImportItem {
+    /// What is in its quotes, as a name.
+    pub fn quoted(&self) -> Name {
+        let (text, span) = (String::from_utf8_lossy(&self.name.bytes).into_owned(), self.name.span);
+        Name { text, span: Span::new(span.start + 1, span.end - 1) }
+    }
+
+    /// The name of a function, which may have none of its own.
+    pub fn called(&self, own: &Option<Name>) -> Name {
+        own.clone().unwrap_or_else(|| self.quoted())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum ImportKind {
     Func {
@@ -173,6 +212,15 @@ pub struct Param {
     pub comptime: bool,
     pub kind: ParamKind,
     pub span: Span,
+}
+
+impl Param {
+    pub fn name(&self) -> Option<&Name> {
+        match &self.kind {
+            ParamKind::Value { name, .. } => name.as_ref(),
+            ParamKind::Type { name, .. } => Some(name),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

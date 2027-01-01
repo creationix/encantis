@@ -81,7 +81,7 @@ impl Text {
     /// The offset of a position, and the character there where the position
     /// is inside of it. One past the end of its line is the end of the line,
     /// and one past the last line the end of the text.
-    fn offset(&self, position: &Value) -> Option<(usize, Option<char>)> {
+    pub fn offset(&self, position: &Value) -> Option<(usize, Option<char>)> {
         let part = |name: &str| position.get(name).and_then(Value::as_u64).map(|n| n as usize);
         let (line, mut character) = (part("line")?, part("character")?);
         let Some(&start) = self.starts.get(line) else { return Some((self.text.len(), None)) };

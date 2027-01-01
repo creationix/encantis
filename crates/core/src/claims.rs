@@ -510,7 +510,7 @@ impl Claims<'_> {
         if let [part] = parts[..] {
             return part;
         }
-        self.types.tuple(Fields::packed(parts.into_iter().map(|ty| Field { name: None, ty }).collect()))
+        self.types.tuple(Fields::packed(parts.into_iter().map(Field::part).collect()))
     }
 
     fn stmts(&mut self, stmts: &mut Vec<Stmt>) {
