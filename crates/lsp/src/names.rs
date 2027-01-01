@@ -113,8 +113,10 @@ pub fn highlights(document: &Document, params: &Value) -> Value {
     }
     let Some(known) = Known::at(document, params).filter(|known| !known.is_unsure(document)) else { return Value::Null };
     let written = written(document);
-    let kind = |at: u32| if at == known.declared || written.contains(&at) { WRITE } else { READ };
-    known.places().into_iter().map(|at| shown(at, kind(at.start))).collect()
+    // (`(x:, y:) = p` writes the variable, and reads the field)
+    let read = |at: Span| known.all.iter().any(|name| name.at == at && name.label);
+    let kind = |at: Span| if at.start == known.declared || written.contains(&at.start) && !read(at) { WRITE } else { READ };
+    known.places().into_iter().map(|at| shown(at, kind(at))).collect()
 }
 
 /// The names that an assignment writes, by their places.

@@ -538,6 +538,10 @@ fn a_loop_is_highlighted_with_what_goes_to_it() {
     let text = "func f() -> u32 {\n  let $a = 1:u32\n  let b = 2:u32\n  (a, b) = (b, a)\n  return a\n}\n";
     let found = asked(text, "documentHighlight", json!({})).unwrap();
     assert_eq!(places(&found), ["1:6-1:7 3", "3:3-3:4 3", "3:15-3:16 2", "4:9-4:10 2"]);
+    // (and the field that it takes is read)
+    let text = "type P = ($x: u32, y: u32)\nfunc f(p: P) -> u32 {\n  let x = 1:u32\n  (x:, _) = p\n  return x\n}\n";
+    let found = asked(text, "documentHighlight", json!({})).unwrap();
+    assert_eq!(places(&found), ["0:10-0:11 3", "3:3-3:4 2"]);
 }
 
 #[test]
