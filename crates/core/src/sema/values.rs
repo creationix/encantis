@@ -3535,7 +3535,7 @@ impl<'a> Checker<'a> {
         // there and slices elsewhere, and neither accepts all that the other
         // does: what they are is the place's to say, and with none it is
         // not known here
-        if set != Set::Branches && self.rows_may_differ(&members) {
+        if set != Set::Branches && self.rows_may_differ(&members, &open) {
             let given = layout.filter(|&want| types.takes_pointer(want));
             self.unsure |= given.is_none();
             return Ok(given.unwrap_or(TyId::UNSURE));
@@ -3651,15 +3651,27 @@ impl<'a> Checker<'a> {
     /// Whether the members are pointers to arrays that have one length for
     /// some numbers and more for others.
     ///
+    /// Members of one type are of one length, also where no more is known of
+    /// it (the size of a `T` is another number wherever it is asked). And
+    /// rows in memory with elements of two types are neither for any number.
+    /// (Those of a literal written there, `open`, may still be of the type
+    /// beside it.)
+    ///
     /// (An element of an array that is held converts to no slice, so a row
     /// among such is of the one length.)
-    fn rows_may_differ(&self, members: &[Member]) -> bool {
-        if members.iter().any(|(_, site)| site.is_none()) {
+    fn rows_may_differ(&self, members: &[Member], open: &[Option<Vec<Rc<Open>>>]) -> bool {
+        let types = self.types();
+        if members.iter().any(|(_, site)| site.is_none()) || members.iter().all(|&(ty, _)| types.alike(ty, members[0].0)) {
             return false;
         }
-        let lengths: Option<Vec<Count>> = members.iter().map(|&(ty, _)| self.row_of(ty)?.1).collect();
-        let Some(lengths) = lengths else { return false };
-        let same = lengths.iter().fold(Answer::Yes, |all, len| all.and(len.is(&lengths[0])));
+        let rows: Option<Vec<(TyId, Count)>> =
+            members.iter().map(|&(ty, _)| self.row_of(ty).and_then(|(of, len)| Some((of, len?)))).collect();
+        let Some(rows) = rows else { return false };
+        let mut exist = rows.iter().zip(open).filter(|(_, open)| open.is_none()).map(|(row, _)| types.base(row.0));
+        if exist.next().is_some_and(|first| exist.any(|of| !types.same(of, first))) {
+            return false;
+        }
+        let same = rows.iter().fold(Answer::Yes, |all, row| all.and(row.1.is(&rows[0].1)));
         same == Answer::Some
     }
 

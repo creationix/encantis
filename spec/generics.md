@@ -7413,6 +7413,54 @@ cannot assign [2][]u8 to [2]*[2]u8, in same(n = 3)
 cannot convert [2]*[2]u8 to [2][]u8 implicitly: convert its fields, in apart(n = 2)
 ```
 
+Rows of one type have one length, whatever it is, so they are addresses. And rows with elements of two types are neither, for any number.
+
+```ents
+func own(comptime T: type, q: *[sizeof(T)]u8, r: *[sizeof(T)]u8) -> u32 {
+  let x = [q, r]
+  return x[1].len + [q][0].len
+}
+func literal(comptime n: u32, q: *[n]u8) -> u32 {
+  let x = [q, &[1:u8, 2]]
+  let y: [2][]u8 = x
+  let z = [[&[1:u8; n], q], [&[3:u8], q]]
+  return x[0].len + y[1].len + z[1][0].len
+}
+func wider(comptime n: u32, q: *[n]?*u8, a: *u8) -> u32 {
+  let x: [2][]?*u8 = ([q, &[a, a]], 0:u8).0
+  return x[0].len + x[1].len
+}
+
+test "addresses" { assert own(u32, &[1, 2, 3, 4], &[5, 6, 7, 8]) == 8 }
+test "slices" {
+  let none_of: *[3]?*u8 = &[none, none, none]
+  assert literal(&[1, 2, 3]) == 6 && wider(none_of, &7) == 5
+}
+```
+
+An element that converts to the other's type behind an address of one length does so for that number alone.
+
+```ents known-bug=#1030
+func beside(comptime n: u32, q: *[n]u8, r: *[3]u8#9) -> u32 { let x = [q, r]  return x[1].len }
+func known(q: *[3]u8, r: *[3]u8#9) -> u32 { let x = [q, r]  return x[1].len }
+
+test "of one length" { assert beside(&[1, 2, 3], &[4, 5, 6]) == 3 && known(&[1, 2, 3], &[4, 5, 6]) == 3 }
+```
+
+```ents
+func sliced(comptime T: type, q: *[sizeof(T)]u8) { let x = [q, q]  let y: [2][]u8 = x }
+func one(comptime m: u32, comptime T: type, q: *[m * sizeof(T)]u8) -> bool => [q]
+func two(comptime T: type, q: *[sizeof(T)]u8, r: *[3]u16) { let x = [q, r] }
+func three(comptime n: u32, q: *[n]u8, r: *[3]u16) { let x = [r, q, r] }
+```
+
+```errors
+cannot convert [2]*[sizeof(T)]u8 to [2][]u8 implicitly: convert its fields
+cannot assign [1]*[m * sizeof(T)]u8 to bool
+elements have different types: *[3]u16 and *[sizeof(T)]u8 (cast one explicitly)
+elements have different types: *[3]u16 and *[n]u8 (cast one explicitly)
+```
+
 What a range or an address gives that some number proves and another does not is there for the first and may be missing for the other. It is taken for either, wherever it is, until its place says which.
 
 ```ents

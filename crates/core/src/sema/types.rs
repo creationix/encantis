@@ -1192,7 +1192,7 @@ impl Types {
     }
 
     /// Two types that are written alike, names taken out.
-    fn alike(&self, a: TyId, b: TyId) -> bool {
+    pub(super) fn alike(&self, a: TyId, b: TyId) -> bool {
         let (a, b) = (self.plain(a), self.plain(b));
         a == b || self.folded.get(&a).unwrap_or(&a) == self.folded.get(&b).unwrap_or(&b)
     }

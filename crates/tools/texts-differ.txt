@@ -651,7 +651,7 @@ packages/compiler/generic-declared.test.ts 0a092ed522a0b414	accepted	the release
 packages/compiler/generic-declared.test.ts 0b430dccd08fbbcf	accepted	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
 packages/compiler/generic-declared.test.ts 0be49ef75ca8f2df	accepted	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
 packages/compiler/generic-declared.test.ts 0c2bf124cab751de	accepted	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
-packages/compiler/generic-declared.test.ts 0c48af0049e0d93a	accepted	open: generics: an element that a number picks is one of those of the array, and is taken for any value here; the instances say it
+packages/compiler/generic-declared.test.ts 0c48af0049e0d93a	accepted	open: generics: an element that a number picks is one of those of the array, and is taken for any value here; the instances say it (#1056)
 packages/compiler/generic-declared.test.ts 0d3f75d3a25d7b1b	accepted	the released compiler loses that two elements hold one value
 packages/compiler/generic-declared.test.ts 0e9c282db14425f9	accepted	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
 packages/compiler/generic-declared.test.ts 0f160c35df6727e2	accepted	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
@@ -666,7 +666,7 @@ packages/compiler/generic-declared.test.ts 1e72311a8f8878e9	accepted	the release
 packages/compiler/generic-declared.test.ts 233bbf4abe379dc0	refused	decision or issue on generics: #974; design page
 packages/compiler/generic-declared.test.ts 25b8e8a6c0483c32	accepted	decision: what is so for some number after two paths is left to the instances
 packages/compiler/generic-declared.test.ts 2702dcb294eb917b	accepted	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
-packages/compiler/generic-declared.test.ts 2aa89e17b0212531	accepted	open: generics: an element that a number picks is one of those of the array, and is taken for any value here; the instances say it
+packages/compiler/generic-declared.test.ts 2aa89e17b0212531	accepted	open: generics: an element that a number picks is one of those of the array, and is taken for any value here; the instances say it (#1056)
 packages/compiler/generic-declared.test.ts 2f9a997712afdb4c	errors	open: message only: a type that a generic type is given is shown by the parameter, and which application is not said
 packages/compiler/generic-declared.test.ts 303067be087064ef	accepted	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
 packages/compiler/generic-declared.test.ts 30d2575469d5dacb	refused	decision: wrong for every number, so said at the declaration (reference 8.3); written by hand with numbers, both refuse it
@@ -695,14 +695,14 @@ packages/compiler/generic-declared.test.ts 6da18864c5f02da4	errors	decision: wro
 packages/compiler/generic-declared.test.ts 7883a68a193b7cb8	refused	decision: wrong for every number, so said at the declaration (reference 8.3); written by hand with numbers, both refuse it
 packages/compiler/generic-declared.test.ts 79fad23679b73020	refused	decision or issue on generics: #974; design page
 packages/compiler/generic-declared.test.ts 804b4d2cb3d57e34	errors	message only: more is known of the length that is the index, so the error says how far it is out
-packages/compiler/generic-declared.test.ts 82ac92db45e3db93	accepted	open: generics: an element that a number picks is one of those of the array, and is taken for any value here; the instances say it
+packages/compiler/generic-declared.test.ts 82ac92db45e3db93	accepted	open: generics: an element that a number picks is one of those of the array, and is taken for any value here; the instances say it (#1056)
 packages/compiler/generic-declared.test.ts 8753fe201b28162e	accepted	the released compiler loses that two elements hold one value
 packages/compiler/generic-declared.test.ts 8923fa59710d382c	accepted	the released compiler loses that two elements hold one value
 packages/compiler/generic-declared.test.ts 909e5354bba74f96	refused	decision: wrong for every number, so said at the declaration (reference 8.3); written by hand with numbers, both refuse it
 packages/compiler/generic-declared.test.ts 91403b36d70ac957	errors	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-declared.test.ts 9296efead7d0a388	accepted	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
 packages/compiler/generic-declared.test.ts 950771537b879e44	accepted	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
-packages/compiler/generic-declared.test.ts 9643685948caad7b	accepted	open: generics: an element that a number picks is one of those of the array, and is taken for any value here; the instances say it
+packages/compiler/generic-declared.test.ts 9643685948caad7b	accepted	open: generics: an element that a number picks is one of those of the array, and is taken for any value here; the instances say it (#1056)
 packages/compiler/generic-declared.test.ts 97f2337f5593e8fc	errors	message only: the most of the index is the same for every number, and is said
 packages/compiler/generic-declared.test.ts 9ce6c1a3ac83696b	errors	decision or issue on generics: the smallest of each kind was looked at
 packages/compiler/generic-declared.test.ts a06ab28199982748	errors	message only: the most of the index is the same for every number, and is said
@@ -715,10 +715,10 @@ packages/compiler/generic-declared.test.ts a5a4c1ab1e9f213f	refused	decision: wr
 packages/compiler/generic-declared.test.ts a8642ca5e4507e2d	accepted	the released compiler loses the ranges of an array that is copied
 packages/compiler/generic-declared.test.ts acc48aa943cc6b59	errors	decision or issue on generics: the smallest of each kind was looked at
 packages/compiler/generic-declared.test.ts aed06d3a7f4915e4	errors	decision or issue on generics: #974; design page
-packages/compiler/generic-declared.test.ts af55d369a16d9b0e	accepted	open: generics: an element that a number picks is one of those of the array, and is taken for any value here; the instances say it
+packages/compiler/generic-declared.test.ts af55d369a16d9b0e	accepted	open: generics: an element that a number picks is one of those of the array, and is taken for any value here; the instances say it (#1056)
 packages/compiler/generic-declared.test.ts affedd6e8db7110e	errors	decision: a number of a generic in a type is shown as `_` with what it depends on
 packages/compiler/generic-declared.test.ts b40ae7911ff30e54	errors	decision: wrong for every number, so said at the declaration (reference 8.3); written by hand with numbers, both refuse it
-packages/compiler/generic-declared.test.ts b6e9c038563fd069	accepted	open: generics: an element that a number picks is one of those of the array, and is taken for any value here; the instances say it
+packages/compiler/generic-declared.test.ts b6e9c038563fd069	accepted	open: generics: an element that a number picks is one of those of the array, and is taken for any value here; the instances say it (#1056)
 packages/compiler/generic-declared.test.ts ba97e4de0feec687	accepted	the released compiler loses the ranges of an array that is copied
 packages/compiler/generic-declared.test.ts bc41742a2828ec1d	accepted	the length of a range is known from its bounds, also as an element
 packages/compiler/generic-declared.test.ts bd9de41bb052e699	errors	decision or issue on generics: #974; design page
@@ -739,7 +739,7 @@ packages/compiler/generic-declared.test.ts e9f6c6f6b9378023	errors	decision or i
 packages/compiler/generic-declared.test.ts eb5c8f61f1883027	refused	decision: wrong for every number, so said at the declaration (reference 8.3); written by hand with numbers, both refuse it
 packages/compiler/generic-declared.test.ts f269c572c1bd94a6	refused	decision: wrong for every number, so said at the declaration (reference 8.3); written by hand with numbers, both refuse it
 packages/compiler/generic-declared.test.ts f7fe06d75425400f	errors	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
-packages/compiler/generic-declared.test.ts fa39f5cb5dd013c7	accepted	open: generics: an element that a number picks is one of those of the array, and is taken for any value here; the instances say it
+packages/compiler/generic-declared.test.ts fa39f5cb5dd013c7	accepted	open: generics: an element that a number picks is one of those of the array, and is taken for any value here; the instances say it (#1056)
 packages/compiler/generic-declared.test.ts fa83c167ddd07bac	refused	decision or issue on generics: #974; design page
 packages/compiler/generic-declared.test.ts fcc0d2c6c467c3b8	errors	decision or issue on generics: the smallest of each kind was looked at
 packages/compiler/generic-numbers.test.ts 007ef9fedd995745	errors	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
@@ -791,7 +791,6 @@ packages/compiler/generic-numbers.test.ts 27564831d8476da9	errors	decision or is
 packages/compiler/generic-numbers.test.ts 292475d30c6595b9	errors	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-numbers.test.ts 2a5c2fee32fef1a5	errors	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-numbers.test.ts 2eb4beff070bce4e	errors	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
-packages/compiler/generic-numbers.test.ts 2ed6ac216b70f252	errors	open: generics: that [2]*[m * sizeof(T)]u8 is no [2][]u8 is not said at the declaration, as it is of [m]u8
 packages/compiler/generic-numbers.test.ts 2f98441cd338b1c8	errors	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-numbers.test.ts 300e86c4c8a73a47	refused	decision or issue on generics: #974; design page
 packages/compiler/generic-numbers.test.ts 31364923142dbe43	errors	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
