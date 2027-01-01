@@ -2602,7 +2602,8 @@ impl<'a> Checker<'a> {
             // (for a type that is no number, inside the parentheses around
             // it, where it is no part of a literal; a tuple written out
             // starts at its own)
-            let at = if self.part_of_literal || self.types().is_number(want) {
+            // (of an address it is said inside them wherever it is)
+            let at = if (self.part_of_literal && !self.types().takes_pointer(want)) || self.types().is_number(want) {
                 span.start
             } else {
                 let inside = super::expr::ungrouped(self.source, span);
@@ -2673,9 +2674,9 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// A part of a literal met by the type of the part: what is wrong with
-    /// it is said where the part is written, parentheses and all.
-    fn coerce_part(&mut self, part: Expr, ty: TyId, prefix: &str) -> Expr {
+    /// A part of a literal or a branch met by its type: what is wrong with
+    /// it is said where it is written, parentheses and all.
+    pub(super) fn coerce_part(&mut self, part: Expr, ty: TyId, prefix: &str) -> Expr {
         let around = std::mem::replace(&mut self.part_of_literal, true);
         let part = self.coerce_inner(part, ty, prefix);
         self.part_of_literal = around;

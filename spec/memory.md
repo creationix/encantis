@@ -12880,3 +12880,62 @@ cannot assign int(300) to u8
 300 is not a value of every type T: int may be, such as i8
 cannot convert (u32, u32) to (u64, u64) implicitly: convert its fields
 ```
+
+## What an address in a def and an element in a global are
+
+A def is one number or a bool, so an address is no value of one, also an address that a number is.
+
+```ents
+data table = [1:u8, 2]
+def pointer = 8 as [*]u8
+def cell = table
+```
+
+```errors
+def value must be a compile-time constant
+def value must be a compile-time constant
+```
+
+A part of a tuple written out is a constant of a global, and an element of an array written out is none, as an element of any other.
+
+```ents
+data a = [1:u8, 2]
+global second: u32 = ((7, 8), 1).0.1
+global address = (1, a).1
+global first: u32 = [7, 8][0]
+global float: f64 = [true][0] to f64
+global one = [a, a][0]
+```
+
+```errors
+global initializer must be a compile-time constant
+global initializer must be a compile-time constant
+global initializer must be a compile-time constant
+```
+
+## Where the error of a branch in parentheses is
+
+What is wrong with a branch or a part of a literal is said where it is written, parentheses and all, but of an address inside them.
+
+```ents
+type Pair = (a: u32, b: u32)
+func struct(c: bool, p: (a: u8, b: u32)) -> Pair => if c { (1, 2) } else { (p) }
+func first(c: bool, p: (a: u8, b: u32)) -> Pair => if c { (p) } else { (1, 2) }
+func array(c: bool, p: [2]u32) -> [2]u8 => if c { (p) } else { [1, 2] }
+func address(c: bool, p: *u32, q: *u8) -> *u8 => if c { q } else { (p) }
+func slice(c: bool, p: []u32) -> []u8 => if c { (p) } else { &[1, 2] }
+func maybe(c: bool, p: ?*u8, q: *u8) -> *u8 => if c { (p) } else { q }
+func part(p: *u32) -> (u8, *u8) => (1, (p))
+func element(p: *u32) -> [1]*u8 => [(p)]
+```
+
+```errors
+cannot convert (a: u8, b: u32) to Pair implicitly: convert its fields
+cannot convert (a: u8, b: u32) to Pair implicitly: convert its fields
+cannot assign [2]u32 to [2]u8
+cannot assign *u32 to *u8
+cannot assign []u32 to []u8
+cannot assign ?*u8 to *u8: it may be none
+cannot assign *u32 to *u8
+cannot assign *u32 to *u8
+```

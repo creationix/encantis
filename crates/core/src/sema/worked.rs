@@ -159,6 +159,15 @@ impl Promise {
 }
 
 impl<'a> Checker<'a> {
+    /// The part that is taken of a tuple or a slice written out, where
+    /// nothing has to run for the others. An element of an array is no constant, also of
+    /// one that is written out.
+    pub(super) fn field_alone<'e>(&self, value: &'e Expr) -> Option<&'e Expr> {
+        let ExprKind::Part { of, .. } = &value.kind else { return None };
+        let array = matches!(of.ty, Ty::Is(ty) if matches!(self.types().held(ty), TyKind::Array { .. }));
+        (!array).then(|| value.part_alone()).flatten()
+    }
+
     /// A number that is worked out from the address of data with the
     /// operators a def takes. None for one that has to run, or that may
     /// have no result: a division by what is no constant, or by the -1
@@ -213,7 +222,7 @@ impl<'a> Checker<'a> {
                 (!whole).then_some(Worked::Convert(of(a)?, held))
             }
             ExprKind::Promised { value, .. } => self.worked(value),
-            ExprKind::Part { .. } => self.worked(value.part_alone()?),
+            ExprKind::Part { .. } => self.worked(self.field_alone(value)?),
             _ => None,
         }
     }

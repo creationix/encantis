@@ -2435,7 +2435,8 @@ impl<'a> Checker<'a> {
         };
         let value = if over || expr.is_error() || self.holds_refused(expr.span) {
             None
-        } else if self.is_constant(&expr) {
+        } else if self.is_constant(&expr) && !matches!(expr.ty, Ty::Is(ty) if self.types().holds_address(ty)) {
+            // (an address is a place, also one that a number is)
             Some(expr)
         } else if self.types().variants(expr.ty()).is_some() {
             // A variant is no number: that is its one error, and each use

@@ -515,7 +515,10 @@ impl<'a> Checker<'a> {
                     let spans = self.coerced.map(|written| (self.ast.expr(written).span, self.ast.expr(self.ungrouped(written)).span));
                     let at = match spans {
                         Some((whole, inside)) if whole == first || inside == first => self.meets_at(whole, want),
-                        _ => first.start,
+                        // (the address of a slice written as a pair is said
+                        // where it is written, parentheses and all)
+                        _ if prefix.ends_with("slice pointer: ") => first.start,
+                        _ => self.meets_at(first, want),
                     };
                     // (a number known to be 0 is no plain pointer)
                     let zero = self.types().is_address(want)
@@ -579,7 +582,10 @@ impl<'a> Checker<'a> {
                             self.range_ended(&value, needed);
                         }
                         _ => {
-                            let at = if self.part_of_literal { span.start } else { self.meets_at(span, want) };
+                            // (of an address it is said inside the
+                            // parentheses, wherever it is)
+                            let whole = self.part_of_literal && !self.types().takes_pointer(want);
+                            let at = if whole { span.start } else { self.meets_at(span, want) };
                             self.error(at, message);
                         }
                     }
@@ -4467,7 +4473,11 @@ impl<'a> Checker<'a> {
     pub(super) fn joined(&mut self, mut value: Expr, ty: TyId) -> Expr {
         let other = matches!(value.ty, Ty::Is(have) if have != ty && !have.is_error());
         if !other || !self.is_choice(&value) {
-            return self.coerce(value, ty, "");
+            // (what is wrong is said at the member, parentheses and all)
+            let around = std::mem::replace(&mut self.part_of_literal, true);
+            let value = self.coerce(value, ty, "");
+            self.part_of_literal = around;
+            return value;
         }
         let ExprKind::If { branches, otherwise: Some(otherwise), .. } = &mut value.kind else { unreachable!() };
         let mut refused = false;

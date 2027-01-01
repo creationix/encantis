@@ -2315,7 +2315,7 @@ impl<'a> Checker<'a> {
         let mut refused = false;
         for value in branches.iter_mut().map(|(_, block)| block).chain(otherwise).filter_map(|block| block.value.as_deref_mut()) {
             let given = std::mem::replace(value, Expr::error(span));
-            *value = self.coerce_inner(given, want, prefix);
+            *value = self.coerce_part(given, want, prefix);
             refused |= value.is_error();
         }
         value.ty = is(want);
@@ -3213,7 +3213,7 @@ impl<'a> Checker<'a> {
             ExprKind::Part { of, index: 0 } if matches!(of.kind, ExprKind::Range { .. } | ExprKind::View { .. }) => {
                 self.static_slice(of).map(|(at, _)| at)
             }
-            ExprKind::Part { .. } => self.static_address(value.part_alone()?),
+            ExprKind::Part { .. } => self.static_address(self.field_alone(value)?),
             ExprKind::Offset { base, offset } => {
                 let (id, more) = self.static_address(base)?;
                 Some((id, more.wrapping_add(*offset)))
