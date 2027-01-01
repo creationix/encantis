@@ -273,7 +273,10 @@ impl Edge<'_> {
         match self.rng.below(21) {
             17 | 18 => {
                 let (op, k) = (self.one(&["+", "-"]), self.constant());
-                self.moved("q.at", op, &k.to_string());
+                // (or a part of a variable, which registers hold)
+                let parts: Vec<&String> = self.vars.iter().filter(|var| var.contains('.')).collect();
+                let part = (!parts.is_empty() && self.rng.chance(60)).then(|| self.rng.pick(&parts).to_string());
+                self.moved(part.as_deref().unwrap_or("q.at"), op, &k.to_string());
             }
             // Two numbers in one variable, one of them said to be anything
             19 | 20 => {
@@ -473,19 +476,31 @@ impl Edge<'_> {
         };
         let (length, of) = (length.as_str(), of.as_str());
         match self.rng.below(15) {
-            // A ranged place in memory less a number that is said to be at
+            // A ranged place less a number that is said to be at
             // most what it holds, or and a number that is said to leave it
             // in its range. (A comparison gives what is in memory no range,
             // so only the difference is taken.)
             13 | 14 => {
-                let mut place = self.one(&["q.end", "q.end", "c[1]", "c[1]", ""]).to_string();
+                let mut place = self.one(&["q.end", "q.end", "c[1]", "c[1]", "", "held"]).to_string();
+                // (and a field of a struct that registers hold)
+                if place == "held" {
+                    let (name, end) = (self.name("h"), self.one(&["q.end", "c[2]", "3"]));
+                    self.line(&format!("let {name}: Q = (x, {end}, s)"));
+                    place = format!("{name}.end");
+                }
                 // (an element that a variable picks: the same one each time)
                 if place.is_empty() {
                     let name = self.name("k");
                     self.line(&format!("let {name} = y & 3"));
                     place = format!("c[{name}]");
                 }
-                let by = if self.rng.chance(60) { self.small().to_string() } else { self.place() };
+                // (or a number computed there, which has a range of its own)
+                let mask = self.rng.chance(25).then(|| *self.rng.pick(&[1u32, 3, 7]));
+                let by = match mask {
+                    Some(mask) => format!("({} & {mask})", self.place()),
+                    None if self.rng.chance(60) => self.small().to_string(),
+                    None => self.place(),
+                };
                 let then = |edge: &mut Self, op: &str| {
                     if edge.rng.chance(30) {
                         edge.other();
@@ -493,11 +508,14 @@ impl Edge<'_> {
                     edge.moved(&place, op, &by);
                     edge.line(&format!("t += {place}"));
                 };
-                if self.rng.chance(85) {
+                if self.rng.chance(if mask.is_some() { 30 } else { 85 }) {
                     let least = by.parse::<u32>().map_or(by.clone(), |k| k.saturating_sub(1).to_string());
                     self.holds(&least, &place, &mut |edge| then(edge, "-"));
                 } else {
-                    let most = by.parse::<u32>().map_or(format!("(12 - {by})"), |k| 12u32.saturating_sub(k).to_string());
+                    let most = match mask.or_else(|| by.parse().ok()) {
+                        Some(k) => 12u32.saturating_sub(k).to_string(),
+                        None => format!("(12 - {by})"),
+                    };
                     self.holds(&place, &most, &mut |edge| then(edge, "+"));
                 }
             }
