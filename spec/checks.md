@@ -1505,6 +1505,21 @@ dynamic index on value type [3]int(10|20|30)
 index 2 out of bounds for [2]u32
 ```
 
+An index of literals is an `i32`, of an array in registers as of one behind an address: each literal it is computed from has to fit one, whatever the index comes to.
+
+```ents
+func a(x: u32) -> u32 { let vs: [3]u32 = [x, x, x]  return vs[4294967290 % 3] }
+func b(x: u32) -> u32 { let vs: [3]u32 = [x, x, x]  vs[4294967290 % 3] = 1  return vs[0] }
+func c(p: *[3]u32) -> u32 { return p[4294967290 % 3] }
+func d(x: u32) -> u32 { let vs: [3]u32 = [x, x, x]  return vs[4294967290:u32 % 3] + vs[(4294967290 % 3):u32] }
+```
+
+```errors
+4294967290 doesn't fit i32
+4294967290 doesn't fit i32
+4294967290 doesn't fit i32
+```
+
 A constant index is any the compiler works out, not only a literal: `(1)`, `0 + 1`, `1 - 1` or a `def`. The elements are the type the literal settles on, as they are in a `let`: strings of different lengths are slices. Laid out in memory with `&`, a literal with no type written is that type too, and is indexed at run time:
 
 <!-- spec:begin compile -->

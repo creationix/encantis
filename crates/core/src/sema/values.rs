@@ -2126,6 +2126,12 @@ impl<'a> Checker<'a> {
             self.error(at, format!("an index must be an integer of at most 32 bits, not {shown}"));
             return Err(false);
         }
+        // (an index of literals is an `i32`, as that of an array in memory
+        // is, `index_or_bound_alone`: each of them has to fit one)
+        let value = self.defaulted(value, Taken::Bits32);
+        if value.is_error() {
+            return Err(false);
+        }
         let shown = self.show(self.types().bare(of));
         match Self::number_of(&value) {
             Some(n) if n.side().is_some_and(|n| len.has(&n).no()) => {
