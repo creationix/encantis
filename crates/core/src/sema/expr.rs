@@ -757,6 +757,9 @@ impl<'a> Checker<'a> {
                             Taken::Cast { .. } if leaf_at == at => ungrouped(self.source, value.span),
                             _ => leaf_at,
                         };
+                        // (one that an operation is computed from is no
+                        // part of the value: the type is written on it)
+                        let part = part && !self.exact;
                         Some((leaf_at, format!("{n} doesn't fit i32{}", self.type_for_large(&n, values, part, taken))))
                     }
                     _ => Some((at, format!("cannot assign {} to {to}: write a type", set.show()))),
@@ -863,7 +866,10 @@ impl<'a> Checker<'a> {
     fn settle_as(&mut self, value: &mut Expr, ty: TyId, exact: bool, prefix: &str) -> bool {
         let Ty::Lit(set) = value.ty.clone() else { return true };
         self.exact = exact;
-        let problem = self.literal_problem(value, &set, ty, Taken::Nothing);
+        // (what a literal that gets its default type is computed from is
+        // taken by what takes the literal, `defaulted`)
+        let taken = if exact { self.taking } else { Taken::Nothing };
+        let problem = self.literal_problem(value, &set, ty, taken);
         self.exact = false;
         if let Some((at, message)) = problem {
             self.error(at, format!("{prefix}{message}"));
@@ -893,12 +899,12 @@ impl<'a> Checker<'a> {
                 // Each operand says what is wrong with it
                 let left = self.settle_as(a, base, true, prefix);
                 let shift = matches!(op, BinOp::Shl | BinOp::Shr);
-                let right = if shift { self.settle_default(b) } else { self.settle_as(b, base, true, prefix) };
+                let right = if shift { self.settle_count(b) } else { self.settle_as(b, base, true, prefix) };
                 left && right
             }
             ExprKind::ShrExact(a, b) => {
                 let left = self.settle(a, base);
-                let right = self.settle_default(b);
+                let right = self.settle_count(b);
                 // (the count is kept in an i32 while both shifts read it)
                 if right && self.types().int(b.ty()).is_some_and(|(bits, _)| bits > 32) {
                     self.unsupported(b.span, "a shift of literals by a count that is no i32");
@@ -951,6 +957,15 @@ impl<'a> Checker<'a> {
             }
         }
         self.fold(value)
+    }
+
+    /// The count of a shift of literals, which is an `i32` of its own: what
+    /// takes the literal takes what is shifted, and not the count.
+    fn settle_count(&mut self, count: &mut Expr) -> bool {
+        let around = std::mem::replace(&mut self.taking, Taken::Nothing);
+        let settled = self.settle_default(count);
+        self.taking = around;
+        settled
     }
 
     /// A literal's own type where nothing concrete decides: `i32` for
@@ -1031,7 +1046,12 @@ impl<'a> Checker<'a> {
                 return Expr::error(span);
             }
         }
-        if self.settle_default(&mut value) {
+        // (each literal it is computed from has to fit the default too, and
+        // says to write a type as the whole does)
+        let around = std::mem::replace(&mut self.taking, taken);
+        let settled = self.settle_default(&mut value);
+        self.taking = around;
+        if settled {
             value
         } else {
             Expr::error(span)
