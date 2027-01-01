@@ -252,11 +252,41 @@ fn compiled(source: &str, options: Options) -> Result<Module, Vec<String>> {
     })
 }
 
+/// A way to build a module: what is asked of the compiler, and what is done
+/// with the bytes it writes.
+struct Build {
+    name: &'static str,
+    options: Options,
+    then: fn(Vec<u8>) -> Vec<u8>,
+}
+
+/// As it is written, with its proofs tested, and, where the optimizer is
+/// built in (the feature `binaryen`), as `-O` and `--release` leave it.
+fn builds() -> Vec<Build> {
+    let test_proofs = Options { test_proofs: true, ..Options::default() };
+    let mut builds = vec![
+        Build { name: "as written", options: Options::default(), then: |bytes| bytes },
+        Build { name: "proofs tested", options: test_proofs, then: |bytes| bytes },
+    ];
+    if cfg!(feature = "binaryen") {
+        use encantis_cli::optimize::{optimize_by_plan, Mode};
+        let optimized = |bytes: Vec<u8>| optimize_by_plan(&bytes, Mode::Optimize).expect("a module to optimize").0;
+        let release = |bytes: Vec<u8>| optimize_by_plan(&bytes, Mode::Release).expect("a module to release").0;
+        builds.push(Build { name: "-O", options: Options::default(), then: optimized });
+        builds.push(Build { name: "--release", options: Options::default(), then: release });
+    }
+    builds
+}
+
 impl Machine {
     fn new(source: &str, options: Options) -> Machine {
-        let module = compiled(source, options).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
+        Machine::of(source, &Build { name: "", options, then: |bytes| bytes })
+    }
+
+    fn of(source: &str, build: &Build) -> Machine {
+        let module = compiled(source, build.options).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
         let engine = wasmtime::Engine::default();
-        let module = wasmtime::Module::new(&engine, emit(&module)).expect("a module that is valid");
+        let module = wasmtime::Module::new(&engine, (build.then)(emit(&module))).expect("a module that is valid");
         let mut store = wasmtime::Store::new(&engine, ());
         let given = encantis_cli::given(&mut store, &module, &wasmtime::Linker::new(&engine), |_, _| {}).expect("its imports");
         let instance = wasmtime::Instance::new(&mut store, &module, &given).expect("an instance");
@@ -336,8 +366,7 @@ impl Op {
 }
 
 /// Every operation, with its operands from every place that changes what is
-/// written for it, in the build that is shipped and in the one that tests
-/// its proofs.
+/// written for it, in each build.
 #[test]
 fn what_runs_is_what_the_numbers_are() {
     use Place::*;
@@ -355,15 +384,15 @@ fn what_runs_is_what_the_numbers_are() {
                 source += &assignments(&format!("f{i}"), op);
             }
         }
-        for test_proofs in [false, true] {
-            let mut machine = Machine::new(&source, Options { test_proofs, ..Options::default() });
+        for build in builds() {
+            let mut machine = Machine::of(&source, &build);
             let mut rng = Rng::of(7, w.bits() as u64);
             for (i, op) in ops.iter().enumerate() {
                 let mut names: Vec<String> = (0..PLACES.len()).map(|n| format!("f{i}_{n}")).collect();
                 if op.assigns {
                     names.extend(["v", "m", "i"].map(|way| format!("f{i}_{way}")));
                 }
-                for (n, (x, y)) in pairs(op, if test_proofs { 150 } else { 900 }, &mut rng).iter().enumerate() {
+                for (n, (x, y)) in pairs(op, if build.options.test_proofs { 150 } else { 900 }, &mut rng).iter().enumerate() {
                     let args = [op.x.values(x), op.y.values(y)].concat();
                     let expected = op.expected(x, y);
                     // (each pair with the plain function and with one of the others)
@@ -371,7 +400,7 @@ fn what_runs_is_what_the_numbers_are() {
                         calls += 1;
                         let gave = machine.call(name, &args, op.gives);
                         if gave.as_ref() != Some(&expected) {
-                            wrong.push(format!("{name}, proofs tested {test_proofs}: {}: {gave:?}, and is {expected}", op.at(x, y)));
+                            wrong.push(format!("{name}, {}: {}: {gave:?}, and is {expected}", build.name, op.at(x, y)));
                         }
                     }
                 }
