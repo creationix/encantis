@@ -1413,6 +1413,28 @@ test "both ends" {
 }
 ```
 
+So it is where the number taken or added is a comptime parameter: the declaration is right as some number makes it right, and each instance is checked with its own.
+
+```ents
+data t: *[255]u8 = [7; 255]
+func last(comptime k: u32, n: u8) -> u8 { return 0 when n == 0  return t[n as u32 - k] }
+func between(comptime k: u8, s: []u8, a: u32, b: u32) -> []u8 { assert a > 0 && a <= b && b < 99 && b + k <= s.len  return s[a - k..b + k] }
+test "both ends with a number given" {
+  assert last(1, 255) == 7 && last(1, 1) == 7 && last(1, 0) == 0
+  assert between(1, t[..], 2, 3).len == 3
+}
+```
+
+```ents
+data t: *[255]u8 = [7; 255]
+func last(comptime k: u32, n: u8) -> u8 { return 0 when n == 0  return t[n as u32 - k] }
+func f(n: u8) -> u8 => last(2, n)
+```
+
+```errors
+runtime index on *[255]u8 requires 'if let' or '??'
+```
+
 ```ents
 func all(p: *[255]u8, n: u8) -> u8 => p[n as u32 - 1]
 func short(p: *[254]u8, n: u8) -> u8 { assert n > 0  return p[n as u32 - 1] }

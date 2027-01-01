@@ -3,6 +3,9 @@
 # file and a hash of the text, a tab, and why. `decision` names one of the
 # page's decisions, a number an issue, and `open` is to be mended. Written by
 # `texts --diff CASES ANSWERS --update`, which keeps what is said of each.
+# What the tests make of the spec, the reference, lib/ and the examples is not
+# among the texts: it changes with each case the spec gets, and `spec --diff`
+# and `spec --made-generic` hold those.
 packages/cli/src/const-address.test.ts 00749faba9a3e50a	decision: a literal that only a number is asked of is not laid out
 packages/cli/src/const-address.test.ts 0199725fa3b90c9c	decision: what a def's number is not is said at the use
 packages/cli/src/const-address.test.ts 02d9cb9bfa7cf84c	decision: what a def's number is not is said at the use

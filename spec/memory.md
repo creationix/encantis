@@ -12896,6 +12896,19 @@ def value must be a compile-time constant
 def value must be a compile-time constant
 ```
 
+Nor is one that is picked out of a tuple.
+
+```ents known-bug=#1016
+data table = [1:u8, 2]
+def pointer = (8 as [*]u8, 1).0
+def cell = (1, table).1
+```
+
+```errors
+def value must be a compile-time constant
+def value must be a compile-time constant
+```
+
 A part of a tuple written out is a constant of a global, and an element of an array written out is none, as an element of any other.
 
 ```ents
