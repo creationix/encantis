@@ -2,7 +2,7 @@
 //! tests its proofs (`crate::proofs`): a number, what holds it below a
 //! length said in one of many ways, right or wrong by one, something that
 //! may end what was said, and an index, a range or a narrower type that
-//! needs it. Nothing here knows which of them is right: the compiler says
+//! needs it, in the same function or in one declared in it. Nothing here knows which of them is right: the compiler says
 //! which it proves, and each function it takes is called with numbers near
 //! the ones it is written with, its claims tested.
 //!
@@ -19,6 +19,7 @@ func put(q: *mut Q, v: u32) -> u32 {
   q.at = v
   return 1
 }
+func drop(v: u32) {}
 ";
 
 const PARAMETERS: &str =
@@ -55,18 +56,24 @@ struct Edge<'r> {
     /// And those of a signed type, which are compared as unsigned numbers
     signed: Vec<String>,
     names: usize,
+    /// Whether what is written is in a nested function
+    nested: bool,
 }
 
 /// A program of one function, `f`.
 pub fn program(rng: &mut Rng) -> String {
     let vars = ["x", "y"].map(String::from).to_vec();
-    let mut edge = Edge { rng, lines: Vec::new(), depth: 1, vars, counters: Vec::new(), signed: Vec::new(), names: 0 };
+    let mut edge = Edge { rng, lines: Vec::new(), depth: 1, vars, counters: Vec::new(), signed: Vec::new(), names: 0, nested: false };
     edge.line("let t: u32 = 0");
     for _ in 0..1 + edge.rng.below(2) {
         if edge.rng.chance(40) {
             edge.other();
         }
-        edge.goal(2);
+        if edge.rng.chance(15) {
+            edge.together();
+        } else {
+            edge.stands(&mut |edge| edge.goal(2));
+        }
     }
     edge.line("return t");
     format!("{PRELUDE}func f({PARAMETERS}) -> u32 {{\n{}\n}}\n", edge.lines.join("\n"))
@@ -181,8 +188,131 @@ impl Edge<'_> {
         }
     }
 
+    /// Something is written where it stands, or in a nested function: what
+    /// was said before it is then known there too, where nothing that the
+    /// function or the rest of its block does ends it.
+    fn stands(&mut self, body: &mut dyn FnMut(&mut Self)) {
+        if self.nested || self.rng.chance(85) {
+            return body(self);
+        }
+        let (name, left) = (self.name("g"), self.name("d"));
+        self.nested = true;
+        self.block(&format!("func {name}({left}: u32) -> u32 {{"), &mut |edge| {
+            edge.vars.push(left.clone());
+            body(edge);
+            if edge.rng.chance(25) {
+                edge.other();
+            }
+            if edge.rng.chance(25) {
+                edge.line(&format!("return {name}({left} - 1) when {left} > 0"));
+            }
+            edge.line("return 0");
+        });
+        self.nested = false;
+        let called = match self.rng.below(4) {
+            // (called from one declared beside it)
+            0 => {
+                let beside = self.name("g");
+                self.nested = true;
+                self.block(&format!("func {beside}({beside}d: u32) -> u32 {{"), &mut |edge| {
+                    if edge.rng.chance(30) {
+                        edge.other();
+                    }
+                    edge.line(&format!("return {name}({beside}d)"));
+                });
+                self.nested = false;
+                beside
+            }
+            _ => name,
+        };
+        if self.rng.chance(15) {
+            self.line(&format!("defer drop({called}(1))"));
+        }
+        if self.rng.chance(30) {
+            self.other();
+        }
+        self.line(&format!("t += {called}(1)"));
+        if self.rng.chance(20) {
+            self.other();
+        }
+    }
+
+    /// A nested function that needs what is known of two values where it is
+    /// declared: that they are one, or that one is below the other, or the
+    /// most and the least of one and a number. Either may be written, by the
+    /// function, by one declared beside it or by a statement after it, and
+    /// then they are not known to be that.
+    fn together(&mut self) {
+        let (held, at, name) = (self.name("l"), self.name("x"), self.name("g"));
+        let (from, k) = (self.place(), self.small().min(4));
+        // (what any nested function of a block writes ends at the first one
+        // what was known of it, so what is said after one is another matter)
+        if self.rng.chance(40) {
+            self.line(&format!("func {name}0() {{}}"));
+        }
+        self.line(&format!("let {at}: u32 = {from}"));
+        // (what one of the two holds, what is said of them, and what an
+        // index of what needs in the nested function)
+        let (holds, said, of, index, cond) = match self.rng.below(7) {
+            0 => ("s.len".into(), None, "s", "i".into(), Some(format!("i < {held}"))),
+            1 => (at.clone(), None, "s", at.clone(), Some(format!("{held} < s.len"))),
+            2 => ("s.len".into(), Some(format!("{at} < {held}")), "s", at.clone(), None),
+            3 => (k.to_string(), Some(format!("{at} < s.len && {at} >= {k}")), "s", format!("{at} - {k}"), None),
+            4 => (k.to_string(), Some(format!("{at} + {k} < 12")), "p", format!("{at} + {held}"), None),
+            5 => (at.clone(), Some("q.at < 12".into()), "p", "q.at".into(), None),
+            _ => (at.clone(), Some(format!("{at} + {held} < 12")), "p", format!("{at} + {held}"), None),
+        };
+        self.line(&format!("let {held}: u32 = {holds}"));
+        if let Some(said) = said {
+            self.line(&format!("return 0 when !({said})"));
+        }
+        let writes = |edge: &mut Self, percent: u32| {
+            if edge.rng.chance(percent) {
+                let (var, k, other) = (edge.one(&[&held, &held, &at]).to_string(), edge.small(), edge.place());
+                let written = match edge.rng.below(8) {
+                    0 | 1 => format!("{var} += {k}"),
+                    2 => format!("{var} = {k}"),
+                    3 => format!("{var} = {other}"),
+                    4 => "s = u".into(),
+                    5 | 6 => format!("q.at += {k}"),
+                    _ => format!("s.len = {}", k.min(1)),
+                };
+                edge.line(&written);
+            }
+        };
+        self.block(&format!("func {name}(i: u32, d: u32) -> u32 {{"), &mut |edge| {
+            writes(edge, 8);
+            if let Some(cond) = cond.as_ref().filter(|_| edge.rng.chance(85)) {
+                edge.line(&format!("return 0 when !({cond})"));
+            }
+            if edge.rng.chance(20) {
+                edge.line(&format!("t += if d > 0 {{ {name}(i, d - 1) }} else {{ 0 }}"));
+            }
+            edge.line(&format!("t += {of}[{index}]"));
+            writes(edge, 8);
+            edge.line("return t");
+        });
+        let mut called = name.clone();
+        if self.rng.chance(25) {
+            called = self.name("g");
+            self.block(&format!("func {called}(j: u32, n: u32) -> u32 {{"), &mut |edge| {
+                writes(edge, 20);
+                edge.line(&format!("return {name}(j, n)"));
+            });
+        }
+        let given = [format!("{held} - 1"), held.clone(), at.clone(), "0".into()];
+        let call = format!("{called}({}, 1)", self.rng.pick(&given));
+        if self.rng.chance(20) {
+            self.line(&format!("defer drop({call})"));
+        }
+        writes(self, 25);
+        self.line(&format!("t += {call}"));
+        writes(self, 15);
+    }
+
     /// What is said holds for what comes after, or in what `then` writes.
     fn holds(&mut self, a: &str, b: &str, then: &mut dyn FnMut(&mut Self)) {
+        let then = &mut |edge: &mut Self| edge.stands(then);
         let mut cond = self.said(a, b);
         if self.rng.chance(20) {
             let (c, d) = (self.place(), self.place());
@@ -413,6 +543,12 @@ impl Edge<'_> {
             2 | 3 => ("s.len", "s"),
             _ => ("q.s.len", "q.s"),
         };
+        // (a variable that holds the length is the length)
+        let held = if length != "12" && self.rng.chance(25) { self.name("l") } else { length.to_string() };
+        if held != length {
+            self.line(&format!("let {held} = {length}"));
+        }
+        let length = held.as_str();
         match self.rng.below(15) {
             // A ranged place in memory less a number that is said to be at
             // most what it holds, or and a number that is said to leave it
