@@ -5803,6 +5803,40 @@ func f(p: *Two(Two([2]u8)), q: *Back([5]u8)) -> u32 => both(p, "abc") + round(q)
 test "the length is found" { assert twice(box) == 4 }
 ```
 
+A generic type that applies itself to its arguments in another order is another type there, with lengths of its own: the number is found where it is written alone, however far behind.
+
+```ents
+func Link(comptime A: type, comptime B: type) -> type => (value: A, next: ?*Link(B, A))
+func Tree(comptime A: type, comptime B: type, comptime C: type) -> type => (v: A, left: ?*Tree(B, C, A), right: ?*Tree(C, A, B))
+func size(comptime n: u32, p: *Link(u8, [n]u8)) -> u32 => n
+func deep(comptime n: u32, p: *Tree(u8, u16, [n]u8)) -> u32 => n
+data last: *Link([3]u8, u8) = (value: [1, 2, 3], next: none)
+data first: *Link(u8, [3]u8) = (value: 7, next: last)
+export func leaves(t: *Tree(u8, u16, [9]u8)) -> u32 => deep(t)
+test "the length is found behind the first link" { assert size(first) == 3 }
+```
+
+Two arguments that are one type are still two that are written: the one that names the number alone decides it, wherever the generic type puts it.
+
+```ents
+func Link(comptime A: type, comptime B: type) -> type => (value: A, next: ?*Link(B, A))
+func size(comptime n: u32, p: *Link([n + 0]u8, [n]u8)) -> u32 => n
+func none_alone(comptime n: u32, p: *Link([n + 0]u8, u8)) -> u32 => n
+func f(p: *Link([3]u8, [3]u8), q: *Link([3]u8, u8)) -> u32 => size(p) + none_alone(q)
+```
+
+```errors
+cannot infer n for 'none_alone': 'Link([n + 0]u8, u8)' has no length that is n alone; write the value argument
+```
+
+One that applies itself to a number computed from its own comes to the same type again, and the number is found in what is written first.
+
+```ents known-bug=#1042
+func L(comptime k: u32) -> type => (v: [k]u8, next: ?*L(k % 8))
+func len(comptime n: u32, p: *L(n)) -> u32 => n
+export func f(p: *L(5)) -> u32 => len(p)
+```
+
 A sum is the same number each time it is written, whatever else is made with it, so a generic type that is given one is the same type at each use.
 
 ```ents
