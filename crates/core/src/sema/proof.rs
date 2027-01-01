@@ -345,12 +345,13 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether `a` is known to be at most `b`, or less where `strict`,
-    /// as each is: they are one sum, a comparison said so, or the most
-    /// one can be is at most the least the other can.
+    /// as each is: they are one sum, a comparison said so (of one sum too,
+    /// that it is less than itself, where nothing runs), or the most one can
+    /// be is at most the least the other can.
     fn at_most_as_is(&self, a: &Side, b: &Side, strict: bool) -> bool {
         if let (Some(a), Some(b)) = (a.id, b.id) {
-            if a == b {
-                return !strict;
+            if a == b && !strict {
+                return true;
             }
             let said = self.sums.pair(a, b).and_then(|pair| self.order_said(pair));
             if said.is_some_and(|less| less || !strict) {
