@@ -620,6 +620,19 @@ fn a_map_that_can_not_be_written_leaves_the_module_as_it_is() {
         assert_eq!(std::fs::read_to_string(dir.join("lib.ents")).unwrap(), "export func one() -> i32 => 1");
         assert!(dir.join("f.wasm.map").exists());
     }
+    // The build that it is compared with, and the module itself
+    std::fs::write(dir.join("g.wasm.map"), &plain).unwrap();
+    let over = ents(&dir, &["wasm", "a.ents", "--source-map", "-o", "g.wasm", "--compare", "g.wasm.map"]);
+    assert!(over.code == 0 && over.err.starts_with("Warning: couldn't write the source map"), "{}", over.err);
+    assert!(std::fs::read(dir.join("g.wasm.map")).unwrap() == plain);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.join("h.wasm"), dir.join("h.wasm.map")).unwrap();
+        std::fs::write(dir.join("h.wasm"), "").unwrap();
+        let over = ents(&dir, &["wasm", "a.ents", "--source-map", "-o", "h.wasm"]);
+        assert!(over.code == 0 && over.err.starts_with("Warning: couldn't write the source map"), "{}", over.err);
+        assert!(std::fs::read(dir.join("h.wasm")).unwrap() == plain);
+    }
     // And a folder where the module would be
     std::fs::create_dir(dir.join("c.wasm")).unwrap();
     for flags in [&["--source-map"][..], &[]] {

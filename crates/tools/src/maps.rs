@@ -428,8 +428,8 @@ fn trap_of(line: &str) -> Option<&str> {
 }
 
 /// Whether an instruction that can trap is at the operator that does: a load
-/// at a name after a dot, a `*` or an index, a division at its `/`, and a
-/// float made an integer at its `to`. Or at what has no operator for it: a
+/// at a name or a `*` after a dot or at an index, a division at its `/`, and
+/// a float made an integer at its `to`. Or at what has no operator for it: a
 /// `for`, which loads each element, an assignment as `a /= b`, a `??`, which
 /// starts where its value does, and `cstr`, which looks for an end.
 fn traps_there(op: &str, read: &Read, place: [usize; 3]) -> bool {
@@ -441,7 +441,7 @@ fn traps_there(op: &str, read: &Read, place: [usize; 3]) -> bool {
         _ => {
             let source = &read.contents[place[0]];
             let after_dot = source[..source.len() - text.len()].trim_end().ends_with('.');
-            (None, after_dot || text.starts_with(['[', '*']) || text.starts_with("cstr"))
+            (None, after_dot || text.starts_with('[') || text.starts_with("cstr"))
         }
     };
     operator
@@ -454,4 +454,52 @@ fn traps_there(op: &str, read: &Read, place: [usize; 3]) -> bool {
             let choice = |kind: &ExprKind| matches!(kind, ExprKind::Binary { op: BinOp::Coalesce, .. });
             statement || by.is_none() && ast.exprs.iter().any(|e| e.span.start == at && choice(&e.kind))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEXT: &str = "\
+def half = 0.5
+def other = 2.0 * half
+func g() -> u32 => 1
+export func f(x: f32, p: *u32) -> f32 {
+  let y = x * half
+  let z = g() + g() * p.*
+  return y + z to f32
+}
+";
+
+    /// Whether an instruction at one place of the text, where the released
+    /// command has it at another, is there for a reason that is known. Each
+    /// is the line and what stands there.
+    fn is_known(line: &str, ours: (usize, &str), theirs: (usize, &str)) -> bool {
+        let read = Read { sources: vec!["a.ents".into()], contents: vec![TEXT.into()], segments: Vec::new(), trees: OnceCell::new() };
+        let place = |(line, text): (usize, &str)| [0, line - 1, TEXT.lines().nth(line - 1).unwrap().rfind(text).unwrap()];
+        let right = HashSet::from([place((6, "g()")), place((6, "* p"))]);
+        let names = [Some("g".to_string()), Some("f".to_string())];
+        known((&read, place(ours)), (&read, place(theirs)), is_there(line, &names, &read, place(ours)), &right)
+    }
+
+    #[test]
+    fn another_place_is_known_only_for_what_the_instruction_is() {
+        // A call at its name, and not at another or in another statement
+        assert!(is_known("call 0", (6, "g()"), (6, "+ g")));
+        assert!(!is_known("call 1", (6, "g()"), (6, "+ g")));
+        assert!(!is_known("call 0", (6, "g()"), (5, "let")));
+        assert!(!is_known("call 0", (6, "+ g"), (6, "let")));
+        // A load at its `*`, which is no multiplication, and what goes on
+        // from a call
+        assert!(is_known("i32.load", (6, "*"), (6, "let")));
+        assert!(!is_known("i32.load", (6, "* p"), (6, "let")));
+        assert!(is_known("local.get 0", (6, "g()"), (6, "let")));
+        assert!(!is_known("local.get 0", (6, "let"), (6, "+ g")));
+        // What a def computes where the def is named, and not elsewhere
+        assert!(is_known("f32.const 0.5", (5, "half"), (1, "0.5")));
+        assert!(is_known("f32.mul", (5, "x * half"), (1, "0.5")));
+        assert!(!is_known("f32.const 0.5", (7, "y"), (1, "0.5")));
+        assert!(!is_known("f32.const 0.5", (2, "half"), (1, "0.5")));
+        assert!(!is_known("f32.const 1", (5, "half"), (2, "2.0")));
+    }
 }

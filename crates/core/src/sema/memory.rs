@@ -3545,6 +3545,8 @@ impl<'a> Checker<'a> {
         let Some(bytes) = self.strings.get(&id).cloned() else { return Err(value) };
         let written = self.open_literals.get(&id).map(|open| open.written);
         let span = self.string_span(id, value.span);
+        // (what it gives is the whole's: with the `&`)
+        let at = if written.is_some() { value.span } else { span };
         if let Some(refused) = written.and_then(|written| self.string_as_values(written, want, prefix)) {
             return Ok(refused);
         }
@@ -3569,11 +3571,12 @@ impl<'a> Checker<'a> {
                     self.needs_mut(written, want, prefix);
                 }
                 value.span = span;
-                return Ok(match held {
+                let given = match held {
                     true if mutable => Expr::error(span),
                     true => self.string_cell(value, to, prefix),
                     false => self.string_as_number(written, to, prefix).unwrap_or_else(|| self.coerce(value, to, prefix)),
-                });
+                };
+                return Ok(if given.is_error() { given } else { Expr { span: at, ..given } });
             }
             _ => return Err(value),
         };
@@ -3663,7 +3666,7 @@ impl<'a> Checker<'a> {
         Ok(match *self.types().held(want) {
             TyKind::Slice { of, .. } => {
                 value.ty = is(self.program.types.many(writable, of));
-                self.slice_of(value, Count::from(bytes.len() as u64), want, span)
+                self.slice_of(value, Count::from(bytes.len() as u64), want, at)
             }
             _ => {
                 value.ty = is(want);

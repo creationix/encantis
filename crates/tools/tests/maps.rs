@@ -360,7 +360,21 @@ const PLACES: &str = "\
 30:3 local.set 2
 32:3 local.get 2
 32:3 i32.const 3
-32:3 i32.store8";
+32:3 i32.store8
+
+36:6 local.get 0
+36:6 if (result i32) ;; label = @1
+36:10 i32.const 12
+37:10 i32.const 24
+
+40:3 local.get 0
+40:3 i32.const 7
+40:6 i32.div_u
+41:5 i32.const 6
+41:5 i32.rem_u
+
+42:33 local.get 0
+42:33 call $turned<6>";
 
 // The rules of a place, one by one
 #[test]
@@ -399,6 +413,15 @@ export func h(n: u32) {
     .m
   m[0] = 3
 }
+
+export func s(c: bool) -> *[]u8 =>
+  if c { &\"ab\" }
+  else { &(\"cde\") }
+
+func turned(comptime n: u32, x: u32) -> u32 =>
+  (x / (n + 1))
+    % n
+export func t(x: u32) -> u32 => turned(6, x)
 ";
     let (_, mapped) = built(&sources(&[("/app/a.ents", text)]), None, Options::default());
     let (map, printed) = (read(&mapped.map).unwrap(), printed(&mapped.wasm));
