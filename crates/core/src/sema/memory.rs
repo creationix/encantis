@@ -2637,9 +2637,15 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Data(id) if self.types().is_unlaid(have) => {
                 let id = *id;
-                let to = match *self.types().kind(want) {
-                    TyKind::Pointer { to, .. } => to,
-                    TyKind::Slice { of, .. } => self.program.types.array(1u32, of),
+                let open = &self.open_literals[&id];
+                // (a slice of the literal is of as many as it has: an
+                // element that is decided is given to the whole array)
+                let to = match (self.types().kind(want), self.types().kind(open.value.ty())) {
+                    (&TyKind::Pointer { to, .. }, _) => to,
+                    (&TyKind::Slice { of, .. }, TyKind::Array { len, .. }) => {
+                        let len = len.clone();
+                        self.program.types.array(len, of)
+                    }
                     _ => return value,
                 };
                 let open = &self.open_literals[&id];

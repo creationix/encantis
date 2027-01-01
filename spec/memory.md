@@ -10989,6 +10989,38 @@ func b(bag: *Bag) -> u32 { let items = bag.items  let p = &items[1]  return 1 }
 & requires a literal, a value in memory, or an element of an array, slice or many-pointer: items is a copy of bag.items; for its address, write let items = &bag.items
 ```
 
+Rows of different lengths are slices, each as long as it is written, also where what they hold is an address, and where the address of the rows is itself an element, which meets its type after the rows have agreed.
+
+```ents
+func held(s: []*f64, i: u32) -> f64 { if let p = s[i] { return p.* }  return 9.0 }
+func pair(s: []*[2]u32, i: u32) -> u32 { if let p = s[i] { return p[0] * 1000 + p[1] }  return 9 }
+func numbers() -> f64 {
+  let p: [1]*[2][]*f64 = [&[&[&0.5, &0.25], &[&(0.25:f32), &(0.25:f32), &(0.125:f32)]]]
+  return held(p[0][0], 1) + held(p[0][1], 2) + held(p[0][0], 2)
+}
+func part(v: *f64) -> f64 {
+  let p: (n: u32, rows: *[3][]*f64) = (1, &[&[&0.5], &[v, &0.25, &0.125], &[&(2.0:f32), v]])
+  return held(p.rows[1], 0) + held(p.rows[2], 0)
+}
+func arrays(b: u8) -> u32 {
+  let p: [2]*[2][]*[2]u32 = [&[&[&[7, (255:u8)], &[b, 0]], &[&[0, 0]]], &[&[&[1, 1]], &[&[1, 1]]]]
+  return pair(p[0][0], 1) + pair(p[0][0], 0) + pair(p[1][1], 0)
+}
+test "each row has what was written in it" {
+  assert numbers() == 9.375 && part(&1.5) == 3.5 && arrays(3) == 11256
+}
+```
+
+```ents
+func f(v: *f32) {
+  let p: [1]*[2][]*f64 = [&[&[v, &0.25], &[&0.5, &0.5, &0.5]]]
+}
+```
+
+```errors
+cannot assign *f32 to *f64
+```
+
 ## A literal is laid out as the type it meets last
 
 A literal behind an address that is written with no type is laid out for what it is read as. It may agree with other literals first, where a narrower number among them decides what they are, and meet the type of its place after: as the receiver of a method, as an element that is picked, in a set of sets. It is laid out as that type, however deep it stands, also where the type it would have by itself is the one that is wanted.
