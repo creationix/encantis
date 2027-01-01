@@ -503,7 +503,7 @@ impl FuncLower<'_> {
         let address = self.address(address);
         let mut body = self.load_accesses(&accesses, true, false, address, *offset);
         body.push(Instr::Drop);
-        Instr::Block { label: String::new(), result: vec![ValType::I32], body }
+        self.of_expr(base, Instr::Block { label: String::new(), result: vec![ValType::I32], body })
     }
 
     /// An address moved by elements (`ExprKind::Move`).

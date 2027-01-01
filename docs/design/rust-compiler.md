@@ -568,6 +568,7 @@ The other 40 need a later milestone too: 27 an export that takes an address, the
   One in ten, whoever wrote it, is written as two files (`--split P`, by the same `split.rs` as the test of every program in two files): one text with the line `//// lib.ents` between them, a comment, so that it is made small as any other. The places of its errors are those in the one text.
 - **The formatter.** `spec --format` compares it with the released one, on the repository's programs and on ones made from them ([The formatter](#the-formatter)).
 - **The language server.** `spec --lsp` opens and edits the repository's programs in it and in the released one, and compares what they answer, and `crates/web/test.mjs` holds the web worker to the command on the same texts ([The language server](#the-language-server)).
+- **Source maps.** `spec --maps` makes the map of every case that has a module, plain and optimized, and holds each to what has to hold of any, and beside the released command's ([Source maps and sizes](#source-maps-and-sizes)).
 - **The released command.** `crates/cli/tests/parity.rs` runs `ents` and the released command on the same files, command line by command line: the same output, the same status, and for `lib` the same files ([Commands](#commands)). It runs where `ENTS_PARITY` is set, as CI sets it. `spec --release` compares the optimized modules ([The optimizer](#the-optimizer)).
 
 Heavy runs (a full build, the tests, the comparison) are made on a build machine, not on a laptop: the first build compiles `wasmtime`.
@@ -591,8 +592,8 @@ Every command ends with 0 where it did what was asked and with 1 where it did no
 | `--release` | The smallest of three tries and the module as it came ([The optimizer](#the-optimizer)). `Optimized for release: ...`. Where binaryen cannot, an error, 1, and nothing is written. | here, with the feature |
 | `--strict-opt` | `-O` that fails as `--release` does. | here |
 | `--size` | With `wasm`: `unoptimized`, `optimized` where it was, `gzip` and `brotli`, a line each on standard output. Without `-o` it only measures and writes no file. With `--json` one object: `file` where one was written, `unoptimized`, `optimized` (or `null`), `gzip`, `brotli`. | here |
-| `--functions`, `--compare <old.wasm>`, `--expect <old.wasm>` | With `wasm`: the bytes of each function, and what differs from another build. | waits for source maps: an optimized build's functions are named by the same tracing |
-| `--source-map` | With `wasm`: a source map beside the module. | waits (this milestone, after the language) |
+| `--functions`, `--compare <old.wasm>`, `--expect <old.wasm>` | With `wasm`: the bytes of each function, and what differs from another build. Without `-o` they write no file. `--expect` ends with 1 where the bytes are others. | here ([Source maps and sizes](#source-maps-and-sizes)) |
+| `--source-map` | With `wasm`: a source map beside the module, `a.wasm.map`, also of an optimized one. Where there can be none, a warning, and the module as it is without it. | here ([Source maps and sizes](#source-maps-and-sizes)) |
 | `--check-host` | With `compile`, `wasm`, `lib`, `run` and `test`: a module that checks what the host gives. | here |
 | `lib <file> [-o dir]` | The release build as a C library through wabt's `wasm2c`: the module's `.c` and `.h`, `wasm2c`'s runtime, the FFI layer and a README, in `a-lib` beside the source or in `dir`. Two lines on standard error: the files written, and what to compile. | here |
 | `--checks auto\|guard\|bounds\|none` | With `lib`: how the library checks memory accesses. | here |
@@ -622,6 +623,7 @@ What differs from the released command, on purpose:
 - **binaryen is linked in.** Where it ends the process on a module, which it does only for bytes it cannot read, there is no falling back; so the module is validated before it is given. A build without the feature has no optimizer: `-O` warns and writes the module as it is, `--release` and `--strict-opt` fail.
 - **The compressed sizes are other encoders'**: `miniz_oxide` for gzip and the `brotli` crate, where the released command has zlib and the brotli library. Over the 1001 modules of the spec that the released compiler builds, each as it comes, at `-O` and at `--release`, brotli is the same number for 2935 of 3003 sizes and at most 24 bytes off, 68 bytes more in all. gzip is the same for 2619 of 3003 and 1805 bytes more in all, 0.8%, most of it one module of 85 KiB that is 950 bytes off; over the programs of `examples/` and `lib/` it is the same for 246 of 306, at most 11 bytes off. zlib writes each block with its own codes or with the fixed ones, whichever is shorter, and miniz does not choose; so the size here is the smaller of its two streams, which is what brings a small module to zlib's number. The released command's zlib is its engine's, and no system's either: zlib 1.3.1 gives its number for 2983 of the 3003. The sizes are repinned at the flip.
 - **`compile` breaks its lines as the core's printer does** (`core::wasm::wat`): the same instructions, with the body of a loop indented where the released command leaves it at the margin. The `wat` blocks are repinned at the flip.
+- **A source map gives every call and every trap its own place**, as the reference says of each (1.5). The released command leaves some at the place of what they are in: a call with no arguments (`r[next()]` is at the `[`), a call or a division whose value is dropped or is given to `min` or `max`, a cast of a constant float. What a `def` computes where the program runs is where the name of the def stands, and there at the def. Each `+` of a sum of `u8`s over several lines is at its own, and the body of a nested arrow function that gives nothing is a statement.
 - **`lib` lists no ranges and no brands** in its README and FFI header: there are none until ranged types and brands are in the language. All else it writes is the released command's, byte for byte.
 - **`ENTS_TESTS`**, set, makes `compile` and `wasm` build the tests, to read what a test compiles to. It is this command's own, for the work on the compiler.
 - **What the core does not say yet**: warnings, and the parser generator's list after `Expected` in a syntax error, which `spec --syntax` leaves out too.
@@ -661,6 +663,33 @@ Two things follow from the system's C++:
 - **On Linux the command links the system's C++ library** (`libstdc++.so.6`), which a build without the feature does not: where it runs, that library has to be at least as new as the compiler that built it. On macOS it is the system's `libc++`, which is always there.
 
 How it is held: `spec --cases | bun crates/tools/oracle.ts --release > oracle.jsonl` has the released command optimize every module it builds, and `spec --release oracle.jsonl` (tools built with `--features binaryen`) optimizes the same bytes here. Of the 1001 modules, 1001 are the same bytes at `-O` and 1001 at `--release`; 492 of them are modules this compiler builds to the same bytes (the 489 of `spec --diff` and 3 whose test build it does not support yet). `bun crates/tools/programs.ts` gives the same rows for the 102 programs of `examples/` and `lib/` that build, which are larger, run their rounds, and 4 of which are kept as they came: 102 of 102 the same at both. CI's job `rust-optimizer` builds the command with the feature on the three systems, runs its tests there, and on Linux lints the feature's code and runs this comparison. It runs with every change, as the other jobs do: what it holds can break from either side (the pin and how it is built, the plan here, the released command's plan and its binaryen), and a list of paths would have to name them all. What makes that cheap is `BINARYEN_KEEP`: CI caches the kept library by the system and by `build.rs`, which names the commit, so only a change to how binaryen is built builds it again. A run that builds it takes 10 minutes on Linux, 12 on macOS and 21 on Windows; one that links the kept library takes 2, 1 and 2.
+
+### Source maps and sizes
+
+A source map says of each instruction of the module where in the source it comes from. The code of a build must be the same with a map and without one, and a build that asks for none must pay nothing for it. So **a program is lowered twice for a map**: as always, for the module, and once more with places in it (`Options::places`), which is read by `core::places` and by nothing else. The two are the same instructions, which is not taken on trust: each function of the one is laid beside the other, byte by byte, and what does not match has no place, with a warning that names the function. Every module of the spec matches whole.
+
+**Lowering says a place by putting it around code**: `Instr::At(mark, code)`, which stands for no instruction. It is put in two spots, where the instructions of an expression come together (`FuncLower::expr`, `values`) and where those of a statement do (`stmt`), and not handed down through the functions that write them (`lower/placed.rs`). A statement's start is in the typed tree only where places are asked for (`Stmt::At`, `sema::check_placed`). What lowering reads back of its own code (the last value of a list, an operand that is a constant) it reads through the places (`Instr::bare`, `open`).
+
+**The writer notes, and `places` decides.** `wasm::emit::noted` gives each instruction's bytes, the innermost expression and the innermost statement it is in, and which of three it is:
+
+- a test (`if`, `br_if`) has the place of the instruction before it, which is the end of its condition;
+- a call and what can trap has its expression's place;
+- anything else has its statement's, where the expression is on that line, and its expression's where it is on another. After a call it goes on from the call, so that a step over a statement does not go back.
+
+The place of an expression is where a person would point: the operator of `a / b`, the `[` of `p[i]`, the name after the dot of `x.f(a)`, the `to` of a cast, and else its start. Lowering knows the expression's span and `places` has the syntax tree, so it is looked up there, once for the expressions of the program.
+
+**An optimized module** is another one, and binaryen can carry a place for each instruction through its passes, but only from a module it reads as text. So the module is printed (`wasmprinter`) with each instruction's number before it as a debug location, parsed by binaryen, and optimized by the same calls in the same order. The module that is written is the one that was made without all this. Each function of the two is compared instruction by instruction, and one that is not the same has no places. So have, by then, the functions their names: a function's name in binaryen is its number in the module that came in, and `%shared` after it is one that binaryen made of several.
+
+**The reports** (`--functions`, `--compare`, `--expect`; `crates/cli/src/functions.rs`) read the finished module's sections and add up to its size. The names of an optimized module's functions come from the same tracing. Two modules with names are matched by them; else by what is exported, then by equal bytes, then by equal length, in order, each looked at again between the matches made so far, at most 24 times, so the work stays in proportion to the module.
+
+**How it is held.** `spec --maps` makes the map of every case of the spec, of `examples/` and of `lib/` that has a module, plain, with `-O` and with `--release`: every offset is the start of a function or of an instruction, offsets go up, every place is on a character of its source, the module starts with the one that has no map, and none of its functions was left out. `cargo test` does the same of the plain ones, and runs a program of thirteen traps (`crates/tools/tests/maps.rs`): each frame of each trap is at the place the source marks for it. Beside the released command:
+
+```sh
+spec --cases | bun crates/tools/map-oracle.ts > maps.jsonl
+spec --maps maps.jsonl
+```
+
+Where both compilers make the same bytes, the whole map has to be the same, the names too. MAPS_NUMBERS. Another place is accepted for a reason that the source shows (`known` in `crates/tools/src/maps.rs`: what stands there is the name of the function that is called, or the operator that traps, or the name of a def), or where `crates/tools/differs-maps.txt` lists the case with why. Anything else fails CI, which compares the plain maps with every change, and the optimized ones on Linux.
 
 ## The formatter
 
@@ -882,6 +911,6 @@ Every check makes the list, if that takes under 3% of its time, which is measure
 5. Enums, optionals, brands.
 6. Generics and generic types, checked once.
 7. Modules, `export def`: built but for the generics of another file. (The host's edge is built: what an exported function is given, what an imported one gives back, and what goes out to it.)
-8. Command parity: `wasm -O`, `--release`, sizes, source maps, `fmt`, `lib`; the corpus games build and pass. What does not wait for the language is done ([Commands](#commands)): the flags, the optimizer, `--size`, `lib`, `run`, `test` and `fmt`.
+8. Command parity: `wasm -O`, `--release`, sizes, source maps, `fmt`, `lib`; the corpus games build and pass. Done ([Commands](#commands)): the flags, the optimizer, `--size`, `--functions`, `--compare`, `--expect`, `--source-map`, `lib`, `run`, `test` and `fmt`.
 9. The language server and the extension, desktop and web, on the wasm core. What the syntax, the diagnostics and the formatter answer is done, and the module for the web worker ([The language server](#the-language-server)); what needs the checker is next.
 10. The flip: release from Rust, repin goldens and `wat` blocks, freeze the TypeScript compiler as an oracle.

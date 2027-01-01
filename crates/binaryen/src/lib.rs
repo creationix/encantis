@@ -43,7 +43,7 @@ extern "C" {
     fn BinaryenGetNumFunctions(module: ModuleRef) -> u32;
     fn BinaryenGetFunctionByIndex(module: ModuleRef, index: u32) -> FunctionRef;
     fn BinaryenFunctionGetName(function: FunctionRef) -> *const c_char;
-    fn BinaryenFunctionImportGetModule(function: FunctionRef) -> *const c_char;
+    fn BinaryenFunctionGetBody(function: FunctionRef) -> *mut c_void;
 
     fn BinaryenSetOptimizeLevel(level: c_int);
     fn BinaryenSetShrinkLevel(level: c_int);
@@ -184,8 +184,9 @@ impl Module<'_> {
         let (mut imports, mut own) = (Vec::new(), Vec::new());
         for i in 0..unsafe { BinaryenGetNumFunctions(self.module) } {
             let function = unsafe { BinaryenGetFunctionByIndex(self.module, i) };
-            let (name, from) = unsafe { (text_of(BinaryenFunctionGetName(function)), text_of(BinaryenFunctionImportGetModule(function))) };
-            if from.is_empty() { &mut own } else { &mut imports }.push(name);
+            // (one that is imported has no body: its module may be called "")
+            let (name, body) = unsafe { (text_of(BinaryenFunctionGetName(function)), BinaryenFunctionGetBody(function)) };
+            if body.is_null() { &mut imports } else { &mut own }.push(name);
         }
         (imports, own)
     }

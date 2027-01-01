@@ -4522,7 +4522,10 @@ impl<'a> Checker<'a> {
                     let known = Self::data_len(self.types(), &value).and_then(|len| Some((value.pair(self.types())?[0].clone(), len)));
                     let (address, within) = match known {
                         Some((address, len)) => (address, Within::Length(len)),
-                        None => (self.part(value, 0, span), Within::Slice),
+                        None => {
+                            let at = value.span;
+                            (self.part(value, 0, at), Within::Slice)
+                        }
                     };
                     let address = within_length(self.moved(address, index, size, None, of, span), within);
                     return Ok(Indexed::Element(self.place_at(address, of, span)));

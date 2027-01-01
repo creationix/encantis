@@ -130,14 +130,7 @@ fn what_is_wrong_with_the_arguments() {
     assert_eq!(said(&["run", "missing.wasm"]), (1, "Error: File not found: missing.wasm\n".to_string()));
     // What the released command has and this one waits for is said so
     assert_eq!(said(&["ast", "a.ents"]), (1, "Error: ast is not supported by the new compiler yet\n".to_string()));
-    assert_eq!(
-        said(&["wasm", "a.ents", "--source-map"]),
-        (1, "Error: --source-map is not supported by the new compiler yet\n".to_string())
-    );
-    assert_eq!(
-        said(&["wasm", "a.ents", "--expect", "old.wasm"]),
-        (1, "Error: --expect is not supported by the new compiler yet\n".to_string())
-    );
+    assert_eq!(said(&["check", "a.ents", "--unchecked"]), (1, "Error: --unchecked is not supported by the new compiler yet\n".to_string()));
     // The usage goes to standard output, the error to standard error
     let help = ents(&dir, &["--help"]).out;
     let none = ents(&dir, &["check"]);
@@ -525,4 +518,129 @@ fn a_test_takes_as_long_as_it_takes() {
     let (_, failed) = encantis_cli::run_tests(&long).unwrap();
     assert_eq!(failed.len(), 1);
     assert!(failed[0].trap.contains("it ran longer than a test may"), "{}", failed[0].trap);
+}
+
+const PROGRAM: &str = "export func add(a: u64, b: u64) -> u64 => a + b
+export func sum(n: u32) -> u64 {
+  let total: u64 = 0
+  for i in n {
+    total = add(total, i as u64)
+  }
+  return total
+}
+";
+
+#[test]
+fn a_source_map_is_written_beside_the_module() {
+    let dir = dir("map");
+    std::fs::write(dir.join("a.ents"), PROGRAM).unwrap();
+    let plain = ents(&dir, &["wasm", "a.ents", "-o", "plain.wasm"]);
+    assert_eq!(plain.code, 0, "{}", plain.err);
+    let plain = std::fs::read(dir.join("plain.wasm")).unwrap();
+    let ran = ents(&dir, &["wasm", "a.ents", "--source-map", "-o", "a %b.wasm"]);
+    assert_eq!((ran.code, ran.out.as_str()), (0, ""));
+    let (wasm, map) = (std::fs::read(dir.join("a %b.wasm")).unwrap(), std::fs::read_to_string(dir.join("a %b.wasm.map")).unwrap());
+    let size = wasm.len() - plain.len();
+    assert_eq!(
+        ran.err,
+        format!(
+            "Wrote {} bytes to a %b.wasm ({size} of them function names and the map's address), and its source map to a %b.wasm.map\n",
+            wasm.len()
+        )
+    );
+    // The code is the one without a map, and the map's address comes last
+    assert!(wasm.starts_with(&plain));
+    assert!(wasm.ends_with(b"a%20%25b.wasm.map"));
+    assert!(map.starts_with("{\"version\":3,\"file\":\"a %b.wasm\",\"sources\":[\"a.ents\"],"), "{map}");
+    // No folder of the machine is in either
+    let here = whole(&dir, &[]);
+    assert!(!map.contains(&here) && !String::from_utf8_lossy(&wasm).contains(&here));
+
+    let failed = |args: &[&str]| failed(&dir, args);
+    let why = failed(&["wasm", "a.ents", "--source-map", "-o", "-"]);
+    assert!(why.0 == 1 && why.1.contains("give -o a file, not stdout"), "{why:?}");
+    for flag in ["--size", "--functions"] {
+        let why = failed(&["wasm", "a.ents", "--source-map", flag]);
+        assert_eq!(why, (1, format!("Error: {flag} without -o writes no module for --source-map to map: give -o a file\n")));
+    }
+    assert_eq!(
+        failed(&["compile", "a.ents", "--source-map"]),
+        (1, "Error: compile writes no .wasm file: --source-map is for wasm\n".to_string())
+    );
+}
+
+// The module is the build's in any case: a map that can't be written is no
+// reason to have none
+#[test]
+fn a_map_that_can_not_be_written_leaves_the_module_as_it_is() {
+    let dir = dir("no-map");
+    std::fs::write(dir.join("a.ents"), PROGRAM).unwrap();
+    assert_eq!(ents(&dir, &["wasm", "a.ents", "-o", "plain.wasm"]).code, 0);
+    let plain = std::fs::read(dir.join("plain.wasm")).unwrap();
+    // A folder where the map would be
+    std::fs::create_dir(dir.join("b.wasm.map")).unwrap();
+    let blocked = ents(&dir, &["wasm", "a.ents", "--source-map", "-o", "b.wasm"]);
+    assert_eq!(blocked.code, 0, "{}", blocked.err);
+    assert!(blocked.err.starts_with("Warning: couldn't write the source map, and the module is written without one: "), "{}", blocked.err);
+    assert!(blocked.err.ends_with(&format!("\nWrote {} bytes to b.wasm\n", plain.len())), "{}", blocked.err);
+    assert!(std::fs::read(dir.join("b.wasm")).unwrap() == plain);
+    // And one where the module would be
+    std::fs::create_dir(dir.join("c.wasm")).unwrap();
+    for flags in [&["--source-map"][..], &[]] {
+        let none = ents(&dir, &[&["wasm", "a.ents", "-o", "c.wasm"], flags].concat());
+        assert_eq!(none.code, 1);
+        assert!(none.err.starts_with("Error: couldn't write c.wasm: "), "{}", none.err);
+    }
+    assert!(!dir.join("c.wasm.map").exists());
+}
+
+#[test]
+fn the_functions_of_a_build_are_listed_and_compared() {
+    let dir = dir("reports");
+    std::fs::write(dir.join("a.ents"), PROGRAM).unwrap();
+    std::fs::write(dir.join("notes.txt"), "not wasm").unwrap();
+    // Without -o nothing is written
+    let ran = ents(&dir, &["wasm", "a.ents", "--functions"]);
+    assert_eq!((ran.code, ran.err.as_str()), (0, ""));
+    let text = "bytes  function
+   49  sum
+    8  add
+
+   57  functions (2)
+    0  data
+    0  imports
+   15  exports
+    0  custom sections
+   30  the rest
+  102  total
+";
+    assert_eq!(ran.out, text);
+    assert!(!dir.join("a.wasm").exists());
+    // The module with a source map has its names and the map's address after
+    // it, which are its custom sections
+    assert_eq!(ents(&dir, &["wasm", "a.ents", "-o", "old.wasm"]).code, 0);
+    let mapped = ents(&dir, &["wasm", "a.ents", "--source-map", "-o", "named.wasm", "--functions", "--compare", "old.wasm"]);
+    let (old, named) = (std::fs::read(dir.join("old.wasm")).unwrap().len(), std::fs::read(dir.join("named.wasm")).unwrap().len());
+    assert!(mapped.out.contains(&format!("\n   {}  custom sections\n", named - old)), "{}", mapped.out);
+    assert!(mapped.out.ends_with(&format!("{old:>6} {named:>6}     +{}  total\nold.wasm names no functions: the functions of the two are matched by their exports, their bytes and their order\n", named - old)), "{}", mapped.out);
+
+    let same = ents(&dir, &["wasm", "a.ents", "--expect", "old.wasm"]);
+    assert_eq!((same.code, same.out, same.err), (0, format!("The same bytes as old.wasm: {old}\n"), String::new()));
+    std::fs::write(dir.join("a.ents"), PROGRAM.replace("a + b", "a + b + 1")).unwrap();
+    let other = ents(&dir, &["wasm", "a.ents", "--expect", "old.wasm"]);
+    assert_eq!(other.code, 1);
+    assert!(other.out.starts_with("before  after  change  function\n     8     11      +3  add\n"), "{}", other.out);
+    assert_eq!(other.err, "Error: the module is not the bytes of old.wasm\n");
+    // -o may name the file compared with: it is read first
+    let over = ents(&dir, &["wasm", "a.ents", "--expect", "old.wasm", "-o", "old.wasm"]);
+    assert_eq!((over.code, over.out), (1, other.out));
+    assert_eq!(ents(&dir, &["wasm", "a.ents", "--expect", "old.wasm"]).code, 0);
+
+    let failed = |args: &[&str]| failed(&dir, args);
+    assert_eq!(failed(&["wasm", "a.ents", "--compare", "none.wasm"]), (1, "Error: --compare: File not found: none.wasm\n".to_string()));
+    assert_eq!(
+        failed(&["wasm", "a.ents", "--expect", "notes.txt"]),
+        (1, "Error: --expect: notes.txt is not a wasm module: it does not start as a wasm module does\n".to_string())
+    );
+    assert_eq!(failed(&["compile", "a.ents", "--functions"]), (1, "Error: --functions is for wasm\n".to_string()));
 }

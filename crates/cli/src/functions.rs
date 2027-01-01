@@ -578,3 +578,202 @@ impl Comparison {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A module of functions written as text, with their names in it or not.
+    fn module(functions: &[String], names: bool, imports: &str) -> Vec<u8> {
+        let wasm = format!("(module {imports} (memory (export \"memory\") 1) {} (data (i32.const 8) \"abc\"))", functions.join("\n"));
+        let wasm = wat::parse_str(wasm).unwrap();
+        if names {
+            return wasm;
+        }
+        let mut out = wasm[..8].to_vec();
+        for section in sections(&wasm).unwrap().iter().filter(|section| section.id != 0) {
+            out.extend_from_slice(&wasm[section.whole.clone()]);
+        }
+        out
+    }
+
+    const LEAF: &str = "(func $leaf (param i32) (result i32) local.get 0 i32.const 1 i32.add)";
+    const TWICE: &str = "(func $twice (param i32) (result i32) local.get 0 call $leaf call $leaf)";
+    const BIG: &str = "(func $big (param i32) (result i32) local.get 0 i32.const 100000 i32.mul call $twice)";
+    const RUN: &str = "(func $run (export \"run\") (param i32) (result i32) local.get 0 call $big)";
+    const GONE: &str = "(func $gone (param i32 i32) (result i32) local.get 0 local.get 1 i32.sub)";
+    const ADDED: &str = "(func $added (result i64) i64.const 7)";
+
+    fn texts(functions: &[&str]) -> Vec<String> {
+        functions.iter().map(|f| f.to_string()).collect()
+    }
+
+    fn sized(functions: &[Sized]) -> String {
+        functions.iter().map(|f| format!("{} {}", f.name, f.bytes)).collect::<Vec<_>>().join(", ")
+    }
+
+    // Each function with the count of its bytes before it, as the code
+    // section has it, and the rest of the file by kind: every byte is counted
+    // once
+    #[test]
+    fn the_bytes_of_each_function_and_of_the_rest_add_up_to_the_file() {
+        let wasm = module(&texts(&[LEAF, TWICE, BIG, RUN]), true, "");
+        let sizes = sizes_of(&measure(&wasm, None).unwrap());
+        assert_eq!(sized(&sizes.functions), "big 12, twice 9, leaf 8, run 7");
+        let [functions, data, imports, exports, custom, rest, total] = sizes.parts[..] else { panic!() };
+        assert_eq!((functions, imports, total), (36, 0, wasm.len()));
+        assert_eq!(functions + data + imports + exports + custom + rest, total);
+        let text = format!(
+            "bytes  function\n   12  big\n    9  twice\n    8  leaf\n    7  run\n\n   36  functions (4)\n   {data}  data\n    0  imports\n   {exports}  exports\n{custom:>5}  custom sections\n   {rest}  the rest\n  {total}  total"
+        );
+        assert_eq!(sizes.text(), text);
+        assert_eq!(
+            Value::Object(sizes.json()).to_string(),
+            format!(
+                "{{\"functions\":[{{\"name\":\"big\",\"bytes\":12}},{{\"name\":\"twice\",\"bytes\":9}},{{\"name\":\"leaf\",\"bytes\":8}},{{\"name\":\"run\",\"bytes\":7}}],\"parts\":{{\"functions\":36,\"data\":{data},\"imports\":0,\"exports\":{exports},\"custom\":{custom},\"rest\":{rest},\"total\":{total}}}}}"
+            )
+        );
+    }
+
+    // A module that names no function has them by their numbers, which count
+    // the functions it imports first; a build gives the names it knows
+    #[test]
+    fn a_function_without_a_name_is_listed_by_its_number() {
+        let imports = "(import \"env\" \"log\" (func (param i32))) (import \"env\" \"table\" (table 1 funcref)) (import \"env\" \"base\" (global i32))";
+        let wasm = module(&texts(&[LEAF, TWICE]), false, imports);
+        let names = |names: Option<&[Option<String>]>| sized(&sizes_of(&measure(&wasm, names).unwrap()).functions);
+        assert_eq!(names(None), "function 2 9, function 1 8");
+        assert_eq!(names(Some(&[Some("log".into()), Some("first".into()), None])), "function 2 9, first 8");
+        assert!(measure(&wasm, None).unwrap().part(2) > 0);
+    }
+
+    #[test]
+    fn what_is_no_module_is_refused() {
+        let refused = |bytes: &[u8]| measure(bytes, None).err().unwrap();
+        assert_eq!(refused(b"export func f() {}"), "it does not start as a wasm module does");
+        assert_eq!(refused(b"\0asm"), "it does not start as a wasm module does");
+        assert_eq!(refused(&[0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 10, 100, 1]), "it ends in the middle of a section");
+        // What is cut anywhere, or has a byte that is another, is refused or
+        // measured
+        let wasm = module(&texts(&[LEAF, TWICE, BIG, RUN]), true, "(import \"env\" \"log\" (func (param i32)))");
+        for at in 0..wasm.len() {
+            let _ = measure(&wasm[..at], None);
+            for byte in [0, 1, 0x7f, 0x80, 0xff] {
+                let mut other = wasm.clone();
+                other[at] = byte;
+                if let Ok(measured) = measure(&other, None) {
+                    sizes_of(&measured).text();
+                    compare(&measured, &measure(&wasm, None).unwrap()).text("old.wasm");
+                }
+            }
+        }
+    }
+
+    fn before() -> Vec<String> {
+        texts(&[LEAF, GONE, TWICE, BIG, RUN])
+    }
+
+    /// `added` is before the others, so `leaf` has another number where
+    /// `twice` calls it, and `big` multiplies by a smaller constant.
+    fn after() -> Vec<String> {
+        vec![ADDED.into(), LEAF.into(), TWICE.into(), BIG.replace("100000", "10"), RUN.into()]
+    }
+
+    fn named(names: &[&str]) -> Vec<Option<String>> {
+        names.iter().map(|name| Some(name.to_string())).collect()
+    }
+
+    fn listed(other: &str, gone: &str) -> String {
+        format!(
+            "before  after  change  function\n    12     10      -2  big\n            5      +5  added (only in this build)\n     8             -8  {gone} (only in {other})\n\n    44     39      -5  functions (5)\n    11     11       0  data\n     0      0       0  imports\n"
+        )
+    }
+
+    fn of(comparison: &Comparison) -> String {
+        let changed: Vec<String> = comparison.changed.iter().map(|(name, a, b)| format!("{name} {a} to {b}")).collect();
+        format!(
+            "changed {}; same size {}; removed {}; added {}",
+            changed.join(", "),
+            sized(&comparison.same_size),
+            sized(&comparison.removed),
+            sized(&comparison.added)
+        )
+    }
+
+    #[test]
+    fn two_modules_are_compared_by_the_names_both_have() {
+        let (a, b) = (module(&before(), true, ""), module(&after(), true, ""));
+        let comparison = compare(&measure(&a, None).unwrap(), &measure(&b, None).unwrap());
+        assert_eq!((comparison.same, comparison.named, comparison.functions), (false, (true, true), (5, 5)));
+        assert_eq!(of(&comparison), "changed big 12 to 10; same size twice 9; removed gone 8; added added 5");
+        let text = comparison.text("old.wasm");
+        assert!(text.starts_with(&listed("old.wasm", "gone")), "{text}");
+        assert!(text.ends_with("\nOf other bytes and the same size (1): twice"), "{text}");
+    }
+
+    // The build before has no names, as a release build without a source map
+    // has none: its functions are those of the same export, the same bytes or
+    // the same length, in order, and are called what this build calls them
+    #[test]
+    fn and_by_exports_bytes_and_order_where_one_has_none() {
+        let (a, b) = (module(&before(), false, ""), module(&after(), false, ""));
+        let names = named(&["added", "leaf", "twice", "big", "run"]);
+        let comparison = compare(&measure(&a, None).unwrap(), &measure(&b, Some(&names)).unwrap());
+        assert_eq!(comparison.named, (false, true));
+        assert_eq!(of(&comparison), "changed big 12 to 10; same size twice 9; removed function 1 8; added added 5");
+        let text = comparison.text("old.wasm");
+        assert!(text.starts_with(&listed("old.wasm", "function 1")), "{text}");
+        let why = "\nold.wasm names no functions: the functions of the two are matched by their exports, their bytes and their order";
+        assert!(text.ends_with(why), "{text}");
+    }
+
+    // Two functions that only call the next one are each the bytes the other
+    // was, once a function is added before them: the names they are exported
+    // by tell them apart
+    #[test]
+    fn an_exported_function_is_the_one_exported_by_that_name() {
+        let calls = |to: &str| format!("(func (export \"{to}\") (result i32) i32.const 1 call ${to})");
+        let (a, b) = (LEAF.replace("leaf", "a"), LEAF.replace("leaf", "b").replace("const 1", "const 2"));
+        let before = module(&[calls("a"), calls("b"), a.clone(), b.clone()], false, "");
+        let after = module(&[calls("a"), ADDED.to_string(), calls("b"), a, b], false, "");
+        let names = named(&["call_a", "added", "call_b", "a", "b"]);
+        let comparison = compare(&measure(&before, None).unwrap(), &measure(&after, Some(&names)).unwrap());
+        assert_eq!(of(&comparison), "changed ; same size call_a 7, call_b 7; removed ; added added 5");
+    }
+
+    #[test]
+    fn the_same_module_is_the_same() {
+        let wasm = module(&before(), false, "");
+        let comparison = compare(&measure(&wasm, None).unwrap(), &measure(&wasm, Some(&[])).unwrap());
+        assert!(comparison.same);
+        assert_eq!(of(&comparison), "changed ; same size ; removed ; added ");
+        assert_eq!(comparison.text("old.wasm"), format!("The same bytes as old.wasm: {}", wasm.len()));
+    }
+
+    // Only the data differs, in no length: the part says so
+    #[test]
+    fn a_part_of_other_bytes_and_the_same_size_is_said() {
+        let wasm = module(&before(), false, "");
+        let mut other = wasm.clone();
+        *other.last_mut().unwrap() += 1;
+        let comparison = compare(&measure(&wasm, None).unwrap(), &measure(&other, None).unwrap());
+        assert!(!comparison.same);
+        assert_eq!(comparison.parts[1], Pair { before: 11, after: 11, same: false });
+        assert!(comparison.text("old.wasm").contains("\n    11     11       0  data (other bytes)\n"));
+    }
+
+    // (each round of looking again costs no more than one look at all of
+    // them, and there are so many at the most)
+    #[test]
+    fn a_large_module_that_is_all_other_is_compared_in_a_moment() {
+        let many = |salt: usize| {
+            let function = |i: usize| format!("(func (result i32) i32.const {} i32.const {} i32.add)", i % 97 + salt, i / 2);
+            module(&(0..20_000).map(function).collect::<Vec<_>>(), false, "")
+        };
+        let (a, b) = (many(0), many(1));
+        let started = std::time::Instant::now();
+        let comparison = compare(&measure(&a, None).unwrap(), &measure(&b, None).unwrap());
+        assert_eq!(comparison.functions, (20_000, 20_000));
+        assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+    }
+}

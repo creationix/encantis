@@ -143,7 +143,9 @@ pub fn check<'a>(cases: impl Iterator<Item = &'a Case>, modes: usize, oracle: Op
             continue;
         }
         let Ok(sources) = case.sources(&case.block.content, false) else { continue };
-        let options = Options { check_host: case.block.check_host, ..Options::default() };
+        let row = oracle.map(|oracle| oracle.get(&case.id()));
+        // (beside the released command's, the module is the one it writes)
+        let options = Options { check_host: case.block.check_host, as_released: row.is_some(), ..Options::default() };
         let Some(alone) = compile_sources(&sources, options).module else { continue };
         let compiled = compile_sources(&sources, Options { places: true, ..options });
         let Some(module) = compiled.module else {
@@ -154,10 +156,10 @@ pub fn check<'a>(cases: impl Iterator<Item = &'a Case>, modes: usize, oracle: Op
         if unoptimized != emit(&alone) {
             tally.lines.push(format!("{} is another module where its places are asked for", case.id()));
         }
-        let row = oracle.map(|oracle| oracle.get(&case.id()));
         if row == Some(None) && case.block.known_bug.is_none() {
             tally.unanswered += 1;
         }
+        let mut right = HashSet::new();
         for (key, mode) in MODES.into_iter().take(modes) {
             let (wasm, plan): (Vec<u8>, Option<&'static Plan>) = match mode {
                 None => (unoptimized.clone(), None),
@@ -183,8 +185,13 @@ pub fn check<'a>(cases: impl Iterator<Item = &'a Case>, modes: usize, oracle: Op
             tally.lines.extend(wrong(&wasm, &mapped).into_iter().map(|why| format!("{} {key}: {why}", case.id())));
             let theirs = row.flatten().and_then(|row| row.get(key));
             if let Some(theirs) = theirs {
+                // (an optimized module may have the code of a call, and not
+                // the call)
+                if mode.is_none() {
+                    right = right_places(&wasm, &mapped.map, &function_names(&build).unwrap_or_default());
+                }
                 let before = (tally.other, tally.lines.len());
-                compared(&mut tally, &format!("{} {key} (key {})", case.id(), case.key()), (&wasm, &mapped, &build), theirs);
+                compared(&mut tally, &format!("{} {key} (key {})", case.id(), case.key()), (&wasm, &mapped, &build), &right, theirs);
                 if tally.other > before.0 && listed.contains_key(&case.key()) {
                     tally.other = before.0;
                     tally.lines.truncate(before.1);
@@ -200,8 +207,31 @@ pub fn check<'a>(cases: impl Iterator<Item = &'a Case>, modes: usize, oracle: Op
     tally
 }
 
-/// A map beside the oracle's: the same, where the modules are.
-fn compared(tally: &mut Tally, id: &str, (wasm, ours, build): (&[u8], &Mapped, &Build), theirs: &Value) {
+/// The places of a program's calls by the name of what each calls, and of
+/// its instructions that can trap by what each is, where the source has
+/// that: each is where it has to be.
+fn right_places(wasm: &[u8], map: &str, names: &[Option<String>]) -> HashSet<[usize; 3]> {
+    let Ok(map) = read(map) else { return HashSet::new() };
+    // (`sort<u32>` of `module$sort`, and `f.nested%entry`)
+    let called = |line: &str| {
+        let name = names.get(line.strip_prefix("call ")?.parse::<usize>().ok()?)?.as_deref()?;
+        let name = name.split(['<', '%']).next()?;
+        name.rsplit(['$', '.']).next().map(str::to_string)
+    };
+    let right = printed(wasm).into_iter().filter_map(|(at, line)| {
+        let place = map.place(at)?;
+        let is = match called(&line) {
+            Some(name) => name == map.name(place).0,
+            None => traps_there(&line, &map, place),
+        };
+        is.then_some(place)
+    });
+    right.collect()
+}
+
+/// A map beside the oracle's: the same, where the modules are. `right` are
+/// the places of the program that are known to be right.
+fn compared(tally: &mut Tally, id: &str, (wasm, ours, build): (&[u8], &Mapped, &Build), right: &HashSet<[usize; 3]>, theirs: &Value) {
     let text = |key: &str| theirs.get(key).and_then(Value::as_str).unwrap_or("");
     let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
     if !text("wasm").starts_with(&hex(wasm)) {
@@ -214,6 +244,9 @@ fn compared(tally: &mut Tally, id: &str, (wasm, ours, build): (&[u8], &Mapped, &
     }
     let mut excused = 0;
     let mut lines = vec![format!("{id}: another map")];
+    if text("wasm") != hex(&ours.wasm) {
+        lines.push("  other names".to_string());
+    }
     match (read(&ours.map), read(text("map")), functions(wasm)) {
         (Ok(ours), Ok(theirs), Ok(code)) => {
             if ours.sources != theirs.sources || ours.contents != theirs.contents {
@@ -222,21 +255,6 @@ fn compared(tally: &mut Tally, id: &str, (wasm, ours, build): (&[u8], &Mapped, &
             let printed = printed(wasm);
             let names = function_names(build).unwrap_or_default();
             let imports = names.len() - code.len().min(names.len());
-            // (`sort<u32>` of `module$sort`, and `f.nested%entry`)
-            let called = |line: &str| {
-                let name = names.get(line.strip_prefix("call ")?.parse::<usize>().ok()?)?.as_deref()?;
-                let name = name.split(['<', '%']).next()?;
-                name.rsplit(['$', '.']).next().map(str::to_string)
-            };
-            let right = printed.iter().filter_map(|(at, line)| {
-                let place = ours.place(*at)?;
-                let is = match called(line) {
-                    Some(name) => name == ours.name(place).0,
-                    None => traps_there(line, &ours, place),
-                };
-                is.then_some(place)
-            });
-            let right: HashSet<[usize; 3]> = right.collect();
             for (n, function) in code.iter().enumerate() {
                 for at in std::iter::once(function.start).chain(function.named().map(|i| i.at)) {
                     let (own, their) = (ours.at(at), theirs.at(at));
@@ -244,7 +262,7 @@ fn compared(tally: &mut Tally, id: &str, (wasm, ours, build): (&[u8], &Mapped, &
                         continue;
                     }
                     let both = ours.place(at).zip(theirs.place(at));
-                    if both.is_some_and(|(own, their)| known((&ours, own), (&theirs, their), &right)) {
+                    if both.is_some_and(|(own, their)| known((&ours, own), (&theirs, their), right)) {
                         excused += 1;
                     } else {
                         let name = names.get(imports + n).cloned().flatten().unwrap_or_default();
@@ -262,7 +280,7 @@ fn compared(tally: &mut Tally, id: &str, (wasm, ours, build): (&[u8], &Mapped, &
         return;
     }
     if lines.len() == 1 {
-        lines.push("  (the names, or the order)".to_string());
+        lines.push("  (not in any place)".to_string());
     }
     tally.other += 1;
     tally.lines.push(lines.join("\n"));

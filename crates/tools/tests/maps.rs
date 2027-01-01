@@ -1,0 +1,234 @@
+//! Source maps (reference 1.5, `wasm --source-map`): each one by itself, and
+//! a trap in a run, which is at the line that traps. Beside the released
+//! command's maps they are held by `spec --maps`, with its oracle.
+
+use std::collections::HashMap;
+
+use encantis_cli::code::functions;
+use encantis_cli::optimize::{binaryen_version, optimize_by_plan, Mode};
+use encantis_cli::sourcemap::{with_source_map, Build, Mapped};
+use encantis_core::load::{Given, Loader, Sources};
+use encantis_core::wasm::emit::emit;
+use encantis_core::{compile_sources, Options};
+use encantis_tools::maps::{check, read, wrong, MODES};
+use encantis_tools::spec::{all_cases, repo_root};
+use wasmtime::{Config, Engine, Linker, Module, OptLevel, Store, Val, WasmBacktrace};
+
+/// Programs whose traps and calls are marked: `/*@x*/` is right before the
+/// place x. The text has characters outside ASCII, one of them of two UTF-16
+/// units, before places on their lines.
+const MAIN: &str = r#"// Ünïcödé 🐙
+import "./lib/shapes" (
+  "ratio" func ratio(a: i32, b: i32) -> i32
+)
+import "env" "unused" func unused(x: i32)
+export memory 1
+
+inline func halved(a: i32, by: i32) -> i32 {
+  let twice = a + a
+  return twice /*@inlined*// by
+}
+
+func inner(a: i32, b: i32) -> i32 {
+  assert a > -100
+  return (a + 1) /* 🐙 */ /*@inner*// b
+}
+
+export func divide(a: i32, b: i32) -> i32 => a /*@divide*// b
+export func nested(a: i32, b: i32) -> i32 {
+  let first = a * 3
+  return first + /*@nested*/inner(first, b)
+}
+export func in_loop(n: i32) -> i32 {
+  let sum = 0
+  for i in 10 {
+    sum += 100
+      /*@in_loop*// (n - (i as i32))
+  }
+  return sum
+}
+export func branch(a: i32, b: i32) -> i32 {
+  if a == 1 {
+    return 5
+  } elif a == 2 {
+    return 7 /*@branch*/% b
+  } else {
+    /*@assert*/assert b == 9
+  }
+  return 1
+}
+export func inlined(a: i32, b: i32) -> i32 {
+  let x = a * 7
+  return x + halved(x, b)
+}
+export func load(p: u32) -> u32 => (p as *u32)./*@load*/*
+export func store(p: u32, x: u64) {
+  let q = p as *mut u64
+  /*@store*/q.* = x
+}
+func at(comptime T: type, p: [*]T, i: u32) -> T {
+  return p/*@at*/[i]
+}
+export func at8(p: u32, i: u32) -> u32 => /*@at8*/at(u8, p as [*]u8, i) as u32
+export func at64(p: u32, i: u32) -> u64 => /*@at64*/at(u64, p as [*]u64, i)
+export func other(a: i32, b: i32) -> i32 => 1 + /*@other*/ratio(a, b)
+export func truncated(x: f64) -> i32 => x /*@truncated*/to i32
+export func never(a: i32) -> i32 {
+  if a == 3 { return 1 }
+  /*@never*/unreachable
+}
+"#;
+
+const SHAPES: &str = r#"// another file
+export func ratio(a: i32, b: i32) -> i32 {
+  let t = a ^ 21
+  return t /*@ratio*// b
+}
+"#;
+
+const FAR: Val = Val::I32(-16);
+
+/// Each call that traps, and the places of its stack, innermost first, the
+/// last in the export. A call that an optimized build puts in its caller has
+/// no frame of its own there.
+const TRAPS: &[(&str, &[Val], &[&str])] = &[
+    ("divide", &[Val::I32(1), Val::I32(0)], &["divide"]),
+    ("nested", &[Val::I32(1), Val::I32(0)], &["inner", "nested"]),
+    ("in_loop", &[Val::I32(4)], &["in_loop"]),
+    ("branch", &[Val::I32(2), Val::I32(0)], &["branch"]),
+    ("branch", &[Val::I32(3), Val::I32(0)], &["assert"]),
+    ("inlined", &[Val::I32(1), Val::I32(0)], &["inlined"]),
+    ("load", &[FAR], &["load"]),
+    ("store", &[FAR, Val::I64(1)], &["store"]),
+    ("at8", &[FAR, Val::I32(1)], &["at", "at8"]),
+    ("at64", &[FAR, Val::I32(1)], &["at", "at64"]),
+    ("other", &[Val::I32(1), Val::I32(0)], &["ratio", "other"]),
+    ("truncated", &[Val::F64(0x7e37_e43c_8800_759c)], &["truncated"]), // 1e300
+    ("never", &[Val::I32(1)], &["never"]),
+];
+
+fn sources(files: &[(&str, &str)]) -> Sources {
+    let mut loader = Loader::new(files[0].0, false);
+    loop {
+        let wanted = loader.wanted().to_vec();
+        if wanted.is_empty() {
+            return loader.finish().unwrap_or_else(|_| panic!("{} does not load", files[0].0));
+        }
+        for path in wanted {
+            let text = files.iter().find(|(name, _)| *name == path).map(|(_, text)| text.to_string());
+            loader.give(&path, text.map(|text| Given { text, is: path.clone() }));
+        }
+    }
+}
+
+/// The module of a program, and with its map.
+fn built(sources: &Sources, mode: Option<Mode>, options: Options) -> (Vec<u8>, Mapped) {
+    let compiled = compile_sources(sources, Options { places: true, ..options });
+    let module = compiled.module.unwrap_or_else(|| panic!("{:?}", compiled.diagnostics));
+    let unoptimized = emit(&module);
+    let (wasm, plan) = match mode {
+        None => (unoptimized.clone(), None),
+        Some(mode) => optimize_by_plan(&unoptimized, mode).unwrap(),
+    };
+    let build = Build { sources, module: &module, places: &compiled.places, unoptimized: &unoptimized, wasm: &wasm, plan };
+    let mapped = with_source_map(&build, "/app/out/a.wasm").unwrap();
+    (wasm, mapped)
+}
+
+/// The place after each `/*@x*/` of some files, as a map gives it.
+fn marked(files: &[(&str, &str)]) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for (path, text) in files {
+        for (line, code) in text.lines().enumerate() {
+            for (at, _) in code.match_indices("/*@") {
+                let (name, _) = code[at + 3..].split_once("*/").unwrap();
+                let column = code[..at + 3 + name.len() + 2].encode_utf16().count();
+                out.insert(name.to_string(), format!("../{}:{}:{}", path.trim_start_matches("/app/"), line + 1, column + 1));
+            }
+        }
+    }
+    out
+}
+
+fn modes() -> impl Iterator<Item = Option<Mode>> {
+    MODES.into_iter().map(|(_, mode)| mode).filter(|mode| mode.is_none() || binaryen_version().is_some())
+}
+
+#[test]
+fn a_trap_is_at_its_place_in_the_source() {
+    let files = [("/app/main.ents", MAIN), ("/app/lib/shapes.ents", SHAPES)];
+    let (program, places) = (sources(&files), marked(&files));
+    for mode in modes() {
+        let (plain, mapped) = built(&program, mode, Options::default());
+        assert_eq!(wrong(&plain, &mapped), Vec::<String>::new());
+        let map = read(&mapped.map).unwrap();
+        // (an engine that optimizes may trap at the branch before the trap)
+        let mut config = Config::new();
+        config.cranelift_opt_level(OptLevel::None);
+        let engine = Engine::new(&config).unwrap();
+        let module = Module::new(&engine, &mapped.wasm).unwrap();
+        let mut store = Store::new(&engine, ());
+        let mut linker = Linker::new(&engine);
+        linker.func_wrap("env", "unused", |_: i32| {}).unwrap();
+        let instance = linker.instantiate(&mut store, &module).unwrap();
+        for (name, args, want) in TRAPS {
+            let function = instance.get_func(&mut store, name).unwrap();
+            let mut results = vec![Val::I32(0); function.ty(&store).results().len()];
+            let trap = function.call(&mut store, args, &mut results).expect_err(name);
+            let stack = trap.downcast_ref::<WasmBacktrace>().unwrap().frames();
+            let got: Vec<String> = stack.iter().map(|frame| map.at(frame.module_offset().unwrap()).unwrap()).collect();
+            let want: Vec<&String> = want.iter().map(|at| &places[*at]).collect();
+            if mode.is_none() {
+                assert_eq!(got.iter().collect::<Vec<_>>(), want, "{name}");
+            } else {
+                // Inlined calls have no frame: the innermost place is the trap's
+                assert_eq!(&got[0], want[0], "{name} {mode:?}");
+                assert!(got.iter().all(|at| want.contains(&at)), "{name} {mode:?}: {got:?}");
+            }
+            // The functions are called what the WAT calls them, also where
+            // binaryen took the unused import before them out
+            let names: Vec<&str> = stack.iter().map(|frame| frame.func_name().unwrap()).collect();
+            assert_eq!(names.last(), Some(name), "{mode:?}");
+            if names.len() > 1 {
+                let inner = ["inner", "at<", "shapes$ratio"];
+                assert!(inner.iter().any(|inner| names[0].starts_with(inner)), "{names:?} {mode:?}");
+            }
+        }
+    }
+}
+
+// What holds of a map is held of each: `wrong`, in src/maps.rs, and that the
+// module is the one that is made with no map asked for
+#[test]
+fn every_module_has_a_map_of_all_its_code() {
+    let cases = all_cases(&repo_root()).expect("the spec reads");
+    let (one, two) = std::thread::scope(|threads| {
+        let half = |part: usize| check(cases.iter().skip(part).step_by(2), 1, None);
+        let other = threads.spawn(move || half(1));
+        (half(0), other.join().unwrap())
+    });
+    assert_eq!([one.lines, two.lines].concat(), Vec::<String>::new());
+    assert!(one.maps + two.maps > 2500, "{} maps", one.maps + two.maps);
+    // (what has none is what the compiler adds: the helpers of its tests)
+    let (placed, nowhere) = (one.placed + two.placed, one.nowhere + two.nowhere);
+    assert!(nowhere * 1000 < placed, "{nowhere} instructions of {} have no place", placed + nowhere);
+}
+
+/// The places of the traps of a module, function by function, of those that
+/// have any.
+fn traps(mapped: &Mapped) -> Vec<Vec<String>> {
+    let map = read(&mapped.map).unwrap();
+    let of = |function: &encantis_cli::code::Function| -> Vec<String> {
+        let traps = function.named().filter(|i| mapped.wasm[i.at] == 0);
+        traps.map(|i| map.at(i.at).unwrap()).collect()
+    };
+    functions(&mapped.wasm).unwrap().iter().map(of).filter(|traps| !traps.is_empty()).collect()
+}
+
+#[test]
+fn a_checked_host_boundary_is_at_the_declaration_it_is_of() {
+    let text = "import \"e\" \"f\" func f() -> u8\nexport func g(x: u8) -> u8 => x\nexport func h() -> u8 => f()\n";
+    let program = sources(&[("/app/host.ents", text)]);
+    let (_, mapped) = built(&program, None, Options { check_host: true, ..Options::default() });
+    assert_eq!(traps(&mapped), [["../host.ents:1:12"], ["../host.ents:2:8"]]);
+}

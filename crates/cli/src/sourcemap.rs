@@ -376,3 +376,72 @@ fn name_map(names: impl Iterator<Item = Option<String>>) -> Vec<u8> {
     out.extend(body);
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sources_are_named_from_the_map_with_no_folder_of_the_machine() {
+        let names = |output: &str, sources: &[&str]| source_names(sources, output).join(" ");
+        assert_eq!(
+            names("/home/me/app/out/a.wasm", &["/home/me/app/src/a b#.ents", "/home/me/lib/\u{e9}.ents"]),
+            "../src/a%20b%23.ents ../../lib/%C3%A9.ents"
+        );
+        assert_eq!(names("/tmp/a.wasm", &["/home/me/app/a.ents", "/home/me/app/lib/b.ents"]), "a.ents lib/b.ents");
+        assert_eq!(names("C:\\app\\out\\a.wasm", &["C:\\app\\src\\a.ents"]), "../src/a.ents");
+        assert_eq!(names("D:\\out\\a.wasm", &["C:\\app\\src\\a.ents", "C:\\app\\lib\\b.ents"]), "src/a.ents lib/b.ents");
+    }
+
+    /// Where a name leads on a server that has the folder of the map at
+    /// `folders`.
+    fn served(name: &str, folders: &[&str]) -> Vec<String> {
+        let mut path: Vec<String> = folders.iter().map(|folder| folder.to_string()).collect();
+        for part in name.split('/') {
+            match part {
+                ".." => drop(path.pop()),
+                part => path.push(part.to_string()),
+            }
+        }
+        path
+    }
+
+    #[test]
+    fn each_source_has_an_address_of_its_own() {
+        let distinct = |output: &str, sources: &[&str]| {
+            let names = source_names(sources, output);
+            let folders: Vec<&str> = output.split('/').skip(1).collect();
+            let folders = &folders[..folders.len() - 1];
+            for root in 0..=folders.len() {
+                let addresses: HashSet<Vec<String>> = names.iter().map(|name| served(name, &folders[root..])).collect();
+                assert_eq!(addresses.len(), sources.len(), "{names:?} from {root}");
+            }
+            names.join(" ")
+        };
+        // With nothing shared but the disk, a source keeps the folders it
+        // shares with others
+        assert_eq!(
+            distinct("/tmp/a.wasm", &["/home/me/app/m.ents", "/home/me/app/lib/b.ents", "/opt/x/m.ents", "/m.ents"]),
+            "m.ents lib/b.ents @3/m.ents @4/m.ents"
+        );
+        assert_eq!(distinct("/home/me/app/a.wasm", &["/home/me/app/m.ents", "/opt/lib/m.ents"]), "m.ents @2/m.ents");
+        // A `..` is nothing at a server's root
+        assert_eq!(distinct("/home/me/app/a.wasm", &["/home/me/app/lib/m.ents", "/home/me/lib/m.ents"]), "lib/m.ents @2/m.ents");
+        assert_eq!(
+            distinct("/home/me/app/out/a.wasm", &["/home/me/app/src/m.ents", "/home/me/lib/m.ents"]),
+            "../src/m.ents ../../lib/m.ents"
+        );
+    }
+
+    #[test]
+    fn a_number_of_a_map_is_read_as_it_is_written() {
+        let written = |value: i64| {
+            let mut out = String::new();
+            vlq(&mut out, value);
+            out
+        };
+        assert_eq!([0, 1, -1, 15, 16, -16, 511, 512].map(written).join(" "), "A C D e gB hB +f ggB");
+        let values = [0, 1, -1, 15, 16, -17, 1023, -1024, 123_456_789, -(1 << 40)];
+        assert_eq!(from_vlq(&values.map(written).concat()), values);
+    }
+}

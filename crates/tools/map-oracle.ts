@@ -6,7 +6,7 @@
 //   spec --cases | bun crates/tools/map-oracle.ts > maps.jsonl
 //
 // With --part i/n it takes every n-th case from the i-th, for several of
-// these side by side.
+// these side by side, and with --plain no module is optimized.
 
 import { typecheckProgram } from '@encantis/compiler/checker'
 import { programToWat } from '@encantis/compiler/codegen'
@@ -21,6 +21,7 @@ type Case = { id: string; rule: string; content: string; checkHost: boolean; pat
 const OUTPUT = '/out/a.wasm'
 
 const [part, parts] = (process.argv[process.argv.indexOf('--part') + 1] ?? '').match(/^(\d+)\/(\d+)$/)?.slice(1).map(Number) ?? [0, 1]
+const modes = process.argv.includes('--plain') ? [undefined] : ([undefined, 'optimize', 'release'] as const)
 const rows = (await Bun.stdin.text()).split('\n').filter(Boolean)
 for (const row of rows.filter((_, i) => i % parts === part)) {
   const c = JSON.parse(row) as Case
@@ -33,7 +34,7 @@ for (const row of rows.filter((_, i) => i % parts === part)) {
     const wat = programToWat(modules, checked, c.path, { checkHost: c.checkHost })
     const unoptimized = await watToWasm(c.id, wat)
     const out: Record<string, unknown> = { id: c.id, unoptimized: Buffer.from(unoptimized).toString('hex') }
-    for (const mode of [undefined, 'optimize', 'release'] as const) {
+    for (const mode of modes) {
       const { wasm, plan } = mode ? await optimizeByPlan(unoptimized, mode) : { wasm: unoptimized, plan: null }
       const mapped = await withSourceMap({ modules, checked, entry: c.path, checkHost: c.checkHost, wat, unoptimized, wasm, plan }, OUTPUT)
       out[mode ?? 'plain'] = { wasm: Buffer.from(mapped.wasm).toString('hex'), map: mapped.map, partial: mapped.partial }
