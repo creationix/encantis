@@ -1,7 +1,7 @@
 //! The functions of a module, in its bytes: where each lies, and where each
 //! of its instructions does.
 
-use wasmparser::{Operator, Parser, Payload};
+use wasmparser::{BlockType, Operator, Parser, Payload};
 
 pub struct Function {
     /// Where its locals are declared: after the count of its bytes
@@ -17,9 +17,10 @@ pub struct Instruction {
     pub end: usize,
     /// `else` and `end`, which have no line in a text
     pub closes: bool,
-    /// `block`, `loop`, `if` and `call_indirect`, which may name a type by
-    /// its number
-    pub typed: bool,
+    /// Of one that names a type by its number, as a `call_indirect` does
+    /// and a `block`, `loop` or `if` of several values: the table that it
+    /// calls through, and 0 where it is no call
+    pub typed: Option<u32>,
 }
 
 impl Function {
@@ -40,10 +41,13 @@ pub fn functions(wasm: &[u8]) -> Result<Vec<Function>, String> {
                 let at = operators.original_position() as usize;
                 let operator = operators.read()?;
                 let closes = matches!(operator, Operator::Else | Operator::End);
-                let typed = matches!(
-                    operator,
-                    Operator::Block { .. } | Operator::Loop { .. } | Operator::If { .. } | Operator::CallIndirect { .. }
-                );
+                let typed = match operator {
+                    Operator::Block { blockty: BlockType::FuncType(_) }
+                    | Operator::Loop { blockty: BlockType::FuncType(_) }
+                    | Operator::If { blockty: BlockType::FuncType(_) } => Some(0),
+                    Operator::CallIndirect { table_index, .. } => Some(table_index),
+                    _ => None,
+                };
                 instructions.push(Instruction { at, end: operators.original_position() as usize, closes, typed });
             }
             out.push(Function { start: body.range().start as usize, instructions });
@@ -59,9 +63,9 @@ pub fn same((a, in_a): (&[u8], &Function), (b, in_b): (&[u8], &Function)) -> boo
     let (p, q) = (&in_a.instructions, &in_b.instructions);
     // (what is before the first instruction is the locals)
     let locals = |bytes: &[u8], of: &Function| of.instructions.first().map(|first| bytes[of.start..first.at].to_vec());
-    let same_one = |(i, j): (&Instruction, &Instruction)| match i.typed && j.typed {
-        true => a[i.at] == b[j.at],
-        false => a[i.at..i.end] == b[j.at..j.end],
+    let same_one = |(i, j): (&Instruction, &Instruction)| match (i.typed, j.typed) {
+        (None, None) => a[i.at..i.end] == b[j.at..j.end],
+        (one, other) => one == other && a[i.at] == b[j.at],
     };
     p.len() == q.len() && locals(a, in_a) == locals(b, in_b) && p.iter().zip(q).all(same_one)
 }
@@ -92,5 +96,20 @@ mod tests {
         let call = |types: &str, n: u32| format!("{types} (type $t (func)) (table 1 funcref) (func i32.const {n} call_indirect (type $t))");
         assert!(alike(&call("", 0), &call("(type (func (param i64)))", 0)));
         assert!(!alike(&call("", 0), &call("", 1)));
+        // The table that is called through has none
+        let through = |table: &str| call("(table $other 1 funcref)", 0).replace("indirect", &format!("indirect {table}"));
+        assert!(alike(&through("0"), &through("0")) && !alike(&through("0"), &through("1")));
+        // Nor has what is written in a block of no value or of one
+        for kind in ["block", "loop", "if"] {
+            let block = |result: &str| format!("(func unreachable {kind} {result} unreachable end unreachable)");
+            let of = ["", "(result i32)", "(result f32)", "(result i32 i32)"].map(block);
+            for (i, one) in of.iter().enumerate() {
+                for (j, other) in of.iter().enumerate() {
+                    assert_eq!(alike(one, other), i == j, "{one} {other}");
+                }
+            }
+            let of_two = block("(result i32 i32)");
+            assert!(alike(&of_two, &format!("(type (func (param i64))) {of_two}")));
+        }
     }
 }

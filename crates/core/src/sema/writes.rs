@@ -368,11 +368,16 @@ struct Scan<'c, 'a> {
     heads: u32,
     /// What is written, by where control can go from it
     out: BTreeMap<Reach, Written>,
+    /// What the value of each def comes to (`written_constant`), by how deep
+    /// it was met: a def may name another more than once, and that one a
+    /// third
+    numbers: HashMap<(ExprId, u32), Option<Const>>,
 }
 
 impl<'a> Checker<'a> {
     fn scan(&self, all: bool, around: Vec<Around<'a>>) -> Scan<'_, 'a> {
-        Scan { checker: self, declared: HashMap::new(), all, around, settings: Vec::new(), heads: 0, out: BTreeMap::new() }
+        let (declared, settings, out, numbers) = (HashMap::new(), Vec::new(), BTreeMap::new(), HashMap::new());
+        Scan { checker: self, declared, all, around, settings, heads: 0, out, numbers }
     }
 
     /// What code that runs again writes that a later pass of it can follow.
@@ -889,12 +894,25 @@ impl<'c, 'a> Scan<'c, 'a> {
 
     /// The number an index or a count is written as, by its digits, by the
     /// name of a def or of a comptime parameter, or by a sum of such.
-    fn written_number(&self, e: ExprId) -> Option<Count> {
+    fn written_number(&mut self, e: ExprId) -> Option<Count> {
         self.written_constant(e, 0)?.count()
     }
 
-    fn written_constant(&self, e: ExprId, depth: u32) -> Option<Const> {
-        match &self.checker.ast.expr(self.checker.standing(e)).kind {
+    fn written_constant(&mut self, e: ExprId, depth: u32) -> Option<Const> {
+        let (written, value) = (self.checker.ungrouped(e), self.checker.standing(e));
+        if written == value {
+            return self.constant_written(value, depth);
+        }
+        if let Some(known) = self.numbers.get(&(value, depth)) {
+            return known.clone();
+        }
+        let number = self.constant_written(value, depth);
+        self.numbers.insert((value, depth), number.clone());
+        number
+    }
+
+    fn constant_written(&mut self, e: ExprId, depth: u32) -> Option<Const> {
+        match &self.checker.ast.expr(e).kind {
             ExprKind::Int { negative, radix, digits } => Some(Const::Int(parse_int(*negative, *radix, digits))),
             // (the name of a comptime parameter is the parameter's wherever
             // it is written, so no scope is asked here, as `names_number`
