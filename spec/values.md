@@ -8964,6 +8964,32 @@ elements have different types: () and (int(1), int(2)) (cast one explicitly)
 elements have different types: () and (int(1), int(2)) (give the array its type)
 ```
 
+A literal with a refused part in it, beside values that have their type, says nothing more: the part is of no type, and what is beside it doesn't fit it or not.
+
+```ents
+func f(c: bool, x: [2]i32) -> i32 { let v = if c { x } else { [nope, 5] }  return v[0] }
+func g(c: bool, x: [2]i32) -> i32 { let v = [x, [5, nope]]  return v[0][0] }
+func h(c: bool, x: (i32, u8)) -> i32 { let v = if c { (nope, 5) } else { x }  return v.0 }
+```
+
+```errors
+unknown identifier 'nope'
+unknown identifier 'nope'
+unknown identifier 'nope'
+```
+
+What is refused with one of its parts is not held to the fields of its place: a literal among the others is converted field by field, once the mistake is mended.
+
+```ents
+func f(c: bool, a: u8, b: u32) { let v: [2]i64 = if c { nope } else { [a, b] } }
+func g(c: bool, a: u8, b: u32) { let v: [2]i64 = if c { [nope, 1] } else { [a, b] } }
+```
+
+```errors
+unknown identifier 'nope'
+unknown identifier 'nope'
+```
+
 ## Two mistakes in one statement
 
 A statement that is refused still checks the parts of it that are something by themselves. The value assigned to a target that is refused is checked, against the target's type where it has one all the same (an element at an index that is refused, a part of it), and where it has none for what holds of every type: the count of a shift is an integer, and a constant count is not negative. What a defer holds that is no call is checked for its own errors, a name alone excepted. The arguments of a call that is refused for naming them are each checked. A break or continue says where it goes before what its condition is, and a cast what is wrong in its operand before what is wrong in its type. A literal with a part that is refused is refused whole, and each other part is still held to the field or element it is for where a type lays the literal out; a pattern by position is held to the number of parts written. A float literal, a bool and `()` are no loop counts.

@@ -1291,8 +1291,9 @@ impl<'a> Checker<'a> {
 
     /// The type of the members of a set that are not refused: one that is
     /// has said why, and has no say, so the set is refused as what the
-    /// others are, which the place may refuse too. (Constants alone are
-    /// nothing yet: what they are is said where every member is known.)
+    /// others are, which the place may refuse too. (Constants, also behind
+    /// an address, are nothing yet: what they are is said where every
+    /// member is known.)
     pub(super) fn others_agree(&mut self, mut members: Vec<&mut Expr>, set: Set, layout: Option<TyId>) -> Option<TyId> {
         if members.iter().any(|member| member.unsure()) {
             return Some(TyId::UNSURE);
@@ -1303,8 +1304,8 @@ impl<'a> Checker<'a> {
             return None;
         }
         match self.agree(&mut members, set, layout)? {
-            Ty::Is(ty) => Some(ty),
-            Ty::Lit(_) => None,
+            Ty::Is(ty) if !self.types().literal(ty) => Some(ty),
+            _ => None,
         }
     }
 
@@ -2569,6 +2570,15 @@ impl<'a> Checker<'a> {
         };
         let to = self.show(want);
         if !branded && self.widens_by_parts(have, want) {
+            // (a set refused with a member of it says nothing here: a
+            // literal among the others is converted by its fields)
+            let set = |e: ExprId| {
+                use ast::ExprKind::*;
+                matches!(self.ast.expr(self.ungrouped(e)).kind, If { .. } | Array(_) | Repeat { .. } | Tuple(_))
+            };
+            if value.refused() && self.coerced.is_some_and(set) {
+                return Expr::error(span);
+            }
             self.error(span.start, format!("{prefix}cannot convert {from} to {to} implicitly: convert its fields"));
         } else {
             let hint = match self.address_hint(&value, Some(want), prefix.starts_with("receiver")) {
