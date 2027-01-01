@@ -3210,6 +3210,53 @@ index 0 on []u8 requires 'if let' or '??': a slice's length is only known at run
 index 0 on []u8 requires 'if let' or '??': a slice's length is only known at run time (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
+What ended a range is said with the type that keeps it, where every value that the variable is given is one of that type. What a nested function assigns is counted, and what a pattern does.
+
+```ents
+func whole(x: u32, z: u32) -> u32#10 { let t = (x % 10, z)  t = t  return t.0 }
+func nested(x: u32, z: u32) -> u32#10 {
+  let t = (x % 10, z)
+  func put() { t.0 = 50 }
+  put()
+  return t.0
+}
+func taken(x: u32, z: u32) -> u32#10 {
+  let t = (x % 10, z)
+  (t, _) = ((50, 50), 1)
+  return t.0
+}
+func one(x: u32, z: u32) -> u32#10 {
+  let t = [[x % 10], [z]]
+  t[1 - 1][0] = 50
+  return t[0][0]
+}
+```
+
+```errors
+cannot assign u32 to u32#10: assigning 't' ends its initial range: write let t: (u32#10, u32) = ... to keep it
+cannot assign u32 to u32#10: assigning 't.0' ends its initial range, u32#10: a let with that range in its type keeps it, and is assigned only values in it
+cannot assign u32 to u32#10: assigning 't' ends its initial range, u32#10: a let with that range in its type keeps it, and is assigned only values in it
+cannot assign u32 to u32#10: assigning 't[1 - 1][0]' ends its initial range, u32#10: a let with that range in its type keeps it, and is assigned only values in it
+```
+
+A `data` and a global that write no type hold their values without a range, as a `let` does, and an element of one says which type to write.
+
+```ents
+data ids = mut [0:u32, 0, 0, 0]
+data one = [(3:u32, 7:u8); 2]
+global g = &[1:u32, 7]
+func tenth(i: u32#10) -> u32 => i
+func f(i: u32#4) -> u32 => tenth(ids[i])
+func h(j: u32#2) -> u32 => tenth(one[j].0)
+func k() -> u32 => tenth(g[0])
+```
+
+```errors
+argument 1: cannot assign u32 to u32#10: 'ids' has the plain type of its value; to keep the range, write its type, ids: *mut [4]u32#1
+argument 1: cannot assign u32 to u32#10: 'one' has the plain type of its value; to keep the range, write its type, one: *[2](u32#4, u8#8)
+argument 1: cannot assign u32 to u32#10: 'g' has the plain type of its value; to keep the range, write its type, g: *[2]u32#8
+```
+
 ## What a pattern gives its variables
 
 A variable of a pattern in a `let` is in the range that its part of the value has where the `let` runs: the range of a part of a literal, what a register of a variable is known to be at most, and the range a declared type writes.

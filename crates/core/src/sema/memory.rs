@@ -14,6 +14,7 @@ use super::check::{Checker, Named, Symbol};
 use super::consts::Const;
 use super::count::Count;
 use super::expr::Taken;
+use super::hints::Placed;
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -3874,6 +3875,7 @@ impl<'a> Checker<'a> {
             return;
         }
         let ty = value.ty();
+        let ranged = self.laid_ranged.take().filter(|_| declared.is_none());
         if !self.data_writes(declared, mutable, written) {
             self.datas[id] = self.data_refused(d, named, mutable, Some(ty));
             return;
@@ -3927,6 +3929,9 @@ impl<'a> Checker<'a> {
             span: Span::new(literal_at, literal_at),
             order: 0,
         });
+        if let Some(ranged) = ranged {
+            self.placed_ranged.insert(Placed::Data(data), ranged);
+        }
         let pointer = named.unwrap_or_else(|| self.program.types.pointer(mutable, ty));
         self.datas[id] = DataState::Done(pointer, data);
         let element = match *self.types().kind(ty) {

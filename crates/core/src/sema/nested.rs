@@ -80,7 +80,7 @@ pub struct Outer<'a> {
     gone: Flow,
     pub(super) registers: Registers,
     pub(super) sums: Sums,
-    hints: Hints,
+    pub(super) hints: Hints,
     cause: Cause,
     blocks: Vec<BlockAt<'a>>,
     settings: Vec<Setting>,

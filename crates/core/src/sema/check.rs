@@ -711,6 +711,8 @@ pub(super) struct Checker<'a> {
     /// The type with its ranges of the literal last laid out that took
     /// the plain type
     pub laid_ranged: Option<TyId>,
+    /// The same of each global and data that takes its type from its value
+    pub placed_ranged: HashMap<super::hints::Placed, TyId>,
     /// The ranged type a cast is written to, while the cast to its plain
     /// type is checked: what refuses that one names the type as written
     pub cast_as: Option<TyId>,
@@ -998,6 +1000,7 @@ impl<'a> Checker<'a> {
             hints: Hints::default(),
             whole: Span::new(0, 0),
             laid_ranged: None,
+            placed_ranged: HashMap::new(),
             cast_as: None,
             noting_own: false,
             no_place: false,
@@ -2546,9 +2549,17 @@ impl<'a> Checker<'a> {
                 self.coerce(value, ty, "")
             }
             (None, _) => {
+                self.laid_ranged = None;
                 let expr = self.infer(value);
                 let expr = self.declared_as(expr);
-                self.unranged(expr)
+                // (of a literal whose address it is, that literal's)
+                let own = &self.ast.expr(self.ungrouped(value)).kind;
+                let behind = self.laid_ranged.take().filter(|_| matches!(own, ast::ExprKind::Unary { op: ast::UnOp::Ref, .. }));
+                let expr = self.unranged(expr);
+                if let Some(ranged) = self.laid_ranged.take().or(behind) {
+                    self.placed_ranged.insert(super::hints::Placed::Global(id), ranged);
+                }
+                expr
             }
         };
         let takes = std::mem::replace(&mut self.cx.takes, around);
@@ -3595,6 +3606,8 @@ impl<'a> Checker<'a> {
                             // (asked before the variable is written:
                             // what it held says whether it was given it)
                             gives = self.assignment_holds(local, written, &value);
+                            // (a struct is given the ranges it has there)
+                            given = given.map(|ty| self.type_read(ty, Some(&value)));
                             self.assign(local);
                         }
                         out.push(Stmt::Set(place, value));
@@ -3628,7 +3641,7 @@ impl<'a> Checker<'a> {
                 self.cause = Cause::Stmt(at);
                 self.sets(&set);
                 if let Place::Local(local) = set.root {
-                    self.hints.assigned(local, set.first, set.count, target_expr.span, given);
+                    self.part_assigned(local, set.first, set.count, target_expr.span, given);
                     if let Some(held) = gives {
                         self.assignment_gives(local, held);
                     }

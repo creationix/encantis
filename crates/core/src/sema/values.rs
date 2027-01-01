@@ -277,10 +277,11 @@ impl<'a> Checker<'a> {
     pub fn empty_text(&self, ty: TyId) -> Option<String> {
         Some(match self.types().kind(ty) {
             TyKind::Optional(_) => "none".to_string(),
-            TyKind::Tuple(fields) => {
-                let parts: Option<Vec<String>> = fields.iter().map(|f| self.empty_text(f.ty)).collect();
-                format!("({})", parts?.join(", "))
-            }
+            TyKind::Tuple(fields) => match (self.empty_parts(fields)?, &fields[..]) {
+                // ((0) is a 0 in parentheses: a struct of one field names it)
+                (part, [Field { name: Some(name), .. }]) => format!("({name}: {part})"),
+                (parts, _) => format!("({parts})"),
+            },
             TyKind::Array { len, .. } if len.any().no() => "[]".to_string(),
             TyKind::Array { len, elem } => format!("[{}; {len}]", self.empty_text(*elem)?),
             // (a unit variant where there is one, else the first variant
@@ -290,7 +291,9 @@ impl<'a> Checker<'a> {
                 variants.iter().find(|v| v.payload.is_some_and(|payload| !self.types().needs_address(payload))),
             ) {
                 (Some(unit), _) => unit.name.clone(),
-                (None, Some(Variant { name, payload: Some(payload) })) => format!("{name}{}", self.empty_text(*payload)?),
+                (None, Some(Variant { name, payload: Some(payload) })) => {
+                    format!("{name}({})", self.types().fields(*payload).map_or(Some(String::new()), |fields| self.empty_parts(fields))?)
+                }
                 _ => return None,
             },
             TyKind::Func { .. } => return None,
@@ -299,6 +302,12 @@ impl<'a> Checker<'a> {
             _ if self.types().is_bool(ty) => "false".to_string(),
             _ => "0".to_string(),
         })
+    }
+
+    /// The same of each field, as they stand between parentheses.
+    fn empty_parts(&self, fields: &[Field]) -> Option<String> {
+        let parts: Option<Vec<String>> = fields.iter().map(|field| self.empty_text(field.ty)).collect();
+        Some(parts?.join(", "))
     }
 
     /// Whether a literal's type has an array of no elements in it, whose
@@ -4659,7 +4668,10 @@ impl<'a> Checker<'a> {
         let (place, ty) = self.place(name)?;
         let to = self.whole(place, ty);
         match place {
-            Place::Local(local) => self.assign(local),
+            Place::Local(local) => {
+                self.assign(local);
+                self.part_assigned(local, to.first, to.count, name.span, None);
+            }
             Place::Global(_) => self.sets(&to),
         }
         let field = field?;
