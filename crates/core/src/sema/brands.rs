@@ -651,8 +651,10 @@ impl<'a> Checker<'a> {
         };
         let types = self.types();
         let (from, to) = (types.bare(from), types.bare(ty));
+        // (a struct, an array or a slice is no number in either way)
+        let number = types.is_number(from) || types.is_bool(from) || types.is_word(from);
         let takes = |how| cast_rule(types, from, to, to, how, "").is_ok();
-        match !takes(ast::Conversion::As) && takes(ast::Conversion::To) {
+        match number && !takes(ast::Conversion::As) && takes(ast::Conversion::To) {
             true => "to",
             false => "as",
         }

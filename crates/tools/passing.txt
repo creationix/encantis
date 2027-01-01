@@ -1030,6 +1030,7 @@ spec/brands.md f6bd607baf65f52f
 spec/brands.md f6f1688470cd2866
 spec/brands.md f94b859e613aa671
 spec/brands.md fae889f7b71703bc
+spec/brands.md fb9c42820bd53210
 spec/brands.md fcbb77f9088e8386
 spec/brands.md fd0d38a9a6fec15b
 spec/brands.md ffc9e5ab74ebdc2e
