@@ -3061,6 +3061,7 @@ impl<'a> Checker<'a> {
             plain_if_one: false,
             alone: false,
             bound: false,
+            part: false,
             reads: hir::Reads::All,
         });
         id

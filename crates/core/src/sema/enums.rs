@@ -468,6 +468,7 @@ impl<'a> Checker<'a> {
             let local = self.new_local(&name.text, ty, name.span.start);
             self.assign(local);
             self.bind_let(name, local);
+            self.locals[local.0 as usize].part = true;
             if let (Some((field, ty)), Some(place), Some(variant)) = (field, &place, found.index) {
                 let read = Expr {
                     kind: ExprKind::Payload { of: Box::new(place.clone()), variant, field: field as u32 },

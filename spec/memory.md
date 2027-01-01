@@ -12939,3 +12939,88 @@ cannot assign ?*u8 to *u8: it may be none
 cannot assign *u32 to *u8
 cannot assign *u32 to *u8
 ```
+
+## When a module has a memory
+
+A module that declares no memory and has no data has one where a parameter, a local or a global is an address, also where nothing reads through it. A name that an `if let` gives to what an optional holds is such a local.
+
+```ents
+type S = (a: u32, b: ?*u8)
+func area(s: S) -> u32 => if let b = s.b { 1 } else { s.a }
+export func f(n: u32) -> u32 => n
+```
+
+```ents same-wasm
+memory 1
+type S = (a: u32, b: ?*u8)
+func area(s: S) -> u32 => if let b = s.b { 1 } else { s.a }
+export func f(n: u32) -> u32 => n
+```
+
+A field makes none by itself, whoever reads it.
+
+```ents
+type S = (a: u32, b: *u8, c: []u8)
+func area(s: S) -> u32 => s.b as u32 + s.c.len
+export func f(n: u32) -> u32 => n
+```
+
+```wat same-wasm
+(module
+  (func $area (param $s_a i32) (param $s_b i32) (param $s_c_ptr i32) (param $s_c_len i32) (result i32)
+    (i32.add (local.get $s_b) (local.get $s_c_len)))
+  (func (export "f") (param $n i32) (result i32)
+    (local.get $n)))
+```
+
+Nor does a name that a variant's pattern gives to one.
+
+```ents
+enum Shape { Dot, One(*u8) }
+func area(s: Shape) -> u32 {
+  if let One(p) = s { return p as u32 }
+  return 0
+}
+export func f() -> u32 => area(Dot)
+```
+
+```wat same-wasm
+(module
+  (func $area (param $s_tag i32) (param $s_0 i32) (result i32) (local $p i32)
+    (if (local.get $s_tag) (then
+      (local.set $p (local.get $s_0))
+      (return (local.get $p))))
+    (i32.const 0))
+  (func (export "f") (result i32)
+    (call $area (i32.const 0) (i32.const 0))))
+```
+
+Where such a name is given to a `let` or to a function, that is a variable, and where it is read through, the code needs the memory.
+
+```ents
+enum Shape { Dot, Many([]u8) }
+func size(b: []u8) -> u32 => 1
+func area(s: Shape) -> u32 => if let Many(b) = s { size(b) } else { 0 }
+export func f() -> u32 => area(Dot)
+```
+
+```ents same-wasm
+memory 1
+enum Shape { Dot, Many([]u8) }
+func size(b: []u8) -> u32 => 1
+func area(s: Shape) -> u32 => if let Many(b) = s { size(b) } else { 0 }
+export func f() -> u32 => area(Dot)
+```
+
+An inline function that is called nowhere is not in the module, and nor are its variables.
+
+```ents
+inline func at(p: *u8) -> u32 => p as u32
+export func f(n: u32) -> u32 => n
+```
+
+```wat same-wasm
+(module
+  (func (export "f") (param $n i32) (result i32)
+    (local.get $n)))
+```

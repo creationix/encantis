@@ -414,6 +414,8 @@ pub struct Local {
     /// A name an `if let` or a `while let` gives: it shares its registers
     /// with those of its name that are given so too, and with no `let`'s
     pub bound: bool,
+    /// Of these, one that a variant's pattern gives: a part of the value
+    pub part: bool,
     /// Of a slice that a `let` gives a range: what the statements after
     /// the `let` read of it. Of any other variable, all.
     pub reads: Reads,
