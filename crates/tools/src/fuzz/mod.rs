@@ -282,6 +282,7 @@ fn but_for_tests(source: &str, wasm: &str) -> bool {
 
 const GLOBAL_UNFOUND: &str = "a bug of the TypeScript compiler: a global exported under another name is not found (#988)";
 const OPERANDS_MIXED: &str = "a bug of the TypeScript compiler: the limbs of two operands of a wide integer are read in turn (#1059)";
+const WIDENED_FORGETS: &str = "a bug of the TypeScript compiler: a wider variable forgets the range of what it is given (#964)";
 const VARIANT_LEFT: &str = "a bug of the TypeScript compiler: an enum is left with its tag set where a field of the variant leaves (#925)";
 
 /// Whether a field of a variant that is made leaves: a `return`, a `break`
@@ -326,6 +327,18 @@ fn of_proofs(source: &str) -> bool {
 /// does.
 fn proven(source: &str, ours: &Answer, theirs: &Answer) -> Option<Verdict> {
     let others = |answer: &Answer| answer.errors.iter().filter(|(message, _, _)| !of_a_proof(message)).cloned().collect::<Vec<_>>();
+    // (only what these programs are made of: a ranged wide number at a place
+    // of another width. Its tests pass here, so it is the same number there)
+    let forgets = |(message, _, _): &(String, u32, u32)| message.contains("cannot assign u");
+    let passes = ours.tests.as_ref().is_some_and(|(ran, failed)| !ran.is_empty() && failed.is_empty());
+    if source.starts_with(widegen::MARK)
+        && ours.errors.is_empty()
+        && passes
+        && !theirs.errors.is_empty()
+        && theirs.errors.iter().all(forgets)
+    {
+        return Some(Verdict::Skip(WIDENED_FORGETS));
+    }
     if others(ours) != others(theirs) {
         return None;
     }
@@ -1056,6 +1069,11 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
         if has_wide(source) && (on_limbs(&b) > on_limbs(&a) || calls(&b) > calls(&a)) && !other_results {
             return Verdict::Skip("on purpose: constants of a wide integer are one constant, and x &= y is in place (#1038)");
         }
+        // (and where the second operand may write what the first one reads,
+        // the limbs are computed in a function, each operand before it)
+        if widegen::of_operands(source) && calls(&a) > calls(&b) && !other_results {
+            return Verdict::Skip(OPERANDS_MIXED);
+        }
         if least_of_a_brand(source) && selects(&b) > selects(&a) && !other_results {
             return Verdict::Skip("on purpose: min and max of constants of a brand are a constant (#904)");
         }
@@ -1555,6 +1573,20 @@ mod tests {
             }
         }
         assert!(operands > 0 && places > 0 && operands + places == 20, "{operands} {places}");
+    }
+
+    /// A range that the other compiler forgets is known of it, where the
+    /// tests pass here. One that is forgotten here is a difference.
+    #[test]
+    fn a_range_that_is_forgotten_there_is_known() {
+        let source =
+            (0..20).map(|index| widegen::program(&mut rng::Rng::of(1, index))).find(|source| !widegen::of_operands(source)).unwrap();
+        let (passes, fails) = (answer(&[], &[]), answer(&[], &["test:f0_run_0"]));
+        let refuses = answer(&["cannot assign u512 to T"], &[]);
+        let known = |ours, theirs| matches!(compare(&source, ours, theirs), Verdict::Skip(why) if why == WIDENED_FORGETS);
+        assert!(known(&passes, &refuses));
+        assert!(!known(&fails, &refuses) && !known(&refuses, &passes));
+        assert!(!known(&passes, &answer(&["cannot assign u512 to T", "unknown identifier 'x'"], &[])));
     }
 
     /// A module that differs from the one built here in the test of an

@@ -32,7 +32,7 @@ pub fn program(rng: &mut Rng) -> String {
 
 /// Whether a program is of two operands of one construct.
 pub fn of_operands(source: &str) -> bool {
-    source.starts_with(MARK) && source.contains("\ninline func irev(")
+    source.starts_with(MARK) && source.contains("inline func irev(")
 }
 
 /// A number of `limbs` limbs, none of which is 0 and no two likely alike.
