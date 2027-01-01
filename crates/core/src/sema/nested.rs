@@ -17,6 +17,7 @@ use super::hints::{Cause, Hints};
 use super::hir::{self, FuncId, LocalId, Stmt};
 use super::modules::Called;
 use super::names::Kind;
+use super::numbers::param_name;
 use super::sums::Sums;
 use super::types::TyId;
 use super::writes::{BlockAt, Capturing, Frozen, Part, Setting};
@@ -878,8 +879,8 @@ impl<'a> Checker<'a> {
     /// told of each that is.
     pub(super) fn param_names(&mut self, sig: &'a ast::FuncSig, mut once: impl FnMut(&mut Self, &'a ast::Name)) {
         let mut names = HashSet::new();
-        // (the parameters of a generic have rules of their own: `generics`)
-        let generic = sig.params.iter().any(|p| p.comptime || matches!(p.kind, ParamKind::Type { .. }));
+        // (a comptime one that has the name of another says so: `generics`)
+        let comptime = |name: &str| sig.params.iter().any(|param| param.comptime && param_name(param) == name);
         for param in &sig.params {
             let ParamKind::Value { name: Some(name), ty } = &param.kind else { continue };
             let first = names.insert(name.text.as_str());
@@ -888,7 +889,7 @@ impl<'a> Checker<'a> {
             }
             if first {
                 once(self, name);
-            } else if !generic {
+            } else if !comptime(&name.text) {
                 self.error(name.span.start, format!("parameter '{}' is declared twice", name.text));
             }
         }

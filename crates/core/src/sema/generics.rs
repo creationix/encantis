@@ -2794,6 +2794,22 @@ mod tests {
         assert_eq!(found, wanted);
     }
 
+    /// A name is one parameter's, said where the generic is declared. (The
+    /// TypeScript compiler says it of each instance.)
+    #[test]
+    fn a_name_of_two_parameters_is_refused() {
+        let said = |params: &str| -> Vec<(u32, String)> {
+            let compiled = crate::compile(&format!("func f({params}) -> u32 => 1\n"), crate::Options::default());
+            let errors = compiled.diagnostics.into_iter().filter(|d| d.severity != crate::diag::Severity::Warning);
+            errors.map(|d| (d.span.start, d.message)).collect()
+        };
+        let twice = |at: u32, name: &str| (at, format!("parameter '{name}' is declared twice"));
+        assert_eq!(said("comptime T: type, a: T, a: T, b: T, a: T"), [twice(31, "a"), twice(43, "a")]);
+        assert_eq!(said("comptime n: u32, n: *[n]u8"), [twice(7, "n")]);
+        assert_eq!(said("f: u32, comptime f: (u32) -> u32"), [twice(15, "f")]);
+        assert_eq!(said("comptime T: type, a: T, b: T"), []);
+    }
+
     /// A value in a generic, or in a call of one, that is refused with
     /// nothing said of it is told all the same, whether or not something else
     /// in the module is wrong.

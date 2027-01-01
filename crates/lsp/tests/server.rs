@@ -640,6 +640,17 @@ fn a_rename_leaves_the_program_as_it_was() {
     assert_eq!(why(text, "a"), "renamed to 'a', the program would not check: parameter 'a' is declared twice");
     let text = "func f(c: bool) -> u32 {\n  if c { let $a = 1:u32  return a }\n  let b = 2:u32\n  return b\n}\n";
     assert!(renamed(text, "b").is_ok());
+    // (one of a generic too, which nothing in it reads)
+    let text = "export func below(comptime T: ord, $like: T, limit: T) -> bool => limit < limit\n";
+    let said = "renamed to 'limit', the program would not check: parameter 'limit' is declared twice";
+    assert_eq!(why(text, "limit"), said);
+    let app = "import \"./main\" \"below\"\nfunc f(a: u32) -> bool => below(a, a)\n";
+    assert_eq!(renamed_beside(&[("file:///w/app.ents", app)], text, "limit"), Err(said.to_string()));
+    // (and a variant is no name in its own enum)
+    let text = "enum Shape { Dot, Row(points: *[Id]u8) }\ntype $Id = brand u32#4\nfunc f(s: *Shape) -> u32 => 1\n";
+    assert_eq!(why(text, "Row"), "renamed to 'Row', the program would not check: 'Row' is already declared (first declared at 1:19)");
+    let text = text.replace('$', "").replace("Dot", "$Dot");
+    assert!(why(&text, "Id").starts_with("renamed to 'Id', the program would not check: 'Id' is already declared"));
     assert!(renamed("func f($a: Nope) -> u32 => a + b\n", "k").is_ok());
     // (and one that tells a place is the same where the name moves that)
     assert!(renamed("func f($c: bool) -> u32 {\n  if c { let a = 1 }\n  return a\n}\n", "chosen").is_ok());
