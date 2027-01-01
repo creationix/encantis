@@ -41,6 +41,10 @@ pub enum Brand {
     Table(TyId),
 }
 
+/// What stands in a message for a type that is refused: no source has it,
+/// and no message with it is said.
+pub const NO_TYPE: char = '\u{3}';
+
 /// So far below 0 lies the least number of a type.
 const BELOW: u64 = 1 << 63;
 
@@ -2719,7 +2723,7 @@ impl Types {
         names
     }
 
-    /// The type as a message shows it.
+    /// The type as a message shows it, with `NO_TYPE` for what is refused.
     pub fn show(&self, ty: TyId) -> String {
         // What is still to write: a type, or text between types
         enum Piece {
@@ -2745,7 +2749,8 @@ impl Types {
                 Piece::Type(ty) => ty,
             };
             match self.written(ty) {
-                TyKind::Error | TyKind::Unsure => out.push('?'),
+                TyKind::Error => out.push(NO_TYPE),
+                TyKind::Unsure => out.push('?'),
                 TyKind::None => out.push_str("none"),
                 TyKind::Bool => out.push_str("bool"),
                 TyKind::F32 => out.push_str("f32"),

@@ -17,13 +17,28 @@ fn a_refused_test_is_a_bool() {
     assert_eq!(said("func f() -> i16 => 1 == 1.5\n"), ["integer and float literals do not mix: write 1.0", "cannot assign bool to i16"]);
 }
 
-/// A member that is refused is of no type, and none is shown for it.
+/// A member that is refused is of no type, and nothing is said that would
+/// show the type of what it is in, in an error or in the hint of one.
 #[test]
 fn a_refused_member_has_no_type() {
     let unknown = "unknown identifier 'nope'";
     assert_eq!(said("func f() -> [1]u32 => [nope]\n"), [unknown]);
-    assert_eq!(said("func f() -> u32 => [nope]\n"), [unknown, "cannot assign [1]? to u32"]);
-    assert_eq!(said("func f(b: u64) -> bool => (b, nope)\n"), [unknown, "cannot assign (u64, ?) to bool"]);
+    assert_eq!(said("func f() -> u32 => [nope]\n"), [unknown]);
+    assert_eq!(said("func f(b: u64) -> bool => (b, nope)\n"), [unknown]);
+    for body in [
+        "let v = (nope, 1)  return v.x",
+        "let v = (1:u32, nope)  return v()",
+        "let v = [(nope, 1)]  return v + 1",
+        "let v = &(1, nope, 2.0)  return v.x",
+        "let v = if c { 1 } else { (nope, 1) }  return 1",
+        "return c.missing(nope)",
+    ] {
+        assert_eq!(said(&format!("func f(c: bool) -> u32 {{ {body} }}\n")), [unknown], "{body}");
+    }
+    assert_eq!(
+        said("func f(a: *[4]u8, i: u32#4, n: u32) -> u8 {\n  let v = (nope, i)\n  v.1 = n\n  return a[v.1]\n}\n"),
+        [unknown, "runtime index on *[4]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })"]
+    );
     assert_eq!(
         said("func f(a: *[4]u8, x: u32) { let v = if x == 1 { nope } elif x == 2 { a[0] } else { a } }\n"),
         [

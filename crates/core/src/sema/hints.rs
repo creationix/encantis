@@ -24,7 +24,7 @@ use super::expr::ungrouped_span;
 use super::flow::{Facts, Flow, Stand, Value};
 use super::hir::{Expr, ExprKind, GlobalId, LocalId, Ty};
 use super::sums::{Compares, Side, Sum};
-use super::types::{TyId, TyKind};
+use super::types::{TyId, TyKind, NO_TYPE};
 use crate::order::sort;
 use crate::span::Span;
 use crate::syntax::ast::{self, ExprId, StmtKind};
@@ -1069,7 +1069,10 @@ impl<'a> Checker<'a> {
                     self.show(part)
                 )
             };
-            self.diagnostics[error].message.push_str(&hint);
+            // (one that would show a type that is refused is none)
+            if !hint.contains(NO_TYPE) {
+                self.diagnostics[error].message.push_str(&hint);
+            }
         }
     }
 

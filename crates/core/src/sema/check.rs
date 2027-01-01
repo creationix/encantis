@@ -29,7 +29,7 @@ use super::writes::{Again, BlockAt, Capturing, Frozen, Run, Setting, Start};
 use super::consts::{Const, LitSet};
 use super::count::Count;
 use super::hir::{self, FuncId, GlobalId, LocalId, Place, Program, Stmt, Ty};
-use super::types::{Field, Fields, TyId, Types};
+use super::types::{Field, Fields, TyId, Types, NO_TYPE};
 use super::unchecked::Unchecked;
 use crate::diag::Diagnostic;
 use crate::load::Sources;
@@ -1154,6 +1154,11 @@ impl<'a> Checker<'a> {
 
     pub fn error(&mut self, at: u32, message: impl Into<String>) {
         let message = depends(message.into());
+        // (what is wrong with a type that it shows is said already)
+        if message.contains(NO_TYPE) {
+            self.heard.1 += 1;
+            return;
+        }
         #[cfg(test)]
         if UNSAID.get().is_some_and(|unsaid| message.contains(unsaid)) {
             return;

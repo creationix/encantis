@@ -619,11 +619,11 @@ impl<'a> Checker<'a> {
     /// A 0 for an address, which is refused. (A global's value says how the
     /// global is declared, once the whole of it is known.)
     fn null_refused(&mut self, at: u32, span: Span, want: TyId, refused: String) -> Expr {
-        if self.global_value.is_some() {
-            self.nulls.push((self.diagnostics.len(), span, want, refused.clone()));
-        }
-        let hint = self.null_hint(want);
+        let (said, hint) = (self.diagnostics.len(), self.null_hint(want));
         self.error(at, format!("{refused}: {hint}"));
+        if self.global_value.is_some() && self.errors_since(said) {
+            self.nulls.push((said, span, want, refused));
+        }
         Expr::error(span)
     }
     /// A number given to an optional: no number is none, and none an address.
