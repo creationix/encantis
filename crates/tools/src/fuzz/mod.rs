@@ -855,6 +855,10 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
     if !ours.unsupported.is_empty() {
         return Verdict::Skip("not supported yet");
     }
+    // (also where the other refuses the program, on purpose or not)
+    if let Some(why) = &ours.build {
+        return Verdict::Differ(format!("rust builds no module: {}", plain(why)), format!("rust: {why}\n"));
+    }
     if let Some(verdict) = claimed(source, ours) {
         return verdict;
     }
@@ -913,9 +917,6 @@ pub fn compare(source: &str, ours: &Answer, theirs: &Answer) -> Verdict {
     }
     if !ours.errors.is_empty() {
         return Verdict::Same("refused by both, with the same errors");
-    }
-    if let Some(why) = &ours.build {
-        return Verdict::Differ(format!("rust builds no module: {}", plain(why)), format!("rust: {why}\n"));
     }
     if let Some(why) = &theirs.build {
         return Verdict::Differ(format!("ts builds no module: {}", plain(why)), format!("ts: {why}\n"));
