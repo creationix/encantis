@@ -7,7 +7,7 @@
 //! What this compiler does not do yet is said as such (`Severity::Unsupported`)
 //! and stops the build: it never gives a wrong answer for it.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 use super::expr::Taken;
@@ -33,6 +33,7 @@ use crate::diag::Diagnostic;
 use crate::order::{sort, sort_by_key};
 use crate::span::{LineIndex, Span};
 use crate::syntax::ast::{self, AssignOp, Ast, Body, Cond, Decl, DeclKind, ExprId, ParamKind, PatternKind, StmtId, StmtKind, TypeKind};
+use crate::syntax::lexer::Token;
 use crate::syntax::parser::{is_primitive, MAX_DEPTH};
 
 /// Inline bodies and def values are put in at most this deep, one inside
@@ -509,6 +510,8 @@ impl Frame {
 pub(super) struct Checker<'a> {
     pub ast: &'a Ast,
     pub source: &'a str,
+    /// Its words and signs, once something asks for them (`words`)
+    pub(super) tokens: OnceCell<Vec<Token>>,
     pub lines: LineIndex,
     pub program: Program,
     pub diagnostics: Vec<Diagnostic>,
@@ -899,6 +902,7 @@ impl<'a> Checker<'a> {
         Checker {
             ast,
             source,
+            tokens: OnceCell::new(),
             lines: LineIndex::new(source),
             program: Program::default(),
             diagnostics: Vec::new(),

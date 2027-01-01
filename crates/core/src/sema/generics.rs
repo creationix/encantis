@@ -1680,7 +1680,7 @@ impl<'a> Checker<'a> {
             Read::Value(value) if matches!(value.kind, ExprKind::Const(_)) && self.written_literal_at(value.span) => {
                 let ty = self.id_of(&value.ty);
                 let ty = self.default_of(ty);
-                format!(" ({}:{})", value.span.text(self.source).trim_matches(|c| c == '(' || c == ')'), self.show(ty))
+                format!(" ({}:{})", self.quoted(super::expr::ungrouped_span(self.source, value.span)), self.show(ty))
             }
             _ => String::new(),
         };

@@ -13,7 +13,8 @@ use num_traits::{ToPrimitive, Zero};
 use super::check::{Checker, Named, Symbol};
 use super::consts::Const;
 use super::count::Count;
-use super::expr::Taken;
+use super::expr::{ungrouped_span, Taken};
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -27,6 +28,7 @@ use super::values::{branch_values, Need, Set};
 use crate::order::sort_by_key;
 use crate::span::Span;
 use crate::syntax::ast::{self, ExprId, TypeKind, UnOp};
+use crate::syntax::lexer::{lex, without_comments, Tok, P};
 
 /// Whether slices are checked yet.
 const SLICES: bool = true;
@@ -79,7 +81,7 @@ const STORED_CELL: &str = "declare a `data` cell, store the values into it and u
 /// a colon, and nowhere else.
 fn type_text(source: &str) -> String {
     let mut written = String::new();
-    for word in source.split_whitespace() {
+    for word in without_comments(source).split_whitespace() {
         let after = written.ends_with(',') || written.ends_with(':') || written.ends_with("mut") || written.ends_with("->");
         if after || word.starts_with("->") {
             written.push(' ');
@@ -1925,8 +1927,6 @@ impl<'a> Checker<'a> {
         Ok(Expr { kind: ExprKind::Tuple { parts, order, literal: None, constants: false }, ty: is(want), span })
     }
 
-    /// The elements of an array literal given where a slice of `of` is
-    /// wanted: an array of as many as are written.
     /// How many elements of a type an array literal is written with: a
     /// string among bytes is as many as it has bytes.
     fn elements_laid(&mut self, e: ExprId, of: TyId) -> Option<u64> {
@@ -1939,6 +1939,8 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The elements of an array literal given where a slice of `of` is
+    /// wanted: an array of as many as are written.
     fn laid_elements(&mut self, e: ExprId, of: TyId, shown: TyId, prefix: &str) -> Expr {
         let ast = self.ast;
         let span = ast.expr(e).span;
@@ -2626,7 +2628,7 @@ impl<'a> Checker<'a> {
             ExprKind::Data(id) if self.strings.contains_key(&id) => Some(id),
             _ => None,
         };
-        let written = |part: &&Expr| part.span.text(self.source).trim_end_matches([')', ' ', '\n']).ends_with('"');
+        let written = |part: &&Expr| ungrouped_span(self.source, part.span).text(self.source).ends_with('"');
         parts.iter().filter(written).filter_map(string).collect()
     }
 
@@ -3889,8 +3891,6 @@ impl<'a> Checker<'a> {
         };
         let laid = match *self.types().kind(pointer) {
             TyKind::Pointer { to, .. } => to,
-            _ => TyId::UNIT,
-        };
             // (as long as it is written)
             TyKind::Slice { of, .. } => {
                 let said = self.diagnostics.len();
@@ -3898,6 +3898,8 @@ impl<'a> Checker<'a> {
                 self.diagnostics.truncate(said);
                 count.map_or(TyId::UNIT, |count| self.program.types.array(count, of))
             }
+            _ => TyId::UNIT,
+        };
         let size = self.types().laid(laid);
         let at = d.name.span.start;
         let data = self.datum(Datum {
@@ -4577,66 +4579,44 @@ impl<'a> Checker<'a> {
             }
             _ => return None,
         };
-        fn short(text: &str) -> Option<&str> {
-            (text.len() <= 60 && !text.contains('\n')).then_some(text)
+        fn short(text: &str) -> Option<Cow<'_, str>> {
+            Some(without_comments(text)).filter(|text| text.len() <= 60 && !text.contains('\n'))
         }
-        fn ungrouped(text: &str) -> &str {
-            let mut text = text.trim();
-            while text.starts_with('(') && closes(text, 0) == Some(text.len() - 1) {
-                text = text[1..text.len() - 1].trim();
-            }
-            text
-        }
-        /// Where the bracket opened at `open` is closed
-        fn closes(text: &str, open: usize) -> Option<usize> {
+        /// What a `??` outside every bracket stands between
+        fn coalesced(source: &str, span: Span) -> Option<(Span, Span)> {
             let mut depth = 0;
-            for (i, c) in text.char_indices().skip(open) {
-                match c {
-                    '(' | '[' | '{' => depth += 1,
-                    ')' | ']' | '}' => {
-                        depth -= 1;
-                        if depth == 0 {
-                            return Some(i);
-                        }
-                    }
+            let tokens = lex(span.text(source));
+            let at = tokens.iter().position(|token| {
+                match token.kind {
+                    Tok::P(P::LParen | P::LBracket | P::LBrace) => depth += 1,
+                    Tok::P(P::RParen | P::RBracket | P::RBrace) => depth -= 1,
                     _ => {}
                 }
-            }
-            None
+                depth == 0 && token.kind == Tok::P(P::Coalesce)
+            })?;
+            let (end, start) = (tokens[at - 1].span.end, tokens[at + 1].span.start);
+            Some((Span::new(span.start, span.start + end), Span::new(span.start + start, span.end)))
         }
-        /// Where a `??` stands outside every bracket
-        fn coalesce(text: &str) -> Option<usize> {
-            let mut depth = 0;
-            let bytes = text.as_bytes();
-            for (i, c) in bytes.iter().enumerate() {
-                match c {
-                    b'(' | b'[' | b'{' => depth += 1,
-                    b')' | b']' | b'}' => depth -= 1,
-                    b'?' if depth == 0 && bytes.get(i + 1) == Some(&b'?') => return Some(i),
-                    _ => {}
+        fn written(source: &str, span: Span) -> Option<String> {
+            let span = ungrouped_span(source, span);
+            if let Some((a, b)) = coalesced(source, span) {
+                return Some(format!("({}) ?? ({})", written(source, a)?, written(source, b)?));
+            }
+            let text = span.text(source);
+            match lex(text).as_slice() {
+                [.., pointer, dot, star, _] if dot.kind == Tok::P(P::Dot) && star.kind == Tok::P(P::Star) => {
+                    short(&text[..pointer.span.end as usize]).map(Cow::into_owned)
                 }
-            }
-            None
-        }
-        fn written(text: &str) -> Option<String> {
-            let text = ungrouped(text);
-            if let Some(at) = coalesce(text) {
-                let (a, b) = (written(&text[..at])?, written(&text[at + 2..])?);
-                return Some(format!("({a}) ?? ({b})"));
-            }
-            match text.strip_suffix(".*") {
-                Some(pointer) => short(pointer.trim_end()).map(str::to_string),
-                None => short(text).map(|text| format!("&{text}")),
+                _ => short(text).map(|text| format!("&{text}")),
             }
         }
-        let text = value.span.text(self.source);
         // (a part of an element or its fallback, `(a ?? b).x`, is of a
         // value that is in one of two places)
         let of_two = matches!(&value.kind, ExprKind::At { address, .. } if matches!(address.kind, ExprKind::Coalesce { place: true, .. }));
-        if of_two && coalesce(ungrouped(text)).is_none() {
+        if of_two && coalesced(self.source, ungrouped_span(self.source, value.span)).is_none() {
             return None;
         }
-        Some((address, written(text)))
+        Some((address, written(self.source, value.span)))
     }
 
     /// The address that an array has which was read whole, where it lies in
@@ -4715,7 +4695,7 @@ impl<'a> Checker<'a> {
             return Some(super::check::Copied { of, address: first.address, write: first.write.clone() });
         }
         let (address, text) = self.address_written(value)?;
-        let of = value.span.text(self.source);
+        let of = self.quoted(value.span);
         let of = if of.len() <= 60 && !of.contains('\n') { of.to_string() } else { "a value in memory".to_string() };
         let text = text.unwrap_or_else(|| "&xs[i]".to_string());
         Some(super::check::Copied { of, address, write: format!("write {word} {name} = {text}") })
@@ -4999,8 +4979,8 @@ impl<'a> Checker<'a> {
         // ...and a single-quoted literal is a codepoint, never a string:
         // compared with an address it would be taken for one
         let quoted = |checker: &Self, value: &Expr| -> Option<u32> {
-            let text = value.span.text(checker.source).trim_start_matches(['(', ' ']);
-            match (text.starts_with('\''), value.number()) {
+            let first = checker.words(value.span.start).find(|word| *word != "(");
+            match (first.is_some_and(|word| word.starts_with('\'')), value.number()) {
                 (true, Some(Const::Int(n))) => u32::try_from(n).ok(),
                 _ => None,
             }
@@ -5320,7 +5300,7 @@ impl<'a> Checker<'a> {
             return Ok(Expr { kind: ExprKind::Convert(super::hir::Conversion::Widen, Box::new(value)), ty: is(to), span });
         }
         let number = !types.is_address(from);
-        let at = self.cast_at(&value);
+        let at = self.conversion_word(value.span, span).unwrap_or(span.start);
         self.seen_as(&value);
         let mut value = value;
         value.ty = is(to);
@@ -5351,14 +5331,6 @@ impl<'a> Checker<'a> {
         }
         self.met(&value);
         value
-    }
-
-    /// Where the `as` or `to` of a cast is written: after its operand and
-    /// what closes it.
-    pub fn cast_at(&self, operand: &Expr) -> u32 {
-        let after = operand.span.end as usize;
-        let rest = self.source.as_bytes().get(after..).unwrap_or_default();
-        (after + rest.iter().take_while(|b| b.is_ascii_whitespace() || **b == b')').count()) as u32
     }
 
     /// The value of a cast that says of it what no code of the program

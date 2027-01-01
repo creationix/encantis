@@ -11,6 +11,7 @@ use super::types::TyId;
 use crate::diag::{Diagnostic, Fix};
 use crate::span::Span;
 use crate::syntax::ast::{self, BinOp};
+use crate::syntax::lexer::without_comments;
 use num_traits::ToPrimitive;
 
 /// The least and the most that a value may be. (What is past them is past
@@ -185,7 +186,7 @@ impl Checker<'_> {
     fn late(&self, e: &Expr, from: TyId, to: TyId) -> Diagnostic {
         let span = ungrouped_span(self.source, e.span);
         let Span { start, end } = span;
-        let (text, from_name, to_name) = (span.text(self.source), self.show(from), self.show(to));
+        let (text, from_name, to_name) = (self.quoted(span), self.show(from), self.show(to));
         let first = Fix { title: format!("Widen to {to_name} first"), edits: self.widened_first(e, from, &to_name) };
         let kept = vec![(Span::new(start, start), "(".to_string()), (Span::new(end, end), format!(") as {from_name}"))];
         let kept = Fix { title: format!("Keep the wrap, as {from_name}"), edits: kept };
@@ -193,7 +194,8 @@ impl Checker<'_> {
         let message = if text.chars().count() > 60 || text.contains('\n') {
             format!("this is {why}: widen its operands first, or write as {from_name} after it if the wrap is meant")
         } else {
-            let (first, kept) = (first.written(self.source, span), kept.written(self.source, span));
+            let [first, kept] = [&first, &kept].map(|fix| fix.written(self.source, span));
+            let (first, kept) = (without_comments(&first), without_comments(&kept));
             format!("{text} is {why}: write {first}, or {kept} if the wrap is meant")
         };
         Diagnostic { fixes: vec![first, kept], ..Diagnostic::warning(Span::new(start, start), message) }
@@ -213,8 +215,10 @@ impl Checker<'_> {
             let (open, close) = match self.ast.exprs.iter().find(|written| written.span == e.span).map(|written| &written.kind) {
                 // (a number written with its type takes the other)
                 Some(kind) if literal(kind) => return vec![(Span::new(end, end), format!(":{to}"))],
-                Some(ast::ExprKind::Annotation { expr, .. }) if literal(&self.ast.expr(*expr).kind) => {
-                    return vec![(Span::new(self.ast.expr(*expr).span.end, end), format!(":{to}"))];
+                Some(ast::ExprKind::Annotation { expr, ty }) if literal(&self.ast.expr(*expr).kind) => {
+                    let typed = Span::new(self.ast.expr(*expr).span.end, end);
+                    let colon = Span::new(typed.start, self.ast.ty(*ty).span.start).text(self.source);
+                    return vec![(typed, format!("{colon}{to}"))];
                 }
                 Some(
                     ast::ExprKind::Paren(_)

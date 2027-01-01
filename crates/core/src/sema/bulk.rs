@@ -236,10 +236,10 @@ impl<'a> Checker<'a> {
         let ast::ExprKind::Ident(name) = &self.ast.expr(self.ungrouped(e)).kind else { return None };
         let Some((Named::Local { local, param: true, .. }, 0, _)) = self.scoped(&name.text) else { return None };
         let local = &self.locals[local.0 as usize];
-        let written = self.source.get(local.at as usize + local.name.len()..).unwrap_or_default();
-        let written = written.trim_start().strip_prefix(':').unwrap_or_default().trim_start();
-        let of = ["*", "[]", "[*]"].iter().find_map(|address| written.strip_prefix(address))?;
-        (local.ty == TyId::ERROR).then(|| of.trim_start().starts_with("mut"))
+        let written: Vec<&str> = self.words(local.at).skip(1).take(5).collect();
+        let addresses = [&[":", "*"][..], &[":", "[", "]"], &[":", "[", "*", "]"]];
+        let of = addresses.into_iter().find_map(|address| written.strip_prefix(address))?;
+        (local.ty == TyId::ERROR).then(|| of.first() == Some(&"mut"))
     }
 
     /// The count of a range as a sum: its end less its start. None where
