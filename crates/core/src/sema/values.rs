@@ -24,7 +24,7 @@ use super::consts::{Const, LitSet};
 use super::count::{Answer, Count};
 use super::expr::{edit_distance, Taken};
 use super::hir::{Arrives, Block, Conversion, Expr, ExprKind, Place, Stmt, Taker, Target, Ty};
-use super::memory::Open;
+use super::memory::{Fallback, Open};
 use super::types::{Field, Fields, TyId, TyKind, Variant, MAX_PARTS};
 use super::worked::Worked;
 use super::writes::Again;
@@ -1121,7 +1121,9 @@ impl<'a> Checker<'a> {
                 value
             }
             // (a fallback is given for the type of the place)
-            ast::ExprKind::Binary { op: ast::BinOp::Coalesce, lhs, rhs } => self.coalesce_to(*lhs, *rhs, e.span, Some(layout)),
+            ast::ExprKind::Binary { op: ast::BinOp::Coalesce, lhs, rhs } => {
+                self.coalesce_to(*lhs, *rhs, e.span, Some(Fallback::For(layout)))
+            }
             // (an element of an array written out: the array's elements agree
             // by themselves, or on the type that the one is given)
             ast::ExprKind::Index { expr, index } => {

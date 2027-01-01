@@ -12589,3 +12589,19 @@ cannot assign *u8 to u8
 cannot assign *[2]u8 to u8
 cannot assign *u16 to *u8
 ```
+
+A string that has its type written on it is of that type: no place makes other elements of its bytes.
+
+```ents
+export func first() -> *[2]i8 => (&"ab"):*[2]u8
+export func second() -> []i8 => "ab":*[2]u8
+export func third(c: bool) -> *[2]i8 => if c { (&"ab"):*[2]u8 } else { &"cd" }
+export func fourth() -> *[2]i8 => (if true { &"ab" } else { &"cd" }):*[2]u8
+```
+
+```errors
+cannot assign *[2]u8 to *[2]i8
+cannot assign *[2]u8 to []i8
+cannot assign *[2]u8 to *[2]i8
+cannot assign *[2]u8 to *[2]i8
+```

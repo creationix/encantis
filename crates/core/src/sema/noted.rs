@@ -9,6 +9,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use num_bigint::BigInt;
+
 use super::check::{Checker, Stored};
 use super::count::Count;
 use super::hir::DataId;
@@ -35,6 +37,9 @@ pub(super) struct Noted {
     /// The ranged type an array literal gave an element that is a number
     /// with no type, by where the number is
     pub met_first: HashMap<Span, TyId>,
+    /// The numbers that the literals given for a type parameter may be,
+    /// where they alone decide it, by where each of them is
+    pub given_alone: HashMap<Span, Vec<BigInt>>,
     /// The type of its own that a member of a set had, or a part of one,
     /// before it was given the one that the set agreed on, by where it is
     pub own_types: HashMap<Span, TyId>,

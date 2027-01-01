@@ -22,6 +22,7 @@ use std::rc::Rc;
 
 use super::amount::{Amount, Side};
 use super::check::{Assigned, Checker, FuncInfo, Named, Symbol, Take, Use};
+use super::consts::LitSet;
 use super::count::Count;
 use super::expr::Taken;
 use super::hir::{self, DataId, Expr, ExprKind, FuncId, Ty};
@@ -1342,7 +1343,7 @@ impl<'a> Checker<'a> {
                 (Kind::Type(..) | Kind::Number(..), _) => unreachable!("an inferred call writes no types and no numbers"),
                 (Kind::Value(want, sees), None) => (Read::Value(receiver.take().expect("a receiver is one argument")), want, sees),
                 // (a none is one of whatever it is given for)
-                (Kind::Value(want, true), Some(value)) => (Read::Value(self.part_with(value, None)), want, true),
+                (Kind::Value(want, true), Some(value)) => (Read::Value(self.deciding(value, want)), want, true),
                 (Kind::Value(want, false), Some(value)) => match self.read_for(value, want, &format!("{}: ", arg.place)) {
                     Ok(value) => (Read::Value(value), want, false),
                     Err(met) => (Read::Met(met), want, false),
@@ -1421,6 +1422,16 @@ impl<'a> Checker<'a> {
         Ok((id, signature.result, values))
     }
 
+    /// An argument that decides a type parameter in its `pattern`: what it
+    /// is by itself. Only the fallback of a `??` asks what the place does
+    /// with it.
+    fn deciding(&mut self, value: ExprId, pattern: TyId) -> Expr {
+        if let ast::ExprKind::Binary { op: ast::BinOp::Coalesce, rhs, .. } = self.ast.expr(self.ungrouped(value)).kind {
+            self.fallback_of = Some((rhs, pattern));
+        }
+        self.part_with(value, None)
+    }
+
     /// The type or the number for each such parameter, from what the arguments
     /// are. None where one is not found, which is said.
     fn types_found(
@@ -1480,6 +1491,10 @@ impl<'a> Checker<'a> {
                 Ok(TyId::NONE) => {}
                 Ok(ty) if self.empty_array_in(ty, true) => {}
                 Ok(ty) => {
+                    if let TyKind::Lit(LitSet::Ints(values)) = self.types().written(ty) {
+                        let (values, sites) = (values.clone(), members.iter().filter_map(|(_, site)| *site));
+                        self.notes.body.given_alone.extend(sites.map(|site| (site.span, values.clone())));
+                    }
                     let ty = self.default_of(ty);
                     found.decided[p] = Some(Given::Type(self.program.types.base(ty)));
                 }
@@ -1509,9 +1524,7 @@ impl<'a> Checker<'a> {
             let class = self.types().param(param).and_then(|(_, class)| class);
             let ranged = class.is_none_or(|class| self.types().in_class(ty, class) || !self.types().in_class(base, class));
             let held = |member: TyId| match self.types().written(member) {
-                TyKind::Lit(super::consts::LitSet::Ints(values)) => {
-                    values.iter().all(|value| super::consts::int_fits(self.types(), value, ty))
-                }
+                TyKind::Lit(LitSet::Ints(values)) => values.iter().all(|value| super::consts::int_fits(self.types(), value, ty)),
                 _ => self.types().same(member, ty) || self.types().widens(member, ty),
             };
             if !ranged || !found.operands[p].iter().all(|&(member, _)| held(member)) {
@@ -1613,9 +1626,10 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether a value is the address of a string written after `&`, or of
-    /// one of several.
+    /// one of several. (Any other literal that is laid out has the type that
+    /// was written on it.)
     fn strings_alone(&self, value: &Expr) -> bool {
-        let written = |maker: &&Expr| matches!(maker.kind, ExprKind::Data(id) if self.open_literals.contains_key(&id));
+        let written = |maker: &&Expr| matches!(maker.kind, ExprKind::Data(id) if self.open_literals.contains_key(&id) && self.strings.contains_key(&id));
         let mut makers = Vec::new();
         self.types().takes_pointer(value.ty()) && self.makers(value, &mut makers) && makers.iter().all(written)
     }

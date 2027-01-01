@@ -1058,6 +1058,36 @@ func pick(p: (a: i64, b: u8)) -> i64 => p.a
 export func named(x: i64, y: u8) -> i64 => pick((b: y, a: x))
 ```
 
+The address of a literal that has its type written on it is memory of that type: `T` is that, as it is for the address of a `data`, and not what the two agree on.
+
+```ents
+func has(comptime T: eq, xs: []T, x: T) -> u32 {
+  for i in xs.len { return sizeof(T) when xs[i] == x }
+  return 0
+}
+func typed() -> u32 => has(&[1, 2]:*[2]u8, 2:u32)
+func after() -> u32 => has(&"ab":*[2]u8, 'b')
+func open() -> u32 => has(&[1, 2], 2:u32)
+test "the type that is written" { assert typed() == 1 && after() == 1 && open() == 4 }
+```
+
+What a `??` gives for a `[]T` or a `*T` is for reading, so its fallback may be a literal also where the left side is writable (reference 4.7).
+
+```ents
+func count(comptime T: type, xs: []T) -> u32 => xs.len
+func first(comptime T: type, p: *T) -> T => p.*
+func length(comptime n: u32, p: *[n]u8) -> u32 => n
+func rest(xs: []mut u8, i: u32) -> u32 => count(xs[i..] ?? "ab")
+func other(xs: []mut u8, ys: []u8, i: u32) -> u32 => count(xs[i..] ?? ys)
+func at(p: ?*mut u8) -> u8 => first(p ?? &4)
+func row(p: ?*mut [2]u8) -> u32 => length(p ?? &"cd")
+data bytes = mut [1:u8, 2, 3]
+test "the fallback" {
+  assert rest(bytes[..], 1) == 2 && rest(bytes[..], 4) == 2 && other(bytes[..], "abcd", 9) == 4
+  assert at(none) == 4 && at(&bytes[2]) == 3 && row(none) == 2
+}
+```
+
 ## What an instance is
 
 A generic is compiled once for each set of types it is given, and a type is known by what it is: a name for a struct, a field's place in it and a range under a name say nothing of which instance a call is of.
@@ -1674,6 +1704,58 @@ func method(n: u32) -> u32 { let i = (n, 5:u32)  return i.first(if i.0 < 4 { row
 ```errors
 argument 1: cannot assign (u32, u32) to (u32#4, u32)
 receiver: cannot assign (u32, u32) to (u32#4, u32)
+```
+
+A literal that has its type written on it decides `T` by itself, and the other argument has to fit that.
+
+```ents
+func f(comptime T: type, s: []T, x: T) -> u32 => s.len
+export func main(x: u32) -> u32 => f(&[1, 2]:*[2]u8, x) + f(&[1, 2]:*[2]u8, 300:u32) + f(&"ab":*[2]u8, x)
+```
+
+```errors
+argument 2: cannot assign u32 to u8
+argument 2: cannot assign u32 to u8: 300 does not fit
+argument 2: cannot assign u32 to u8
+```
+
+Where a parameter writes, the fallback of a writable left side has to be writable, and so it has where a `T` takes the whole.
+
+```ents
+func fill(comptime T: type, xs: []mut T) -> u32 => xs.len
+func id(comptime T: type, x: T) -> T => x
+export func main(xs: []mut u8, p: ?*mut u8, i: u32) -> u32 => fill(xs[i..] ?? "") + id(p ?? &4).*
+```
+
+```errors
+a literal is constant: write `[]` for an empty []mut u8
+a literal is constant, and a *mut u8 is writable: declare a cell, `data name: *mut u8 = mut 4`, and use its name, or allocate the memory (lib/stack.ents)
+```
+
+Where literals alone decide `T` it is their default, and one that is too large for that is told a type that holds all of them.
+
+```ents
+func same(comptime T: type, a: T, b: T) -> T => a
+func pair(comptime T: type, a: T, b: []T) -> T => a
+func id(comptime T: type, a: T) -> T => a
+def all = 0xffffffff
+export func main() {
+  let a = same(all, 1)
+  let b = same(-1, 0xffffffff)
+  let c = same(1, if true { 5000000000 } else { -1 })
+  let d = pair(5000000000, &[-1, 2])
+  let e = id(5000000000)
+  let f = id(i32, 5000000000)
+}
+```
+
+```errors
+argument 1: 4294967295 doesn't fit i32: write the type it is used as, 4294967295:u32 or 4294967295:i64
+argument 2: 4294967295 doesn't fit i32: write 4294967295:i64
+argument 2: 5000000000 doesn't fit i32: write 5000000000:i64
+argument 1: 5000000000 doesn't fit i32: write 5000000000:i64
+argument 1: 5000000000 doesn't fit i32: write the type it is used as, 5000000000:i64 or 5000000000:u64
+argument 2: 5000000000 doesn't fit i32
 ```
 
 ## Rejected where it is declared

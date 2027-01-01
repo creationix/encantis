@@ -56,6 +56,15 @@ pub enum DataState {
     Refused,
 }
 
+/// What the fallback of a `??` is given for.
+#[derive(Clone, Copy)]
+pub enum Fallback {
+    /// The place of the whole, of this type
+    For(TyId),
+    /// A parameter of this type, in which the whole decides a type parameter
+    Decides(TyId),
+}
+
 /// A literal written after `&` with no type given: the place that it is
 /// given to, or what the others of a set are, says what it is laid out as
 /// (`Checker::laid_out`).
@@ -2947,6 +2956,19 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// The strings that a value is the address of have the type written on
+    /// it: each is data that exists, and no literal that a place gives one.
+    pub(super) fn strings_typed(&mut self, value: &Expr) {
+        let mut makers = Vec::new();
+        self.makers(value, &mut makers);
+        for maker in makers {
+            if let ExprKind::Data(id) = maker.kind {
+                self.string_met(id);
+                self.strings.remove(&id);
+            }
+        }
+    }
+
     /// The bytes of a value as it lies in memory, `at` bytes into its
     /// cell. A part that is no constant is zeros, and is given with where
     /// it lies. None for a value that has no bytes of its own.
@@ -4892,14 +4914,15 @@ impl<'a> Checker<'a> {
     /// `b` (reference 4.7).
     #[inline(never)]
     pub fn coalesce(&mut self, lhs: ExprId, rhs: ExprId, span: Span) -> Expr {
-        self.coalesce_to(lhs, rhs, span, None)
+        let pattern = self.fallback_of.take_if(|(fallback, _)| *fallback == rhs).map(|(_, pattern)| pattern);
+        self.coalesce_to(lhs, rhs, span, pattern.map(Fallback::Decides))
     }
 
     /// `want`: the type of the place the value is given to. Where that
     /// is an address or a slice the element converts to, the fallback is
     /// given for it: a constant one will do for a place that writes
-    /// nothing.
-    pub fn coalesce_to(&mut self, lhs: ExprId, rhs: ExprId, span: Span, want: Option<TyId>) -> Expr {
+    /// nothing, also for a parameter whose type this decides.
+    pub fn coalesce_to(&mut self, lhs: ExprId, rhs: ExprId, span: Span, want: Option<Fallback>) -> Expr {
         let ast = self.ast;
         let mut said = self.diagnostics.len();
         let left = self.tested(lhs, "??");
@@ -4934,7 +4957,8 @@ impl<'a> Checker<'a> {
         let elem = self.types().there(left.ty());
         let given = self.types().base(elem);
         let given = match want {
-            Some(want) if self.types().is_pointer(want) && self.types().widens(given, want) => want,
+            Some(Fallback::For(want)) if self.types().is_pointer(want) && self.types().widens(given, want) => want,
+            Some(Fallback::Decides(pattern)) => self.for_reading(given, pattern),
             _ => given,
         };
         let layout = (self.is_compound(given) || self.types().takes_pointer(given)).then_some(given);
@@ -4980,6 +5004,16 @@ impl<'a> Checker<'a> {
         }
         let value = Expr { kind: ExprKind::Coalesce { of: Box::new(left), fallback: Box::new(address), place }, ty: is(pointer), span };
         self.place_at(value, ty, span)
+    }
+
+    /// The type of an address or a slice for a parameter of a generic that
+    /// its argument decides, `[]T`: nothing is written through it there.
+    fn for_reading(&mut self, given: TyId, pattern: TyId) -> TyId {
+        match (self.types().kind(given), self.types().kind(pattern)) {
+            (&TyKind::Slice { of, .. }, TyKind::Slice { mutable: false, .. }) => self.program.types.slice(false, of),
+            (&TyKind::Pointer { to, .. }, TyKind::Pointer { mutable: false, .. }) => self.program.types.pointer(false, to),
+            _ => given,
+        }
     }
 
     /// What the fallback of a `??` is given for, and the type of the value.

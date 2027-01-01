@@ -746,6 +746,12 @@ impl<'a> Checker<'a> {
                 let fits_i64 = values.iter().all(|v| consts::int_fits(types, v, TyId::I64));
                 match large_leaf(types, value, true) {
                     Some((n, leaf_at, part)) if fits_i64 => {
+                        // (an argument is of the type that all the literals
+                        // given for it decide)
+                        let (values, taken) = match self.notes.body.given_alone.get(&value.span) {
+                            Some(all) => (all, Taken::Any),
+                            None => (values, taken),
+                        };
                         // (a number that is cast is named inside the
                         // parentheses around it)
                         let leaf_at = match taken {
@@ -1819,6 +1825,7 @@ impl<'a> Checker<'a> {
     fn annotated(&mut self, expr: ExprId, ty: ast::TypeId, span: Span) -> Expr {
         let ty = self.resolve_type(ty);
         let value = self.check_to(expr, ty, "");
+        self.strings_typed(&value);
         let mut value = self.closed(value);
         value.span = span;
         // A value refused the type written on it is of that type

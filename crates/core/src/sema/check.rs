@@ -598,6 +598,9 @@ pub(super) struct Checker<'a> {
     /// parameter makes of it (`agree`), and so is an array written out of
     /// which one element is taken. `met`: a set took the layout.
     pub alone_first: bool,
+    /// The fallback of a `??` that decides a type parameter, as it is read,
+    /// and the type of the parameter that it is an argument for
+    pub fallback_of: Option<(ExprId, TyId)>,
     pub met_layout: bool,
     /// The type of the address that the `&` that is read next is given to,
     /// where it is a layout that the sets of the literal after it take only
@@ -930,6 +933,7 @@ impl<'a> Checker<'a> {
             storing: false,
             assigned_root: None,
             alone_first: false,
+            fallback_of: None,
             met_layout: false,
             pointed: None,
             strings_lie: false,
