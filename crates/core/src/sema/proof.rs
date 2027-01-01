@@ -442,6 +442,11 @@ impl<'a> Checker<'a> {
             return may(a, b);
         }
         let order = |pair: u32| self.order_said(pair);
+        // (a length is compared with many values, and few of the pairs are
+        // in order where this is asked)
+        let facts = self.state.as_ref().map(|state| &state.facts);
+        let said =
+            |&&(_, pair): &&(Value, u32)| facts.is_some_and(|facts| facts.order(pair).or_else(|| facts.order_for_some(pair)).is_some());
         // (what is below a value that is a number is below the number,
         // and what is above one is above it; nothing is below 0, so what
         // is said to be is where nothing runs, and 0 does for it)
@@ -449,11 +454,13 @@ impl<'a> Checker<'a> {
             .into_iter()
             .chain(a.id.filter(|id| Some(*id) != as_a))
             .flat_map(|id| self.sums.above(id))
+            .filter(said)
             .filter_map(|&(high, pair)| Some(self.number_given(high)?.less(u64::from(order(pair)?))));
         let least = as_b
             .into_iter()
             .chain(b.id.filter(|id| Some(*id) != as_b))
             .flat_map(|id| self.sums.below(id))
+            .filter(said)
             .filter_map(|&(low, pair)| Some(self.number_given(low)?.plus(u64::from(order(pair)?))));
         let most = Count::least_of(self.most_proven(a).into_iter().chain(most));
         let least = least.fold(self.least_of(b), |a, b| a.max(b));

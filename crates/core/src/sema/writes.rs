@@ -1411,14 +1411,21 @@ impl<'a> Checker<'a> {
     /// and all that was known there of the value is known here, also of it
     /// beside another. Any other holds a value of which nothing is known.
     pub(super) fn captured(&mut self, theirs: LocalId, local: LocalId) {
-        // (of a variable that nothing asked of nothing is known)
-        if self.outer.last().is_none_or(|outer| outer.registers.of(theirs, 0).is_none()) || self.register(local, 0).is_none() {
+        let count = self.types().count(self.locals[local.0 as usize].ty);
+        let Some(outer) = self.outer.last_mut().filter(|outer| outer.state.is_some()) else { return };
+        // (one that the function around it has read nothing of has its
+        // registers there from here on: it is one value in each that reads
+        // it)
+        outer.registers.goes_on_after(&self.registers);
+        outer.registers.number(theirs, count);
+        self.registers.goes_on_after(&outer.registers);
+        if self.register(local, 0).is_none() {
             return;
         }
         let Some(outer) = self.outer.last() else { return };
         let variable = &outer.locals[theirs.0 as usize];
         let Some(state) = outer.state.as_ref() else { return };
-        let count = self.types().count(variable.ty) as u32;
+        let count = count as u32;
         let Some(Capturing { own, later: Some(later), kept }) = &mut self.capturing else { return };
         for index in 0..count {
             let Some(register) = outer.registers.of(theirs, index) else { continue };

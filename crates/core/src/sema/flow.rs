@@ -349,9 +349,10 @@ impl Registers {
         Registers { from: self.next(), ..Registers::default() }
     }
 
-    /// A nested function that has those was checked.
-    pub fn goes_on_after(&mut self, nested: &Registers) {
-        self.from = nested.next();
+    /// The next variable here has its numbers after those of a function
+    /// nested in this one, or around it.
+    pub fn goes_on_after(&mut self, other: &Registers) {
+        self.from = other.next();
     }
 
     /// A register of a captured variable is the one of the function around
