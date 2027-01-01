@@ -4313,6 +4313,20 @@ slice pointer: cannot assign [*]u32#4 to [*]u32
 slice pointer: cannot assign *[2]u32 to [*]mut u32
 ```
 
+An addressed literal in a pair takes the elements of the slice, as it does where a `[*]T` is wanted.
+
+```ents known-bug=#1055
+func whole() -> []u32 => (&[95, 96], 2)
+func named() -> []i64 => (len: 1, ptr: &[-7, 96])
+func last(s: []f32) -> f32 => s[s.len - 1] ?? 0.0
+
+test "a pair of a literal's address and a length" {
+  assert (whole()[1] ?? 0) == 96
+  assert named().len == 1 && (named()[0] ?? 0) == -7
+  assert last((&[0.5, 2.5], 2)) == 2.5
+}
+```
+
 A pair with names gives a slice both of its fields, each once.
 
 ```ents
