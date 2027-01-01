@@ -2516,12 +2516,12 @@ impl<'a> Checker<'a> {
         if !branded && self.widens_by_parts(have, want) {
             self.error(span.start, format!("{prefix}cannot convert {from} to {to} implicitly: convert its fields"));
         } else {
-            let (from, to) = self.told_apart(have, want, from, to);
             let hint = match self.address_hint(&value, Some(want), prefix.starts_with("receiver")) {
                 Some(hint) => hint,
                 None if branded => self.brand_literal_hint(&value, want),
                 None => self.reordered(have, want, &to),
             };
+            let (from, to) = self.told_apart(have, want, from, to);
             // (for a type that is no number, inside the parentheses around
             // it, where it is no part of a literal; a tuple written out
             // starts at its own)

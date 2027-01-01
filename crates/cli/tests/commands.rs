@@ -211,6 +211,38 @@ fn check_says_what_is_wrong_at_its_place() {
     assert!(!dir.join("err.wasm").exists());
 }
 
+/// The names in the text of a module, which its bytes do not have: a name of
+/// another file has that file before it, also one of the host, and the
+/// second file of one name has a number.
+#[test]
+fn compile_names_what_is_of_another_file_by_its_file() {
+    let dir = dir("names");
+    for folder in ["left", "right"] {
+        std::fs::create_dir(dir.join(folder)).unwrap();
+        let text = "import \"other\" (\"f\" func f(x: u32) -> u32  \"g\" global g: u32)\n\
+                    global n: u32 = 1\n\
+                    export func next(x: u32) -> u32 => f(x) + g + n\n";
+        std::fs::write(dir.join(folder).join("side.ents"), text).unwrap();
+    }
+    let main = "import \"env\" (\"f\" func f(x: u32) -> u32  \"g\" global g: u32)\n\
+                import \"./left/side\" (\"next\")\n\
+                import \"./right/side\" (\"next\" func other(x: u32) -> u32)\n\
+                func twice(comptime T: type, comptime h: (T) -> T, x: T) -> T => h(h(x))\n\
+                export func e(x: u32) -> u32 => twice(u32, other, x) + twice(u32, next, x) + f(x) + g\n";
+    std::fs::write(dir.join("main.ents"), main).unwrap();
+    let text = ents(&dir, &["compile", "main.ents"]).out;
+    let named = |line: &str| {
+        let from = line.find("(func $").or_else(|| line.find("(global $"))?;
+        let name = &line[line[from..].find('$')? + from..];
+        Some(name[..name.find([' ', ')'])?].to_string())
+    };
+    let names: Vec<String> = text.lines().filter(|line| !line.contains("(export")).filter_map(named).collect();
+    assert_eq!(
+        names.join(" "),
+        "$f $g $side$f $side$g $side~2$f $side~2$g $twice<u32|next@side> $twice<u32|next@side~2> $e $side$next $side~2$next $side$n $side~2$n"
+    );
+}
+
 #[test]
 fn wasm_writes_the_module_beside_the_source_and_measures_it() {
     let dir = dir("wasm");

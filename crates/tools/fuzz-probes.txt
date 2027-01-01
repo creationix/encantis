@@ -10513,3 +10513,21 @@ test "t" { import "env" "a" func u32()  assert true }
 func f() -> *u32 => &m
 def m = 2:u32#n
 def n = 8
+--- placed-on-two-blocks on purpose: what is placed is held to all of the program's data at once, so each is told of the first that is in its way, in the order written
+import "./lib" ("g")
+data m @ 0x100 = [1:u8]
+data m2 @ 0x100 = [1:u8]
+export func e() -> u32 => g()
+//// lib.ents
+data m @ 0x100 = [1:u8]
+export func g() -> u32 => 1
+--- def-wrong-at-each-name
+import "./lib" ("k1")
+func f5() -> u32 => max(k1, k1)
+//// lib.ents
+export def k1 = -(-2)
+--- generic-written-for-a-plain-function on purpose: what is wrong is that the export is no generic, and not how the import is written
+import "./lib" ("k" func k(comptime T: type, x: T) -> T)
+export func e() -> u32 => 1
+//// lib.ents
+export func k(x: u32) -> u32 => x

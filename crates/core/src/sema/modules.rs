@@ -397,9 +397,12 @@ impl<'a> Checker<'a> {
     }
 
     /// What the module gives those that import it: what it declares, and of
-    /// an enum its variants too, each by its own name.
+    /// an enum its variants too, each by its own name. What has the name of a
+    /// declaration that is refused it is no export for that: a type is not
+    /// there then, and of a function, a global or a def nothing more is said.
     fn export_names(&mut self) {
         let mut exports: HashMap<String, Symbol> = HashMap::new();
+        let declared = |name: &ast::Name| self.names().declared(&name.text).filter(|first| first.at == name.span.start);
         for decl in self.sources.decls(self.current) {
             let ast::DeclKind::Export { name: written, item } = &decl.kind else { continue };
             let own = match &item.kind {
@@ -410,8 +413,8 @@ impl<'a> Checker<'a> {
                 ast::DeclKind::Type(decl) => Some(&decl.name),
                 ast::DeclKind::Enum(decl) => {
                     for name in decl.variants.iter().map(|variant| &variant.name) {
-                        if let Some(symbol @ Symbol::Variant(..)) = self.names().symbol(&name.text) {
-                            exports.entry(name.text.clone()).or_insert(symbol);
+                        if let Some(Declared { symbol: symbol @ Symbol::Variant(..), .. }) = declared(name) {
+                            exports.entry(name.text.clone()).or_insert(*symbol);
                         }
                     }
                     Some(&decl.name)
@@ -421,10 +424,13 @@ impl<'a> Checker<'a> {
             let Some(own) = own else { continue };
             // (where an export name is used twice, which is an error here,
             // the first keeps it: an importer is told of no second mistake)
-            if let Some(symbol) = self.names().symbol(&own.text) {
-                let by = written.as_ref().map_or_else(|| own.text.clone(), text);
-                exports.entry(by).or_insert(symbol);
-            }
+            let symbol = match declared(own) {
+                Some(declared) => declared.symbol,
+                None if matches!(item.kind, ast::DeclKind::Type(_) | ast::DeclKind::Enum(_)) => continue,
+                None => Symbol::Other,
+            };
+            let by = written.as_ref().map_or_else(|| own.text.clone(), text);
+            exports.entry(by).or_insert(symbol);
         }
         self.names_mut().exports = exports;
     }
@@ -439,19 +445,15 @@ impl<'a> Checker<'a> {
         };
         let (asked, is) = match (&item.kind, symbol) {
             (_, Symbol::Other) => return Ok(None),
-            // (one written as a generic that is none is told so with them)
-            (ImportKind::Func { sig, .. }, Symbol::Func(_)) if is_generic(sig) => {
+            (ImportKind::Func { .. } | ImportKind::Name(_), Symbol::Generic(_)) => {
                 self.unsupported(item.span, "a generic function of another file");
                 return Ok(None);
             }
-            (_, Symbol::Generic(_)) => {
-                self.unsupported(item.span, "a generic function of another file");
-                return Ok(None);
-            }
-            (_, Symbol::TypeFunc(_)) => {
+            (ImportKind::TypeFunc { .. } | ImportKind::Name(_), Symbol::TypeFunc(_)) => {
                 self.unsupported(item.span, "a generic type of another file");
                 return Ok(None);
             }
+            (ImportKind::Func { sig, .. }, Symbol::Func(_)) if is_generic(sig) => ("a generic function", false),
             (ImportKind::Name(_), _) => return self.misnamed(&by, &module, symbol).map_or(Ok(Some(symbol)), Err),
             (ImportKind::Func { .. }, _) => ("a function", matches!(symbol, Symbol::Func(_))),
             (ImportKind::Global { .. }, _) => ("a global", matches!(symbol, Symbol::Global(_))),
@@ -590,11 +592,15 @@ impl<'a> Checker<'a> {
         if self.diagnostics.len() > said || refused(&params, result) || refused(&theirs.params, theirs.result) {
             return id;
         }
-        let there = theirs.ty;
-        let written = self.type_of_func(sig, &params, result);
-        if self.same_signature(written, there) {
+        // (several results are a struct, whose fields have their names: the
+        // names of parameters alone are not compared)
+        let same = |mine: TyId, theirs: TyId| self.types().same(mine, theirs);
+        let taken = params.len() == theirs.params.len() && params.iter().zip(&theirs.params).all(|(&mine, &theirs)| same(mine, theirs));
+        if taken && same(result, theirs.result) {
             return id;
         }
+        let there = theirs.ty;
+        let written = self.type_of_func(sig, &params, result);
         let mine = FuncId(self.funcs.len() as u32);
         let name = self.funcs[id.0 as usize].name.clone();
         self.host_func(name);
@@ -688,7 +694,11 @@ impl<'a> Checker<'a> {
         // table is told apart by the brand that indexes it too.)
         let bare = self.types().bare(theirs);
         let is = brand.or(self.types().brand(theirs)).unwrap_or(bare);
-        if written.brand == brand.is_some() && self.types().same(mine, is) && !self.types().made_apart(mine, theirs) {
+        // (a brand is written as one, or as the type that it is: by the name
+        // of an import of that brand)
+        let the_type = !written.brand && self.types().same(mine, theirs);
+        let written_out = written.brand == brand.is_some() && self.types().same(mine, is);
+        if (the_type || written_out) && !self.types().made_apart(mine, theirs) {
             return None;
         }
         let word = if written.brand { "brand " } else { "" };

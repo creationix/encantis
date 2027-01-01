@@ -574,7 +574,8 @@ pub(super) struct Checker<'a> {
     pub casts: HashSet<Span>,
     /// In a `def` or a global's value: functions are not declared yet.
     pub constant: bool,
-    /// There too: how many of the defs are declared above it.
+    /// There too: the number of the first def of the module that is not
+    /// declared above it.
     pub defs_above: usize,
     /// Where the constant being checked is declared: what is imported above
     /// it is seen, and of the data that has not been laid out yet what
@@ -583,12 +584,11 @@ pub(super) struct Checker<'a> {
     /// In the length of a type: what is declared below is seen as what is
     /// above, also in a constant.
     pub below_seen: bool,
-    /// And how many of the globals.
+    /// The number of the first global that is not declared above the constant
     pub globals_above: u32,
-    /// How many functions of the module are declared above the constant
-    /// being checked: it sees no function declared below it
+    /// And of the first function: it sees none that is declared below it
     pub funcs_above: u32,
-    /// And how many of the generic ones
+    /// And of the first generic one
     pub generics_above: usize,
     /// Whether the literal being given a type is one an operation is
     /// computed from
@@ -1155,13 +1155,10 @@ impl<'a> Checker<'a> {
         self.no_body(Span::new(0, 0));
         self.notes.constants_begin();
         let first_type = self.type_decls.len();
-        self.defs_above = self.defs.len();
-        self.globals_above = self.globals.len() as u32;
-        self.funcs_above = u32::MAX;
+        (self.defs_above, self.globals_above, self.funcs_above) = (0, 0, u32::MAX);
         self.sequence_checks = Some(Vec::new());
         self.extern_fields = Some(Vec::new());
-        let first_func = self.funcs.len() as u32;
-        let (first_generic, first_type_func) = (self.generics.len(), self.type_funcs.len());
+        let first_type_func = self.type_funcs.len();
         // 1. The names of the module
         let mut funcs: Vec<(FuncId, &'a Decl, Option<String>)> = Vec::new();
         let mut globals: Vec<(GlobalId, &'a Decl, Option<String>, u32)> = Vec::new();
@@ -1528,9 +1525,10 @@ impl<'a> Checker<'a> {
         let def_of: HashMap<*const Decl, usize> = defs.iter().map(|(of, id)| (*of as *const Decl, *id)).collect();
 
         // 3. Constants and globals, in the order written
+        // (nothing of the module is above the first. What it imports goes by
+        // where the import stands, and not by these counts)
         self.constant = true;
-        self.funcs_above = first_func;
-        self.generics_above = first_generic;
+        (self.funcs_above, self.generics_above) = (0, 0);
         let mut global_at = 0;
         let mut data_at = 0;
         for (outer, first) in decls.iter().zip(&mut said_first) {
