@@ -118,8 +118,8 @@ fn members(document: &Document, at: u32) -> Option<Items> {
         }
     }
     for &declared in &offered.methods {
-        if let Some(name) = document.names().declaration(declared).map(|name| name.at.text(document.source())) {
-            items.add(2, name, Shown::Method, line(document, name, declared, declared), comment(document, declared));
+        if let Some(name) = document.names().declaration(declared).map(|name| document.named(name.at)) {
+            items.add(2, &name, Shown::Method, line(document, &name, declared, declared), comment(document, declared));
         }
     }
     Some(items)

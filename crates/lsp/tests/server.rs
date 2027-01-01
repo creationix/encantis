@@ -552,6 +552,12 @@ fn a_rename_leaves_the_program_as_it_was() {
     assert_eq!(why(text, "u8"), "'u8' is a type");
     assert_eq!(why(text, "B"), "'B' is not a name: it starts with a lower case letter, followed by letters, digits and _");
     assert_eq!(why(text, "a"), "renamed to 'a', the program would not check: parameter 'a' is declared twice");
+    // The host knows a global of several values by the names of its fields
+    for global in ["export global size: Size = (1, 2)", "import \"env\" \"size\" global size: Size"] {
+        let text = format!("type Size = ($w: u32, h: u32)\n{global}\nfunc f() -> u32 => size.w\n");
+        let said = "renamed to 'width', the global that the host knows as 'size_w' would be 'size_width'";
+        assert_eq!(why(&text, "width"), said, "{global}");
+    }
     // (`b` is declared nowhere)
     let text = "func f($a: u32) -> u32 => a + b\n";
     assert_eq!(why(text, "b"), "'b' is a name here already: renamed to it, some of its uses would mean another thing");
@@ -575,6 +581,8 @@ fn an_import_with_no_name_of_its_own_is_named_in_its_quotes() {
     let text = "import \"env\" (\"n\\x6fw\" func() -> f64)\nfunc f() -> f64 => now$()\n";
     assert_eq!(places(&json!([asked(text, "definition", json!({})).unwrap()])), ["0:15-0:21"]);
     assert_eq!(renamed(text, "time").unwrap(), ["0:27-0:27 \" time\"", "1:19-1:22 \"time\""]);
+    let text = "import \"env\" (\"n\\x6fw\" func(x: u32) -> f64)\nfunc f(x: u32) -> f64 => x.$\n";
+    assert!(offered(text).contains(&"now".to_string()));
     // With its name alone it has the name that it is exported by
     let text = "import \"./lib\" (\"stone\" \"Vec\")\nfunc f(v: *Vec) -> u32 => stone()\n";
     let why = "is imported by its name alone, which is the name it is exported by: rename it in the file that exports it";
@@ -703,6 +711,9 @@ fn the_signature_of_the_call_that_is_written() {
     assert_eq!(of("at(xs, $P(1))"), format!("{short} [i: T]"));
     assert_eq!(of("xs.at(u8, $)"), format!("{all} [i: T]"));
     assert_eq!(of("xs.at($2)"), format!("{short} [i: T]"));
+    // (a call with nothing in it gives one the value it is called on)
+    let text = "func id(comptime T: type, x: T) -> T => x\nfunc f(x: u32) -> u32 => x.id(";
+    assert_eq!(help(&format!("{text}$)\n")), "id(x: T) -> T [x: T]");
     // The places in a label are counted in UTF-16
     let text = "func f(a: *['\u{e9}']u8, b: u32) {}\nfunc g(p: *[233]u8) { f(p, $1) }\n";
     assert_eq!(help(text), "f(a: *['\u{e9}']u8, b: u32) [b: u32]");

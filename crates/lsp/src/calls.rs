@@ -74,7 +74,8 @@ fn arguments(tokens: &[Token], open: usize) -> Vec<usize> {
         if depth == 0 {
             break;
         }
-        if i == open || depth == 1 && token.kind == Tok::P(P::Comma) {
+        let none = || matches!(tokens[i + 1].kind, Tok::P(P::RParen) | Tok::Eof);
+        if i == open && !none() || depth == 1 && token.kind == Tok::P(P::Comma) {
             starts.push(i + 1);
         }
     }

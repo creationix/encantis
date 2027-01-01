@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use encantis_core::diag::{Diagnostic, Severity};
 use encantis_core::order::sort_by_key;
-use encantis_core::sema::hir::Builtin;
+use encantis_core::sema::hir::{Builtin, Imported};
 use encantis_core::sema::names::{Kind, Named, Thing};
 use encantis_core::span::Span;
 use encantis_core::syntax::ast::{Decl, DeclKind, ExprKind, ImportItem, ImportKind, Pattern, PatternElem, PatternKind, Stmt, StmtKind};
@@ -25,7 +25,8 @@ const WRITE: u32 = 3;
 
 /// What a name stands for that the document declares.
 struct Known {
-    /// The name that was asked about, where it stands
+    /// The name that was asked about, and where it stands
+    text: String,
     name: Span,
     /// Where it is declared
     declared: u32,
@@ -40,7 +41,8 @@ impl Known {
         let names = &document.names().all;
         let name = names.iter().find(|name| name.at.start <= at && at <= name.at.end)?;
         let Thing::Declared(declared) = name.thing else { return None };
-        Some(Known { name: name.at, declared, all: names.iter().filter(|other| other.thing == name.thing).copied().collect() })
+        let all = names.iter().filter(|other| other.thing == name.thing).copied().collect();
+        Some(Known { text: document.named(name.at), name: name.at, declared, all })
     }
 
     /// Where it stands: one in the quotes of an import may be written with
@@ -55,7 +57,7 @@ impl Known {
     /// what does not read, or as a member or a label of a value that is
     /// refused. Then not all that it stands for can be told.
     fn is_unsure(&self, document: &Document) -> bool {
-        let (source, text) = (document.source(), self.name.text(document.source()));
+        let (source, text) = (document.source(), self.text.as_str());
         let field = document.names().kind(self.declared) == Some(Kind::Field);
         let tokens = document.tokens();
         // (`test` and `assert` are names but where they start something)
@@ -142,7 +144,7 @@ fn written(document: &Document) -> BTreeSet<u32> {
 /// The name that can be renamed at a place, or why it cannot be.
 fn renamed(document: &Document, params: &Value) -> Result<Option<Known>, String> {
     let Some(known) = Known::at(document, params) else { return Ok(None) };
-    let name = known.name.text(document.source());
+    let name = &known.text;
     if known.is_unsure(document) {
         return Err(format!("'{name}' is also written where the text does not parse yet, or is refused"));
     }
@@ -166,7 +168,7 @@ fn renamed(document: &Document, params: &Value) -> Result<Option<Known>, String>
 
 pub fn prepare_rename(document: &Document, params: &Value) -> Result<Value, String> {
     let known = renamed(document, params)?;
-    let shown = |known: Known| json!({ "range": document.text.range(known.name), "placeholder": known.name.text(document.source()) });
+    let shown = |known: Known| json!({ "range": document.text.range(known.name), "placeholder": known.text });
     Ok(known.map_or(Value::Null, shown))
 }
 
@@ -174,7 +176,7 @@ pub fn prepare_rename(document: &Document, params: &Value) -> Result<Value, Stri
 /// program means the same with it.
 pub fn rename(document: &Document, params: &Value) -> Result<Value, String> {
     let Some(known) = renamed(document, params)? else { return Ok(Value::Null) };
-    let (source, name) = (document.source(), known.name.text(document.source()));
+    let (source, name) = (document.source(), known.text.as_str());
     let new = params.get("newName").and_then(Value::as_str).unwrap_or_default();
     refused_name(name, new)?;
     if new == name {
@@ -185,8 +187,25 @@ pub fn rename(document: &Document, params: &Value) -> Result<Value, String> {
     for (at, written) in edits.iter().rev() {
         text.replace_range(at.start as usize..at.end as usize, written);
     }
-    means_the_same(document, &document.with(text), &edits, new)?;
+    let after = document.with(text);
+    means_the_same(document, &after, &edits, new)?;
+    let (before, after) = (host_names(document), host_names(&after));
+    if let Some((before, after)) = before.iter().zip(&after).find(|(before, after)| before != after) {
+        return Err(format!("renamed to '{new}', the global that the host knows as '{before}' would be '{after}'"));
+    }
     Ok(edits.iter().map(|(at, written)| json!({ "range": document.text.range(*at), "newText": written })).collect())
+}
+
+/// The names by which the host knows the globals: one of several values has a
+/// name for each, made from the names of its fields.
+fn host_names(document: &Document) -> Vec<String> {
+    let program = &document.compiled().program;
+    let exported = program.globals.iter().filter_map(|global| Some((global, global.export.as_ref()?)));
+    let imported = program.imports.iter().filter_map(|import| match import.what {
+        Imported::Global(id) => Some((&program.globals[id.0 as usize], &import.name)),
+        Imported::Func(_) => None,
+    });
+    exported.chain(imported).flat_map(|(global, name)| program.types.global_names(global.ty, name)).collect()
 }
 
 /// Why a name cannot take the place of another.
@@ -206,7 +225,7 @@ fn refused_name(old: &str, new: &str) -> Result<(), String> {
 
 /// What a rename writes, and in the place of what, in order.
 fn edits(document: &Document, known: &Known, new: &str) -> Vec<(Span, String)> {
-    let (source, name) = (document.source(), known.name.text(document.source()));
+    let (source, name) = (document.source(), known.text.as_str());
     let names = &document.names().all;
     let mut edits: Vec<(Span, String)> = Vec::new();
     // (an import with no name of its own gets one, after its `func`: the

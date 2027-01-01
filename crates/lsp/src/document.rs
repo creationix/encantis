@@ -163,6 +163,19 @@ impl Document {
         self.addresses = OnceCell::new();
     }
 
+    /// What is named at a place: a name in the quotes of an import may be
+    /// written with an escape.
+    pub fn named(&self, at: Span) -> String {
+        let mut name = at.text(self.source()).to_string();
+        if name.contains('\\') {
+            self.reading().ast.every(&mut |part| match part {
+                Part::Import(item) if item.quoted().span == at => name = item.quoted().text,
+                _ => {}
+            });
+        }
+        name
+    }
+
     /// What `ents check` says of the text: the first syntax error alone, or
     /// everything the compiler finds. Where that is something this compiler
     /// doesn't have yet, it is all that is said: an error beside it may only

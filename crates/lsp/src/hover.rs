@@ -40,7 +40,7 @@ fn name(document: &Document, token: Span) -> Option<(Span, String)> {
     // (an import may have its name in the quotes)
     let here = |at: Span| at.start <= token.start && token.end <= at.end || at == Span::new(token.start + 1, token.end - 1);
     let name = names.all.iter().find(|name| here(name.at))?;
-    let text = name.at.text(document.source());
+    let text = &document.named(name.at);
     let typed = |at: u32| names.type_at(at).map(|ty| document.compiled().program.types.show(ty));
     let Thing::Declared(declared) = name.thing else {
         let member = typed(name.at.start).filter(|_| name.thing == Thing::Builtin)?;
