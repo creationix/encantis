@@ -463,12 +463,25 @@ impl<'a> Checker<'a> {
     /// Whether that is known of what a side is for some number. Of `x - n`
     /// it is, too, where it is of `x` and `x` is more than 0, and of
     /// `x + n` where it cannot wrap.
+    ///
+    /// Each side may be another sum for some number, and so may both: after
+    /// `i + n < len + n`, `i` is below `len` where `n` is 0. Whether one
+    /// number makes both what they were compared as is not asked: an
+    /// instance is checked with its own.
     fn may_be_known(&self, a: &Side, b: &Side, strict: bool) -> bool {
         let alike = |side: &Side| self.sums.alike(&side.sum).into_iter().map(|sum| self.side_of(sum));
         let beside = |side: &Side| self.sums.beside(&side.sum).map(|sum| self.side_of(sum));
-        alike(a).any(|a| self.at_most_said(&a, b, strict))
+        let (as_a, as_b): (Vec<Side>, Vec<Side>) = (alike(a).collect(), alike(b).collect());
+        let both = || {
+            let said = |pair: u32| self.order_said(pair).is_some_and(|less| less || !strict);
+            let high = |high: Value| as_b.iter().any(|b| b.id == Some(high));
+            let mut above = as_a.iter().filter_map(|a| a.id).flat_map(|low| self.sums.above(low));
+            above.any(|&(above, pair)| high(above) && said(pair))
+        };
+        as_a.iter().any(|a| self.at_most_said(a, b, strict))
             || self.most_alike_at_start(&a.sum).into_iter().any(|most| most.ordered(self.least_of(b), strict).may())
-            || alike(b).any(|b| self.at_most_said(a, &b, strict))
+            || as_b.iter().any(|b| self.at_most_said(a, b, strict))
+            || both()
             || beside(a).is_some_and(|a| self.least_said(a.id).any().may() && self.at_most_as_is(&a, b, false))
             || beside(b).is_some_and(|b| self.most_known(b.id, None).is_some() && self.at_most_as_is(a, &b, false))
     }

@@ -6976,6 +6976,64 @@ argument 1 of 'T0': cannot assign int(-2) to u32, in T1(4)
 argument 1 of 'T0': cannot assign int(-2) to u32, in T1(n)
 ```
 
+Each side of a comparison may be another sum for some number, and so may both: after `i + n < s.len + n`, `i` is below the length where `n` is 0. An instance is checked with its own number.
+
+```ents
+func get(comptime n: u32, s: []u8, i: u32) -> u8 {
+  if i + n < s.len + n { return s[i] }
+  return 0
+}
+export func zero(s: []u8, i: u32) -> u8 => get(0, s, i)
+test "with no more on either side it is the index" { assert zero("abc", 1) == 'b' && zero("abc", 3) == 0 }
+```
+
+```ents
+func get(comptime n: u32, s: []u8, i: u32) -> u8 {
+  if i + n < s.len + n { return s[i] }
+  return 0
+}
+export func one(s: []u8, i: u32) -> u8 => get(1, s, i)
+```
+
+```errors
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... }), in get(n = 1)
+```
+
+What no number makes so is refused where it is declared: another index, and an index that may be the length.
+
+```ents
+func other(comptime n: u32, s: []u8, i: u32, j: u32) -> u8 {
+  if i + n < s.len + n { return s[j] }
+  return 0
+}
+func at_most(comptime n: u32, s: []u8, i: u32) -> u8 {
+  if i + n <= s.len + n { return s[i] }
+  return 0
+}
+```
+
+```errors
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+A division by a number that may be 0 may trap, in a type parameter of integers as in an integer type: a function that ends there returns nothing where it is 0, and needs no `return`. An instance in which it is another number does.
+
+```ents known-bug=#1043
+func over(comptime T: int, comptime n: u32, x: T) -> T { let y = x / (n to T) }
+func under(comptime n: u32, x: u32) -> u32 { let y = x / n }
+export func f(x: u32) -> u32 => over(u32, 0, x) + under(0, x)
+```
+
+```ents known-bug=#1043
+func over(comptime T: int, comptime n: u32, x: T) -> T { let y = x / (n to T) }
+export func f(x: u32) -> u32 => over(u32, 2, x)
+```
+
+```errors
+a block body returns with 'return x'; for a single expression write '=> x', in over(T = u32, n = 2)
+```
+
 ### Where a number decides between two ways to go on
 
 A generic's declaration is checked for all its numbers at once, so where one number would make the check go on in one way and another number in another, it takes the way on which more is known. That refuses no right program, as each such way accepts all that the other does. Here that is shown by pairs written by hand for two numbers: every line that the second module accepts, the first accepts too.

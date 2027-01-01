@@ -2823,7 +2823,7 @@ impl<'a> Checker<'a> {
     pub(super) fn divided_by(&mut self, op: BinOp, divisor: &Expr) {
         let zero = match divisor.number() {
             Some(Const::Int(n)) => n.is_zero(),
-            Some(Const::Open(n)) => self.types().is_int(divisor.ty()) && Count::Open(n).is(0u32).may(),
+            Some(Const::Open(n)) => self.types().is_whole(divisor.ty()) && Count::Open(n).is(0u32).may(),
             _ => false,
         };
         if zero && matches!(op, BinOp::Div | BinOp::Rem) {
