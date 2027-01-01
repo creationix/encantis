@@ -106,7 +106,18 @@ pub struct Checked {
 }
 
 pub fn check(sources: &Sources, options: &Options) -> Checked {
+    checked(sources, options, false)
+}
+
+/// As `check`, and the program says where each statement starts
+/// (`Stmt::At`), which a source map is made of.
+pub fn check_placed(sources: &Sources, options: &Options) -> Checked {
+    checked(sources, options, true)
+}
+
+fn checked(sources: &Sources, options: &Options, placed: bool) -> Checked {
     let mut checker = Checker::new(sources);
+    checker.says_where = placed;
     checker.tests = options.tests;
     checker.left_tested = options.tested.to_vec();
     checker.all_modules(options.tests);
@@ -898,6 +909,8 @@ pub(super) struct Checker<'a> {
     /// The index that was proven by such, for the `&` before it
     pub proven_for_some: Option<Span>,
     pub left_tested: Vec<u32>,
+    /// Whether the program says where its statements are (`places`)
+    pub says_where: bool,
     /// The turns among the data that are taken, each with which took it:
     /// one that has another turn since is not laid out in this one
     pub turns: Vec<hir::DataId>,
@@ -1052,6 +1065,7 @@ impl<'a> Checker<'a> {
             open_outside: Default::default(),
             proven_for_some: None,
             left_tested: Vec::new(),
+            says_where: false,
             turns: Vec::new(),
             meeting: None,
             fresh: Vec::new(),
@@ -3392,11 +3406,22 @@ impl<'a> Checker<'a> {
         // (nothing is asked of its expressions after it)
         let kept = self.moments.kept();
         let within = std::mem::replace(&mut self.heard.0, self.ast.stmt(id).span);
+        let from = out.len();
         self.statement_at(id, out);
+        self.places(self.ast.stmt(id).span.start, from, out);
         self.heard.0 = within;
         self.moments.keep(kept);
         (self.global_sums, self.storing) = (in_range, storing);
         self.shallower(1);
+    }
+
+    /// Says where the statements from the one numbered `from` on start in
+    /// the source, for a source map.
+    pub(super) fn places(&self, at: u32, from: usize, out: &mut Vec<Stmt>) {
+        if self.says_where {
+            let code = out.split_off(from);
+            out.extend(code.into_iter().flat_map(|stmt| [Stmt::At(at), stmt]));
+        }
     }
 
     /// The value given to a target that is refused: the target is one
@@ -3818,7 +3843,9 @@ impl<'a> Checker<'a> {
                 if binds {
                     // A `while let` is the loop whose one `if let` leaves it
                     let leave = vec![Stmt::Break { frame: 0, when: None }];
-                    out.push(Stmt::Loop { label: None, body: vec![Stmt::If { branches: vec![(arm.cond, body)], otherwise: leave }] });
+                    let mut body = vec![Stmt::If { branches: vec![(arm.cond, body)], otherwise: leave }];
+                    self.places(branch_at, 0, &mut body);
+                    out.push(Stmt::Loop { label: None, body });
                 } else {
                     out.push(Stmt::While { cond: arm.cond, body });
                 }

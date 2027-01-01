@@ -327,5 +327,6 @@ fn instr(out: &mut String, i: &Instr, func: &Func, names: &Names) {
         Instr::MemorySize => out.push_str("(memory.size)"),
         Instr::Return => out.push_str("(return)"),
         Instr::Unreachable => out.push_str("(unreachable)"),
+        Instr::At(_, inner) => instr(out, inner, func, names),
     }
 }

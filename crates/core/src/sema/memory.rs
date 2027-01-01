@@ -3763,6 +3763,8 @@ impl<'a> Checker<'a> {
                 _ => Err(value),
             };
         };
+        // (what it gives is the whole's: with the `&`)
+        let at = if written.is_some() { value.span } else { span };
         // (after `&` it is the address of bytes, and no bools by itself)
         let behind = self.types().takes_pointer(want);
         if let Some(refused) = written.filter(|_| behind).and_then(|written| self.string_as_values(written, want, prefix)) {
@@ -3789,11 +3791,12 @@ impl<'a> Checker<'a> {
                     self.needs_mut(written, want, prefix);
                 }
                 value.span = span;
-                return Ok(match held {
+                let given = match held {
                     true if mutable => Expr::error(span),
                     true => self.string_cell(value, to, prefix),
                     false => self.string_as_number(written, to, prefix).unwrap_or_else(|| self.coerce(value, to, prefix)),
-                });
+                };
+                return Ok(if given.is_error() { given } else { Expr { span: at, ..given } });
             }
             _ => return Err(value),
         };
@@ -3888,7 +3891,7 @@ impl<'a> Checker<'a> {
         Ok(match *self.types().held(want) {
             TyKind::Slice { of, .. } => {
                 value.ty = is(self.program.types.many(writable, of));
-                self.slice_of(value, Count::from(bytes.len() as u64), want, span)
+                self.slice_of(value, Count::from(bytes.len() as u64), want, at)
             }
             _ => {
                 value.ty = is(want);
@@ -5066,7 +5069,10 @@ impl<'a> Checker<'a> {
                     let known = Self::data_len(self.types(), &value).and_then(|len| Some((value.pair(self.types())?[0].clone(), len)));
                     let (address, within) = match known {
                         Some((address, len)) => (address, Within::Length(len)),
-                        None => (self.part(value, 0, span), Within::Slice),
+                        None => {
+                            let at = value.span;
+                            (self.part(value, 0, at), Within::Slice)
+                        }
                     };
                     let address = within_length(self.moved(address, index, size, None, of, span), within);
                     return Ok(Indexed::Element(self.place_at(address, of, span)));
@@ -5101,8 +5107,10 @@ impl<'a> Checker<'a> {
                 return Ok(Indexed::Element(self.part(value, n.to_usize().unwrap_or(0), span)));
             }
         }
-        // (any other is reached through the array's address)
-        let of = if in_place { self.address_of(value, span) } else { value };
+        // (any other is reached through the array's address, which is made
+        // where the array is named)
+        let named = value.span;
+        let of = if in_place { self.address_of(value, named) } else { value };
         if let Some(len) = &len {
             let side = self.side_of_len(len.clone());
             let (proven, for_some) = self.proven_by(|checker| checker.index_proven(&index, &side));
