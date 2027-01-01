@@ -341,12 +341,17 @@ impl Asked<'_> {
         if (given(&at) || own.keys().chain(their.keys()).any(given)) && apart().all(declares) && !(left.is_empty() && differ.is_empty()) {
             return Some("a part of what a function that is given gives is there one of the function's, and not of its type");
         }
+        let label = |at: usize| self.words(at).nth(1) == Some(":");
+        // (`[(len: n, ptr: p), (len: 2, ptr: p)]`)
+        let of_a_slice = |at: usize| ["len", "ptr"].contains(&self.word(at)) && label(at);
+        if !differ.is_empty() && own.len() == 1 && apart().chain([&at]).all(|&place| of_a_slice(place)) {
+            return Some("the parts of a slice that is written out are named by it alone");
+        }
         if !differ.is_empty() {
             return if own.is_empty() { self.unsure(at) } else { self.beside_errors(apart().copied()) };
         }
         if left.is_empty() {
             let quoted = |at: &usize| self.text[..*at].ends_with('"');
-            let label = |at: usize| self.words(at).nth(1) == Some(":");
             let written = |at: &usize, one: &Value| one["kind"] == 3 && (self.in_test(*at) || label(*at));
             let why = match own.keys().any(quoted) {
                 true => "a name in the quotes of an import starts at the quote there",
@@ -393,9 +398,9 @@ impl Asked<'_> {
         };
         // (`[row.len]u8` and `u32#(row.len)`)
         let length = |at: usize| {
-            let apart = |c: char| !is_ident_char(c as u8) && c != '.';
-            let end = at + text[at..].find(apart).unwrap_or(0);
-            let of_type = text[..text[..at].rfind(apart).map_or(0, |before| before + 1)].ends_with("#(");
+            let within = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
+            let end = text.len() - text[at..].trim_start_matches(within).len();
+            let of_type = text[..at].trim_end_matches(within).ends_with("#(");
             text[..end].ends_with(".len") && (text[end..].starts_with(']') || of_type && text[end..].starts_with(')'))
         };
         if all(&|at| of(&globals, at)) {

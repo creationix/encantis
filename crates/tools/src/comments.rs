@@ -181,7 +181,7 @@ impl Text {
                 edits if edits.is_empty() => {
                     // (a list is told apart by its parts)
                     // (a refusal names a place of the text that it would be)
-                    let why = answer["error"]["message"].as_str().and_then(|why| why.split("(first declared at").next());
+                    let why = answer["error"]["message"].as_str().and_then(|why| why.split(" at ").next());
                     let result = answer.get("result").map_or(json!(why.map(Text::said)), |result| self.answer(result));
                     match result.as_array() {
                         Some(all) => out.extend(all.iter().map(|one| format!("{method} {of}: {one}"))),
@@ -218,7 +218,9 @@ impl<'a> Open<'a> {
         let between = gaps(source, &pieces);
         let mut edits: Vec<Edit> = Vec::new();
         for (i, gap) in between.iter().enumerate().skip(1) {
-            let after_comment = pieces[i - 1].text(source).starts_with("//");
+            // (what follows one between `/*` and `*/` may be the declaration
+            // that it is of)
+            let after_comment = ["//", "/*"].iter().any(|comment| pieces[i - 1].text(source).starts_with(comment));
             match gap.contains('\n') {
                 true if !after_comment => edits.push((i, format!("{AT_END}{gap}"))),
                 // (where the two touch, a text that does not read may be
