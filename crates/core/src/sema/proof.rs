@@ -31,7 +31,7 @@ use super::consts::{Const, LitSet};
 use super::count::Count;
 use super::flow::{Facts, Flow, Value, When};
 use super::hints::{Fact, Shown};
-use super::hir::{Expr, ExprKind, LocalId, Ty};
+use super::hir::{part_of, Expr, ExprKind, LocalId, Ty};
 use super::sums::{Compares, Side, Sum};
 use super::types::{TyId, TyKind};
 use crate::span::Span;
@@ -692,8 +692,7 @@ impl<'a> Checker<'a> {
     /// it runs, of which the TypeScript compiler has no number either (it
     /// has one of data whose address it knows).
     fn length_given(&self, value: &Expr) -> bool {
-        let ExprKind::Tuple { parts, literal: None, .. } = &value.kind else { return true };
-        match parts.first().map(|address| &address.kind) {
+        match value.pair(self.types()).map(|[address, _]| &address.kind) {
             Some(ExprKind::Cell { stores, .. }) => stores.is_empty(),
             Some(ExprKind::Data(data)) => {
                 let datum = &self.program.data[data.0 as usize];
@@ -793,7 +792,7 @@ impl<'a> Checker<'a> {
                 let types =
                     self.notes.body.part_types.get(&(value.span.start, value.span.end)).filter(|types| types.len() == parts.len()).cloned();
                 for field in 0..parts.len() {
-                    let part = order.as_ref().map_or(field, |order| order[field] as usize);
+                    let part = part_of(order, field);
                     let from = out.len();
                     self.registers_held(&parts[part], types.as_ref().and_then(|types| types[part]), out);
                     // (a number is also what the type it has in the literal
