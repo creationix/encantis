@@ -168,8 +168,13 @@ impl<'a> Checker<'a> {
         format!("{name}({})", parts.join(", "))
     }
 
-    /// The variant of an enum of the module, where its enum has a type.
-    fn variant_of(&mut self, of: usize, index: u32) -> Option<(TyId, Variant)> {
+    /// The variant of an enum of the module, where its enum has a type. In
+    /// the enum's own payload it has none yet, and its variants are no names.
+    fn variant_of(&mut self, of: usize, index: u32, at: Span) -> Option<(TyId, Variant)> {
+        if matches!(self.type_decls[of], TypeState::Busy(..)) && !self.looking_below {
+            self.error(at.start, format!("unknown identifier '{}'", at.text(self.source)));
+            return None;
+        }
         let ty = self.type_decl(of);
         self.refused_there(ty);
         let variant = self.types().variants(ty)?.get(index as usize)?.clone();
@@ -179,7 +184,7 @@ impl<'a> Checker<'a> {
     /// A variant's name where a value is written: a unit variant is a value
     /// of its enum, and a payload variant's name alone is none.
     pub fn variant_value(&mut self, of: usize, index: u32, span: Span) -> Expr {
-        let Some((ty, variant)) = self.variant_of(of, index) else { return Expr::error(span) };
+        let Some((ty, variant)) = self.variant_of(of, index, span) else { return Expr::error(span) };
         if let Some(payload) = variant.payload {
             let form = self.variant_form(&variant.name, payload);
             self.error(span.start, format!("{} carries a payload: write {form}", variant.name));
@@ -191,7 +196,7 @@ impl<'a> Checker<'a> {
     /// `Rgb(1, 2, 3)`: a value of a payload variant, its fields given as a
     /// struct's are, by position or by name.
     pub fn variant_call(&mut self, name: &ast::Name, of: usize, index: u32, args: &'a [ast::Arg], span: Span) -> Expr {
-        let Some((ty, variant)) = self.variant_of(of, index) else {
+        let Some((ty, variant)) = self.variant_of(of, index, name.span) else {
             self.infer_args(args);
             return Expr::error(span);
         };

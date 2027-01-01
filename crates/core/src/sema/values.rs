@@ -386,8 +386,13 @@ impl<'a> Checker<'a> {
     }
 
     /// The type a `type` or `enum` declaration names. One that names
-    /// itself, through others too, is said once, where it is declared.
+    /// itself, through others too, is said once, where it is declared, and
+    /// has none while it is being resolved.
     pub fn type_decl(&mut self, id: usize) -> TyId {
+        // (but in data that it measures, which is looked at once)
+        if matches!(self.type_decls[id], TypeState::Busy(..)) && !self.looking_below {
+            return TyId::ERROR;
+        }
         // The declarations still to resolve: one is resolved once those it
         // names are, so that none is resolved inside another
         let (mut todo, mut put_first) = (vec![id], HashSet::new());
