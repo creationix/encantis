@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use encantis_core::order::sort_by_key;
 use encantis_core::sema::names::{Kind, Thing};
 use encantis_core::span::Span;
-use encantis_core::syntax::ast::{Ast, Decl, DeclKind, Expr, ExprKind, FuncDecl, FuncSig, ImportItem, ImportKind, Param};
+use encantis_core::syntax::ast::*;
 use encantis_core::syntax::lexer::{Kw, Tok, Token, P};
 use encantis_core::syntax::parser::is_primitive;
 use encantis_core::syntax::walk::Part;
@@ -38,6 +38,27 @@ pub fn taking<'a>(ast: &Ast, sig: &'a FuncSig, all: bool) -> (Vec<&'a Param>, us
     let taking: Vec<&Param> = sig.params.iter().filter(|param| all || !ast.left_out(sig, param)).collect();
     let receiver = taking.iter().position(|param| !param.comptime).unwrap_or(0);
     (taking, receiver)
+}
+
+/// What a function that a generic is given takes and gives, by where its
+/// parameter is declared: the type of that says it, or the one it names.
+fn given(ast: &Ast, at: u32) -> Option<(&[Field], TypeId)> {
+    let (mut of_param, mut types) = (None, HashMap::new());
+    ast.every(&mut |part| match part {
+        Part::Param(Param { kind: ParamKind::Value { name: Some(name), ty }, .. }) if name.span.start == at => of_param = Some(*ty),
+        Part::Decl(Decl { kind: DeclKind::Type(decl), .. }) => {
+            types.insert(decl.name.text.as_str(), decl.ty);
+        }
+        _ => {}
+    });
+    let kind = &ast.ty(of_param?).kind;
+    let named = match kind {
+        TypeKind::Named(name) => types.get(name.text.as_str()).map(|ty| &ast.ty(*ty).kind),
+        _ => None,
+    };
+    let TypeKind::Func { param, result } = named.unwrap_or(kind) else { return None };
+    let TypeKind::Composite(fields) = &ast.ty(*param).kind else { return None };
+    Some((fields, *result))
 }
 
 /// The call that a place is in the arguments of, by the brackets before it,
@@ -94,9 +115,11 @@ fn help(document: &Document, params: &Value) -> Option<Value> {
     let name = word(called);
     let method = called > 0 && tokens[called - 1].kind == Tok::P(P::Dot);
     let scopes = scope::scopes(ast, source.len() as u32);
-    let seen = scope::seen(&scopes, name, tokens[called].span.start);
-    let (params, receiver, result) = match seen.and_then(|seen| signatures(document).remove(&seen.name.span.start)) {
-        Some(sig) => {
+    let declared = scope::seen(&scopes, name, tokens[called].span.start).map(|seen| seen.name.span.start);
+    let sig = declared.and_then(|at| signatures(document).remove(&at));
+    let outline = Outline { ast, source };
+    let (params, receiver, result) = match (sig, declared.and_then(|at| given(ast, at))) {
+        (Some(sig), _) => {
             // The types a generic is given are written or left out. The count
             // of the arguments says so, and while they are being written a
             // type that stands where one goes
@@ -110,11 +133,14 @@ fn help(document: &Document, params: &Value) -> Option<Value> {
             let argument = |i: usize| given.get(i - usize::from(method && receiver < i));
             let typed = (0..all.len()).any(|i| ast.left_out(sig, all[i]) && argument(i).is_some_and(|&i| alone(i)));
             let written = typed || given.len() + usize::from(method) > taking(ast, sig, false).0.len();
-            let outline = Outline { ast, source };
             let (params, receiver) = taking(ast, sig, written);
             (params.into_iter().map(|param| outline.param(param)).collect(), receiver, sig.result.map(|result| outline.ty(result)))
         }
-        None => {
+        (None, Some((takes, result))) => {
+            let shown = |field: &Field| field.name.iter().map(|name| format!("{}: ", name.text)).chain([outline.ty(field.ty)]).collect();
+            (takes.iter().map(shown).collect(), 0, Some(outline.ty(result)))
+        }
+        (None, None) => {
             let (_, signature, _) = BUILTINS.iter().find(|(builtin, ..)| *builtin == name)?;
             let (params, result) = signature.trim_start_matches('(').split_once(") -> ")?;
             (params.split(", ").map(String::from).collect::<Vec<_>>(), 0, Some(result.to_string()))

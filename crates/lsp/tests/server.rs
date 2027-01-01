@@ -801,6 +801,12 @@ fn the_signature_of_the_call_that_is_written() {
     // (a call with nothing in it gives one the value it is called on)
     let text = "func id(comptime T: type, x: T) -> T => x\nfunc f(x: u32) -> u32 => x.id(";
     assert_eq!(help(&format!("{text}$)\n")), "id(x: T) -> T [x: T]");
+    // A function that a generic is given is called as its type says
+    let text = "func at(comptime T: type, xs: []T, x: T, comptime eq: (T, y: T) -> bool) -> u32 {\n  return 1 when ";
+    assert_eq!(help(&format!("{text}eq(x, $x)\n  return 0\n}}\n")), "eq(T, y: T) -> bool [y: T]");
+    assert_eq!(help(&format!("{text}x.eq($x)\n  return 0\n}}\n")), "eq(T, y: T) -> bool [y: T]");
+    let text = "type Scale = (u32) -> u32\nfunc twice(comptime f: Scale, x: u32) -> u32 => f($x)\n";
+    assert_eq!(help(text), "f(u32) -> u32 [u32]");
     // The places in a label are counted in UTF-16
     let text = "func f(a: *['\u{e9}']u8, b: u32) {}\nfunc g(p: *[233]u8) { f(p, $1) }\n";
     assert_eq!(help(text), "f(a: *['\u{e9}']u8, b: u32) [b: u32]");
