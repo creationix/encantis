@@ -12,7 +12,7 @@
 //! of it, in either order, where it is an argument, a part or what a variable
 //! is given: the same slice, whose length is known by another way.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use encantis_core::load::Sources;
 use encantis_core::sema::hir::{each_expr, ExprKind as Typed};
@@ -31,7 +31,7 @@ const SLICE: [&str; 2] = ["ptr", "len"];
 pub fn named(source: &str, rng: &mut Rng) -> String {
     let (Ok(ast), Ok(sources)) = (syntax::parse(source), Sources::of("main.ents", source)) else { return source.to_string() };
     let program = sema::check(&sources, &sema::Options { tests: true, tested: &[] }).program;
-    let mut found = Found { ast: &ast, fields: HashMap::new() };
+    let mut found = Found { ast: &ast, fields: HashMap::new(), met: HashSet::new() };
     let mut slices = HashMap::new();
     for func in &program.funcs {
         each_expr(&func.body, &mut |e| match &e.kind {
@@ -110,6 +110,9 @@ fn takes_comptime(decl: &Decl) -> bool {
 struct Found<'a> {
     ast: &'a Ast,
     fields: HashMap<Span, Vec<String>>,
+    /// Each type and value that `given` has been asked of: a type may be
+    /// written with itself (`type R = ?R`, which the compiler refuses)
+    met: HashSet<(TypeId, ExprId)>,
 }
 
 impl Found<'_> {
@@ -151,6 +154,9 @@ impl Found<'_> {
 
     /// The literals of a value that a type is written for.
     fn given(&mut self, ty: TypeId, value: ExprId) {
+        if !self.met.insert((ty, value)) {
+            return;
+        }
         let (ast, e) = (self.ast, self.ast.expr(value));
         match (&ast.ty(ty).kind, &e.kind) {
             (_, ExprKind::Unary { op: UnOp::Mut | UnOp::Ref, operand }) => self.given(ty, *operand),
@@ -275,6 +281,14 @@ export func f(s: []u8, n: u32) -> u32 {
   return sum(t, Two(p, 1)) + sum(s, g) + one.a + rows[1].p.b
 }
 ";
+
+    /// A type that is written with itself has no fields to find.
+    #[test]
+    fn a_type_that_is_itself_comes_to_an_end() {
+        for source in ["type R = ?R\nglobal g: R = (1, 2)\n", "type A = ?B\ntype B = *A\ndata d: A = &(1, 2)\n"] {
+            assert!(!named(source, &mut Rng::of(1, 1)).is_empty());
+        }
+    }
 
     /// A program says the same however its fields are given: each that is
     /// made of this one is accepted, and every kind of literal is among
