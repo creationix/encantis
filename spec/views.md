@@ -213,6 +213,25 @@ test "through an address" {
 }
 ```
 
+A string fills the type it is given for. One that is viewed has the type of the view, as one that is cast has that of the cast, and fills nothing.
+
+```ents
+func a() -> u32 { let s: *[2]u16 = "abcd"  return s.len }
+func b() -> u32 { let s: *[4]u8 = "abcd".u32  return s.len }
+func c() -> u32 { let s: *[4]i8 = "abcd".u8  return s.len }
+func d() -> u32 { let s: *[2]u16 = "abcd" as *[4]u8  return s.len }
+func e() -> u32 { let s: *[2]u16 = ("abcd": *[4]u8)  return s.len }
+func g(x: u32) -> u32 => x + "abcd".u32
+```
+
+```errors
+cannot assign *[1]u32 to *[4]u8
+cannot assign *[4]u8 to *[4]i8
+cannot assign *[4]u8 to *[2]u16
+cannot assign *[4]u8 to *[2]u16
+'+' cannot be applied to u32 and *[1]u32: write the pointer first, p + n
+```
+
 ## A view writes where all of its source may be written
 
 Any bytes may be written through a view, so one of memory that holds a `bool`, a ranged number or an address only reads.

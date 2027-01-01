@@ -3352,12 +3352,7 @@ impl<'a> Checker<'a> {
     pub fn string_given(&mut self, mut value: Expr, want: TyId, prefix: &str) -> Result<Expr, Expr> {
         let around = self.string_prefix.clone();
         let prefix = if prefix.is_empty() { around.as_str() } else { prefix };
-        let ExprKind::Data(id) = value.kind else { return Err(value) };
-        // (a string written here: data that has a name is the type it has)
-        if self.program.data[id.0 as usize].name.is_some() {
-            return Err(value);
-        }
-        let Some(bytes) = self.strings.get(&id).cloned() else { return Err(value) };
+        let Some((id, bytes)) = self.string_itself(&value) else { return Err(value) };
         let span = value.span;
         // (the empty string has nothing to write: the empty slice is `[]`)
         if bytes.is_empty() && matches!(self.types().held(want), TyKind::Slice { mutable: true, .. }) {
@@ -3481,12 +3476,8 @@ impl<'a> Checker<'a> {
     /// laid out with the zero after it, before the other data, as every
     /// array that a zero ends is (reference 9.0).
     pub fn terminated_string(&mut self, value: &Expr, want: TyId, prefix: &str) -> Option<Expr> {
-        let ExprKind::Data(id) = value.kind else { return None };
-        if self.program.data[id.0 as usize].name.is_some() {
-            return None;
-        }
+        let (_, bytes) = self.string_itself(value)?;
         let TyKind::Terminated { elem } = *self.types().held(want) else { return None };
-        let bytes = self.strings.get(&id)?.clone();
         if let Some(refused) = self.string_apart(want, value.span, prefix) {
             return Some(refused);
         }
@@ -4877,10 +4868,18 @@ impl<'a> Checker<'a> {
     /// The bytes of a string literal, where the value is one written here,
     /// by its address or as a slice.
     pub(super) fn written_string(&self, value: &Expr) -> Option<Vec<u8>> {
-        match &self.slice_of_literal(value).unwrap_or(value).kind {
-            ExprKind::Data(id) if self.program.data[id.0 as usize].name.is_none() => self.strings.get(id).cloned(),
-            _ => None,
+        self.string_itself(self.slice_of_literal(value).unwrap_or(value)).map(|(_, bytes)| bytes)
+    }
+
+    /// The string that a value is, and its bytes. Data that has a name has a
+    /// type, and so has a string that one is written on, by a cast or by a
+    /// view (`"abcd".u32`): neither takes one from its place.
+    fn string_itself(&self, value: &Expr) -> Option<(DataId, Vec<u8>)> {
+        let ExprKind::Data(id) = value.kind else { return None };
+        if self.type_written(value) || self.program.data[id.0 as usize].name.is_some() {
+            return None;
         }
+        Some((id, self.strings.get(&id)?.clone()))
     }
 
     /// The elements an address is of: their type, and how many where the
