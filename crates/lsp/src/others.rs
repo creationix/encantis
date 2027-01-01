@@ -70,22 +70,26 @@ pub fn hold(files: &Files, imports: &Imports, (own, after): (&str, &str), name: 
             continue;
         }
         let shown = name_of(entry);
-        match compiled(files, entry) {
-            Ok(before) => {
-                let refused = |why| format!("renamed to '{new}' in this file alone, {shown} would not check: {why}");
-                let after = compiled(&changed, entry).map_err(refused)?;
-                same_for_the_host(&before.program, &after.program, new)?;
-                if meaning(&before.names) != meaning(&after.names) {
-                    return Err(format!("'{new}' is a name in {shown} already: renamed to it, some of its uses would mean another thing"));
-                }
-            }
-            // (what the other files mean by the name is not known then)
+        let (before, tests) = match compiled(files, entry, true) {
+            Ok(before) => (before, true),
+            // (what its tests mean by the two names is not known then: no
+            // other file writes them, and the program without its tests is
+            // held to the same)
             Err(why) => {
                 let others = program.iter().filter(|path| !is_own(path)).filter_map(|path| Some((path, files.get(*path)?.as_ref()?)));
-                if let Some((path, _)) = others.into_iter().find(|(_, file)| writes(&file.text, name)) {
-                    return Err(format!("'{name}' is also written in {}, and {shown} is refused: {why}", name_of(path)));
+                let mut words = others.flat_map(|(path, file)| [name, new].map(|word| (path, file, word)));
+                if let Some((path, _, word)) = words.find(|(_, file, word)| writes(&file.text, word)) {
+                    return Err(format!("'{word}' is also written in {}, and {shown} is refused: {why}", name_of(path)));
                 }
+                let refused = |why| format!("{shown} imports this file and is refused, so what it makes of '{name}' is not known: {why}");
+                (compiled(files, entry, false).map_err(refused)?, false)
             }
+        };
+        let refused = |why| format!("renamed to '{new}' in this file alone, {shown} would not check: {why}");
+        let after = compiled(&changed, entry, tests).map_err(refused)?;
+        same_for_the_host(&before.program, &after.program, new)?;
+        if meaning(&before.names) != meaning(&after.names) {
+            return Err(format!("'{new}' is a name in {shown} already: renamed to it, some of its uses would mean another thing"));
         }
     }
     Ok(())
@@ -100,9 +104,9 @@ fn writes(text: &str, name: &str) -> bool {
 
 /// The program that starts at a file, or the first thing that is wrong with
 /// it.
-fn compiled(files: &Files, entry: &str) -> Result<Compiled, String> {
-    let sources = program(files, Loader::new(entry, true))?;
-    let compiled = compile_sources(&sources, Options { tests: true, ..Options::default() });
+fn compiled(files: &Files, entry: &str, tests: bool) -> Result<Compiled, String> {
+    let sources = program(files, Loader::new(entry, tests))?;
+    let compiled = compile_sources(&sources, Options { tests, ..Options::default() });
     let error = compiled.diagnostics.iter().find(|said| said.severity != Severity::Warning).map(|said| said.message.clone());
     error.map_or(Ok(compiled), Err)
 }

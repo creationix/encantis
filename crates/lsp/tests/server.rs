@@ -822,12 +822,20 @@ fn a_rename_leaves_no_other_file_behind() {
     let why = |app: &str| renamed_beside(&[(APP, app)], text, "k");
     let unsure = "'x' is also written in app.ents, and app.ents is refused: unknown identifier 'nope'";
     assert_eq!(why("import \"./main\" (\"P\")\nfunc f(p: P) -> u32 => p.x + nope\n"), Err(unsure.to_string()));
-    assert!(why("import \"./main\" (\"P\")\nfunc f(p: P) -> u32 => nope\n").is_ok());
+    let hidden = "app.ents imports this file and is refused, so what it makes of 'x' is not known: unknown identifier 'nope'";
+    assert_eq!(why("import \"./main\" (\"P\")\nfunc f(p: P) -> u32 => nope\n"), Err(hidden.to_string()));
     // (the tests of a file are its own too)
     assert!(why("import \"./main\" (\"P\")\ntest \"t\" {\n  let p: P = (1, 2)\n  assert p.x == 1\n}\n").is_err());
-    // What the host knows a global by is made of the names of its fields
-    let why = why("import \"./main\" (\"P\")\nexport global size: P = (1, 2)\n").unwrap_err();
-    assert_eq!(why, "renamed to 'k', the global that the host knows as 'size_x' would be 'size_k'");
+    // What the host knows a global by is made of the names of its fields,
+    // also where only the tests of the file are refused
+    let (sized, refused) = ("import \"./main\" (\"P\")\nexport global size: P = (1, 2)\n", "test \"t\" { assert nope == 1 }\n");
+    for app in [sized.to_string(), format!("{sized}{refused}")] {
+        let said = "renamed to 'k', the global that the host knows as 'size_x' would be 'size_k'";
+        assert_eq!(why(&app), Err(said.to_string()));
+    }
+    assert!(why(&format!("import \"./main\" (\"P\")\nfunc f(p: P) -> P => p\n{refused}")).is_ok());
+    let met = format!("import \"./main\" (\"P\")\nfunc k(p: P) -> P => p\n{refused}");
+    assert_eq!(why(&met), Err("'k' is also written in app.ents, and app.ents is refused: unknown identifier 'nope'".to_string()));
 }
 
 /// A single value may have a name in its type, which is that of no field.
