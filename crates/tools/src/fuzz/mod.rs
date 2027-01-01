@@ -265,16 +265,19 @@ fn line_shape(source: &str, line: u32) -> String {
 fn but_for_tests(source: &str, wasm: &str) -> bool {
     encantis_cli::with_stack(|| {
         let options = hostgen::options(source);
-        let proven = compile(source, options).untested;
+        let module = |tested: &[u32], as_released: bool| {
+            compile_testing(source, Options { as_released, ..options }, tested).module.map(|module| hex(&emit(&module)))
+        };
+        // (left out where a test changes nothing, and where the program is
+        // refused with it: a global's value has none)
+        let (mut proven, untested) = (compile(source, options).untested, module(&[], false));
+        proven.retain(|&at| module(&[at], false).is_some_and(|tested| Some(tested) != untested));
         // (all of them where there are too many to try each choice)
         let choices = if proven.len() > 7 { 1..2 } else { 1..1 << proven.len() };
         choices.into_iter().any(|choice: u32| {
             let all = proven.len() > 7;
             let tested: Vec<u32> = proven.iter().enumerate().filter(|(i, _)| all || choice >> i & 1 == 1).map(|(_, &at)| at).collect();
-            [false, true].into_iter().any(|as_released| {
-                let module = compile_testing(source, Options { as_released, ..options }, &tested).module;
-                module.is_some_and(|module| hex(&emit(&module)) == wasm)
-            })
+            [false, true].into_iter().any(|as_released| module(&tested, as_released).is_some_and(|module| module == wasm))
         })
     })
 }
