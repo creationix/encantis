@@ -402,12 +402,14 @@ impl Answers<'_> {
             _ => {}
         });
         // (that is an error, which neither server says where a file that is
-        // imported is not there)
-        let mut names = HashSet::new();
+        // imported is not there. The released one then knows one of the two
+        // declarations of the name alone)
+        let (mut names, mut twice) = (HashSet::new(), HashSet::new());
+        twice.extend(ast.decls.iter().flat_map(declared).filter(|name| !names.insert(name.clone())));
         for decl in &ast.decls {
-            let twice = declared(decl).into_iter().filter(|name| !names.insert(name.clone())).count() > 0;
-            if twice && (decl.span.start as usize..decl.span.end as usize).contains(&at) {
-                why = why.or(Some("a name that is declared for the second time"));
+            let named = declared(decl).iter().any(|name| twice.contains(name));
+            if named && (decl.span.start as usize..decl.span.end as usize).contains(&at) {
+                why = why.or(Some("a name that is declared twice"));
             }
         }
         ast.every(&mut |part| {
