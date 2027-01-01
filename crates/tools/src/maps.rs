@@ -156,7 +156,10 @@ pub fn check<'a>(cases: impl Iterator<Item = &'a Case>, modes: usize, oracle: Op
         if unoptimized != emit(&alone) {
             tally.lines.push(format!("{} is another module where its places are asked for", case.id()));
         }
-        if row == Some(None) && case.block.known_bug.is_none() {
+        // (nor is one that the other refuses or fails on, which is a bug that
+        // the spec has to know)
+        let answered = row.flatten().is_some_and(|row| row.get("plain").is_some());
+        if row.is_some() && !answered && case.block.known_bug.is_none() {
             tally.unanswered += 1;
         }
         let mut right = HashSet::new();
