@@ -2933,6 +2933,26 @@ func table(t: *mut [I]u8) -> *mut [J]u8 => t
 test "one brand" { assert named(3 as Ix(Pair)) as u32 == 3 }
 ```
 
+A number it is given tells it apart too, as the number that it is: one below 0 is no other's, and nor is the most that a type holds.
+
+```ents
+func Ix(comptime n: i32) -> type => brand u32
+func Wide(comptime n: u64) -> type => brand u32
+type A = Ix(-4)
+func again(x: Ix(2 - 6)) -> A => x
+func other(x: A) -> Ix(4) => x
+func near(x: Ix(-5)) -> A => x
+func most(x: Wide(18446744073709551615)) -> Wide(0) => x
+func next(x: Wide(18446744073709551615)) -> Wide(18446744073709551614) => x
+```
+
+```errors
+cannot assign A to Ix(4)
+cannot assign Ix(-5) to A
+cannot assign Wide(18446744073709551615) to Wide(0)
+cannot assign Wide(18446744073709551615) to Wide(18446744073709551614)
+```
+
 A type may have a brand of itself, in a field or behind an address. It is the same brand there as it is outside.
 
 ```ents known-bug=#971

@@ -10,9 +10,10 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
+use super::amount::depends;
 use super::expr::Taken;
 use super::flow::{Facts, Flow, Moments, Registers, Value, When, FIRST_MADE};
-use super::generics::{Generic, GivenName, Instances, Look};
+use super::generics::{Generic, GivenNames, Instances};
 use super::hints::{Cause, Hints, Made, Shown};
 use super::imports::{known_as, Imported};
 use super::modules::{Begun, Called, Module};
@@ -47,6 +48,11 @@ const READ_ONLY_IMPORT: &str = "a global imported from the host is read-only (it
 
 /// A value that is an error, in a program with no error.
 pub(super) const REFUSED: &str = "the compiler refuses this value and does not know why: a mistake of the compiler's, not of the program";
+
+/// A proof was asked of a number that only a generic's declaration has, in
+/// a function that is compiled.
+pub(super) const OPEN_OUTSIDE: &str =
+    "a proof asks a number that only the declaration of a generic has: a mistake of the compiler's, not of the program";
 
 #[cfg(test)]
 thread_local! {
@@ -107,6 +113,8 @@ pub fn check(sources: &Sources, options: &Options) -> Checked {
     // (what is told once the whole program is checked)
     let mut cells = std::mem::take(&mut checker.cells_outside);
     cells.sort_by_key(|(at, _)| *at);
+    // (one of a generic is said of its declaration, and of no instance)
+    cells.dedup_by_key(|(at, _)| *at);
     let late = std::mem::take(&mut checker.late_errors);
     let shared = std::mem::take(&mut checker.shared_errors);
     for (at, message) in late.into_iter().chain(cells).chain(shared) {
@@ -122,6 +130,10 @@ pub fn check(sources: &Sources, options: &Options) -> Checked {
     // (one that no function's count looked at)
     if let Some(&at) = checker.unstored.first() {
         checker.unsupported(at, "this literal in memory");
+    }
+    // (a proof that a number of a generic would give to code that is written)
+    if let Some(at) = checker.open_outside.get() {
+        checker.error(at, OPEN_OUTSIDE);
     }
     // (The same net for a value that was refused with nothing said: no
     // program should come to this. A value that is an error is no value to
@@ -189,6 +201,8 @@ pub(super) enum Symbol {
     /// While a generic is checked: a type parameter of it, which is a type
     /// (`given_type`)
     Given,
+    /// And a number parameter of it (`given_number`)
+    Number,
     /// A declaration of a kind this compiler does not do yet
     Other,
 }
@@ -517,16 +531,15 @@ pub(super) struct Checker<'a> {
     /// While the types of a signature are resolved: the signature. A
     /// length there reads none of its parameters.
     pub signature: Option<&'a ast::FuncSig>,
+    /// And where the name of its function is
+    pub signing: u32,
     /// The generic types of the module, and what they are applied to
     pub type_funcs: Vec<super::applied::TypeFunc<'a>>,
     pub applied: super::applied::Applied<'a>,
-    /// While the length of an array type, or the bound of a range, is looked
-    /// at: where it is written, and which of the two it is. A division by
-    /// zero there is said of it, as it is computed where the program is
-    /// compiled.
-    pub length_at: Option<(u32, &'static str)>,
-    /// While a length is looked at: it asked for the size of a type that
-    /// is still being resolved, which is said of it
+    /// While a number is read that has to be a constant
+    pub number_at: Option<super::numbers::NumberAt>,
+    /// While a number of a type is read: it asked for the size of a type
+    /// that is still being resolved, which is said of it
     pub sizeless: bool,
     /// A parameter of the signature was named where it has no value, and
     /// nothing is said of it yet: the length that names it says it
@@ -606,10 +619,16 @@ pub(super) struct Checker<'a> {
     /// which one element is taken. `met`: a set took the layout.
     pub alone_first: bool,
     pub met_layout: bool,
+    /// The fallback of a `??` that decides a type parameter, as it is read,
+    /// and the type of the parameter that it is an argument for
+    pub fallback_of: Option<(ExprId, TyId)>,
     /// The type of the address that the `&` that is read next is given to,
     /// where it is a layout that the sets of the literal after it take only
     /// if they do not agree by themselves
     pub pointed: Option<TyId>,
+    /// The array literal that is read next is the one after such an `&`,
+    /// or an element of it: the strings in it lie as the elements they are
+    pub strings_lie: bool,
     /// The type of a target that was refused, where it has one all the
     /// same (an element at an index that is refused): what is assigned to
     /// it is still checked against it.
@@ -649,6 +668,11 @@ pub(super) struct Checker<'a> {
     /// the `data` is declared that has it, or where it is in a generic, as
     /// that was checked where it is declared
     pub refused_apart: Option<u32>,
+    /// The numbers of the generic whose declaration is checked decide the
+    /// type of something in it (`TyId::UNSURE`): that is no mistake, and
+    /// what is made of it may be refused with nothing said, as each
+    /// instance says it
+    pub unsure: bool,
     /// Whether what is given a type is given it by a set
     pub noting_own: bool,
     /// Whether what is given a type is given it by no place: by a set
@@ -747,12 +771,12 @@ pub(super) struct Checker<'a> {
     pub generics: Vec<Generic<'a>>,
     pub instances: Instances,
     /// In a generic: its type parameters, and what each is in this check
-    pub given: Vec<GivenName>,
+    pub given: GivenNames,
     /// The fields of the payloads of the module's enums, by where each is
     /// written and its variant: looked at once every type is known
     pub payload_checks: Vec<(TyId, u32, &'a str)>,
     /// While the declaration of a generic is checked
-    pub look: Option<Look>,
+    pub look: bool,
     /// How many errors were of a literal as it is written (it lacks an `&`,
     /// it is in the wrong quotes): whatever a generic is given, it has them
     pub literal_mistakes: u32,
@@ -857,6 +881,13 @@ pub(super) struct Checker<'a> {
     /// Where those are that are proven, and where one is tested all the
     /// same (`Options::tested`)
     pub untested: Vec<u32>,
+    /// A proof asked what is so for some numbers of a generic (`for_some`)
+    pub by_some: std::cell::Cell<bool>,
+    /// Where a proof was asked of a number that is open outside the look
+    /// at a generic's declaration, which there is none of (`for_some`)
+    pub open_outside: std::cell::Cell<Option<u32>>,
+    /// The index that was proven by such, for the `&` before it
+    pub proven_for_some: Option<Span>,
     pub left_tested: Vec<u32>,
     /// The turns among the data that are taken, each with which took it:
     /// one that has another turn since is not laid out in this one
@@ -899,7 +930,7 @@ fn exported_by(export: Option<Option<String>>, own: &ast::Name) -> Option<String
 }
 
 impl<'a> Checker<'a> {
-    fn new(sources: &'a Sources) -> Checker<'a> {
+    pub(super) fn new(sources: &'a Sources) -> Checker<'a> {
         Checker {
             ast: &sources.ast,
             source: &sources.text,
@@ -913,11 +944,12 @@ impl<'a> Checker<'a> {
             diagnostics: Vec::new(),
             results_in_order: false,
             signature: None,
-            length_at: None,
+            number_at: None,
             type_funcs: Vec::new(),
             applied: Default::default(),
             sizeless: false,
             unsaid: false,
+            signing: 0,
             declaring: false,
             taking: super::expr::Taken::Nothing,
             bind_at: None,
@@ -945,8 +977,10 @@ impl<'a> Checker<'a> {
             storing: false,
             assigned_root: None,
             alone_first: false,
+            fallback_of: None,
             met_layout: false,
             pointed: None,
+            strings_lie: false,
             refused_target: None,
             tested: None,
             ranged: None,
@@ -960,6 +994,7 @@ impl<'a> Checker<'a> {
             silent: Vec::new(),
             heard: (Span::new(0, 0), 0),
             refused_apart: None,
+            unsure: false,
             writing_part: false,
             sequence_checks: Some(Vec::new()),
             sized_checks: Vec::new(),
@@ -981,9 +1016,9 @@ impl<'a> Checker<'a> {
             def_refused: Default::default(),
             generics: Vec::new(),
             instances: Instances::default(),
-            given: Vec::new(),
+            given: GivenNames::default(),
             payload_checks: Vec::new(),
-            look: None,
+            look: false,
             literal_mistakes: 0,
             imported_at: Default::default(),
             test_paths: Default::default(),
@@ -1001,6 +1036,9 @@ impl<'a> Checker<'a> {
             writing: Vec::new(),
             testing: Vec::new(),
             untested: Vec::new(),
+            by_some: Default::default(),
+            open_outside: Default::default(),
+            proven_for_some: None,
             left_tested: Vec::new(),
             turns: Vec::new(),
             meeting: None,
@@ -1062,8 +1100,7 @@ impl<'a> Checker<'a> {
     // ------------------------------------------------------------ diagnostics
 
     pub fn error(&mut self, at: u32, message: impl Into<String>) {
-        #[cfg(test)]
-        let message: String = message.into();
+        let message = depends(message.into());
         #[cfg(test)]
         if UNSAID.get().is_some_and(|unsaid| message.contains(unsaid)) {
             return;
@@ -1073,7 +1110,7 @@ impl<'a> Checker<'a> {
 
     /// Says what is no error: the program is built all the same.
     pub fn warn(&mut self, at: u32, message: impl Into<String>) {
-        self.diagnostics.push(Diagnostic::warning(Span::new(at, at), message));
+        self.diagnostics.push(Diagnostic::warning(Span::new(at, at), depends(message.into())));
     }
 
     /// A function's name starts with a lower-case letter: a capitalised
@@ -1108,6 +1145,19 @@ impl<'a> Checker<'a> {
     pub fn flow_said(&mut self) {
         let found = self.flow.pop().unwrap_or_default();
         self.diagnostics.extend(found);
+    }
+
+    /// How much was found unassigned in the body being checked, and nothing
+    /// that was found since.
+    pub fn unassigned_so_far(&self) -> (usize, usize) {
+        (self.flow.last().map_or(self.diagnostics.len(), Vec::len), self.cx.unassigned.len())
+    }
+
+    pub fn unassigned_until(&mut self, (said, locals): (usize, usize)) {
+        if let Some(found) = self.flow.last_mut() {
+            found.truncate(said);
+            self.cx.unassigned.truncate(locals);
+        }
     }
 
     /// Says once that a variable may have no value: `before` reading it,
@@ -1493,6 +1543,7 @@ impl<'a> Checker<'a> {
             let said = self.diagnostics.len();
             self.applied.unsigned.insert(*id, (f, true));
             self.function_name(f);
+            self.signing = f.name.as_ref().map_or(0, |name| name.span.start);
             self.signature = Some(&f.sig);
             self.signature_names(f);
             let (params, result) = self.signature_types(&f.sig);
@@ -2455,7 +2506,7 @@ impl<'a> Checker<'a> {
                 // A global that holds an address may have no value: it is
                 // 0 until the program sets it. (Of one that may be none
                 // that is a none, which is written.)
-                (Some(_), Some(declared)) if declared != TyId::ERROR && self.types().needs_address(declared) => {
+                (Some(_), Some(declared)) if !declared.is_error() && self.types().needs_address(declared) => {
                     self.globals[id.0 as usize].ty = declared;
                     let zeros = self
                         .types()
@@ -2483,7 +2534,7 @@ impl<'a> Checker<'a> {
                         from_host: false,
                     });
                 }
-                (Some(written), Some(declared)) if declared != TyId::ERROR => {
+                (Some(written), Some(declared)) if !declared.is_error() => {
                     let written = self.ast.ty(written).span.text(self.source);
                     let shown = self.empty_text(declared).map_or(String::new(), |empty| format!(": global {name}: {written} = {empty}"));
                     self.error(
@@ -2565,11 +2616,11 @@ impl<'a> Checker<'a> {
         if self.diagnostics.len() > said
             || self.holds_refused(expr.span)
             || (matches!(expr.kind, hir::ExprKind::Error) && self.reads_memory(value))
-            || (ty != TyId::ERROR && expr.refused() && self.literals_alone(value))
+            || (!ty.is_error() && expr.refused() && self.literals_alone(value))
         {
             return;
         }
-        if ty == TyId::ERROR {
+        if ty.is_error() {
             // A value of another type than the global's is still asked to
             // be a constant, and so is one that is refused and calls a function
             if runs || cast_runs || !matches!(expr.kind, hir::ExprKind::Error) || self.calls_function(value) {
@@ -2811,7 +2862,7 @@ impl<'a> Checker<'a> {
                 for field in fields {
                     let ty = self.resolve_type(field.ty);
                     let ty = self.held(ty, self.ast.ty(field.ty).span.start);
-                    refused |= ty == TyId::ERROR;
+                    refused |= ty.is_error();
                     parts.push((ty, self.begins(field.name.as_ref(), field.ty)));
                     out.push(super::types::Field { name: field.name.as_ref().map(|n| n.text.clone()), ty });
                 }
@@ -2829,7 +2880,7 @@ impl<'a> Checker<'a> {
             }
         };
         self.registers_of_params(params, sig);
-        if parts.is_empty() || ty == TyId::ERROR {
+        if parts.is_empty() || ty.is_error() {
             parts = vec![(ty, at)];
         }
         if !self.registers_within(&parts, given_over) {
@@ -2955,7 +3006,7 @@ impl<'a> Checker<'a> {
         self.finish_range_hints();
         let owner = format!("function '{}'", f.name.as_ref().map_or("anonymous", |n| n.text.as_str()));
         // (what a generic's declaration comes to is not compiled)
-        if self.look.is_none() {
+        if !self.look {
             self.check_size(&owner, decl.span, self.counted(&f.body), &body, matches!(f.body, Body::Block(_)));
         }
         self.funcs[id.0 as usize].takes = std::mem::take(&mut self.cx.takes);
@@ -3081,9 +3132,37 @@ impl<'a> Checker<'a> {
     }
 
     /// What is assigned where either path may have been taken.
-    pub(super) fn join(&self, a: Assigned, b: Assigned) -> Assigned {
+    ///
+    /// In the look at a generic's declaration, an order that one path said
+    /// and the other knows for some number is known so after them: with
+    /// `x + n < len` on one and `x + 2 < len` on the other, both are, as
+    /// they are one where `n` is 2 (reference 8.7).
+    pub(super) fn join(&mut self, a: Assigned, b: Assigned) -> Assigned {
         match (a, b) {
             (None, other) | (other, None) => other,
+            (Some(a), Some(b)) if self.look && self.sums.has_open() => {
+                let mut one_sided = Vec::new();
+                let paths = [b.clone(), a.clone()];
+                let mut met = a.meet_noting(b, &|a, b| self.joined_value(a, b), &mut one_sided);
+                if one_sided.is_empty() {
+                    return Some(met);
+                }
+                let (around, by_some) = (self.state.take(), self.by_some.get());
+                for (other, ours) in paths.into_iter().zip([true, false]) {
+                    // (the path that did not say it)
+                    self.state = Some(other);
+                    for &(pair, strict, _) in one_sided.iter().filter(|(_, _, of)| *of == ours) {
+                        let Some((low, high)) = self.sums.pair_of(pair) else { continue };
+                        let (low, high) = (self.side_of(self.value_sum(low)), self.side_of(self.value_sum(high)));
+                        if self.at_most(&low, &high, strict) {
+                            met.facts.ordered_for_some(pair, strict);
+                        }
+                    }
+                }
+                self.by_some.set(by_some);
+                self.state = around;
+                Some(met)
+            }
             (Some(a), Some(b)) => Some(a.meet(b, &|a, b| self.joined_value(a, b))),
         }
     }
@@ -3092,7 +3171,7 @@ impl<'a> Checker<'a> {
     /// not both of two: `||` narrows only where it is false, and `&&`
     /// where it is true (reference, Ranged Integers), so what was said
     /// is what had been said `before` the condition.
-    pub(super) fn either(&self, a: Assigned, b: Assigned, before: &Option<Facts>) -> Assigned {
+    pub(super) fn either(&mut self, a: Assigned, b: Assigned, before: &Option<Facts>) -> Assigned {
         let mut met = self.join(a, b);
         if let (Some(met), Some(before)) = (&mut met, before) {
             met.facts.known_as(before);
@@ -3352,7 +3431,7 @@ impl<'a> Checker<'a> {
                         let Some(value) = value else {
                             self.error(pattern.span.start, "a declaration without a value needs one variable name");
                             // (its names are variables all the same)
-                            self.refused_pattern(pattern);
+                            self.refused_pattern(pattern, false);
                             return;
                         };
                         let written = *value;
@@ -3368,7 +3447,7 @@ impl<'a> Checker<'a> {
                         // where the value is refused)
                         let ty = match declared {
                             Some(ty) if value.is_error() => ty,
-                            None if value.is_error() => self.refused_shape(written, pattern),
+                            None if value.is_error() => self.refused_shape(&value, written, pattern),
                             Some(_) => value.ty(),
                             None => {
                                 let ty = if value.is_error() { TyId::ERROR } else { self.with_ranges(&value) };
@@ -3398,13 +3477,19 @@ impl<'a> Checker<'a> {
                         given = had;
                         Some(value)
                     }
-                    (None, Some(value)) => {
+                    (None, Some(written)) => {
                         self.laid_ranged = None;
-                        let value = self.infer(*value);
+                        let value = self.infer(*written);
                         if let Ty::Lit(set) = &value.ty {
                             constant = Some((value.span, set.clone()));
                         }
-                        Some(self.declared_as(value))
+                        let value = self.declared_as(value);
+                        // (one of several literals has not the type to write)
+                        let own = &self.ast.expr(self.ungrouped(*written)).kind;
+                        if !matches!(own, ast::ExprKind::Unary { op: ast::UnOp::Ref, .. }) {
+                            self.laid_ranged = None;
+                        }
+                        Some(value)
                     }
                     (Some(_), None) => None,
                     (None, None) => {
@@ -3419,9 +3504,8 @@ impl<'a> Checker<'a> {
                     None => {
                         // (a `let` holds its value, whoever wrote the type:
                         // one too large is said with the ranges it has)
-                        let ty = value
-                            .as_ref()
-                            .map_or(TyId::ERROR, |value| if value.is_error() { TyId::ERROR } else { self.with_ranges(value) });
+                        let ty =
+                            value.as_ref().map_or(TyId::ERROR, |value| if value.is_error() { value.ty() } else { self.with_ranges(value) });
                         let ty = self.held(ty, pattern.span.start);
                         self.program.types.base(ty)
                     }
@@ -3509,9 +3593,14 @@ impl<'a> Checker<'a> {
                     self.setting_starts(at, Vec::new(), self.types().set_by_parts(ty));
                     let value = match op {
                         AssignOp::Set => self.check_to(*value, ty, ""),
+                        // (`p op= e` computes with what `p = p op e` reads:
+                        // what was said of what the place holds is said of
+                        // this read, until something is written. The store
+                        // reads it at the address it works out once.)
                         AssignOp::Op(op) => {
-                            let read = hir::Expr { kind: hir::ExprKind::Stored, ty: Ty::Is(ty), span: place.span };
-                            self.compound(*op, read, ty, *value, stmt.span)
+                            let mut value = self.compound(*op, place.clone(), ty, *value, stmt.span);
+                            value.reads_stored(place.span);
+                            value
                         }
                     };
                     self.setting_ends();
@@ -3581,7 +3670,9 @@ impl<'a> Checker<'a> {
                         if self.diagnostics.len() > said {
                             let seen = self.seen_type(written);
                             let why = self.always_there(*target, written, seen, ty);
-                            self.diagnostics[said].message.push_str(&why);
+                            let refused = &mut self.diagnostics[said];
+                            refused.hint = Some(refused.message.len());
+                            refused.message.push_str(&why);
                         }
                         if let (Place::Local(local), false) = (place.root, part) {
                             // (asked before the variable is written:
@@ -3721,7 +3812,7 @@ impl<'a> Checker<'a> {
                 let value = match value {
                     Some(value) => Some(self.returned(*value)),
                     None => {
-                        if !self.types().is_unit(result) && result != TyId::ERROR && !named {
+                        if !self.types().is_unit(result) && !result.is_error() && !named {
                             let shown = self.show(result);
                             self.error(at, format!("return needs a value: the function returns {shown}"));
                         }
@@ -3997,9 +4088,10 @@ impl<'a> Checker<'a> {
                 format!("'{}' is already declared in this scope{first}{result}", name.text)
             };
             self.error(self.bind_at.unwrap_or(name.span.start), message);
-            // (a def's name is its value wherever it is read; where it
-            // is assigned, it is the variable)
-            if kind == "a def" {
+            // (a def's name is its value wherever it is read, as a comptime
+            // value parameter's is; where it is assigned, it is the
+            // variable)
+            if matches!(kind, "a def" | "a comptime value parameter") {
                 let binding =
                     Binding { name: name.text.clone(), local, at: name.span.start, loop_var, param: false, own: None, first: None };
                 self.scopes.last_mut().unwrap().behind.push(binding);
@@ -4098,6 +4190,10 @@ impl<'a> Checker<'a> {
                 | Symbol::Data(_),
             ) => {
                 self.error(name.span.start, format!("cannot assign to '{}': it is not a variable", name.text));
+                None
+            }
+            Some(Symbol::Number) => {
+                self.error(name.span.start, format!("cannot assign to '{}': it is a comptime value parameter", name.text));
                 None
             }
             Some(Symbol::Other) => None,
@@ -4218,11 +4314,14 @@ impl<'a> Checker<'a> {
         let name = value.name.as_ref().map_or("_", |n| n.text.as_str());
         // A count is a number, or a bool, which is none
         let counts = !float && (self.types().is_number(ty) || ty == TyId::BOOL);
-        let mut var_ty = None;
+        // (where the numbers of a generic decide what is looped over, they
+        // decide what its variables are)
+        let unsure = count.unsure();
+        let mut var_ty = unsure.then_some(TyId::UNSURE);
         // (what is refused counts, as far as the loop's variables go)
-        if ty == TyId::ERROR && !told {
+        if unsure || (ty.is_error() && !told) {
             // (refused where it was declared: nothing is said of it here)
-        } else if counts || ty == TyId::ERROR {
+        } else if counts || ty.is_error() {
             if let Some(index) = index {
                 self.error(
                     index.span.start,
@@ -4233,7 +4332,7 @@ impl<'a> Checker<'a> {
             } else if value.by_ref {
                 self.error(value.span.start, format!("a count loop has no elements to take the address of: for {name} in n counts"));
             }
-            if ty != TyId::ERROR && !self.types().int(ty).is_some_and(|(bits, _)| bits <= 32) {
+            if !ty.is_error() && !self.types().int(ty).is_some_and(|(bits, _)| bits <= 32) {
                 let shown = self.show(ty);
                 self.error(count.span.start, format!("a loop count must be an integer of at most 32 bits, not {shown}"));
             }
@@ -4258,7 +4357,7 @@ impl<'a> Checker<'a> {
         }
         // The variable is below the count: a constant's, or its range's
         let below = match count.known() {
-            Some((Const::Int(n), _)) => u64::try_from(n).ok().map(Count::Known),
+            Some((number, _)) => number.count(),
             _ => self.types().bound(ty).map(|b| b.less(1u64)),
         };
         let var_ty = match (var_ty, below) {
@@ -4282,7 +4381,8 @@ impl<'a> Checker<'a> {
         // (an index a loop has no use for is declared all the same, as the
         // number it would be)
         if let Some(ast::ForName { name: Some(name), .. }) = index {
-            let local = self.new_local(&name.text, claimed.unwrap_or(TyId::U32), self.ast.block(body).span.start);
+            let ty = if unsure { TyId::UNSURE } else { claimed.unwrap_or(TyId::U32) };
+            let local = self.new_local(&name.text, ty, self.ast.block(body).span.start);
             self.assign(local);
             self.bind(name, local, true);
         }
@@ -4301,7 +4401,7 @@ impl<'a> Checker<'a> {
         let frame = self.loop_ends();
         self.end_scope();
         self.state = frame.breaks.into_iter().fold(entry, |state, at_break| self.join(state, Some(at_break)));
-        if var_ty == TyId::ERROR {
+        if var_ty.is_error() {
             return;
         }
         out.push(Stmt::For { var, count, body, breaks: frame.broke, count_breaks, count_continues });
@@ -4330,7 +4430,7 @@ impl<'a> Checker<'a> {
         if self.types().open(elem) {
             self.unsupported(of.span, "a type that names itself, read where it is declared");
         }
-        let of_len = self.length_side(&of).or_else(|| len.map(|len| self.side_of_len(len)));
+        let of_len = self.length_side(&of).or_else(|| len.clone().map(|len| self.side_of_len(len)));
         let shown_of = of.span;
         // (a range that has a start is walked from its start to its end,
         // by the size of an element)
@@ -4342,7 +4442,7 @@ impl<'a> Checker<'a> {
         let var_ty = if value.by_ref { self.program.types.pointer(mutable, elem) } else { elem };
         // The index is below the length of a `*[N]T`, and that of a table
         // is the brand it claims
-        let index_ty = match len {
+        let index_ty = match &len {
             _ if claimed.is_some() => claimed.unwrap_or(TyId::U32),
             Some(n) if n.any().may() => self.program.types.ranged(TyId::U32, n),
             _ => TyId::U32,

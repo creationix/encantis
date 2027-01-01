@@ -1030,6 +1030,108 @@ export func go() -> u32 => ask((1, 2)) + fine(1)
 function 'many' needs more than 50000 registers, the most a wasm function has (here (u32, u32), written out 40000 times, is 80000) — keep large values in memory, behind a pointer: copy one with a range copy (p[..] = q[..]) and fill one with a range fill (p[..] = 0), in many(T = (u32, u32))
 ```
 
+What a type is made of is read the same in every file: a number is found in a type that another file declares, in what its generic type was applied to, and a generic of one file is given what another's generic made. Nothing is computed back from a length that is computed.
+
+```ents
+// kinds.ents
+func R(comptime k: u32) -> type => (p: *[k]u8)
+func Q(comptime k: u32) -> type => (r: R(k), x: u8)
+func Skip(comptime n: u32) -> type => u32
+func f(comptime n: u32, a: Q(n)) -> u32 => n
+func h(comptime n: u32, a: (*[n + 0]u8, *[n]u8)) -> u32 => n
+func plain(comptime n: u32, a: Skip(n), q: *[n]u8) -> u32 => a / 1000000000 + n
+export type Three = Q(3)
+export type Row = (p: *[4]u8)
+data three = [0:u8; 3]
+export func calls(q: Three, p: *[2]u8) -> u32 => f(q) * 100 + h((p, p)) * 10 + plain(4000000000, three)
+```
+
+```ents
+import "./kinds" ("Three" "Row" "calls")
+func R(comptime k: u32) -> type => (p: *[k]u8)
+func own(comptime n: u32, a: R(n)) -> u32 => n
+func theirs(comptime n: u32, a: (r: R(n), x: u8)) -> u32 => n
+func both(q: Three, row: Row) -> u32 => theirs(q) * 10 + own(row)
+export memory 1
+
+test "what a type of another file is made of" {
+  assert calls((r: (p: &[1, 2, 3]), x: 1), &[1, 2]) == 327
+  assert both((r: (p: &[1, 2, 3]), x: 1), (p: &[1, 2, 3, 4])) == 34
+}
+```
+
+```ents
+import "./kinds" ("Three")
+func R(comptime k: u32) -> type => (p: *[k]u8)
+func own(comptime n: u32, a: R(n + 0)) -> u32 => n
+func calls(q: Three) -> u32 => own(q.r)
+```
+
+```errors
+cannot infer n for 'own': 'R(n + 0)' has no length that is n alone; write the value argument
+```
+
+A signature that needs itself is refused where it is written, in the file it is in, and a file that imports it is checked to its end: nothing is asked for again without end, also where a signature needs a function of another file beside itself.
+
+```ents known-bug=#1013
+// loops.ents
+func c(comptime n: u32) -> u32#(c(n + 1)) => 0
+func s(comptime n: u32, p: *[s(n, p)]u8) -> u32 => n
+func d(comptime n: u32) -> u32#(e(n)) => 0
+func e(comptime n: u32) -> u32#((n).d()) => 0
+export func go(p: *[2]u8) -> u32 => c(3) + d(2) + s(2, p)
+export func one() -> u32 => 1
+```
+
+```errors
+range bound must be a compile-time constant
+array length must be a compile-time constant
+range bound must be a compile-time constant
+range bound must be a compile-time constant
+```
+
+```ents known-bug=#1013
+import "./loops" ("go" "one")
+func own(comptime n: u32) -> u32#(one() + own(n)) => 0
+export func g(p: *[2]u8) -> u32 => go(p) + own(1)
+```
+
+```errors
+range bound must be a compile-time constant
+array length must be a compile-time constant
+range bound must be a compile-time constant
+range bound must be a compile-time constant
+range bound must be a compile-time constant
+```
+
+A generic may be named in its own signature where it does not need itself, with a type and a function of another file in it.
+
+```ents
+// links.ents
+export type Link = (value: u32, next: ?*Link)
+export func hash_link(s: *Link, k: u32) -> u32 => k + s.value
+```
+
+```ents
+import "./links" ("Link" "hash_link")
+func Node(comptime T: type) -> type => (value: T, next: ?*Node(T))
+func Bag(comptime K: type, comptime hash: (*Link, K) -> u32) -> type => (n: u32, first: ?*Link)
+func size(comptime K: type, comptime hash: (*Link, K) -> u32, s: *Bag(K, hash), k: K) -> u32 {
+  if let first = s.first { return hash(first, k) }
+  return 0
+}
+func len(comptime T: type, p: *Node(T)) -> (n: u32) {
+  n = 1
+  if let next = p.next { n += len(next) }
+}
+func all(p: *Link, s: *Bag(u32, hash_link)) -> u32 => len(p) * 10 + size(s, 7)
+export memory 1
+
+test "named in its own signature, with another file's" {
+  assert all(&(value: 1, next: &(value: 2, next: none)), &(n: 1, first: &(value: 2, next: none))) == 29
+}
+```
+
 A generic is imported as a function is, and a generic type as a type. Each is made in its own file, once for all that give it the same.
 
 ```ents

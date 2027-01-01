@@ -96,7 +96,7 @@ impl<'a> Checker<'a> {
             let mut fields = Vec::with_capacity(variant.fields.len());
             for field in &variant.fields {
                 let ty = self.type_part(field.ty);
-                refused |= ty == TyId::ERROR;
+                refused |= ty.is_error();
                 self.payload_checks.push((ty, self.begins(field.name.as_ref(), field.ty), &variant.name.text));
                 fields.push(Field { name: field.name.as_ref().map(|n| n.text.clone()), ty });
             }
@@ -218,7 +218,7 @@ impl<'a> Checker<'a> {
                 value: GivenValue::Written(arg.value, arg.name.as_ref()),
             })
             .collect();
-        let value = self.give_fields(given, span.start, payload, &name.text, "", span);
+        let value = self.give_fields(given, span.start, payload, Some(&name.text), "", span);
         match value.kind {
             ExprKind::Tuple { parts, order, .. } => Expr { kind: ExprKind::Variant { index, parts, order }, ty: is(ty), span },
             // (refused, it is still a value of its type)
@@ -361,7 +361,7 @@ impl<'a> Checker<'a> {
             local
         });
         let cond = if value.is_error() || !testable {
-            Expr::error(value.span)
+            Expr::unknown_if(value.unsure(), value.span)
         } else {
             let span = Span::new(at, value.span.end);
             Expr { kind: ExprKind::Bind { value: Box::new(value), to }, ty: is(TyId::BOOL), span }
@@ -384,8 +384,7 @@ impl<'a> Checker<'a> {
         let _ = self.take_branches();
         let after = self.state.clone();
         let span = value.span;
-        let unknown =
-            value.is_error() && matches!(self.lookup_symbol(name), Some(Symbol::Variant(of, _)) if self.type_decl(of) == TyId::ERROR);
+        let unknown = value.is_error() && matches!(self.lookup_symbol(name), Some(Symbol::Variant(of, _)) if self.type_decl(of).is_error());
         // The names it binds, in the order written
         let names: Vec<&ast::Name> = elems
             .iter()

@@ -311,7 +311,7 @@ impl<'a> Checker<'a> {
     /// brand of a struct or of an array.
     pub fn brand_among(&self, members: &[(TyId, Option<&Expr>)]) -> Option<TyId> {
         let types = self.types();
-        let mut typed = members.iter().map(|&(ty, _)| ty).filter(|&ty| ty != TyId::ERROR && !types.untyped(ty));
+        let mut typed = members.iter().map(|&(ty, _)| ty).filter(|&ty| !ty.is_error() && !types.untyped(ty));
         let first = typed.next()?;
         types.brand(first)?;
         typed.all(|ty| types.same(ty, first)).then_some(first)
@@ -478,7 +478,7 @@ impl<'a> Checker<'a> {
         for value in values {
             let value = if matches!(value.ty, Ty::Lit(_)) { self.coerce(value, brand, "") } else { value };
             if value.is_error() {
-                return Expr::error(span);
+                return Expr::unknown(&[value], span);
             }
             read.push(self.read(value));
         }
@@ -611,7 +611,7 @@ impl<'a> Checker<'a> {
         self.casts.insert(span);
         let made = self.check_to(operand, of, "");
         if made.is_error() {
-            return Expr::error(span);
+            return Expr::unknown(&[made], span);
         }
         let mut made = self.closed(made);
         made.ty = is(to);
