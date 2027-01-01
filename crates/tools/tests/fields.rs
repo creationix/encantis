@@ -116,6 +116,34 @@ fn constant(a: &Values, b: &Values) -> String {
     out
 }
 
+/// What is asked of a slice where the program is compiled, of one that is
+/// written there as its address and its length: a view, a range, its length
+/// as that of an array, an element that is known to be there.
+#[test]
+fn a_slice_of_two_parts_is_a_constant_in_either_order() {
+    encantis_cli::with_stack(|| {
+        for pair in ["(table, 3)", "(ptr: table, len: 3)", "(len: 3, ptr: table)"] {
+            let slice = format!("({pair}: []u16)");
+            let source = format!(
+                "memory 1
+data table = [7:u16, 8, 9]
+global bytes: []u8 = {slice}.u8
+global rest: []u16 = {slice}[1..]
+data lie: *[2][]u16 = [{slice}[..2], {slice}[2..]]
+data as_many: *[{slice}.len]u8 = [1, 2, 3]
+func one() -> u16 => {slice}[1] ?? 0
+func picked(i: u32) -> u16 => {slice}[i % 3] ?? 0
+test \"globals\" {{ assert bytes.len == 6 && (bytes[2] ?? 0) == 8 && rest.len == 2 && (rest[1] ?? 0) == 9 }}
+test \"data\" {{ assert lie[0].len == 2 && (lie[0][1] ?? 0) == 8 && lie[1].len == 1 && (lie[1][0] ?? 0) == 9 && as_many[2] == 3 }}
+test \"elements\" {{ assert one() == 8 && picked(2) == 9 }}
+"
+            );
+            let passed = bytes_of(&source, true, false).and_then(|bytes| run_tests(&bytes));
+            assert_eq!(passed, Ok(3), "{pair}");
+        }
+    });
+}
+
 #[test]
 fn a_literal_holds_what_it_is_given_in_any_order() {
     encantis_cli::with_stack(|| {
