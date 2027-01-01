@@ -1179,6 +1179,173 @@ func n(s: []u8, at: u32) -> []u8 { assert at <= 1000 && at + 4 <= s.len  return 
 runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
+A variable that holds a sum is a value of its own, and is that sum. What is said of it is known where it is used with a constant, also in a nested function: what it holds did not wrap by what was said, whatever it was computed from.
+
+```ents
+data copied = mut "abcd"
+type Cursor = (at: u32)
+func number(s: []u8) -> u32 {
+  let n: u32 = 0
+  for c in s { n = n * 10 + (c & 15) }
+  return n
+}
+func before(s: []u8, x: u32) -> u8 {
+  let n = x + 1
+  assert n > 0 && n <= s.len
+  return s[n - 1]
+}
+func inside(s: []u8, x: u32) -> u8 {
+  let n = x + 16
+  return 0 when n < 16 || n > s.len
+  func first() -> u8 => s[n - 16]
+  func last() -> u8 => s[n - 1]
+  return first() * 10 + last()
+}
+func of_two(s: []u8, x: u32, y: u32) -> u8 {
+  let n = x + y
+  let end = n + 1
+  return 0 when end == 0 || end > s.len
+  return s[end - 1]
+}
+func part(s: []u8, x: u32) -> u8 {
+  let c = Cursor(x - 1)
+  return 0 when c.at < 2 || c.at > s.len
+  return s[c.at - 2]
+}
+func four(s: []u8, x: u32) -> []u8 {
+  let at = x + 3
+  return s[..0] when at > 100 || at + 4 > s.len
+  return s[at..at + 4]
+}
+func last_but_one(s: []u8) -> u32 {
+  let t: u32 = 0
+  for i, c in s {
+    let end = i + 1
+    func found() -> u32 {
+      return 0 when end < 2 || end > s.len
+      return s[end - 2]
+    }
+    if c == 10 { t += found() }
+  }
+  return t
+}
+func given(s: []mut u8, n: u32, v: u8) -> []u8 {
+  let end = n
+  end = n - 3
+  func put() {
+    return when end < 4 || end > s.len
+    s[end - 1] = v
+    s[end - 4..end - 2] = v
+  }
+  put()
+  return s
+}
+func unreached(s: []u8, a: u32) -> u8 {
+  a = s.len
+  func g() -> u8 => if a < s.len { s[a] } else { 0 }
+  return g()
+}
+test "what a variable holds" {
+  assert last_but_one("ab\nc\n") == "b"[0] as u32 + "c"[0] && unreached("ab", 1) == 0
+  assert number(given(copied, 7, 57)) == 9939 && number(given(copied, 2, 56)) == 9939
+  let s = "0123456789abcdefghij"
+  assert before(s, 4) == "4"[0]
+  assert inside(s, 1) == ("1"[0] * 10 + "g"[0]) && inside(s, 4294967295) == 0 && inside(s, 5) == 0
+  assert of_two(s, 2, 3) == "5"[0] && of_two(s, 4294967295, 0) == 0
+  assert part(s, 5) == "2"[0] && part(s, 0) == 0 && part(s, 2) == 0
+  assert number(four(s, 2)) == 5678 && number(four(s, 4294967294)) == 1234 && four(s, 14).len == 0
+}
+```
+
+So it is with a number that each instance of a generic has.
+
+```ents
+func back(comptime n: u32#9, s: []u8, x: u32) -> u8 {
+  let end = x + n
+  return 0 when end <= n || end > s.len
+  func first() -> u8 => s[end - n]
+  return first() * 10 + s[end - 1]
+}
+func last(comptime T: type, s: []u8, x: u32) -> u8 {
+  let end = x + sizeof(T)
+  return 0 when end == 0 || end > s.len
+  return s[end - 1]
+}
+test "a number of each instance" {
+  let s = "0123456789"
+  assert back(3, s, 1) == "1"[0] * 10 + "3"[0] && back(8, s, 2) == "2"[0] * 10 + "9"[0]
+  assert back(8, s, 3) == 0 && back(8, s, 4294967295) == 0
+  assert last(u16, s, 8) == "9"[0] && last(u16, s, 9) == 0 && last(u16, s, 4294967294) == 0
+}
+```
+
+Without what says that it did not wrap nothing is known of it, nor of one that is written since.
+
+```ents
+func wraps(s: []u8, x: u32) -> u8 {
+  let n = x + 1
+  assert n <= s.len
+  return s[n - 1]
+}
+func one_more(s: []u8, x: u32) -> u8 {
+  let n = x + 1
+  assert n > 0 && n <= s.len
+  return s[n - 2]
+}
+func no_most(s: []u8, x: u32) -> []u8 {
+  let n = x + 1
+  assert n + 4 <= s.len
+  return s[n..n + 4]
+}
+func another(s: []u8, x: u32, y: u32) -> u8 {
+  let n = x + 1
+  assert n > 0 && n <= s.len
+  n = y
+  return s[n - 1]
+}
+func since(s: []u8, x: u32, y: u32) -> u8 {
+  let n = x + 1
+  assert n > 0 && n <= s.len
+  func g() -> u8 => s[n - 1]
+  n = y
+  return g()
+}
+```
+
+```errors
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+cannot assign ?[]u8 to []u8: it may be none — resolve it with 'if let' or '??' first
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+A sum has as many values as it is written with, whichever variable holds a part of it, and in any order.
+
+```ents
+func apart(s: []u8, a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, g: u32, h: u32, i: u32) -> u8 {
+  let offset = a + b + c + d + e + f + g + h
+  return if i + offset < s.len { s[i + offset] } else { 0 }
+}
+func nested(s: []u8, a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, g: u32, h: u32, i: u32) -> u8 {
+  let offset = a + b + c + d + e + f + g + h
+  func at() -> u8 => if offset + i < s.len { s[i + offset] } else { 0 }
+  return at()
+}
+func in_halves(s: []u8, a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, g: u32, h: u32, i: u32) -> u8 {
+  let (one, other) = (a + b + c + d, e + f + g + h + i)
+  let left = a + b + c + d
+  let right = e + f + g + h + i
+  return if left + right < s.len { s[right + left] + s[a + right + b + d + c] } else { one as u8 + other as u8 }
+}
+test "nine values" {
+  let s = "0123456789"
+  assert apart(s, 1, 1, 1, 0, 0, 0, 0, 0, 1) == "4"[0] && apart(s, 9, 0, 0, 0, 0, 0, 0, 0, 1) == 0
+  assert nested(s, 1, 1, 1, 0, 0, 0, 0, 0, 1) == "4"[0]
+  assert in_halves(s, 0, 0, 0, 0, 0, 0, 0, 0, 1) == "1"[0] * 2
+}
+```
+
 ```ents
 func p(s: []u8, at: u32) -> []u8 { assert at <= at + 4 && at + 4 <= s.len  return s[at..at + 4] }
 ```

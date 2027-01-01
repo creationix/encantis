@@ -18,7 +18,8 @@
 //! are, wrapped or not. That one is less than another is never told from
 //! the sums alone: `sema/proof.rs` has those rules.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use num_traits::ToPrimitive;
@@ -33,13 +34,16 @@ use super::types::{TyId, TyKind};
 use crate::syntax::ast::BinOp;
 
 /// The most values a sum is of. A variable given a sum of others given
-/// sums could otherwise read ever more of them.
-const MOST_VALUES: usize = 8;
+/// sums could otherwise read ever more of them (`Checker::sum_of_two`).
+const MOST_VALUES: usize = 32;
+
+/// Values, each with its factor.
+type Terms = Vec<(Value, u32)>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Sum {
     /// Each value with its factor, which is not 0: by the value's number
-    terms: Vec<(Value, u32)>,
+    terms: Terms,
     constant: u32,
 }
 
@@ -130,18 +134,6 @@ impl Sum {
         }
         (terms.len() <= MOST_VALUES).then(|| Sum { terms, constant: self.constant.wrapping_add(other.constant.wrapping_mul(factor)) })
     }
-
-    /// Its values without its constant, and the constant as what it adds
-    /// (`Ok`) or takes away (`Err`), where it has both: a constant of the
-    /// upper half of the numbers is one taken away.
-    pub fn moved(&self) -> Option<(Sum, Result<u32, u32>)> {
-        if self.terms.is_empty() || self.constant == 0 {
-            return None;
-        }
-        let values = Sum { terms: self.terms.clone(), constant: 0 };
-        let by = if self.constant < 1 << 31 { Ok(self.constant) } else { Err(self.constant.wrapping_neg()) };
-        Some((values, by))
-    }
 }
 
 /// A place in memory that a value is read from, as memory is then.
@@ -152,6 +144,20 @@ struct Read {
     /// What is read there: a type says how many bytes
     ty: TyId,
     memory: Value,
+}
+
+/// The values that an open value is computed from, where it may be no
+/// others.
+type Computed = Option<Rc<HashSet<Value>>>;
+
+/// Where `Sums::alike` looks.
+enum Near<'s> {
+    /// Every sum
+    Any,
+    /// Those that have a value which each instance has otherwise
+    Moving,
+    /// These
+    Of(Vec<&'s [Value]>),
 }
 
 /// The sums of a function and of those nested in it, and what their values
@@ -191,9 +197,12 @@ pub struct Sums {
     /// values it is computed from, where it may be no others, `x * n`. (Of
     /// those the open ones and the numbers that each instance has otherwise
     /// are left out: each says for itself that it is one.)
-    open: HashMap<Value, Option<Rc<HashSet<Value>>>>,
-    /// The product of two sums one of which is open, by their numbers
+    open: HashMap<Value, Computed>,
+    /// The product of two sums one of which is open, by their numbers, and
+    /// what two come to that are of too many values: the one and the other
+    /// so many times
     products: HashMap<[Value; 2], Value>,
+    large: HashMap<(Value, Value, u32), Value>,
     /// The number that a value is, and the most that it is for some number,
     /// where no more is known of it than that there is one
     numbers: Unknown<(Value, Asked)>,
@@ -201,14 +210,18 @@ pub struct Sums {
     /// that value: a register that holds another holds one that a write of
     /// it made. It says which, and nothing of the number
     gave: HashSet<(u32, Value)>,
-    /// What each value is part of: the sums with a number that have it, and
-    /// the values that are read at the address it is
-    within: HashMap<Value, Vec<Value>>,
+    /// What each value is part of: the sums with a number that have it, by
+    /// how many times they do, and the values that are read at the address
+    /// it is
+    within: BTreeMap<(Value, u32), Vec<Value>>,
+    /// The sums with a number that are of the same values, each by its
+    /// constant
+    apart: HashMap<Terms, Vec<(u32, Value)>>,
     read_at: HashMap<Value, Vec<Value>>,
     /// The sums with a number that have a value which each instance has
     /// otherwise, and the values read at the address that such a sum is. Two
     /// sums may be one for some number only where one of them has such a
-    /// value (`alike`), so a sum that has none is asked of these alone: what
+    /// value (`near`), so a sum that has none is asked of these alone: what
     /// a plain variable is read for does not grow with the function
     moving: BTreeSet<Value>,
     moving_reads: BTreeSet<Value>,
@@ -316,9 +329,10 @@ impl Sums {
     pub fn is_sum(&mut self, id: Value, sum: &Sum) {
         self.ids.insert(sum.clone(), id);
         self.of.insert(id, sum.clone());
-        for value in sum.values() {
-            self.within.entry(value).or_default().push(id);
+        for &term in &sum.terms {
+            self.within.entry(term).or_default().push(id);
         }
+        self.apart.entry(sum.terms.clone()).or_default().push((sum.constant, id));
         if self.moves(sum) {
             self.moving.insert(id);
         }
@@ -346,11 +360,21 @@ impl Sums {
     /// is what it is part of. (One is said to be where it is made, before
     /// anything is: this keeps `moving` right where that is not so.)
     fn moves_now(&mut self, value: Value) {
-        let sums: Vec<Value> = self.within.get(&value).into_iter().flatten().copied().collect();
+        let sums: Vec<Value> = self.sums_with(value).flatten().copied().collect();
         for address in sums.iter().chain([&value]) {
             self.moving_reads.extend(self.read_at.get(address).into_iter().flatten());
         }
         self.moving.extend(sums);
+    }
+
+    /// The sums with a number that have a value, however often.
+    fn sums_with(&self, value: Value) -> impl Iterator<Item = &[Value]> {
+        self.within.range((value, 0)..=(value, u32::MAX)).map(|(_, sums)| sums.as_slice())
+    }
+
+    /// Those that have it as often as a term has.
+    fn sums_of(&self, term: (Value, u32)) -> &[Value] {
+        self.within.get(&term).map_or(&[], Vec::as_slice)
     }
 
     /// A value stands for a number that each instance has otherwise.
@@ -424,17 +448,59 @@ impl Sums {
     /// is 2, and `p[n]` is `p[2]`. A value that each instance has otherwise
     /// may be any.
     ///
-    /// What is between two sums that may be one is of a value that each
-    /// instance has otherwise, so one of the two has such a value: a sum that
-    /// has none is held against those that have one (`moving`), and not
-    /// against every sum of the function.
+    /// Each is held against few of the sums of the function (`near`).
     pub fn alike(&self, sum: &Sum) -> Vec<Sum> {
         self.alike_among(sum, None)
     }
 
     /// How many sums `alike` holds a sum against, at most.
     pub fn asked_of(&self, sum: &Sum) -> usize {
-        (if self.moves(sum) { self.of.len() } else { self.moving.len() }) + self.open.len()
+        self.count(&self.near(sum)) + self.asked_of_any()
+    }
+
+    /// How many it holds any sum against, at least: the open values.
+    pub fn asked_of_any(&self) -> usize {
+        self.open.len()
+    }
+
+    /// Among which sums those are that a sum may be for some number: the
+    /// fewest that are told without a look at each.
+    ///
+    /// What is between two sums that may be one is of values that each
+    /// instance has otherwise. So one of the two has such a value, and a
+    /// value that is the same in all instances is in both, as often in the
+    /// one as in the other, or is one that an open value of either is
+    /// computed from.
+    fn near(&self, sum: &Sum) -> Near<'_> {
+        let of: Vec<&Computed> = sum.values().filter_map(|value| self.open.get(&value)).collect();
+        let has = |of: &Computed, value: Value| of.as_ref().is_none_or(|of| of.contains(&value));
+        let moves = |value: Value| self.amounts.has(value) || self.open.contains_key(&value);
+        let own = |&(value, _): &(Value, u32)| !moves(value) && !of.iter().any(|of| has(of, value));
+        let fewest = sum.terms.iter().copied().filter(own).min_by_key(|&term| self.sums_of(term).len());
+        let with = fewest.map(|term| {
+            let open = self.open.iter().filter(|(_, of)| has(of, term.0));
+            Near::Of(open.flat_map(|(&open, _)| self.sums_with(open)).chain([self.sums_of(term)]).collect())
+        });
+        let moving = !self.moves(sum) || sum.values().all(|value| self.amounts.has(value));
+        let all = if moving { Near::Moving } else { Near::Any };
+        with.into_iter().chain([all]).min_by_key(|near| self.count(near)).expect("one is there")
+    }
+
+    /// The numbers of those sums.
+    fn those(&self, near: Near<'_>) -> Vec<Value> {
+        match near {
+            Near::Any => self.of.keys().copied().collect(),
+            Near::Moving => self.moving.iter().copied().collect(),
+            Near::Of(sums) => sums.into_iter().flatten().copied().collect(),
+        }
+    }
+
+    fn count(&self, near: &Near) -> usize {
+        match near {
+            Near::Any => self.of.len(),
+            Near::Moving => self.moving.len(),
+            Near::Of(sums) => sums.iter().map(|sums| sums.len()).sum(),
+        }
     }
 
     /// The same among those of these numbers alone, and what the sum has
@@ -457,19 +523,18 @@ impl Sums {
                 if self.moves(&at) { Box::new(self.read_of.keys()) } else { Box::new(self.moving_reads.iter()) };
             all.extend(reads.filter(|other| same(other)).filter_map(|&other| sum.replaced(value, other)));
         }
-        let own = self.beside(sum);
+        let own = self.without_number(sum);
         let known: Box<dyn Iterator<Item = Sum>> = match among {
             Some(among) => {
                 let open = |id: &Value| self.open.contains_key(id).then(|| Sum::value(*id));
                 Box::new(among.iter().filter_map(move |id| self.of.get(id).cloned().or_else(|| open(id))))
             }
             None => {
-                let sums: Box<dyn Iterator<Item = &Sum>> = if all.iter().any(|sum| self.moves(sum)) {
-                    Box::new(self.of.values())
-                } else {
-                    Box::new(self.moving.iter().map(|id| &self.of[id]))
-                };
-                Box::new(sums.cloned().chain(self.open.keys().map(|&value| Sum::value(value))))
+                let mut sums: Vec<Value> = all.iter().flat_map(|sum| self.those(self.near(sum))).collect();
+                sums.sort_unstable();
+                sums.dedup();
+                let open = self.open.keys().map(|&value| Sum::value(value));
+                Box::new(sums.into_iter().map(|id| self.of[&id].clone()).chain(open))
             }
         };
         let moved: Vec<Sum> = known.chain(own).filter(|other| all.iter().any(|sum| self.may_be_one(other, sum))).collect();
@@ -477,11 +542,27 @@ impl Sums {
     }
 
     /// The values that a sum has beside a number which each instance has
-    /// otherwise: `x` of `x + n` and of `x - n - 1`.
-    pub fn beside(&self, sum: &Sum) -> Option<Sum> {
-        let own = |(value, _): &(Value, u32)| !self.amounts.has(*value);
-        let terms: Vec<(Value, u32)> = sum.terms.iter().copied().filter(own).collect();
-        (!terms.is_empty() && terms.len() < sum.terms.len()).then_some(Sum { terms, constant: 0 })
+    /// otherwise: `x` of `x + n` and of `x - n - 1`. None where it is no more
+    /// than such a number.
+    fn own(&self, sum: &Sum) -> Option<Terms> {
+        let own: Terms = sum.terms.iter().copied().filter(|(value, _)| !self.amounts.has(*value)).collect();
+        (!own.is_empty()).then_some(own)
+    }
+
+    /// The sum of those, where the sum has such a number.
+    fn without_number(&self, sum: &Sum) -> Option<Sum> {
+        self.own(sum).filter(|own| own.len() < sum.terms.len()).map(|terms| Sum { terms, constant: 0 })
+    }
+
+    /// The sums with a number that a sum is apart from by a number which each
+    /// instance has otherwise: `x` and `x + n + 2` of `x + n`, and `x + n` of
+    /// `x`.
+    pub fn beside(&self, sum: &Sum) -> Vec<Value> {
+        let Some(own) = self.own(sum).filter(|_| !self.amounts.is_empty()) else { return Vec::new() };
+        let value = Sum { terms: own.clone(), constant: 0 }.as_value();
+        let others = self.those(self.near(sum)).into_iter().chain(value);
+        let apart = |other: &Sum| other.terms != sum.terms && self.own(other).as_ref() == Some(&own);
+        others.filter(|&other| apart(&self.sum_of(other))).collect()
     }
 
     /// Whether two sums that are not one may be for some number: what is
@@ -492,7 +573,7 @@ impl Sums {
             Some(Ends { least: Some(least), most: Some(most) }) => (most >> 32u32) << 32u32 >= least,
             Some(_) => true,
             None => {
-                let open: Vec<&Option<Rc<HashSet<Value>>>> = apart.values().filter_map(|value| self.open.get(&value)).collect();
+                let open: Vec<&Computed> = apart.values().filter_map(|value| self.open.get(&value)).collect();
                 let of = |value: Value| open.iter().any(|of| of.as_ref().is_none_or(|of| of.contains(&value)));
                 apart.values().all(|value| self.open.contains_key(&value) || self.amounts.has(value) || of(value))
             }
@@ -553,6 +634,18 @@ impl Sums {
     /// And as the higher one.
     pub fn below(&self, high: Value) -> &[(Value, u32)] {
         self.below.get(&high).map_or(&[], |below| below.as_slice())
+    }
+
+    /// The sums with a number that a sum is apart from by a constant alone,
+    /// each with what is added to it for this one.
+    pub fn apart_from(&self, sum: &Sum) -> impl Iterator<Item = (Value, u32)> + use<'_> {
+        let value = match sum.terms[..] {
+            [(value, 1)] => Some((0, value)),
+            _ => None,
+        };
+        let others = self.apart.get(&sum.terms).into_iter().flatten().copied().chain(value);
+        let constant = sum.constant;
+        others.filter(move |(other, _)| *other != constant).map(move |(other, id)| (id, constant.wrapping_sub(other)))
     }
 
     /// The sum that a value is: itself, where it is the number of none.
@@ -752,7 +845,7 @@ impl<'a> Checker<'a> {
             ExprKind::Neg(a) if whole => Sum::default().add(&self.sum(a)?, u32::MAX),
             ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub), a, b) if whole => {
                 let (a, b) = (self.sum(a)?, self.sum(b)?);
-                a.add(&b, if *op == BinOp::Add { 1 } else { u32::MAX })
+                Some(self.sum_of_two(&a, &b, if *op == BinOp::Add { 1 } else { u32::MAX }))
             }
             ExprKind::Binary(BinOp::Mul, a, b) if whole => {
                 let (a, b) = (self.sum(a)?, self.sum(b)?);
@@ -787,7 +880,7 @@ impl<'a> Checker<'a> {
             ExprKind::Offset { base, offset } => self.sum(base)?.add(&Sum::number(*offset), 1),
             ExprKind::Move { base, index, size, back, .. } => {
                 let (base, index) = (self.sum(base)?, self.sum(index)?);
-                base.add(&index, if *back { size.wrapping_neg() } else { *size })
+                Some(self.sum_of_two(&base, &index, if *back { size.wrapping_neg() } else { *size }))
             }
             ExprKind::Data(data) => {
                 let value = match self.sums.data.get(data) {
@@ -809,6 +902,37 @@ impl<'a> Checker<'a> {
             }
             _ => None,
         }
+    }
+
+    /// `a + b * times`. Where that is of too many values, the one that is of
+    /// more is one value in it, its own number, as a variable that holds it
+    /// is one value: so the sum is the same one each time it is written so.
+    pub(super) fn sum_of_two(&mut self, a: &Sum, b: &Sum, times: u32) -> Sum {
+        if let Some(sum) = a.add(b, times) {
+            return sum;
+        }
+        // (a number that each instance has otherwise does not stand in its
+        // place there: an instance has one value fewer, and knows more)
+        if self.sums.moves(a) || self.sums.moves(b) {
+            let of = (self.sum_id(a), self.sum_id(b), times);
+            if let Some(&value) = self.sums.large.get(&of) {
+                return Sum::value(value);
+            }
+            let value = self.make();
+            self.sums.is_open_of(value, &[a, b]);
+            self.sums.large.insert(of, value);
+            return Sum::value(value);
+        }
+        let mut one = |sum: &Sum| {
+            let values = Sum { terms: sum.terms.clone(), constant: 0 };
+            Sum { terms: vec![(self.sum_id(&values), 1)], constant: sum.constant }
+        };
+        let sum = match a.terms.len().cmp(&b.terms.len()) {
+            Ordering::Less => a.add(&one(b), times),
+            Ordering::Equal => one(a).add(&one(b), times),
+            Ordering::Greater => one(a).add(b, times),
+        };
+        sum.expect("one value and fewer than the most are no more than it")
     }
 
     /// The value that is read as a type at an address while memory is what
@@ -886,7 +1010,10 @@ impl<'a> Checker<'a> {
                     },
                 };
                 match start {
-                    Some(start) => end.add(&self.sum(start)?, u32::MAX),
+                    Some(start) => {
+                        let start = self.sum(start)?;
+                        Some(self.sum_of_two(&end, &start, u32::MAX))
+                    }
                     None => Some(end),
                 }
             }
@@ -1075,18 +1202,35 @@ mod tests {
         let a = n.add(&one, u32::MAX).unwrap().add(&one, u32::MAX).unwrap();
         let b = n.add(&one, 1).unwrap().add(&Sum::number(3), u32::MAX).unwrap();
         assert_eq!(a, b);
-        assert_eq!(a.moved(), Some((n.clone(), Err(2))));
-        assert_eq!(n.add(&Sum::number(4), 1).unwrap().moved(), Some((n.clone(), Ok(4))));
-        assert_eq!(n.moved(), None);
-        // n - m - 1 is n - m less 1
-        let difference = n.add(&m, u32::MAX).unwrap();
-        assert_eq!(difference.add(&one, u32::MAX).unwrap().moved(), Some((difference.clone(), Err(1))));
         // at + n - at is n
         assert_eq!(n.add(&m, 1).unwrap().add(&n, u32::MAX).unwrap(), m);
         assert_eq!(n.add(&n, u32::MAX).unwrap().as_number(), Some(0));
         // A product with a constant
         let twice = Sum::default().add(&n.add(&one, 1).unwrap(), 2).unwrap();
         assert_eq!(twice, n.add(&n, 1).unwrap().add(&Sum::number(2), 1).unwrap());
+    }
+
+    /// The sums that one is apart from by a constant: the value that it has
+    /// alone, and those with a number.
+    #[test]
+    fn a_sum_is_apart_from_others_by_a_constant() {
+        let mut sums = Sums::default();
+        let plus = |sum: &Sum, n: u32| sum.add(&Sum::number(n), 1).unwrap();
+        let apart = |sums: &Sums, sum: &Sum| sums.apart_from(sum).collect::<Vec<_>>();
+        let (n, m) = (Sum::value(7), Sum::value(9));
+        let less = |n: u32| n.wrapping_neg();
+        assert_eq!(apart(&sums, &n), []);
+        assert_eq!(apart(&sums, &plus(&n, less(2))), [(7, less(2))]);
+        sums.is_sum(20, &plus(&n, 1));
+        sums.is_sum(21, &plus(&n, 5));
+        assert_eq!(apart(&sums, &n), [(20, less(1)), (21, less(5))]);
+        assert_eq!(apart(&sums, &plus(&n, 1)), [(21, less(4)), (7, 1)]);
+        // n - m - 1 is n - m less 1, and nothing of n
+        let difference = n.add(&m, u32::MAX).unwrap();
+        assert_eq!(apart(&sums, &plus(&difference, less(1))), []);
+        sums.is_sum(22, &difference);
+        assert_eq!(apart(&sums, &plus(&difference, less(1))), [(22, less(1))]);
+        assert_eq!(apart(&sums, &n.add(&n, 1).unwrap()), []);
     }
 
     /// What an open value is computed from is kept once, however often it is
@@ -1119,7 +1263,7 @@ mod tests {
     #[test]
     fn a_sum_is_alike_what_it_is_among_all() {
         let among_all = |sums: &Sums, sum: &Sum| -> Vec<Sum> {
-            let known = sums.of.values().cloned().chain(sums.beside(sum)).chain(sums.open.keys().map(|&value| Sum::value(value)));
+            let known = sums.of.values().cloned().chain(sums.without_number(sum)).chain(sums.open.keys().map(|&value| Sum::value(value)));
             known.filter(|other| sums.may_be_one(other, sum)).collect()
         };
         let sorted = |mut all: Vec<Sum>| {
@@ -1146,9 +1290,20 @@ mod tests {
                 }
             }
         }
+        // (5 is the one number of each instance)
+        let beside_among_all = |sums: &Sums, sum: &Sum| -> Vec<Value> {
+            let times = |sum: &Sum| sum.terms.iter().find(|term| term.0 == 5).map_or(0, |term| term.1);
+            let has_others = sum.values().any(|value| value != 5);
+            let only_it = |apart: Sum| apart.values().all(|value| value == 5);
+            let by_it = |other: &Sum| has_others && times(other) != times(sum) && other.add(sum, u32::MAX).is_some_and(only_it);
+            let all = sums.of.keys().copied().chain(1..=8);
+            all.filter(|&id| by_it(&sums.sum_of(id))).collect::<BTreeSet<_>>().into_iter().collect()
+        };
         let check = |sums: &Sums| {
             for sum in made.iter().chain(&(1..=8).map(Sum::value).collect::<Vec<_>>()) {
                 assert_eq!(sorted(sums.alike(sum)), sorted(among_all(sums, sum)), "{sum:?}");
+                let beside: BTreeSet<Value> = sums.beside(sum).into_iter().collect();
+                assert_eq!(beside.into_iter().collect::<Vec<_>>(), beside_among_all(sums, sum), "{sum:?}");
             }
         };
         check(&sums);
@@ -1161,7 +1316,8 @@ mod tests {
         // alike at all, and what it has beside a number)
         let among: Vec<Value> = (1..next).filter(|id| id % 3 == 0).collect();
         for sum in &made {
-            let asked = |other: &Sum| sums.id(other).is_some_and(|id| among.contains(&id)) || Some(other) == sums.beside(sum).as_ref();
+            let asked =
+                |other: &Sum| sums.id(other).is_some_and(|id| among.contains(&id)) || Some(other) == sums.without_number(sum).as_ref();
             let of_all: Vec<Sum> = sums.alike(sum).into_iter().filter(asked).collect();
             let mut found = sorted(sums.alike_among(sum, Some(&among)));
             found.dedup();
@@ -1179,5 +1335,32 @@ mod tests {
         }
         assert_eq!(sum.add(&Sum::value(99), 1), None);
         assert!(sum.add(&Sum::value(3), 1).is_some());
+    }
+
+    /// A sum of more values than that is the same one each time it is
+    /// written of the same variables: what was compared is known of it, and
+    /// of nothing beside it. So it is with a number of each instance.
+    #[test]
+    fn a_sum_of_too_many_values_is_one_value() {
+        let most = MOST_VALUES as u32;
+        for count in [2, most - 1, most, most + 1, 2 * most, 3 * most] {
+            let values: Vec<String> = (0..count).map(|i| format!("v[{i}]")).collect();
+            let (first, rest) = values.split_at(values.len() / 2);
+            for (head, number) in [("export func f(", "0"), ("func f(comptime n: u32#9, ", "n")] {
+                let refused = |index: &str| {
+                    let source = format!(
+                        "export memory\n{head}s: []u8, v: [{count}]u32, i: u32, j: u32) -> u8 {{\n  let (one, two) = ({}, {})\n  \
+                         let offset = one + two + {number}\n  func at() -> u8 => if offset + i < s.len {{ s[{index}] }} else {{ 0 }}\n  \
+                         let end = offset + 3\n  return 0 when end < 3 || end > s.len\n  return at() + s[end - 1] + s[offset + 2]\n}}\n",
+                        first.join(" + "),
+                        rest.join(" + ")
+                    );
+                    let said = crate::compile(&source, crate::Options::default()).diagnostics;
+                    said.into_iter().map(|d| d.message).collect::<Vec<_>>()
+                };
+                assert_eq!(refused("i + offset"), Vec::<String>::new(), "{count} {head}");
+                assert!(matches!(&refused("j + offset")[..], [said] if said.starts_with("runtime index on []u8")), "{count} {head}");
+            }
+        }
     }
 }
