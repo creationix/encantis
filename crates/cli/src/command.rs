@@ -9,6 +9,7 @@ use std::process::ExitCode;
 use encantis_core::crosses::shared;
 use encantis_core::diag::Severity;
 use encantis_core::load::{path_from, Sources};
+use encantis_core::places::Code;
 use encantis_core::sema::{hir::Program, unchecked::Unchecked};
 use encantis_core::syntax::ast::{Ast, Decl, DeclKind, StmtKind};
 use encantis_core::wasm::{emit::emit, wat, Module};
@@ -17,8 +18,10 @@ use serde_json::json;
 
 use crate::args::{edit_distance, Args};
 use crate::clib::{self, Build, LibOptions};
+use crate::functions::{compare, measure, sizes_of};
 use crate::optimize::{binaryen_version, optimize_by_plan, Mode};
 use crate::sizes::{brotli_size, change, gzip_size};
+use crate::sourcemap::{self, function_names, with_source_map};
 use crate::{COMMAND, VERSION};
 
 /// The commands of the released command that this one does not have yet.
@@ -36,6 +39,9 @@ Commands:
   compile <file> [-o out]         Compile file to WAT
   wasm <file> [-o out] [-O]       Compile file to WASM binary (-O optimizes)
   wasm <file> --release [--size]  Compile to the smallest WASM binary, or fail
+  wasm <file> --functions         List the bytes of each function of the module
+  wasm <file> --compare <old.wasm>, --expect <old.wasm>
+                                  List the functions that differ from another build's
   lib <file> [-o dir] [--checks auto|guard|bounds|none] [--debug]
                                   Compile the release build to a C library with wabt's wasm2c
                                   (installed separately)
@@ -59,10 +65,28 @@ Options:
                   the host is trusted
   --size          With wasm: print unoptimized, optimized, gzip and brotli sizes;
                   without -o, only measure and write no file
+  --functions     With wasm: print the bytes of each function of the module, by its
+                  name in the source, largest first, then those of its data, imports,
+                  exports and the rest, which add up to the file. A function binaryen
+                  inlined is counted in its callers. Without -o, write no file
+  --compare <old.wasm>
+                  With wasm: print the functions whose bytes are not those they are in
+                  another build, each with its bytes before and after, those only in
+                  one of the two, and the totals. Functions are matched by name; a
+                  build has names if it was made with --source-map, and one without
+                  is matched by its exports, its bytes and their order. Without -o,
+                  write no file
+  --expect <old.wasm>
+                  With wasm: --compare, and exit 1 unless the module is the same bytes
+  --source-map    With wasm: also write a source map next to the module (a.wasm.map for
+                  a.wasm), for a browser's DevTools to show, step through and break in the
+                  .ents source. The code is the same as without it, in every mode; the
+                  module also gets its functions' names and the map's address
   --unchecked     With check: list each place of the program that nothing checks, in any
                   build: an index of a many-pointer, a length stated for a slice, a
                   pointer made from a number or to another type, and a cast to a range
-  --json          Output as JSON (for check, --unchecked, test and --size)
+  --json          Output as JSON (for check, --unchecked, test, --size, --functions,
+                  --compare and --expect)
   --checks <mode> With lib: how memory accesses are checked (default auto: guard pages
                   on 64-bit, else bounds checks; none checks no load or store)
   --only <name>   With test: run only the test of this name, as the report prints it, or the
@@ -77,7 +101,7 @@ Options:
   --help          Show this help
   --version       Show the compiler version and the binaryen it optimizes with
 
-Not in this compiler yet: {}; --source-map, --functions, --compare, --expect, -s
+Not in this compiler yet: {}; -s
 ",
         WAITING.join(", ")
     )
@@ -151,6 +175,24 @@ pub fn main(args: Vec<String>) -> ExitCode {
     if let Some(flag) = args.waits {
         return not_yet(flag);
     }
+    let reports = reports(&args);
+    if let Some(flag) = reports.iter().find(|flag| **flag != "--size" && command != "wasm") {
+        return fail(format!("{flag} is for wasm"));
+    }
+    // A map belongs to a .wasm file, and is written next to it
+    if args.source_map {
+        let why = match (&args.output, reports.first()) {
+            _ if command != "wasm" => Some(format!("{command} writes no .wasm file: --source-map is for wasm")),
+            (Some(path), _) if path == "-" || path == "/dev/stdout" => {
+                Some("--source-map writes a file next to the module: give -o a file, not stdout".to_string())
+            }
+            (None, Some(report)) => Some(format!("{report} without -o writes no module for --source-map to map: give -o a file")),
+            _ => None,
+        };
+        if let Some(why) = why {
+            return fail(why);
+        }
+    }
     let Some(input) = args.input.clone() else {
         eprintln!("Error: Missing file argument");
         print!("{}", usage());
@@ -173,6 +215,13 @@ pub fn main(args: Vec<String>) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The flags given that print something about the module: without -o, the
+/// module is only measured then, and no file is written.
+fn reports(args: &Args) -> Vec<&'static str> {
+    let flags = [args.size.then_some("--size"), args.functions.then_some("--functions"), args.other.as_ref().map(|(flag, _)| *flag)];
+    flags.into_iter().flatten().collect()
 }
 
 /// A path made whole from the directory the command runs in, as text: the
@@ -241,6 +290,8 @@ struct Built {
     sources: Sources,
     module: Module,
     program: Program,
+    /// (`Options::places`)
+    places: Vec<Code>,
     /// Its warnings: those of a file in the order of its text, after those of
     /// the files it imports
     warnings: Vec<Said>,
@@ -269,7 +320,7 @@ fn checked(entry: &str, options: Options) -> Result<Built, Vec<Said>> {
     let (errors, warnings) = (said(false), said(true));
     match compiled.module {
         Some(module) if errors.is_empty() => {
-            Ok(Built { sources, module, program: compiled.program, warnings, unchecked: compiled.unchecked })
+            Ok(Built { sources, module, program: compiled.program, places: compiled.places, warnings, unchecked: compiled.unchecked })
         }
         _ => Err(errors),
     }
@@ -367,8 +418,25 @@ fn list_unchecked(built: &Built, as_json: bool) {
 /// Writes a file the user asked for, in a directory that is made where there
 /// is none, or says why not.
 fn write(path: &str, content: &[u8]) -> Result<(), ExitCode> {
-    let made = Path::new(path).parent().map_or(Ok(()), std::fs::create_dir_all);
-    made.and_then(|()| std::fs::write(path, content)).map_err(|e| fail(format!("couldn't write {path}: {e}")))
+    put(path, content).map_err(|e| fail(format!("couldn't write {path}: {e}")))
+}
+
+fn put(path: &str, content: &[u8]) -> std::io::Result<()> {
+    Path::new(path).parent().map_or(Ok(()), std::fs::create_dir_all)?;
+    std::fs::write(path, content)
+}
+
+/// Whether two paths lead to one file, by a link too. One that leads to none
+/// is no other's.
+fn is_one_file(a: &str, b: &str) -> bool {
+    #[cfg(unix)]
+    let is = |path: &str| {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).map(|file| (file.dev(), file.ino())).ok()
+    };
+    #[cfg(not(unix))]
+    let is = |path: &str| std::fs::canonicalize(path).ok();
+    is(a).is_some_and(|a| is(b) == Some(a))
 }
 
 /// A file's name with `.ents` replaced by an ending, which is added where
@@ -393,13 +461,35 @@ fn build(input: &str, args: &Args) -> ExitCode {
     if let Err(ended) = is_there(input) {
         return ended;
     }
+    // The build to compare with is read before anything is written: -o may
+    // name the same file. It is read once, as it may be a pipe
+    // (`--expect <(git show HEAD:game.wasm)`).
+    let old = match &args.other {
+        Some((flag, file)) => match std::fs::read(file) {
+            Ok(bytes) => bytes,
+            Err(_) if !Path::new(file).exists() => return fail(format!("{flag}: File not found: {file}")),
+            Err(_) if Path::new(file).is_dir() => return fail(format!("{flag}: {file} is a directory, not a wasm module")),
+            Err(e) => return fail(format!("{flag}: couldn't read {file}: {e}")),
+        },
+        None => Vec::new(),
+    };
+    let old = match &args.other {
+        Some((flag, file)) => match measure(&old, None) {
+            Ok(measured) => Some((file, measured)),
+            Err(why) => return fail(format!("{flag}: {file} is not a wasm module: {why}")),
+        },
+        None => None,
+    };
     // (ENTS_TESTS: the test build, to read what a test compiles to, and with
     // `proofs` the one that tests its proofs. This command's own, for the
     // work on the compiler.)
     let shown = std::env::var_os("ENTS_TESTS");
     let test_proofs = shown.as_ref().is_some_and(|which| which == "proofs");
-    let options = Options { tests: shown.is_some(), test_proofs, check_host: args.check_host, ..Options::default() };
-    let Built { module, program, .. } = match built(input, options) {
+    // (what a module's functions are called is also known by where their
+    // code is from: binaryen has only their numbers)
+    let places = args.source_map || args.functions || args.other.is_some();
+    let options = Options { tests: shown.is_some(), test_proofs, check_host: args.check_host, places, ..Options::default() };
+    let Built { sources, module, program, places, .. } = match built(input, options) {
         Ok(built) => built,
         Err(ended) => return ended,
     };
@@ -417,14 +507,17 @@ fn build(input: &str, args: &Args) -> ExitCode {
     let unoptimized = emit(&module);
     let mut wasm = unoptimized.clone();
     let mut optimized = None;
+    let mut plan = None;
     // A report without -o writes nothing, and only measures the module
-    let measured = command == "wasm" && args.size && args.output.is_none();
+    let reports = reports(args);
+    let measured = command == "wasm" && !reports.is_empty() && args.output.is_none();
     if let Some(mode) = args.optimize {
         match optimize_by_plan(&unoptimized, mode) {
-            Ok((made, _plan)) => {
+            Ok((made, by)) => {
                 let how = if mode == Mode::Release { " for release" } else { "" };
                 eprintln!("Optimized{how}: {} → {} bytes ({})", unoptimized.len(), made.len(), change(unoptimized.len(), made.len()));
                 wasm = made;
+                plan = by;
                 optimized = Some(mode);
             }
             Err(e) if args.strict_opt => {
@@ -474,37 +567,130 @@ fn build(input: &str, args: &Args) -> ExitCode {
 
     let out_path = match &args.output {
         Some(path) => Some(path.clone()),
-        None if args.size => None,
+        None if measured => None,
         None => Some(beside(input, ".wasm")),
     };
+    let build = sourcemap::Build { sources: &sources, module: &module, places: &places, unoptimized: &unoptimized, wasm: &wasm, plan };
+    let mut mapped = None;
     if let Some(path) = &out_path {
-        if let Err(ended) = write(path, &wasm) {
-            return ended;
+        mapped = match write_mapped(&build, path, args.source_map, old.as_ref().map(|(file, _)| file.as_str())) {
+            Ok(mapped) => mapped,
+            Err(ended) => return ended,
+        };
+        match &mapped {
+            Some(mapped) => eprintln!(
+                "Wrote {} bytes to {path} ({} of them function names and the map's address), and its source map to {path}.map",
+                mapped.len(),
+                mapped.len() - wasm.len()
+            ),
+            None => eprintln!("Wrote {} bytes to {path}", wasm.len()),
         }
-        eprintln!("Wrote {} bytes to {path}", wasm.len());
+    }
+
+    // What is said of the module, as text one report after the other, or as
+    // one JSON object
+    let mut said = serde_json::Map::new();
+    let mut text = Vec::new();
+    if let Some(path) = &out_path {
+        said.insert("file".to_string(), json!(path));
     }
     if args.size {
         let (gzip, brotli) = (gzip_size(&wasm), brotli_size(&wasm));
-        if args.json {
-            let mut said = serde_json::Map::new();
-            if let Some(path) = &out_path {
-                said.insert("file".to_string(), json!(path));
-            }
-            said.insert("unoptimized".to_string(), json!(unoptimized.len()));
-            said.insert("optimized".to_string(), json!(optimized.map(|_| wasm.len())));
-            said.insert("gzip".to_string(), json!(gzip));
-            said.insert("brotli".to_string(), json!(brotli));
-            println!("{}", serde_json::Value::Object(said));
-        } else {
-            println!("unoptimized  {}", unoptimized.len());
-            if optimized.is_some() {
-                println!("optimized    {}  {}", wasm.len(), change(unoptimized.len(), wasm.len()));
-            }
-            println!("gzip         {gzip}");
-            println!("brotli       {brotli}");
+        said.insert("unoptimized".to_string(), json!(unoptimized.len()));
+        said.insert("optimized".to_string(), json!(optimized.map(|_| wasm.len())));
+        said.insert("gzip".to_string(), json!(gzip));
+        said.insert("brotli".to_string(), json!(brotli));
+        let mut lines = vec![format!("unoptimized  {}", unoptimized.len())];
+        if optimized.is_some() {
+            lines.push(format!("optimized    {}  {}", wasm.len(), change(unoptimized.len(), wasm.len())));
+        }
+        lines.push(format!("gzip         {gzip}"));
+        lines.push(format!("brotli       {brotli}"));
+        // (what is written, where it is more than was measured)
+        if let Some(mapped) = &mapped {
+            said.insert("mapped".to_string(), json!(mapped.len()));
+            lines.push(format!(
+                "mapped       {}  written, with function names and the map's address; the sizes above are without them",
+                mapped.len()
+            ));
+        }
+        text.push(lines.join("\n"));
+    }
+    let mut differs = None;
+    if args.functions || old.is_some() {
+        // The functions of the module as it is written, by the names they
+        // have in the source: a module with a map has them in it
+        let names = match &mapped {
+            Some(_) => None,
+            None => function_names(&build)
+                .map_err(|why| eprintln!("Warning: the functions are listed by their numbers, as their names couldn't be found: {why}"))
+                .ok(),
+        };
+        let module = match measure(mapped.as_deref().unwrap_or(&wasm), names.as_deref()) {
+            Ok(module) => module,
+            Err(why) => return fail(format!("the module couldn't be measured: {why}")),
+        };
+        if args.functions {
+            let sizes = sizes_of(&module);
+            said.extend(sizes.json());
+            text.push(sizes.text());
+        }
+        if let Some((file, old)) = &old {
+            let comparison = compare(old, &module);
+            said.insert("compare".to_string(), comparison.json(file));
+            text.push(comparison.text(file));
+            differs = (!comparison.same).then_some(file);
         }
     }
-    ExitCode::SUCCESS
+    if !reports.is_empty() {
+        println!("{}", if args.json { serde_json::Value::Object(said).to_string() } else { text.join("\n\n") });
+    }
+    match (differs, &args.other) {
+        (Some(file), Some(("--expect", _))) => fail(format!("the module is not the bytes of {file}")),
+        _ => ExitCode::SUCCESS,
+    }
+}
+
+/// Writes the module, and with it its source map where one is asked for:
+/// what is written of it then. The module is the build without a map, so it
+/// is written also where no map can be, without the map's address. `old` is
+/// the build that it is compared with.
+fn write_mapped(build: &sourcemap::Build, path: &str, asked: bool, old: Option<&str>) -> Result<Option<Vec<u8>>, ExitCode> {
+    const REPORT: &str = "Please report this, with the program if you can: https://github.com/creationix/encantis/issues";
+    if !asked {
+        return write(path, build.wasm).map(|()| None);
+    }
+    let map_path = format!("{path}.map");
+    // (nobody names the map's file: one that was read is not written over,
+    // and not taken away)
+    let read = build.sources.files.iter().map(|file| file.path.as_str()).chain(old).chain([path]);
+    if let Some(file) = read.into_iter().find(|file| is_one_file(file, &map_path)) {
+        eprintln!("Warning: couldn't write the source map, and the module is written without one: {map_path} is {file}");
+        return write(path, build.wasm).map(|()| None);
+    }
+    let mapped = with_source_map(build, &resolve(path));
+    match &mapped {
+        Ok(mapped) if mapped.partial.is_empty() => {}
+        Ok(mapped) => eprintln!(
+            "Warning: the source map leaves out code of {}, which couldn't be matched with its source. {REPORT}",
+            mapped.partial.join(", ")
+        ),
+        Err(why) => eprintln!("Warning: no source map could be made, and the module is written without one: {why}. {REPORT}"),
+    }
+    write(path, mapped.as_ref().map_or(build.wasm, |mapped| &mapped.wasm))?;
+    let Ok(mapped) = mapped else {
+        // (an older build's map is not this module's)
+        let _ = std::fs::remove_file(&map_path);
+        return Ok(None);
+    };
+    match put(&map_path, mapped.map.as_bytes()) {
+        Ok(()) => Ok(Some(mapped.wasm)),
+        Err(e) => {
+            eprintln!("Warning: couldn't write the source map, and the module is written without one: {e}");
+            let _ = std::fs::remove_file(&map_path);
+            write(path, build.wasm).map(|()| None)
+        }
+    }
 }
 
 /// `run`: a WASI program, compiled or taken as the `.wasm` it is, run with
@@ -805,5 +991,22 @@ mod tests {
         assert_eq!(beside("dir/a.ents", ".wasm"), "dir/a.wasm");
         assert_eq!(beside("dir/a.ents", "-lib"), "dir/a-lib");
         assert_eq!(beside("a.txt", ".wasm"), "a.txt.wasm");
+    }
+
+    #[test]
+    fn an_old_map_does_not_stay_beside_a_module_with_none() {
+        let dir = std::env::temp_dir().join(format!("ents-no-map-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str| dir.join(name).to_str().unwrap().to_string();
+        std::fs::write(file("a.ents"), "export func f() -> u32 => 1").unwrap();
+        std::fs::write(file("a.wasm.map"), "{}").unwrap();
+        let Ok(Built { sources, module, .. }) = built(&file("a.ents"), Options::default()) else { panic!("it compiles") };
+        let wasm = emit(&module);
+        // (built without places: what a map needs is not there)
+        let build = sourcemap::Build { sources: &sources, module: &module, places: &[], unoptimized: &wasm, wasm: &wasm, plan: None };
+        let mapped = write_mapped(&build, &file("a.wasm"), true, None);
+        let (there, map) = (std::fs::read(file("a.wasm")).unwrap(), Path::new(&file("a.wasm.map")).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(matches!(mapped, Ok(None)) && there == wasm && !map);
     }
 }

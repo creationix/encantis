@@ -122,6 +122,40 @@ export func ranged(i: u32#7) -> u32 => i
 export func branded(id: Id) -> u32 => id as u32
 "#;
 
+/// Two functions alike but for a number, which binaryen makes one of.
+#[cfg(feature = "binaryen")]
+const ALIKE: &str = r#"export memory 1
+
+func mixed(p: *mut [64]u32, n: u32) {
+  for i in 64 {
+    let x = p[i]
+    p[i] = (x ^ (x >> 13)) * 1540483477 + n / (x | 1)
+    if x % 7 == 3 { p[i] += n * x }
+    if x % 11 == 5 { p[i] ^= n + x }
+  }
+}
+func blended(p: *mut [64]u32, n: u32) {
+  for i in 64 {
+    let x = p[i]
+    p[i] = (x ^ (x >> 13)) * 1640531527 + n / (x | 1)
+    if x % 7 == 3 { p[i] += n * x }
+    if x % 11 == 5 { p[i] ^= n + x }
+  }
+}
+export func first(a: u32, n: u32) {
+  let p = a as *mut [64]u32
+  mixed(p, n)
+  mixed(p, n + 1)
+  mixed(p, n + 2)
+}
+export func second(a: u32, n: u32) {
+  let p = a as *mut [64]u32
+  blended(p, n)
+  blended(p, n + 1)
+  blended(p, n + 3)
+}
+"#;
+
 /// A program of several files (reference 7.1), under `several`: its entry,
 /// and what is wrong with others there.
 const SEVERAL: &[(&str, &str)] = &[
@@ -261,6 +295,50 @@ const LINES: &[&[&str]] = &[
     &["test", "several/lost.ents", "several/wrong.ents"],
     &["run", "several/main.ents"],
     &["run", "several/lost.ents"],
+    &["wasm", "a.ents", "--functions"],
+    &["wasm", "a.ents", "--functions", "--json"],
+    &["wasm", "a.ents", "--functions", "--size", "-o", "f.wasm"],
+    &["wasm", "a.ents", "--functions", "--size", "--json"],
+    &["wasm", "several/main.ents", "--functions"],
+    &["wasm", "trusted.ents", "--check-host", "--functions"],
+    &["wasm", "a.ents", "--compare", "f.wasm"],
+    &["wasm", "a.ents", "--compare", "several.wasm"],
+    &["wasm", "a.ents", "--compare", "several.wasm", "--json"],
+    &["wasm", "several/main.ents", "--compare", "f.wasm", "--functions", "--size"],
+    &["wasm", "several/main.ents", "--compare", "f.wasm", "--functions", "--size", "--json"],
+    &["wasm", "a.ents", "--expect", "f.wasm"],
+    &["wasm", "a.ents", "--expect", "f.wasm", "--json"],
+    &["wasm", "a.ents", "--expect", "several.wasm"],
+    &["wasm", "a.ents", "--expect", "several.wasm", "--json"],
+    &["wasm", "a.ents", "--expect", "several.wasm", "-o", "expected.wasm"],
+    &["wasm", "a.ents", "--expect", "missing.wasm"],
+    &["wasm", "a.ents", "--compare", "a.ents"],
+    &["wasm", "a.ents", "--compare"],
+    &["wasm", "a.ents", "--compare", "f.wasm", "--expect", "f.wasm"],
+    &["wasm", "a.ents", "--compare", "f.wasm", "--compare", "f.wasm"],
+    &["wasm", "a.ents", "--function"],
+    &["compile", "a.ents", "--functions"],
+    &["check", "a.ents", "--compare", "f.wasm"],
+    &["test", "a.ents", "--expect", "f.wasm"],
+    &["wasm", "err.ents", "--expect", "f.wasm"],
+    &["wasm", "a.ents", "--source-map"],
+    &["wasm", "a.ents", "--source-map", "-o", "new/map %.wasm"],
+    &["wasm", "several/main.ents", "--source-map", "-o", "maps/several.wasm"],
+    &["wasm", "trusted.ents", "--source-map", "--check-host", "-o", "maps/host.wasm", "--size", "--json"],
+    &["wasm", "a.ents", "--source-map", "-o", "maps/a.wasm", "--functions", "--size"],
+    &["wasm", "a.ents", "--source-map", "-o", "maps/a.wasm", "--functions", "--compare", "f.wasm", "--json"],
+    &["wasm", "several/main.ents", "--compare", "maps/a.wasm"],
+    &["wasm", "several/main.ents", "--source-map", "-o", "maps/b.wasm", "--compare", "maps/a.wasm"],
+    &["wasm", "a.ents", "--source-map", "-o", "-"],
+    &["wasm", "a.ents", "--source-map", "--size"],
+    &["wasm", "a.ents", "--source-map", "--functions"],
+    &["wasm", "marked.ents", "--source-map", "-o", "maps/marked.wasm"],
+    &["check", "marked-err.ents"],
+    &["check", "marked-err.ents", "--json"],
+    &["wasm", "a.ents", "--source-map", "--expect", "f.wasm"],
+    &["compile", "a.ents", "--source-map"],
+    &["lib", "a.ents", "--source-map"],
+    &["wasm", "err.ents", "--source-map"],
 ];
 
 /// With binaryen in this build: the optimized builds, and the library of
@@ -273,6 +351,20 @@ const OPTIMIZED: &[&[&str]] = &[
     &["lib", "a.ents", "-o", "release"],
     &["lib", "a.ents", "-O", "--checks", "bounds", "-o", "oz"],
     &["lib", "unused.ents", "-o", "unused"],
+    &["wasm", "a.ents", "-O", "--functions", "--size"],
+    &["wasm", "several/main.ents", "--release", "--functions", "--json", "-o", "f.wasm"],
+    &["wasm", "a.ents", "--release", "--compare", "r.wasm"],
+    &["wasm", "a.ents", "--release", "--expect", "r.wasm"],
+    &["wasm", "a.ents", "--release", "--expect", "o.wasm"],
+    &["wasm", "several/main.ents", "--release", "--compare", "r.wasm"],
+    &["wasm", "several/main.ents", "--release", "--compare", "r.wasm", "--json"],
+    &["wasm", "a.ents", "-O", "--source-map", "-o", "maps/o.wasm"],
+    &["wasm", "a.ents", "--release", "--source-map", "-o", "maps/r.wasm", "--functions", "--size"],
+    &["wasm", "several/main.ents", "-O", "--source-map", "-o", "maps/so.wasm"],
+    &["wasm", "several/main.ents", "--release", "--source-map", "-o", "maps/sr.wasm", "--compare", "maps/r.wasm"],
+    &["wasm", "alike.ents", "--release", "--functions"],
+    &["wasm", "alike.ents", "-O", "--source-map", "-o", "maps/alike.wasm", "--functions", "--json"],
+    &["wasm", "trusted.ents", "--strict-opt", "--source-map", "--check-host", "-o", "maps/host.wasm", "--functions", "--json"],
 ];
 #[cfg(not(feature = "binaryen"))]
 const OPTIMIZED: &[&[&str]] = &[];
@@ -291,6 +383,11 @@ fn files(dir: &Path) {
     std::fs::write(dir.join("unused.ents"), UNUSED).unwrap();
     let word = "export memory\nexport func at(p: [*]u32, i: u32) -> u32 {\n  return p[i]\n}\nexport func cell(n: u32) -> *u8 => n as *u8\n";
     std::fs::write(dir.join("word.ents"), word).unwrap();
+    // (with a byte order mark)
+    std::fs::write(dir.join("marked.ents"), "\u{feff}export func f(a: u32, b: u32) -> u32 => a / b\n").unwrap();
+    std::fs::write(dir.join("marked-err.ents"), "\u{feff}func f(a: u32) -> u32 => a / c\n").unwrap();
+    #[cfg(feature = "binaryen")]
+    std::fs::write(dir.join("alike.ents"), ALIKE).unwrap();
     std::fs::write(dir.join("err.ents"), "func f(a: i32) -> i64 => a + nope\n\nfunc g() -> i32 => 1.5\n").unwrap();
     std::fs::write(dir.join("none.ents"), "export func g(a: i32) -> i32 => a\n").unwrap();
     // Two to format, one that ends where it is being typed

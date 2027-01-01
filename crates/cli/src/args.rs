@@ -27,6 +27,11 @@ pub struct Args {
     /// `test --test-proofs`: this command's own
     pub test_proofs: bool,
     pub size: bool,
+    pub functions: bool,
+    pub source_map: bool,
+    /// The build to compare with: the flag that names it, `--compare` or
+    /// `--expect`, and the file
+    pub other: Option<(&'static str, String)>,
     pub checks: Checks,
     pub name: Option<String>,
     pub only: Vec<String>,
@@ -148,6 +153,16 @@ pub fn parse(args: Vec<String>) -> Result<Args, String> {
             Arg::Long("strict-opt") => out.strict_opt = true,
             Arg::Long("size") => out.size = true,
             Arg::Long("unchecked") => out.unchecked = true,
+            Arg::Long("functions") => out.functions = true,
+            Arg::Long("source-map") => out.source_map = true,
+            Arg::Long(flag @ ("compare" | "expect")) => {
+                let flag = if flag == "compare" { "--compare" } else { "--expect" };
+                match &out.other {
+                    Some((other, _)) if *other == flag => return Err(format!("{flag} takes one file")),
+                    Some(_) => return Err("--expect compares too: give one of --compare and --expect".to_string()),
+                    None => out.other = Some((flag, value(&mut parser, flag)?)),
+                }
+            }
             Arg::Long("help") => out.help = true,
             Arg::Long("checks") => {
                 let mode = value(&mut parser, "--checks")?;
@@ -165,13 +180,6 @@ pub fn parse(args: Vec<String>) -> Result<Args, String> {
             Arg::Long("wasm2c-runtime") => out.wasm2c_runtime = Some(value(&mut parser, "--wasm2c-runtime")?),
             // What the released command has and this one waits for: each is
             // read as it is there, and refused once all are read
-            Arg::Long("functions") => out.waits = out.waits.or(Some("--functions")),
-            Arg::Long("source-map") => out.waits = out.waits.or(Some("--source-map")),
-            Arg::Long(flag @ ("compare" | "expect")) => {
-                let flag = if flag == "compare" { "--compare" } else { "--expect" };
-                value(&mut parser, flag)?;
-                out.waits = out.waits.or(Some(flag));
-            }
             Arg::Short('s') | Arg::Long("start") => {
                 if parser.value().ok().and_then(|v| v.into_string().ok()).is_none_or(|rule| rule.starts_with('-')) {
                     return Err("-s/--start requires a rule name".to_string());
@@ -261,9 +269,19 @@ mod tests {
 
     #[test]
     fn a_flag_that_waits_is_read_and_remembered() {
-        let args = read("wasm a.ents --compare old.wasm --source-map").unwrap();
-        assert_eq!((args.input.as_deref(), args.waits), (Some("a.ents"), Some("--compare")));
-        assert_eq!(read("wasm a.ents --compare").unwrap_err(), "--compare requires a value");
+        let args = read("check a.ents --start Expr").unwrap();
+        assert_eq!((args.input.as_deref(), args.waits), (Some("a.ents"), Some("-s")));
+    }
+
+    #[test]
+    fn one_file_is_compared_with() {
+        let args = read("wasm --compare old.wasm a.ents --source-map --functions").unwrap();
+        assert_eq!((args.input.as_deref(), args.other), (Some("a.ents"), Some(("--compare", "old.wasm".to_string()))));
+        assert!(args.source_map && args.functions);
+        let said = |line: &str| read(line).unwrap_err();
+        assert_eq!(said("wasm a.ents --compare"), "--compare requires a value");
+        assert_eq!(said("wasm a.ents --expect x --expect y"), "--expect takes one file");
+        assert_eq!(said("wasm a.ents --expect x --compare y"), "--expect compares too: give one of --compare and --expect");
     }
 
     #[test]

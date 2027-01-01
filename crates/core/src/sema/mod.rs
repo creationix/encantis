@@ -37,5 +37,5 @@ mod widened;
 pub mod worked;
 mod writes;
 
-pub use check::{check, Checked, Options, MAX_PUT_IN, MAX_TAKEN_IN, PUT_IN};
+pub use check::{check, check_placed, Checked, Options, MAX_PUT_IN, MAX_TAKEN_IN, PUT_IN};
 pub use values::MAX_REGISTERS;

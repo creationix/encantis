@@ -8,6 +8,7 @@ pub mod wat;
 
 use crate::sema::hir::Blame;
 pub use crate::sema::types::ValType;
+use crate::span::Span;
 
 #[derive(Debug, Default)]
 pub struct Module {
@@ -21,6 +22,9 @@ pub struct Module {
     /// Of a test build: what its runner says of it, which is no part of
     /// its bytes
     pub report: Report,
+    /// Of a module that is lowered for a source map (`Instr::At`): where
+    /// each of its functions is declared, none for one the compiler adds
+    pub declared: Vec<Option<u32>>,
 }
 
 /// What the runner of a test build needs to say what failed (reference
@@ -294,6 +298,31 @@ pub enum Instr {
     /// Returns what the instructions before it left
     Return,
     Unreachable,
+    /// An instruction, and the place in the source that it is for, and all
+    /// that is in it but what has a place of its own. No instruction of its
+    /// own, and only in a module that is lowered for a source map, of which
+    /// nothing else is made: what looks at the shape of code looks past it
+    /// (`bare`).
+    At(Mark, Box<Instr>),
+}
+
+/// A place in the source, as lowering says it (`places` finds it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Mark {
+    /// Where a statement starts, or a condition, a deferred call or the
+    /// value that a block gives
+    Statement(u32),
+    /// What an expression is from: its operator, where it is written in the
+    /// middle of it, and else where it starts (`places`)
+    Expr(Span),
+    /// The same of one that a cast or a `??` may have left as it is: of
+    /// what is in that
+    Within(Span),
+    /// The same of a call, which also a name after a dot may have left so:
+    /// `f().ptr`
+    Call(Span),
+    /// What comes after an operand that ends here
+    After(u32),
 }
 
 macro_rules! ops {
@@ -464,23 +493,53 @@ impl Instr {
     pub fn select(a: Instr, b: Instr, test: Instr) -> Instr {
         Instr::Op(Op::Select, vec![a, b, test])
     }
+    /// The instruction without the places around it.
+    pub fn bare(&self) -> &Instr {
+        let mut bare = self;
+        while let Instr::At(_, inner) = bare {
+            bare = inner;
+        }
+        bare
+    }
+    pub fn bare_mut(&mut self) -> &mut Instr {
+        match self {
+            Instr::At(_, inner) => inner.bare_mut(),
+            bare => bare,
+        }
+    }
+    /// The same, and the places, the outermost first: `at` puts them around
+    /// what is made of it.
+    pub fn open(self) -> (Vec<Mark>, Instr) {
+        let (mut marks, mut bare) = (Vec::new(), self);
+        while let Instr::At(mark, inner) = bare {
+            marks.push(mark);
+            bare = *inner;
+        }
+        (marks, bare)
+    }
+    pub fn at(self, marks: &[Mark]) -> Instr {
+        marks.iter().rev().fold(self, |inner, &mark| Instr::At(mark, Box::new(inner)))
+    }
     /// A read of a local, a global or a constant: free to repeat.
     pub fn is_plain_read(&self) -> bool {
         matches!(
-            self,
+            self.bare(),
             Instr::LocalGet(_) | Instr::GlobalGet(_) | Instr::I32Const(_) | Instr::I64Const(_) | Instr::F32Const(_) | Instr::F64Const(_)
         )
     }
-    /// Calls `visit` on this instruction and every one inside it.
+    /// Calls `visit` on this instruction and every one inside it. (Not on a
+    /// place, which is none.)
     pub fn walk(&self, visit: &mut dyn FnMut(&Instr)) {
-        visit(self);
+        if !matches!(self, Instr::At(..)) {
+            visit(self);
+        }
         let all = |list: &[Instr], visit: &mut dyn FnMut(&Instr)| {
             for i in list {
                 i.walk(visit);
             }
         };
         match self {
-            Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) | Instr::BrIf(_, a) => a.walk(visit),
+            Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) | Instr::BrIf(_, a) | Instr::At(_, a) => a.walk(visit),
             Instr::Op(_, args) | Instr::Call(_, args) | Instr::Mem(_, _, args) | Instr::Bulk(_, args) => all(args, visit),
             Instr::Block { body, .. } | Instr::Loop { body, .. } | Instr::Seq(_, body) | Instr::Beside(body) => all(body, visit),
             Instr::If { cond, then, otherwise, .. } => {
@@ -528,7 +587,7 @@ impl Instr {
                 Instr::Return => true,
                 Instr::Br(label) => !own.contains(&&**label),
                 Instr::BrIf(label, cond) => !own.contains(&&**label) || leaves(cond, own),
-                Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) => leaves(a, own),
+                Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) | Instr::At(_, a) => leaves(a, own),
                 Instr::Op(_, args) | Instr::Call(_, args) | Instr::Mem(_, _, args) | Instr::Bulk(_, args) => any(args, own),
                 Instr::Seq(_, body) | Instr::Beside(body) => any(body, own),
                 Instr::Block { label, body, .. } | Instr::Loop { label, body, .. } => labelled(label, body, own),
@@ -550,27 +609,63 @@ impl Instr {
     /// Calls `visit` on this instruction and every one inside it, for it to
     /// put another in its place.
     pub fn walk_mut(&mut self, visit: &mut dyn FnMut(&mut Instr)) {
-        visit(self);
-        let all = |list: &mut [Instr], visit: &mut dyn FnMut(&mut Instr)| {
-            for i in list {
-                i.walk_mut(visit);
+        if !matches!(self, Instr::At(..)) {
+            visit(self);
+        }
+        self.parts_mut(&mut |part| part.walk_mut(visit));
+    }
+
+    /// Whether two pieces of code are the same, wherever in the source each
+    /// part of them is from.
+    pub fn is_same(&self, other: &Instr) -> bool {
+        let all = |a: &[Instr], b: &[Instr]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.is_same(b));
+        match (self.bare(), other.bare()) {
+            (Instr::LocalSet(i, a), Instr::LocalSet(j, b))
+            | (Instr::LocalTee(i, a), Instr::LocalTee(j, b))
+            | (Instr::GlobalSet(i, a), Instr::GlobalSet(j, b)) => i == j && a.is_same(b),
+            (Instr::BrIf(i, a), Instr::BrIf(j, b)) => i == j && a.is_same(b),
+            (Instr::Op(i, a), Instr::Op(j, b)) => i == j && all(a, b),
+            (Instr::Call(i, a), Instr::Call(j, b)) | (Instr::Seq(i, a), Instr::Seq(j, b)) => i == j && all(a, b),
+            (Instr::Mem(i, at, a), Instr::Mem(j, there, b)) => (i, at) == (j, there) && all(a, b),
+            (Instr::Bulk(i, a), Instr::Bulk(j, b)) => i == j && all(a, b),
+            (Instr::Beside(a), Instr::Beside(b)) => all(a, b),
+            (Instr::Block { label, result, body }, Instr::Block { label: l, result: r, body: b })
+            | (Instr::Loop { label, result, body }, Instr::Loop { label: l, result: r, body: b }) => {
+                (label, result) == (l, r) && all(body, b)
             }
-        };
+            (Instr::If { label, result, cond, then, otherwise }, Instr::If { label: l, result: r, cond: c, then: t, otherwise: o }) => {
+                (label, result) == (l, r) && cond.is_same(c) && all(then, t) && all(otherwise, o)
+            }
+            (Instr::Chain { result, arms, otherwise }, Instr::Chain { result: r, arms: others, otherwise: o }) => {
+                let alike = arms.len() == others.len() && arms.iter().zip(others).all(|((a, then), (b, t))| a.is_same(b) && all(then, t));
+                result == r && alike && all(otherwise, o)
+            }
+            // (a 0 is not a -0, and a NaN is the one it is)
+            (Instr::F32Const(a), Instr::F32Const(b)) => a.to_bits() == b.to_bits(),
+            (Instr::F64Const(a), Instr::F64Const(b)) => a.to_bits() == b.to_bits(),
+            // (these hold no instruction)
+            (a, b) => a == b,
+        }
+    }
+
+    /// Calls `visit` on each instruction that this one holds.
+    fn parts_mut(&mut self, visit: &mut dyn FnMut(&mut Instr)) {
         match self {
-            Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) | Instr::BrIf(_, a) => a.walk_mut(visit),
-            Instr::Op(_, args) | Instr::Call(_, args) | Instr::Mem(_, _, args) | Instr::Bulk(_, args) => all(args, visit),
-            Instr::Block { body, .. } | Instr::Loop { body, .. } | Instr::Seq(_, body) | Instr::Beside(body) => all(body, visit),
+            Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) | Instr::BrIf(_, a) | Instr::At(_, a) => visit(a),
+            Instr::Op(_, args) | Instr::Call(_, args) | Instr::Mem(_, _, args) | Instr::Bulk(_, args) => args.iter_mut().for_each(visit),
+            Instr::Block { body, .. } | Instr::Loop { body, .. } | Instr::Seq(_, body) | Instr::Beside(body) => {
+                body.iter_mut().for_each(visit)
+            }
             Instr::If { cond, then, otherwise, .. } => {
-                cond.walk_mut(visit);
-                all(then, visit);
-                all(otherwise, visit);
+                visit(cond);
+                then.iter_mut().chain(otherwise).for_each(visit);
             }
             Instr::Chain { arms, otherwise, .. } => {
                 for (cond, then) in arms {
-                    cond.walk_mut(visit);
-                    all(then, visit);
+                    visit(cond);
+                    then.iter_mut().for_each(&mut *visit);
                 }
-                all(otherwise, visit);
+                otherwise.iter_mut().for_each(visit);
             }
             // (these hold no instruction)
             Instr::I32Const(_)
@@ -596,5 +691,34 @@ impl Instr {
                 *n = to[*n as usize];
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn code_is_the_same_wherever_it_is_from() {
+        let at = |at: u32, code: Instr| Instr::At(Mark::Statement(at), Box::new(code));
+        let choice = |place: u32, n: i32, x: f64| {
+            let then = vec![at(place, Instr::I32Const(n)), Instr::Br("out".to_string())];
+            let block = Instr::Block {
+                label: "out".to_string(),
+                result: vec![ValType::I32],
+                body: vec![at(place, Instr::F64Const(x)), Instr::Drop],
+            };
+            let test = Instr::op1(Op::I32Eqz, at(place, Instr::LocalGet(0)));
+            at(place, Instr::If { label: None, result: vec![ValType::I32], cond: Box::new(test), then, otherwise: vec![block] })
+        };
+        assert!(choice(1, 7, 0.0).is_same(&choice(2, 7, 0.0)));
+        assert!(choice(1, 7, f64::NAN).is_same(choice(2, 7, f64::NAN).bare()));
+        assert!(!choice(1, 7, 0.0).is_same(&choice(1, 8, 0.0)));
+        assert!(!choice(1, 7, 0.0).is_same(&choice(1, 7, -0.0)));
+        // One with more in it, of another kind, and with another number
+        let sum = |parts: &[i32]| Instr::Seq(1, parts.iter().map(|n| Instr::I32Const(*n)).collect());
+        assert!(sum(&[1, 2]).is_same(&sum(&[1, 2])) && !sum(&[1, 2]).is_same(&sum(&[1])));
+        assert!(!sum(&[1]).is_same(&Instr::Beside(vec![Instr::I32Const(1)])));
+        assert!(!Instr::LocalGet(0).is_same(&Instr::GlobalGet(0)) && !Instr::LocalGet(0).is_same(&Instr::LocalGet(1)));
     }
 }

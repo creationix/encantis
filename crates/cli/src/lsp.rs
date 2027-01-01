@@ -124,7 +124,7 @@ fn answer(request: &Value) -> Value {
 fn read(path: &Path) -> Option<Value> {
     let bytes = std::fs::read(path).ok()?;
     let is = std::fs::canonicalize(path).ok()?;
-    Some(json!({ "text": String::from_utf8_lossy(&bytes), "uri": uri_of(&is) }))
+    Some(json!({ "text": crate::program::text_of(&bytes), "uri": uri_of(&is) }))
 }
 
 /// The path of a `file:` URI: `file:///a`, and on Windows `file:///c:/a` and
