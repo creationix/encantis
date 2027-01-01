@@ -96,7 +96,8 @@ impl<'a> Checker<'a> {
             let hint = if fits { format!(": declare comptime {name}: {}", needed.name()) } else { String::new() };
             return Some((at, format!("{shown} is not a value of the type parameter {name}{of}, which may be no number{hint}")));
         };
-        if let (LitSet::Ints(_), Some(Class::Float)) = (set, class) {
+        let held = matches!(set, LitSet::Ints(values) if numbers.iter().all(|&ty| super::expr::floats_hold(self.types(), values, ty)));
+        if let (true, Some(Class::Float)) = (held, class) {
             return Some((at, format!("integer literal at the type parameter {name}: {}", as_floats(value))));
         }
         if let Some(&outside) = numbers.iter().find(|&&ty| !self.in_range(set, ty)) {

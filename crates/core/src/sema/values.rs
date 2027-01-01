@@ -1635,19 +1635,15 @@ impl<'a> Checker<'a> {
             let at = order.as_ref().map_or(index, |order| order[index] as usize);
             let others = || parts.iter().enumerate().filter(|&(i, _)| i != at).map(|(_, part)| part);
             if others().all(|part| !matches!(part.ty, Ty::Is(ty) if self.types().literal(ty))) {
-                let refused: Vec<(u32, String)> = others()
-                    .filter_map(|part| match &part.ty {
-                        Ty::Lit(set @ LitSet::Ints(_)) => self.literal_problem(part, set, TyId::I32, Taken::Nothing),
-                        _ => None,
-                    })
-                    .collect();
-                if !refused.is_empty() {
-                    refused.into_iter().for_each(|(at, message)| self.error(at, message));
-                    return Expr::error(span);
-                }
+                let mut others: Vec<Expr> = others().cloned().collect();
                 let mut picked = parts[at].clone();
                 picked.span = span;
-                if let Some(number) = self.constant_value(&picked) {
+                let refused = others.iter_mut().map(|part| !self.settle_default(part)).filter(|refused| *refused).count();
+                if refused > 0 {
+                    return Expr::error(span);
+                }
+                // (one with no type yet is computed in the type it takes)
+                if let Some(number) = self.constant_value(&picked).filter(|_| matches!(picked.ty, Ty::Is(_))) {
                     picked.kind = ExprKind::Const(number);
                 }
                 return picked;
@@ -1992,7 +1988,7 @@ impl<'a> Checker<'a> {
 
     /// What a name stands for in a message that writes an expression out:
     /// the value of a def, which is put in where the def is named.
-    fn def_written(&self, e: ExprId) -> Option<ExprId> {
+    pub(super) fn def_written(&self, e: ExprId) -> Option<ExprId> {
         let ast::ExprKind::Ident(name) = &self.ast.expr(e).kind else { return None };
         let local = matches!(self.scoped(&name.text), Some((super::check::Named::Local { .. }, ..)));
         match (local, self.visible_symbol(&name.text)) {

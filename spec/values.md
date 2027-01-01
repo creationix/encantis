@@ -11303,6 +11303,48 @@ array elements must agree (widen 1:u8 or give this element a type): cannot assig
 array elements must agree (widen 1:u8 or give this element a type): cannot assign int(256) to u8
 ```
 
+A literal too large for the `i32` it is by default says which type to write: one that holds the elements beside it too. Of a number that is computed it is the literals that get one, also where the result fits.
+
+```ents
+def all = 0xffffffff
+func f() { let v = [all, -1] }
+func g() { let v = ([1, -5], [all]) }
+func h() { let v = [5000000000, -1][0] }
+func i() -> i32 { let a = 5000000000 - 5000000000  return a }
+func j() -> i32 { let a = (5000000000 - 5000000000, 1).0  return a }
+func k() -> i32 { let a: i32 = 5000000000 - 5000000000  return a }
+func l(comptime T: int) -> T => 4294967295 as T
+```
+
+```errors
+4294967295 doesn't fit i32: write 4294967295:i64
+4294967295 doesn't fit i32: write 4294967295:i64
+5000000000 doesn't fit i32: write a type on the literals it is computed from
+5000000000 doesn't fit i32: write a type on the literals it is computed from
+5000000000 doesn't fit i32: write a type on the literals it is computed from
+5000000000 doesn't fit i32: write a type on the literals it is computed from
+5000000000 doesn't fit i32: write a type on the literals it is computed from
+5000000000 doesn't fit i32
+5000000000 doesn't fit i32
+4294967295 doesn't fit i32: write (4294967295:u32) as T
+```
+
+An integer that no number of a float type is near is no float of it, however it is written.
+
+```ents
+func f() -> f32 => 340282366920938463463374607431768211456
+func g(c: bool) -> f32 => if c { 1 } else { 1 << 128 }
+func h(comptime T: float) -> T => 1 << 128
+func i(comptime T: float) -> T => 3
+```
+
+```errors
+integer literal at f32: the type holds no number that large
+integer literal at f32: the type holds no number that large
+340282366920938463463374607431768211456 is not a value of every type T: float may be, such as f32
+integer literal at the type parameter T: write 3.0
+```
+
 ## Numbers: what follows a refusal, and what is written once
 
 These are rules of numbers, found with values: a float literal that meets an integer proposes the float the value is given to; a refused meeting of a float and an integer is held to the float for the next operand only, and what is computed from it, stored, cast or called on is refused with it; a cast of what is refused is of its type, unless a constant in it is refused; past a condition that always traps no variable is read unassigned; a def whose value is refused is refused where it is named, and no variable of its name is read; a literal that does not fit i32 is named where it stands in a builtin's arguments, and a shift's left operand says which types would do. In the module, a cast that is written is kept once where a builtin uses it twice, a deferred call keeps its operands in the same locals each time it is written out, a body put in keeps its block where it returns from a loop that never runs, and a global with no type written has no range.

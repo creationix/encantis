@@ -8545,6 +8545,50 @@ branches have different types: i16, int(1) and u32 (write a cast, as in x as T)
 branches have different types: i16, int(0), int(5) and u32 (write a cast, as in x as T)
 ```
 
+The sign before the name of a def of a written number is the number's, so `-n` with an `n` of 128 is the -128 that an `i8` holds. One that is computed, or in parentheses, is computed with: 128 is no `i8`.
+
+```ents
+def n = 128
+def m = n
+def tenth = 0.1
+data a: []i8 = [-n, 1]
+global g: i8 = -m
+func f() -> i8 => -n
+func h(x: i8) -> bool => x == -n
+func t() -> f32 => -tenth
+test "the least" { assert f() == -128 && g == -128 && a[0] == -128 && h(-128) && t() == -0.1 }
+```
+
+```ents
+def sum = 64 + 64
+def held = (128)
+func f() -> i8 => -sum
+func g() -> i8 => -held
+func h() -> i8 => -(128)
+def few = -3
+func k() -> f32 => -few
+```
+
+```errors
+cannot assign int(128) to i8
+cannot assign int(128) to i8
+cannot assign int(128) to i8
+integer literal at f32: write 3.0
+```
+
+A number of 64 bits cut to a narrow type and widened again is cut once: by the mask that is written, where that leaves a number of the type, else by one of the type.
+
+```ents
+func mask(y: i64) -> u64 => (y & 255) to u8
+func less(y: u64) -> i64 => (y & 7) to u8
+func cut(y: u64) -> u64 => (y & 511) to u8
+func signed(y: i64) -> i64 => (y & 255) to i8
+func ranged(y: u64#200) -> u64 => y to u8
+test "the low bits" {
+  assert mask(-1) == 255 && less(15) == 7 && cut(511) == 255 && signed(255) == -1 && ranged(199) == 199
+}
+```
+
 ## A bool as a number
 
 A bool is 0 or 1 in its register, an unsigned integer of one bit: given an integer type, signed or not, it is that number as it stands, and no type cuts it. So is an unsigned integer given a signed type that is wider, while one given a signed type of its own width is cut. A constant bool converted to a float is one constant, as a constant number is, in a function, in a global's value and in a def (#896).

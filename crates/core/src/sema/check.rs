@@ -520,6 +520,9 @@ pub(super) struct Checker<'a> {
     /// What takes the literals of a compound literal that get their
     /// default type
     pub taking: super::expr::Taken,
+    /// The numbers beside one in the arrays of that literal: a type that is
+    /// written on it is theirs too
+    pub beside: Vec<num_bigint::BigInt>,
     /// While a pattern by name declares its variables: where the pattern
     /// starts, which is where a name it may not have is said
     pub bind_at: Option<u32>,
@@ -891,6 +894,7 @@ impl<'a> Checker<'a> {
             unsaid: false,
             declaring: false,
             taking: super::expr::Taken::Nothing,
+            beside: Vec::new(),
             bind_at: None,
             given_as: String::new(),
             float_to: None,

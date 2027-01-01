@@ -45,6 +45,9 @@ pub enum Taken {
     Bits32,
     /// A cast, of the literal itself (`direct`) or of what it is part of
     Cast { how: ast::Conversion, to: TyId, direct: bool },
+    /// Any of these, for a literal that the value is computed from: its
+    /// type would be that of the others too, so it is not written out
+    Computed,
 }
 
 impl<'a> Checker<'a> {
@@ -784,7 +787,11 @@ impl<'a> Checker<'a> {
                 }
                 None
             }
-            LitSet::Ints(_) if types.is_float(want) => Some((at, format!("integer literal at {to}: {}", as_floats(value)))),
+            LitSet::Ints(values) if types.is_float(want) => {
+                let fix =
+                    if floats_hold(types, values, want) { as_floats(value) } else { "the type holds no number that large".to_string() };
+                Some((at, format!("integer literal at {to}: {fix}")))
+            }
             // (for a type that is no number, it is said inside the parentheses around it)
             _ if !types.is_number(want) && !self.part_of_literal => {
                 Some((ungrouped(self.source, value.span), format!("cannot assign {} to {to}", set.show())))
@@ -800,15 +807,15 @@ impl<'a> Checker<'a> {
         if matches!(taken, Taken::Nothing) {
             return String::new();
         }
-        if !part {
+        if !part || matches!(taken, Taken::Computed) {
             return ": write a type on the literals it is computed from".to_string();
         }
         let types = self.types();
-        let fits = |ty: TyId| values.iter().all(|v| consts::int_fits(types, v, ty));
+        let fits = |ty: TyId| values.iter().chain(&self.beside).all(|v| consts::int_fits(types, v, ty));
         let candidates: Vec<TyId> = [TyId::U32, TyId::I64, TyId::U64].into_iter().filter(|&ty| fits(ty)).collect();
         let typed = |ty: TyId| format!("{n}:{}", types.show(ty));
         match taken {
-            Taken::Nothing => String::new(),
+            Taken::Nothing | Taken::Computed => String::new(),
             Taken::Bits32 => match candidates.first() {
                 Some(&ty) if ty == TyId::U32 => format!(": write {}", typed(ty)),
                 _ => String::new(),
@@ -822,7 +829,9 @@ impl<'a> Checker<'a> {
                 // (a cast to a struct or an array converts no number: the
                 // literal is a part of what is cast, and no type is proposed)
                 // (an address is cast from a number)
-                if !(types.is_number(to) || types.is_bool(to) || types.is_address(to)) {
+                // (one to a type parameter converts to each type it may be)
+                let each = types.param(to).and_then(|(_, class)| class.and_then(Class::numbers));
+                if !(types.is_number(to) || types.is_bool(to) || types.is_address(to) || each.is_some()) {
                     return String::new();
                 }
                 if how != ast::Conversion::Asbits && types.is_int(to) && types.bound(to).is_none() && fits(to) {
@@ -830,7 +839,10 @@ impl<'a> Checker<'a> {
                 }
                 // A float is computed from an integer by `to`
                 let op = if types.is_float(to) && how == ast::Conversion::As { ast::Conversion::To } else { how };
-                let from = candidates.iter().copied().find(|&from| cast_rule(types, from, to, to, op, "").is_ok());
+                let single = [to];
+                let targets = each.unwrap_or(&single);
+                let casts = |from: TyId| targets.iter().all(|&to| cast_rule(types, from, to, to, op, "").is_ok());
+                let from = candidates.iter().copied().find(|&from| casts(from));
                 match from {
                     Some(from) if op == how || direct => {
                         if direct {
@@ -858,7 +870,8 @@ impl<'a> Checker<'a> {
     fn settle_as(&mut self, value: &mut Expr, ty: TyId, exact: bool, prefix: &str) -> bool {
         let Ty::Lit(set) = value.ty.clone() else { return true };
         self.exact = exact;
-        let problem = self.literal_problem(value, &set, ty, Taken::Nothing);
+        let taken = if exact && !matches!(self.taking, Taken::Nothing) { Taken::Computed } else { Taken::Nothing };
+        let problem = self.literal_problem(value, &set, ty, taken);
         self.exact = false;
         if let Some((at, message)) = problem {
             self.error(at, format!("{prefix}{message}"));
@@ -888,7 +901,15 @@ impl<'a> Checker<'a> {
                 // Each operand says what is wrong with it
                 let left = self.settle_as(a, base, true, prefix);
                 let shift = matches!(op, BinOp::Shl | BinOp::Shr);
-                let right = if shift { self.settle_default(b) } else { self.settle_as(b, base, true, prefix) };
+                // (a count has its own type, whatever takes what is shifted)
+                let right = if shift {
+                    let around = std::mem::replace(&mut self.taking, Taken::Nothing);
+                    let right = self.settle_default(b);
+                    self.taking = around;
+                    right
+                } else {
+                    self.settle_as(b, base, true, prefix)
+                };
                 left && right
             }
             ExprKind::ShrExact(a, b) => {
@@ -950,7 +971,7 @@ impl<'a> Checker<'a> {
 
     /// A literal's own type where nothing concrete decides: `i32` for
     /// integers, `f64` for floats.
-    fn settle_default(&mut self, value: &mut Expr) -> bool {
+    pub(super) fn settle_default(&mut self, value: &mut Expr) -> bool {
         match &value.ty {
             Ty::Lit(LitSet::Ints(_)) => self.settle(value, TyId::I32),
             Ty::Lit(LitSet::Floats(_)) => self.settle(value, TyId::F64),
@@ -1003,13 +1024,18 @@ impl<'a> Checker<'a> {
                     value.ty = is(to);
                     return value;
                 }
-                // (each literal in it says which type to write, as one alone does)
+                // (each literal in it says which type to write, as one alone
+                // does: one that holds the elements beside it too)
+                let mut beside = Vec::new();
+                self.elements_in(ty, false, &mut beside);
+                let beside = std::mem::replace(&mut self.beside, beside);
                 let around = (std::mem::replace(&mut self.taking, taken), std::mem::replace(&mut self.no_place, true));
                 let followed = match self.is_compound(ty) {
                     true => self.follow(value, to, ""),
                     false => Ok(self.coerce_inner(value, to, "")),
                 };
                 (self.taking, self.no_place) = around;
+                self.beside = beside;
                 return match followed {
                     Ok(value) => value,
                     Err(value) => {
@@ -1026,10 +1052,24 @@ impl<'a> Checker<'a> {
                 return Expr::error(span);
             }
         }
-        if self.settle_default(&mut value) {
+        let around = std::mem::replace(&mut self.taking, taken);
+        let settled = self.settle_default(&mut value);
+        self.taking = around;
+        if settled {
             value
         } else {
             Expr::error(span)
+        }
+    }
+
+    /// The numbers that the arrays of a literal's type have as elements.
+    fn elements_in(&self, ty: TyId, element: bool, out: &mut Vec<BigInt>) {
+        match self.types().written(ty) {
+            TyKind::Lit(LitSet::Ints(values)) if element => out.extend(values.iter().cloned()),
+            TyKind::Tuple(fields) => fields.iter().for_each(|field| self.elements_in(field.ty, element, out)),
+            TyKind::Array { elem, .. } | TyKind::Slice { of: elem, .. } => self.elements_in(*elem, true, out),
+            TyKind::Unlaid(to) | TyKind::Pointer { to, .. } => self.elements_in(*to, element, out),
+            _ => {}
         }
     }
 
@@ -1120,6 +1160,16 @@ impl<'a> Checker<'a> {
             }
             (true, Some(Symbol::Number)) => true,
             _ => false,
+        }
+    }
+
+    /// Whether an expression is a number as it is written, or the name of a
+    /// def of one.
+    fn written_number(&self, e: ExprId) -> bool {
+        match &self.ast.expr(e).kind {
+            ast::ExprKind::Int { .. } | ast::ExprKind::Float(_) | ast::ExprKind::Codepoint(_) => true,
+            ast::ExprKind::Unary { op: UnOp::Neg, operand } => self.written_number(*operand),
+            _ => self.def_written(e).is_some_and(|value| self.written_number(value)),
         }
     }
 
@@ -2329,13 +2379,19 @@ impl<'a> Checker<'a> {
                         return Expr::error(span);
                     }
                 };
-                // The negation of a float literal is the literal of the other sign
-                if let (true, ExprKind::Const(Const::Float(f))) = (negate, &a.kind) {
-                    if matches!(ty, Ty::Lit(_)) {
-                        // (of one in parentheses, it is computed)
-                        let written = self.source.as_bytes().get(a.span.start as usize) != Some(&b'(');
-                        let float = if written { negated(f) } else { Float::exact(-f.value) };
-                        return Expr { kind: ExprKind::Const(Const::Float(float.clone())), ty: Ty::Lit(LitSet::Floats(vec![float])), span };
+                // The negation of a written number is the number of the
+                // other sign, also of one that a def names (of one in
+                // parentheses, or computed, it is computed)
+                if let (true, Ty::Lit(_), ExprKind::Const(number)) = (negate, &ty, &a.kind) {
+                    let written = self.written_number(operand);
+                    match number {
+                        Const::Float(f) => {
+                            let float = if written { negated(f) } else { Float::exact(-f.value) };
+                            let ty = Ty::Lit(LitSet::Floats(vec![float.clone()]));
+                            return Expr { kind: ExprKind::Const(Const::Float(float)), ty, span };
+                        }
+                        Const::Int(n) if written => return Expr { kind: ExprKind::Const(Const::Int(-n)), ty, span },
+                        _ => {}
                     }
                 }
                 let kind = if negate { ExprKind::Neg(Box::new(a)) } else { ExprKind::Complement(Box::new(a)) };
@@ -4643,6 +4699,11 @@ fn literals_alone(value: &Expr) -> bool {
     }
 }
 
+/// Whether a float type holds integers written as floats.
+pub(super) fn floats_hold(types: &Types, values: &[BigInt], ty: TyId) -> bool {
+    values.iter().all(|v| v.to_f64().is_some_and(|v| if *types.kind(ty) == TyKind::F32 { (v as f32).is_finite() } else { v.is_finite() }))
+}
+
 /// How an integer literal among floats is written as one.
 pub(super) fn as_floats(int: &Expr) -> String {
     if let (ExprKind::Const(_), Ty::Lit(set)) = (&int.kind, &int.ty) {
@@ -4722,7 +4783,13 @@ pub(super) fn large_leaf(types: &Types, value: &Expr, part: bool) -> Option<(Big
             .find_map(|block| block.value.as_ref().and_then(|v| large_leaf(types, v, part))),
         // (a literal that runs first is the number after it)
         ExprKind::After(_, second) => large_leaf(types, second, part),
-        ExprKind::Part { .. } | ExprKind::Tuple { .. } | ExprKind::Repeat(..) | ExprKind::Size(_) | ExprKind::Known { .. } => None,
+        // (an element of a literal is one of all that it holds)
+        ExprKind::Part { of, .. } => match &of.kind {
+            ExprKind::Tuple { parts, .. } => parts.iter().find_map(|part| large_leaf(types, part, false)),
+            ExprKind::Repeat(element, ..) => large_leaf(types, element, false),
+            _ => None,
+        },
+        ExprKind::Tuple { .. } | ExprKind::Repeat(..) | ExprKind::Size(_) | ExprKind::Known { .. } => None,
         ExprKind::Error | ExprKind::AtFloat | ExprKind::Const(_) | ExprKind::Local(..) | ExprKind::Global(..) | ExprKind::Not(_) => None,
         ExprKind::Compare(..) | ExprKind::And(..) | ExprKind::Or(..) | ExprKind::Convert(..) => None,
         // (a builtin of literals is a literal: the one to give a type is
