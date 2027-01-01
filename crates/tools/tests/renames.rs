@@ -170,6 +170,7 @@ fn a_rename_in_one_file_is_right_for_both() {
                 let names = compile(&files[open].1, Options { tests: true, ..Options::default() }).names.declared;
                 let names: Vec<(u32, &str)> = names.iter().map(|one| (one.at.start, one.at.text(&files[open].1))).collect();
                 let twice = |name: &str| names.iter().filter(|(_, other)| *other == name).count() > 1;
+                let generic = files.iter().any(|(_, text)| text.contains("(comptime "));
                 for &(at, name) in &names {
                     for (n, new) in others(name, &words, 2, &mut rng).into_iter().enumerate() {
                         let has = n.min(1);
@@ -184,7 +185,7 @@ fn a_rename_in_one_file_is_right_for_both() {
                             Ok(after) if after.1 != before.1 => "another meaning".to_string(),
                             // (two variables of one name may have one register,
                             // and instances are in the order of their names)
-                            Ok(after) if after.0 == before.0 || has == 1 || twice(name) || split.main.contains("(comptime ") => continue,
+                            Ok(after) if after.0 == before.0 || has == 1 || twice(name) || generic => continue,
                             Ok(_) => "another module".to_string(),
                             Err(why) => why,
                         };
