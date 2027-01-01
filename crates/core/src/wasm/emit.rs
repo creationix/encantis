@@ -4,7 +4,7 @@
 
 use wasm_encoder as we;
 
-use super::{BulkOp, ExportKind, Func, Import, Imported, Instr, MemOp, Module, ValType};
+use super::{BulkOp, ExportKind, Func, Import, Imported, Instr, Mark, MemOp, Module, ValType};
 
 fn val(ty: ValType) -> we::ValType {
     match ty {
@@ -17,9 +17,60 @@ fn val(ty: ValType) -> we::ValType {
 
 type Signature = (Vec<ValType>, Vec<ValType>);
 
-pub fn emit(module: &Module) -> Vec<u8> {
-    let mut out = we::Module::new();
+/// An instruction as it was written: all but `else` and `end` are noted.
+#[derive(Clone, Copy, Debug)]
+pub struct Note {
+    /// Where it is in its function's body
+    pub from: usize,
+    pub to: usize,
+    pub kind: Kind,
+    pub under: Under,
+}
 
+/// What an instruction is for where it is in the source (`places`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// An `if` or a `br_if`: it goes by a test
+    Test,
+    /// A call, an access of memory, an operation that can trap
+    Own,
+    Other,
+}
+
+/// The places that an instruction has (`Instr::At`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Under {
+    /// The innermost
+    pub own: Option<Mark>,
+    /// The innermost of a statement, by where it starts
+    pub statement: Option<u32>,
+}
+
+impl Under {
+    fn at(self, mark: Mark) -> Under {
+        let statement = if let Mark::Statement(at) = mark { Some(at) } else { self.statement };
+        Under { own: Some(mark), statement }
+    }
+}
+
+/// The functions' bodies, and the types that they and the imports are of.
+struct Code {
+    signatures: Vec<Signature>,
+    imports: Vec<we::EntityType>,
+    funcs: Vec<u32>,
+    bodies: Vec<we::Function>,
+}
+
+/// The functions' bodies as they are in the module, each with what was
+/// noted of it: what `emit` does, and the one place where an instruction
+/// meets its place in the source.
+pub fn noted(module: &Module) -> Vec<(Vec<u8>, Vec<Note>)> {
+    let mut notes = Vec::new();
+    let code = code(module, Some(&mut notes));
+    code.bodies.into_iter().map(we::Function::into_raw_body).zip(notes).collect()
+}
+
+fn code(module: &Module, mut notes: Option<&mut Vec<Vec<Note>>>) -> Code {
     // Types, each once, in the order the functions first use them
     let mut signatures: Vec<Signature> = Vec::new();
     let mut type_of = |sig: Signature| -> u32 {
@@ -37,15 +88,27 @@ pub fn emit(module: &Module) -> Vec<u8> {
         }
         Imported::Global { ty, .. } => we::GlobalType { val_type: val(*ty), mutable: false, shared: false }.into(),
     };
-    let import_types: Vec<we::EntityType> = module.imports.iter().map(imported).collect();
+    let imports: Vec<we::EntityType> = module.imports.iter().map(imported).collect();
     // A function's type, then the types of the blocks in its body that
     // leave several values, in the order the body is written
-    let mut func_types = Vec::new();
+    let mut funcs = Vec::new();
     let mut bodies = Vec::new();
-    for func in &module.funcs {
-        func_types.push(type_of((func.params.iter().map(|p| p.1).collect(), func.results.clone())));
-        bodies.push(function(func, &mut type_of));
+    for (i, func) in module.funcs.iter().enumerate() {
+        funcs.push(type_of((func.params.iter().map(|p| p.1).collect(), func.results.clone())));
+        let declared = module.declared.get(i).copied().flatten();
+        let under = declared.map_or(Under::default(), |at| Under::default().at(Mark::Statement(at)));
+        let mut noted = notes.is_some().then(Vec::new);
+        bodies.push(function(func, &mut type_of, under, noted.as_mut()));
+        if let (Some(notes), Some(noted)) = (&mut notes, noted) {
+            notes.push(noted);
+        }
     }
+    Code { signatures, imports, funcs, bodies }
+}
+
+pub fn emit(module: &Module) -> Vec<u8> {
+    let mut out = we::Module::new();
+    let Code { signatures, imports: import_types, funcs: func_types, bodies } = code(module, None);
     if !signatures.is_empty() {
         let mut types = we::TypeSection::new();
         for (params, results) in &signatures {
@@ -130,7 +193,7 @@ pub fn emit(module: &Module) -> Vec<u8> {
     out.finish()
 }
 
-fn function(func: &Func, type_of: &mut dyn FnMut(Signature) -> u32) -> we::Function {
+fn function(func: &Func, type_of: &mut dyn FnMut(Signature) -> u32, under: Under, notes: Option<&mut Vec<Note>>) -> we::Function {
     // Locals of one type that follow each other are one entry
     let mut runs: Vec<(u32, we::ValType)> = Vec::new();
     for (_, ty) in &func.locals {
@@ -141,7 +204,7 @@ fn function(func: &Func, type_of: &mut dyn FnMut(Signature) -> u32) -> we::Funct
     }
     let mut out = we::Function::new(runs);
     let mut labels: Vec<Option<&str>> = Vec::new();
-    let mut writer = Writer { out: &mut out, labels: &mut labels, type_of };
+    let mut writer = Writer { out: &mut out, labels: &mut labels, type_of, under, notes };
     for instr in &func.body {
         write(&mut writer, instr);
     }
@@ -150,14 +213,46 @@ fn function(func: &Func, type_of: &mut dyn FnMut(Signature) -> u32) -> we::Funct
 }
 
 /// A function body being written: the labels of the blocks open, and the
-/// module's types, which a block of several values has one of.
+/// module's types, which a block of several values has one of. And where
+/// what is written is in the source, with what is noted of it where that is
+/// asked.
 struct Writer<'w, 'a> {
     out: &'w mut we::Function,
     labels: &'w mut Vec<Option<&'a str>>,
     type_of: &'w mut dyn FnMut(Signature) -> u32,
+    under: Under,
+    notes: Option<&'w mut Vec<Note>>,
+}
+
+/// What an instruction is for a source map: none for `else` and `end`.
+fn kind(instruction: &we::Instruction) -> Option<Kind> {
+    use we::Instruction::*;
+    Some(match instruction {
+        Else | End => return None,
+        If(_) | BrIf(_) => Kind::Test,
+        Call(_) | Unreachable | MemorySize(_) | MemoryCopy { .. } | MemoryFill(_) => Kind::Own,
+        I32DivS | I32DivU | I32RemS | I32RemU | I64DivS | I64DivU | I64RemS | I64RemU => Kind::Own,
+        I32TruncF32S | I32TruncF32U | I32TruncF64S | I32TruncF64U => Kind::Own,
+        I64TruncF32S | I64TruncF32U | I64TruncF64S | I64TruncF64U => Kind::Own,
+        I32Load(_) | I64Load(_) | F32Load(_) | F64Load(_) => Kind::Own,
+        I32Load8S(_) | I32Load8U(_) | I32Load16S(_) | I32Load16U(_) => Kind::Own,
+        I64Load8S(_) | I64Load8U(_) | I64Load16S(_) | I64Load16U(_) | I64Load32S(_) | I64Load32U(_) => Kind::Own,
+        I32Store(_) | I64Store(_) | F32Store(_) | F64Store(_) => Kind::Own,
+        I32Store8(_) | I32Store16(_) | I64Store8(_) | I64Store16(_) | I64Store32(_) => Kind::Own,
+        _ => Kind::Other,
+    })
 }
 
 impl Writer<'_, '_> {
+    fn put(&mut self, instruction: &we::Instruction) {
+        let from = self.out.byte_len();
+        self.out.instruction(instruction);
+        if let Some(notes) = &mut self.notes {
+            let to = self.out.byte_len();
+            notes.extend(kind(instruction).map(|kind| Note { from, to, kind, under: self.under }));
+        }
+    }
+
     fn block_type(&mut self, result: &[ValType]) -> we::BlockType {
         match result {
             [] => we::BlockType::Empty,
@@ -176,44 +271,44 @@ fn depth(labels: &[Option<&str>], label: &str) -> u32 {
 fn write<'a>(w: &mut Writer<'_, 'a>, instr: &'a Instr) {
     use we::Instruction as I;
     match instr {
-        Instr::GlobalTake(i) => drop(w.out.instruction(&I::GlobalSet(*i))),
-        Instr::I32Const(v) => drop(w.out.instruction(&I::I32Const(*v))),
-        Instr::I64Const(v) => drop(w.out.instruction(&I::I64Const(*v))),
-        Instr::F32Const(v) => drop(w.out.instruction(&I::F32Const((*v).into()))),
-        Instr::F64Const(v) => drop(w.out.instruction(&I::F64Const((*v).into()))),
-        Instr::LocalGet(i) => drop(w.out.instruction(&I::LocalGet(*i))),
-        Instr::LocalTake(i) => drop(w.out.instruction(&I::LocalSet(*i))),
+        Instr::GlobalTake(i) => w.put(&I::GlobalSet(*i)),
+        Instr::I32Const(v) => w.put(&I::I32Const(*v)),
+        Instr::I64Const(v) => w.put(&I::I64Const(*v)),
+        Instr::F32Const(v) => w.put(&I::F32Const((*v).into())),
+        Instr::F64Const(v) => w.put(&I::F64Const((*v).into())),
+        Instr::LocalGet(i) => w.put(&I::LocalGet(*i)),
+        Instr::LocalTake(i) => w.put(&I::LocalSet(*i)),
         Instr::LocalSet(i, value) => {
             write(w, value);
-            w.out.instruction(&I::LocalSet(*i));
+            w.put(&I::LocalSet(*i));
         }
         Instr::LocalTee(i, value) => {
             write(w, value);
-            w.out.instruction(&I::LocalTee(*i));
+            w.put(&I::LocalTee(*i));
         }
-        Instr::GlobalGet(i) => drop(w.out.instruction(&I::GlobalGet(*i))),
+        Instr::GlobalGet(i) => w.put(&I::GlobalGet(*i)),
         Instr::GlobalSet(i, value) => {
             write(w, value);
-            w.out.instruction(&I::GlobalSet(*i));
+            w.put(&I::GlobalSet(*i));
         }
         Instr::Op(op, operands) => {
             for operand in operands {
                 write(w, operand);
             }
-            w.out.instruction(&op.instruction());
+            w.put(&op.instruction());
         }
         Instr::Call(func, args) => {
             for arg in args {
                 write(w, arg);
             }
-            w.out.instruction(&I::Call(*func));
+            w.put(&I::Call(*func));
         }
         Instr::Mem(op, offset, operands) => {
             for operand in operands {
                 write(w, operand);
             }
             let arg = we::MemArg { offset: *offset as u64, align: op.log2_bytes(), target: we::MemArgTarget::Memory(0), ordering: None };
-            w.out.instruction(&match op {
+            w.put(&match op {
                 MemOp::I32Load => I::I32Load(arg),
                 MemOp::I64Load => I::I64Load(arg),
                 MemOp::F32Load => I::F32Load(arg),
@@ -243,21 +338,21 @@ fn write<'a>(w: &mut Writer<'_, 'a>, instr: &'a Instr) {
             for operand in operands {
                 write(w, operand);
             }
-            w.out.instruction(&match op {
+            w.put(&match op {
                 BulkOp::Copy => I::MemoryCopy { src_mem: 0, dst_mem: 0 },
                 BulkOp::Fill => I::MemoryFill(0),
             });
         }
-        Instr::Drop => drop(w.out.instruction(&I::Drop)),
+        Instr::Drop => w.put(&I::Drop),
         Instr::Block { label, result, body } => {
             let ty = w.block_type(result);
-            w.out.instruction(&I::Block(ty));
+            w.put(&I::Block(ty));
             w.labels.push(Some(label));
             for instr in body {
                 write(w, instr);
             }
             w.labels.pop();
-            w.out.instruction(&I::End);
+            w.put(&I::End);
         }
         Instr::Seq(_, body) | Instr::Beside(body) => {
             for instr in body {
@@ -266,42 +361,42 @@ fn write<'a>(w: &mut Writer<'_, 'a>, instr: &'a Instr) {
         }
         Instr::Loop { label, result, body } => {
             let ty = w.block_type(result);
-            w.out.instruction(&I::Loop(ty));
+            w.put(&I::Loop(ty));
             w.labels.push(Some(label));
             for instr in body {
                 write(w, instr);
             }
             w.labels.pop();
-            w.out.instruction(&I::End);
+            w.put(&I::End);
         }
         Instr::If { label, result, cond, then, otherwise } => {
             write(w, cond);
             let ty = w.block_type(result);
-            w.out.instruction(&I::If(ty));
+            w.put(&I::If(ty));
             w.labels.push(label.as_deref());
             for instr in then {
                 write(w, instr);
             }
             if !otherwise.is_empty() {
-                w.out.instruction(&I::Else);
+                w.put(&I::Else);
                 for instr in otherwise {
                     write(w, instr);
                 }
             }
             w.labels.pop();
-            w.out.instruction(&I::End);
+            w.put(&I::End);
         }
         Instr::Chain { result, arms, otherwise } => {
             for (i, (cond, then)) in arms.iter().enumerate() {
                 write(w, cond);
                 let ty = w.block_type(result);
-                w.out.instruction(&I::If(ty));
+                w.put(&I::If(ty));
                 w.labels.push(None);
                 for instr in then {
                     write(w, instr);
                 }
                 if i + 1 < arms.len() || !otherwise.is_empty() {
-                    w.out.instruction(&I::Else);
+                    w.put(&I::Else);
                 }
             }
             for instr in otherwise {
@@ -309,16 +404,22 @@ fn write<'a>(w: &mut Writer<'_, 'a>, instr: &'a Instr) {
             }
             for _ in arms {
                 w.labels.pop();
-                w.out.instruction(&I::End);
+                w.put(&I::End);
             }
         }
-        Instr::Br(label) => drop(w.out.instruction(&I::Br(depth(w.labels, label)))),
+        Instr::Br(label) => w.put(&I::Br(depth(w.labels, label))),
         Instr::BrIf(label, cond) => {
             write(w, cond);
-            w.out.instruction(&I::BrIf(depth(w.labels, label)));
+            w.put(&I::BrIf(depth(w.labels, label)));
         }
-        Instr::MemorySize => drop(w.out.instruction(&I::MemorySize(0))),
-        Instr::Return => drop(w.out.instruction(&I::Return)),
-        Instr::Unreachable => drop(w.out.instruction(&I::Unreachable)),
+        Instr::MemorySize => w.put(&I::MemorySize(0)),
+        Instr::Return => w.put(&I::Return),
+        Instr::Unreachable => w.put(&I::Unreachable),
+        Instr::At(mark, inner) => {
+            let around = w.under;
+            w.under = around.at(*mark);
+            write(w, inner);
+            w.under = around;
+        }
     }
 }

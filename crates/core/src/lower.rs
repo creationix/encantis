@@ -20,13 +20,14 @@ use crate::sema::types::{TyId, TyKind, Types, ValType};
 use crate::sema::MAX_REGISTERS;
 use crate::span::Span;
 use crate::syntax::ast::BinOp;
-use crate::wasm::{Export, ExportKind, Fault, Func, Global, Import, Imported, Instr, Memory, Module, Op, Site};
+use crate::wasm::{Export, ExportKind, Fault, Func, Global, Import, Imported, Instr, Mark, Memory, Module, Op, Site};
 
 mod bulk;
 mod enums;
 mod host;
 mod memory;
 mod optionals;
+mod placed;
 mod tested;
 
 /// The function a false `assert` calls in a test build, with the offset of
@@ -51,7 +52,7 @@ pub fn nesting(body: &[Instr]) -> u32 {
 
 fn nesting_of(i: &Instr) -> u32 {
     match i {
-        Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) | Instr::BrIf(_, a) => nesting_of(a),
+        Instr::LocalSet(_, a) | Instr::LocalTee(_, a) | Instr::GlobalSet(_, a) | Instr::BrIf(_, a) | Instr::At(_, a) => nesting_of(a),
         Instr::Op(_, args) | Instr::Call(_, args) | Instr::Mem(_, _, args) | Instr::Bulk(_, args) => nesting(args),
         Instr::Block { body, .. } | Instr::Loop { body, .. } => 1 + nesting(body),
         Instr::Seq(_, body) | Instr::Beside(body) => nesting(body),
@@ -90,6 +91,9 @@ pub struct Build {
     pub check_host: bool,
     /// One with more in it than is needed (`Options::as_released`)
     pub as_released: bool,
+    /// One that says where its code is from (`Instr::At`), for a source map
+    /// of the one that does not, and for nothing else
+    pub places: bool,
 }
 
 /// The module of a checked program, or why it cannot be written: a function
@@ -217,6 +221,7 @@ pub fn lower(program: &Program, build: &Build) -> Result<Module, Vec<Diagnostic>
     for func in program.imports.iter().filter_map(|import| import.func()) {
         if let Some(around) = asked.remove(&func.id.0) {
             module.funcs.push(around);
+            module.declared.push(build.places.then_some(func.at));
             hosted.insert(func.id.0, imports + written);
             written += 1;
         }
@@ -283,6 +288,8 @@ pub fn lower(program: &Program, build: &Build) -> Result<Module, Vec<Diagnostic>
                 ),
             ));
         }
+        // (as the function around it, which checks what the host gives)
+        module.declared.extend(vec![build.places.then_some(func.span.start); 1 + entries[i].is_some() as usize]);
         module.funcs.push(lowered);
         let entered = numbers[i] + entries[i].is_some() as u32;
         module.funcs.extend(entries[i].take());
@@ -374,6 +381,7 @@ fn held_first(instr: Instr) -> Instr {
         }
         cond => (Vec::new(), cond),
     };
+    let (marks, instr) = instr.open();
     let (mut before, value) = match instr {
         Instr::If { label, result, cond, then, otherwise } => {
             let (before, test) = apart(*cond);
@@ -387,6 +395,7 @@ fn held_first(instr: Instr) -> Instr {
         }
         instr => (Vec::new(), instr),
     };
+    let value = value.at(&marks);
     if before.is_empty() {
         return value;
     }
@@ -426,7 +435,7 @@ fn has_return(body: &[Stmt]) -> bool {
         Stmt::Store(place, value) => within(place) || within(value),
         Stmt::Bulk(bulk) => within(&bulk.to) || within(&bulk.value),
         Stmt::Break { when, .. } | Stmt::Continue { when, .. } => when.as_ref().is_some_and(within),
-        Stmt::Known(_) | Stmt::Unreachable | Stmt::NoVariant => false,
+        Stmt::Known(_) | Stmt::Unreachable | Stmt::NoVariant | Stmt::At(_) => false,
     })
 }
 
@@ -700,6 +709,10 @@ struct FuncLower<'a> {
     tests: bool,
     /// (`Build::as_released`)
     as_released: bool,
+    /// (`Build::places`)
+    places: bool,
+    /// Then: where the statement that is next starts (`Stmt::At`)
+    at: Option<u32>,
     /// And, in a test of it: a false `assert` of the test's own
     /// statements, or of a body put in among them, reports where it is
     asserts: bool,
@@ -824,6 +837,8 @@ impl<'a> FuncLower<'a> {
             imports,
             tests: build.tests,
             as_released: build.as_released,
+            places: build.places,
+            at: None,
             asserts: build.tests && func.test.is_some(),
             stored: None,
             len_at: None,
@@ -971,13 +986,14 @@ impl<'a> FuncLower<'a> {
     /// function, the variables it captures; and the locals of the ones it
     /// writes, which its results after its own go back to, the last first.
     #[inline(never)]
-    fn call(&mut self, id: hir::FuncId, args: &[Expr], at: u32) -> (Instr, Vec<u32>) {
+    fn call(&mut self, id: hir::FuncId, args: &[Expr], span: Span) -> (Instr, Vec<u32>) {
         let (number, callee) = self.callee(id);
         if let Some(callee) = callee.filter(|callee| callee.inline) {
             // (a method call is where its name is, past the receiver: it
             // is another call than a receiver that starts where it does)
-            let at = args.first().filter(|receiver| receiver.span.start <= at).map_or(at, |receiver| receiver.span.end + 1);
-            return (self.put_in(callee, args, at), Vec::new());
+            let at = args.first().map(|receiver| receiver.span).filter(|receiver| receiver.start <= span.start);
+            let body = self.put_in(callee, args, at.map_or(span.start, |receiver| receiver.end + 1));
+            return (self.of_call(span, body), Vec::new());
         }
         // (a receiver may be a call, as deep as method calls chain: the
         // arguments are asked for in a loop of this function's own)
@@ -1119,6 +1135,7 @@ impl<'a> FuncLower<'a> {
             // A return that ends the body leaves its value where the body ends
             match stmt {
                 Stmt::Return { value, when: None } if i + 1 == stmts.len() => {
+                    let (at, from) = (self.at.take(), body.len());
                     // (the deferred calls are written first, as for any
                     // way out, and run after the value is computed)
                     let mut ran = Vec::new();
@@ -1128,6 +1145,9 @@ impl<'a> FuncLower<'a> {
                     }
                     body.extend(ran);
                     self.give_back(&mut body);
+                    if let Some(at) = at {
+                        self.all_of_statement(at, from, &mut body);
+                    }
                 }
                 _ => self.stmt(stmt, &mut body),
             }
@@ -1396,6 +1416,7 @@ impl<'a> FuncLower<'a> {
             // (a body put in at a call is one expression, as the call is,
             // whatever its statements are)
             Instr::Seq(results, _) => *results == 1,
+            Instr::At(_, inner) => self.one_value(inner),
             // (several expressions are no one instruction for their value)
             Instr::Beside(_) => false,
             Instr::Call(number, _) => {
@@ -1459,7 +1480,7 @@ impl<'a> FuncLower<'a> {
                         Instr::GlobalGet(_) | Instr::GlobalSet(..) | Instr::GlobalTake(_) => false,
                         Instr::I32Const(_) | Instr::I64Const(_) | Instr::F32Const(_) | Instr::F64Const(_) => false,
                         Instr::Op(..) | Instr::Drop | Instr::Block { .. } | Instr::Seq(..) | Instr::Loop { .. } => false,
-                        Instr::Beside(_) => false,
+                        Instr::Beside(_) | Instr::At(..) => false,
                         Instr::If { .. } | Instr::Chain { .. } | Instr::Br(_) | Instr::BrIf(..) | Instr::Return | Instr::Unreachable => {
                             false
                         }
@@ -1491,11 +1512,14 @@ impl<'a> FuncLower<'a> {
                     value.extend(body);
                 }
             }
+            // (an `if` whose arms set what it gives is no expression, and has
+            // no place of its own)
             // (a test of several expressions is not told from the arms)
             let several = |cond: &Instr| matches!(cond, Instr::Beside(_));
-            let simple = |arm: &[Instr]| self.split(arm, 2) && arm.iter().all(|i| matches!(i, Instr::LocalGet(_) | Instr::I32Const(_)));
-            match value.pop() {
-                Some(Instr::If { label, result, cond, then, otherwise })
+            let simple =
+                |arm: &[Instr]| self.split(arm, 2) && arm.iter().all(|i| matches!(i.bare(), Instr::LocalGet(_) | Instr::I32Const(_)));
+            match value.pop().map(Instr::open) {
+                Some((_, Instr::If { label, result, cond, then, otherwise }))
                     if result.len() == 2 && !several(&cond) && !(simple(&then) && simple(&otherwise)) =>
                 {
                     out.extend(value);
@@ -1505,7 +1529,7 @@ impl<'a> FuncLower<'a> {
                     out.push(Instr::If { label, result: Vec::new(), cond, then: yes, otherwise: no });
                     return;
                 }
-                Some(Instr::Chain { result, mut arms, otherwise })
+                Some((_, Instr::Chain { result, mut arms, otherwise }))
                     if result.len() == 2 && !arms.first().is_some_and(|(cond, _)| several(cond)) =>
                 {
                     out.extend(value);
@@ -1540,7 +1564,7 @@ impl<'a> FuncLower<'a> {
                     out.push(Instr::Chain { result: Vec::new(), arms: tests, otherwise: rest });
                     return;
                 }
-                Some(last) => value.push(last),
+                Some((marks, last)) => value.push(last.at(&marks)),
                 None => {}
             }
         }
@@ -1699,7 +1723,7 @@ impl<'a> FuncLower<'a> {
         let ty = e.ty();
         // (as `expr`, this keeps nothing on the stack: an arm with work is
         // a function of its own)
-        match &e.kind {
+        let values = match &e.kind {
             ExprKind::Tuple { parts, order, .. } => {
                 let values = self.tuple_values(parts, order.as_deref());
                 self.array_written(e, parts);
@@ -1756,7 +1780,8 @@ impl<'a> FuncLower<'a> {
             | ExprKind::Bind { .. }
             | ExprKind::Size(_)
             | ExprKind::Known { .. } => self.single(e, false),
-        }
+        };
+        self.all_of_expr(e, values)
     }
 
     /// The one instruction of a value, among the values of several: read
@@ -1850,6 +1875,7 @@ impl<'a> FuncLower<'a> {
         let open = self.deferred.len();
         let calls: Vec<Expr> = self.deferred[open - blocks..].iter().rev().flat_map(|block| block.iter().rev().cloned()).collect();
         for call in calls {
+            self.at = self.places.then_some(call.span.start);
             self.written_again(call.span, |lower| lower.stmt(&Stmt::Expr(call), out));
         }
     }
@@ -1892,6 +1918,18 @@ impl<'a> FuncLower<'a> {
     }
 
     fn stmt(&mut self, stmt: &Stmt, out: &mut Vec<Instr>) {
+        if let Stmt::At(at) = stmt {
+            self.at = Some(*at);
+            return;
+        }
+        let (at, from) = (self.at.take(), out.len());
+        self.stmt_code(stmt, out);
+        if let Some(at) = at {
+            self.all_of_statement(at, from, out);
+        }
+    }
+
+    fn stmt_code(&mut self, stmt: &Stmt, out: &mut Vec<Instr>) {
         match stmt {
             Stmt::Set(target, value) | Stmt::Let(target, value) => {
                 let declares = matches!(stmt, Stmt::Let(..));
@@ -1914,8 +1952,9 @@ impl<'a> FuncLower<'a> {
                 // the range itself)
                 let apart = declares && !matches!(value.kind, ExprKind::Range { .. });
                 let mut value = self.values(value);
-                if let [Instr::Block { label, result, body }] = value.as_mut_slice() {
-                    if label.is_empty() && result.len() == 2 && body.len() > 2 && regs.ids.len() == 2 && apart {
+                if let (1, true, Some(Instr::Block { label, result, body })) = (value.len(), apart, value.first_mut().map(Instr::bare_mut))
+                {
+                    if label.is_empty() && result.len() == 2 && body.len() > 2 && regs.ids.len() == 2 {
                         let parts = body.split_off(body.len() - 2);
                         if self.split(&parts, 2) {
                             out.append(body);
@@ -1960,12 +1999,12 @@ impl<'a> FuncLower<'a> {
                     out.extend(regs.ids.iter().rev().map(|&id| if regs.global { Instr::GlobalTake(id) } else { Instr::LocalTake(id) }));
                 }
             }
-            Stmt::Expr(Expr { kind: ExprKind::Call(id, args), ty, span })
+            Stmt::Expr(e @ Expr { kind: ExprKind::Call(id, args), ty, span })
                 if self.callee(*id).1.is_some_and(|callee| callee.captures.iter().any(|c| c.written)) =>
             {
                 // A call that writes captured variables, as a statement: no block
-                let (call, written) = self.call(*id, args, span.start);
-                out.push(call);
+                let (call, written) = self.call(*id, args, *span);
+                out.push(self.of_expr(e, call));
                 out.extend(written.iter().rev().map(|&local| Instr::LocalTake(local)));
                 if let Ty::Is(ty) = ty {
                     out.extend((0..self.program.types.count(*ty)).map(|_| Instr::Drop));
@@ -1999,7 +2038,9 @@ impl<'a> FuncLower<'a> {
                     continue_label: Some("continue".into()),
                     blocks: self.deferred.len(),
                 });
-                let mut inner = vec![Instr::BrIf("break".into(), Box::new(Instr::op1(Op::I32Eqz, self.kept(cond))))];
+                let test = self.kept(cond);
+                let test = self.of_statement(cond.span.start, test);
+                let mut inner = vec![Instr::BrIf("break".into(), Box::new(Instr::op1(Op::I32Eqz, test)))];
                 inner.extend(self.block(body));
                 inner.push(Instr::Br("continue".into()));
                 self.frames.pop();
@@ -2101,7 +2142,7 @@ impl<'a> FuncLower<'a> {
                 out.push(Instr::If { label: None, result: Vec::new(), cond: Box::new(cond), then, otherwise: Vec::new() });
             }
             Stmt::Unreachable | Stmt::NoVariant => out.push(Instr::Unreachable),
-            Stmt::Known(_) => {}
+            Stmt::Known(_) | Stmt::At(_) => {}
         }
     }
 
@@ -2335,7 +2376,7 @@ impl<'a> FuncLower<'a> {
             Stmt::Return { value, when } => value.as_ref().is_some_and(expr) || when.as_ref().is_some_and(expr),
             Stmt::Break { when, .. } | Stmt::Continue { when, .. } => when.as_ref().is_some_and(expr),
             Stmt::Assert { cond, .. } => expr(cond),
-            Stmt::Known(_) | Stmt::Unreachable | Stmt::NoVariant => false,
+            Stmt::Known(_) | Stmt::Unreachable | Stmt::NoVariant | Stmt::At(_) => false,
         })
     }
 
@@ -2518,7 +2559,7 @@ impl<'a> FuncLower<'a> {
     fn expr(&mut self, e: &Expr) -> (Instr, bool) {
         let e = written(e);
         let ty = e.ty();
-        match &e.kind {
+        let (code, clean) = match &e.kind {
             ExprKind::Error | ExprKind::AtFloat => unreachable!("a program with errors is not lowered"),
             ExprKind::Known { .. } => unreachable!("what a known number is written as is no known number"),
             ExprKind::Const(_) | ExprKind::Size(_) | ExprKind::Local(..) | ExprKind::Global(..) | ExprKind::Data(_) => (self.leaf(e), true),
@@ -2545,7 +2586,7 @@ impl<'a> FuncLower<'a> {
             ExprKind::And(a, b) => (self.both_or_either(a, b, true), true),
             ExprKind::Or(a, b) => (self.both_or_either(a, b, false), true),
             ExprKind::Convert(how, a) => self.convert(*how, a, ty),
-            ExprKind::Call(func, args) => (self.call_value(*func, args, ty, e.span.start), true),
+            ExprKind::Call(func, args) => (self.call_value(*func, args, ty, e.span), true),
             ExprKind::Builtin(builtin, args) => (self.builtin(*builtin, args, ty, e.span.start), true),
             ExprKind::If { branches, otherwise, .. } => (self.if_value(branches, otherwise.as_ref(), self.types_of(ty)), true),
             ExprKind::At { address, offset, .. } => (self.read(address, *offset, ty), true),
@@ -2558,7 +2599,8 @@ impl<'a> FuncLower<'a> {
             ExprKind::View { .. } => (self.whole(e), true),
             ExprKind::Offset { base, offset } => (self.offset(base, *offset), true),
             ExprKind::Cell { data, stores } => (self.cell(*data, stores, e), true),
-        }
+        };
+        (self.of_expr(e, code), clean)
     }
 
     /// What nothing is computed for: a constant, a variable, an address
@@ -2690,8 +2732,8 @@ impl<'a> FuncLower<'a> {
     /// A call in the middle of an expression. With writes back it is a
     /// block, whose value is the call's own result.
     #[inline(never)]
-    fn call_value(&mut self, func: hir::FuncId, args: &[Expr], ty: TyId, at: u32) -> Instr {
-        let (call, written) = self.call(func, args, at);
+    fn call_value(&mut self, func: hir::FuncId, args: &[Expr], ty: TyId, span: Span) -> Instr {
+        let (call, written) = self.call(func, args, span);
         if written.is_empty() {
             return call;
         }
@@ -2803,7 +2845,7 @@ impl<'a> FuncLower<'a> {
         // longer than what it converts)
         let widened = matches!(&e.kind, ExprKind::Convert(Conversion::Widen, inner)
             if inner.span == e.span && self.val_type(inner.ty()) != self.val_type(ty));
-        let raw = match &wat {
+        let raw = match wat.bare() {
             Instr::Op(Op::I64ExtendI32S | Op::I64ExtendI32U, read) if widened && read[0].is_plain_read() => read[0].clone(),
             _ => wat.clone(),
         };
@@ -2970,11 +3012,14 @@ impl<'a> FuncLower<'a> {
         // The deferred calls run after the value, which they leave where it is
         match &block.value {
             Some(value) if gives => {
+                let (at, from) = (value.span.start, out.len());
                 let value = self.values(value);
                 out.extend(value);
+                self.all_of_statement(at, from, &mut out);
                 self.run_deferred(1, &mut out);
             }
             Some(value) => {
+                self.at = self.places.then_some(value.span.start);
                 self.stmt(&Stmt::Expr((**value).clone()), &mut out);
                 self.run_deferred(1, &mut out);
             }
@@ -3168,7 +3213,8 @@ impl<'a> FuncLower<'a> {
                     (_, false) => I64Load32U,
                 };
                 let address = self.address(address);
-                return Some((Instr::load(op, *offset, address), true));
+                // (the load is the value's own, and not the cast's)
+                return Some((self.of_expr(a, Instr::load(op, *offset, address)), true));
             }
             if let ExprKind::Convert(Conversion::Convert, inner) = &a.kind {
                 let inner = written(inner);
@@ -3286,7 +3332,8 @@ impl<'a> FuncLower<'a> {
 /// A 32-bit value in a 64-bit register. Of a constant it is the constant.
 fn extended(value: Instr, signed: bool) -> Instr {
     use crate::wasm::MemOp::*;
-    match value {
+    let (marks, value) = value.open();
+    let load = match value {
         Instr::I32Const(n) => Instr::I64Const(if signed { n as i64 } else { n as u32 as i64 }),
         // A load is widened as it loads: an unsigned narrow one, which is
         // not negative, either way; a signed one where its sign is
@@ -3296,8 +3343,9 @@ fn extended(value: Instr, signed: bool) -> Instr {
         Instr::Mem(I32Load8S, offset, address) if signed => Instr::Mem(I64Load8S, offset, address),
         Instr::Mem(I32Load16S, offset, address) if signed => Instr::Mem(I64Load16S, offset, address),
         Instr::Mem(I32Load, offset, address) => Instr::Mem(if signed { I64Load32S } else { I64Load32U }, offset, address),
-        value => Instr::op1(if signed { Op::I64ExtendI32S } else { Op::I64ExtendI32U }, value),
-    }
+        value => return Instr::op1(if signed { Op::I64ExtendI32S } else { Op::I64ExtendI32U }, value.at(&marks)),
+    };
+    load.at(&marks)
 }
 
 /// The order the parts of an `if` with `elif`s are written in, which the
@@ -3330,7 +3378,7 @@ fn effects_of(value: Instr, out: &mut Vec<Instr>) {
             Instr::Call(..) | Instr::Drop | Instr::Br(_) | Instr::BrIf(..) | Instr::Return | Instr::Unreachable => true,
             Instr::Block { .. } | Instr::Seq(..) | Instr::Loop { .. } | Instr::If { .. } | Instr::Chain { .. } => true,
             Instr::Beside(_) => true,
-            Instr::MemorySize => false,
+            Instr::MemorySize | Instr::At(..) => false,
             // (a load traps past the end of memory, and the others write)
             Instr::Mem(..) | Instr::Bulk(..) => true,
         }
@@ -3338,6 +3386,7 @@ fn effects_of(value: Instr, out: &mut Vec<Instr>) {
     if !needed {
         return;
     }
+    let (marks, value) = value.open();
     match value {
         // (an operand of several expressions is not told from the others)
         Instr::Op(op, operands) if !traps(op) && !operands.iter().any(|operand| matches!(operand, Instr::Beside(_))) => {
@@ -3346,7 +3395,7 @@ fn effects_of(value: Instr, out: &mut Vec<Instr>) {
             }
         }
         value => {
-            out.push(value);
+            out.push(value.at(&marks));
             out.push(Instr::Drop);
         }
     }
@@ -3527,7 +3576,7 @@ fn changes(code: &Instr, read: &Instr) -> bool {
             Instr::I32Const(_) | Instr::I64Const(_) | Instr::F32Const(_) | Instr::F64Const(_) => false,
             Instr::LocalGet(_) | Instr::GlobalGet(_) | Instr::Op(..) | Instr::Drop => false,
             Instr::Block { .. } | Instr::Seq(..) | Instr::Loop { .. } | Instr::If { .. } | Instr::Chain { .. } => false,
-            Instr::Beside(_) => false,
+            Instr::Beside(_) | Instr::At(..) => false,
             Instr::Br(_) | Instr::BrIf(..) | Instr::Return | Instr::Unreachable => false,
             // (memory is no register)
             Instr::Mem(..) | Instr::Bulk(..) | Instr::MemorySize => false,

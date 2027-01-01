@@ -57,14 +57,16 @@ pub const MAX_ROUNDS: usize = 10;
 
 /// A module in an optimizer: binaryen's, or a test's.
 pub trait Optimizing {
+    /// What is written of it, which is as long as its bytes are
+    type Made: AsRef<[u8]>;
     fn run_passes(&mut self, passes: &[&str]);
     fn optimize(&mut self, optimize_level: i32, shrink_level: i32);
-    fn write(&mut self) -> Vec<u8>;
+    fn write(&mut self) -> Self::Made;
 }
 
 /// What a plan makes of a module: its bytes after the plan's levels, or
 /// after the last round that made them fewer.
-pub fn run_plan(module: &mut impl Optimizing, plan: &Plan) -> Vec<u8> {
+pub fn run_plan<M: Optimizing>(module: &mut M, plan: &Plan) -> M::Made {
     if !plan.passes.is_empty() {
         module.run_passes(plan.passes);
     }
@@ -78,7 +80,7 @@ pub fn run_plan(module: &mut impl Optimizing, plan: &Plan) -> Vec<u8> {
         }
         module.optimize(2, 2);
         let next = module.write();
-        if next.len() >= best.len() {
+        if next.as_ref().len() >= best.as_ref().len() {
             break;
         }
         best = next;
@@ -113,6 +115,7 @@ pub fn binaryen_version() -> Option<&'static str> {
 
 #[cfg(feature = "binaryen")]
 impl Optimizing for encantis_binaryen::Module<'_> {
+    type Made = Vec<u8>;
     fn run_passes(&mut self, passes: &[&str]) {
         encantis_binaryen::Module::run_passes(self, passes)
     }
@@ -122,6 +125,79 @@ impl Optimizing for encantis_binaryen::Module<'_> {
     fn write(&mut self) -> Vec<u8> {
         encantis_binaryen::Module::write(self)
     }
+}
+
+/// What a plan makes of a module whose instructions have places.
+pub struct Traced {
+    pub wasm: Vec<u8>,
+    /// The source map of it that binaryen writes: each place is the number
+    /// of an instruction of the module as it came, `else` and `end` not
+    /// counted, as its line
+    pub map: String,
+    /// The name that each function it imports and each of its own has in
+    /// binaryen: its number in the module as it came, and what binaryen
+    /// writes around it
+    pub imports: Vec<String>,
+    pub functions: Vec<String>,
+}
+
+impl AsRef<[u8]> for Traced {
+    fn as_ref(&self) -> &[u8] {
+        &self.wasm
+    }
+}
+
+/// A module as text with its instructions' numbers as their places, each on
+/// the line before it.
+#[cfg(feature = "binaryen")]
+fn numbered(wasm: &[u8]) -> Result<String, String> {
+    use std::fmt::Write;
+    let named = crate::code::functions(wasm)?;
+    let mut named = named.iter().flat_map(|function| function.named().map(|instruction| instruction.at as u64)).enumerate().peekable();
+    let (mut printed, mut text) = (String::new(), String::new());
+    let mut config = wasmprinter::Config::new();
+    config.indent_text("");
+    for (offset, line) in config.offsets_and_lines(wasm, &mut printed).map_err(|e| e.to_string())? {
+        if let Some((n, _)) = named.next_if(|(_, at)| Some(*at) == offset) {
+            // (binaryen counts lines from 1)
+            let _ = writeln!(text, ";;@ i:{}:0", n + 1);
+        }
+        text += line;
+    }
+    match named.next() {
+        Some((_, at)) => Err(format!("the instruction at byte {at} has no line in the module's text")),
+        None => Ok(text),
+    }
+}
+
+/// What a plan makes of a module, with the instruction of it that each of
+/// what it makes comes from.
+#[cfg(feature = "binaryen")]
+pub fn trace(wasm: &[u8], plan: &Plan) -> Result<Traced, String> {
+    struct Mapped<'s>(encantis_binaryen::Module<'s>);
+    impl Optimizing for Mapped<'_> {
+        type Made = Traced;
+        fn run_passes(&mut self, passes: &[&str]) {
+            self.0.run_passes(passes)
+        }
+        fn optimize(&mut self, optimize_level: i32, shrink_level: i32) {
+            self.0.optimize(optimize_level, shrink_level)
+        }
+        fn write(&mut self) -> Traced {
+            let (wasm, map) = self.0.write_mapped();
+            let (imports, functions) = self.0.functions();
+            Traced { wasm, map, imports, functions }
+        }
+    }
+    let text = numbered(wasm)?;
+    let session = encantis_binaryen::Session::start();
+    let mut module = Mapped(session.parse(text).ok_or("the module's text has a NUL in it")?);
+    Ok(run_plan(&mut module, plan))
+}
+
+#[cfg(not(feature = "binaryen"))]
+pub fn trace(_wasm: &[u8], _plan: &Plan) -> Result<Traced, String> {
+    Err(format!("this {} was built without binaryen", crate::COMMAND))
 }
 
 /// The module optimized and the plan that made it, or why not: binaryen is
@@ -177,6 +253,7 @@ mod tests {
     }
 
     impl Optimizing for Sizes {
+        type Made = Vec<u8>;
         fn run_passes(&mut self, passes: &[&str]) {
             self.ran.push(passes.join(","));
         }

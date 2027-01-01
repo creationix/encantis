@@ -2,17 +2,36 @@
 //! core compiled. `command` is the command itself; the rest is what it is
 //! made of, which the tools use too: validating a module and running its
 //! tests (here), the optimizer (`optimize`), the compressed sizes
-//! (`sizes`), the C library (`clib`), WASI (`wasi`) and the language server's
-//! pipes (`lsp`).
+//! (`sizes`), the sizes of a module's functions (`functions`), the source map
+//! (`sourcemap`), the C library (`clib`), WASI (`wasi`) and the language
+//! server's pipes (`lsp`).
+
+// What the command prints goes through these, in place of the standard
+// library's of the same names, which panic where a stream is closed.
+macro_rules! print {
+    ($($text:tt)*) => { $crate::to_stdout(format_args!($($text)*)) };
+}
+macro_rules! println {
+    () => { print!("\n") };
+    ($($text:tt)*) => { print!("{}\n", format_args!($($text)*)) };
+}
+macro_rules! eprintln {
+    ($($text:tt)*) => { $crate::to_stderr(format_args!("{}\n", format_args!($($text)*))) };
+}
 
 pub mod args;
 pub mod clib;
+pub mod code;
 pub mod command;
+pub mod functions;
 pub mod lsp;
 pub mod optimize;
 pub mod program;
 pub mod sizes;
+pub mod sourcemap;
 pub mod wasi;
+
+use std::io::Write;
 
 use encantis_core::load::Sources;
 use encantis_core::lower::{ASSERT_FAIL, CLAIM_FALSE};
@@ -23,6 +42,25 @@ pub const COMMAND: &str = "ents";
 
 /// The compiler's version: the crate's own.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Prints to standard output. What nobody reads any more (`ents ... | head`)
+/// goes nowhere, without a word: the command does the rest of its work and
+/// ends with the status it has.
+fn to_stdout(text: std::fmt::Arguments) {
+    let mut out = std::io::stdout().lock();
+    match out.write_fmt(text).and_then(|()| out.flush()) {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => {
+            to_stderr(format_args!("Error: couldn't write to standard output: {e}\n"));
+            std::process::exit(1)
+        }
+        _ => {}
+    }
+}
+
+/// Prints to standard error, which has no place to say that it can't.
+fn to_stderr(text: std::fmt::Arguments) {
+    let _ = std::io::stderr().lock().write_fmt(text);
+}
 
 /// A test of a test build that failed.
 #[derive(Debug)]

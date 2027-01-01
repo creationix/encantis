@@ -12,6 +12,12 @@
 //!   spec --release ORACLE   compare the optimized modules and their compressed
 //!                           sizes with the released command's (an oracle
 //!                           written with --release, or programs.ts's rows)
+//!   spec --maps [ORACLE]    the source map of every module, held to what has
+//!                           to hold of each, and compared with the released
+//!                           command's (map-oracle.ts); with the optimizer in
+//!                           the build, of the optimized modules too. With
+//!                           --plain only of the others, and with --part i/n
+//!                           of every n-th case from the i-th
 //!   spec --cases            the cases as JSON lines, for oracle.ts
 //!   spec --parse            which sources the parser reads
 //!   spec --format-cases     every program as JSON lines, for
@@ -33,6 +39,14 @@ use encantis_tools::made_generic::{against_released, programs, try_all};
 use encantis_tools::run::{run_case, Outcome};
 use encantis_tools::spec::{all_cases, passing_path, repo_root};
 use serde_json::json;
+
+/// Which of how many parts of the cases are asked for: `--part 0/4`.
+fn part_of(args: &[String]) -> Result<(usize, usize), String> {
+    let Some(at) = args.iter().position(|arg| arg == "--part") else { return Ok((0, 1)) };
+    let asked = args.get(at + 1).map_or("", String::as_str);
+    let part = asked.split_once('/').and_then(|(i, n)| Some((i.parse().ok()?, n.parse().ok()?)));
+    part.filter(|(i, n)| i < n).ok_or(format!("--part is i/n with i from 0 to n - 1, as in 0/4, not '{asked}'"))
+}
 
 fn main() {
     encantis_cli::with_stack(run)
@@ -196,6 +210,38 @@ fn run() {
                 differ += tally.other;
             }
             if differ > 0 {
+                std::process::exit(1);
+            }
+        }
+        Some("--maps") => {
+            let (part, parts) = part_of(&args).unwrap_or_else(|why| {
+                eprintln!("{why}");
+                std::process::exit(2);
+            });
+            let modes = if args.iter().any(|arg| arg == "--plain") { 1 } else { 3 };
+            if modes > 1 && encantis_cli::optimize::binaryen_version().is_none() {
+                eprintln!("spec --maps of optimized modules needs binaryen: build with --features binaryen, or ask for --plain");
+                std::process::exit(2);
+            }
+            let oracle = args.get(1).filter(|path| !path.starts_with("--")).map(|path| {
+                let text = std::fs::read_to_string(path).unwrap_or_else(|e| {
+                    eprintln!("{path}: {e}");
+                    std::process::exit(1);
+                });
+                read_oracle(&text)
+            });
+            let tally = encantis_tools::maps::check(cases.iter().skip(part).step_by(parts), modes, oracle.as_ref());
+            for line in &tally.lines {
+                println!("{line}");
+            }
+            println!("{} maps, of {} instructions with a place and {} with none", tally.maps, tally.placed, tally.nowhere);
+            if oracle.is_some() {
+                println!(
+                    "beside the released command's: the same {}, the same but for a known reason {}, other {}, of other modules {}, of a known bug there {}, not answered {}",
+                    tally.same, tally.known, tally.other, tally.other_modules, tally.bugs, tally.unanswered
+                );
+            }
+            if !tally.lines.is_empty() {
                 std::process::exit(1);
             }
         }

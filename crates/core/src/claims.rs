@@ -597,7 +597,7 @@ impl Claims<'_> {
             }
             // (it is come to only where a tag is no variant's, which is
             // said where the tag is read)
-            Stmt::NoVariant | Stmt::Unreachable => {}
+            Stmt::NoVariant | Stmt::Unreachable | Stmt::At(_) => {}
         }
     }
 
