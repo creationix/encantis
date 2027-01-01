@@ -333,7 +333,7 @@ impl Answers<'_> {
                     && self.text[..i].trim_end_matches(char::is_numeric).ends_with('.')
                     && self.text[i..].trim_start().starts_with(char::is_numeric)
             });
-            let why = if ours[0]["message"] == "a declaration needs a type or a value" {
+            let why = if ours[0]["message"].as_str().is_some_and(|message| message.ends_with(" needs a type or a value")) {
                 Some("that a name has no value is not said there where a comment is behind it")
             } else if spaced {
                 Some("the digits after a tuple index are read as more of it there")
