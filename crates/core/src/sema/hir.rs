@@ -1004,8 +1004,9 @@ pub enum Within {
 pub enum Claim {
     /// A number made a plain pointer is not 0
     NotZero,
-    /// A number cast to a ranged type is below its bound
-    Below(Whole),
+    /// A number cast to a ranged type is below its bound (behind an address,
+    /// as an expression is no larger for it)
+    Below(Box<Whole>),
     /// Each register of the value holds what the type has there
     Holds(TyId, Blame),
     /// The value is the number the compiler has for it

@@ -49,7 +49,7 @@ impl FuncLower<'_> {
     pub(super) fn promised(&mut self, value: &Expr, claim: &Claim, at: u32, ty: TyId) -> (Instr, bool) {
         match claim {
             Claim::NotZero => self.cast(value, None, at, ty),
-            Claim::Below(bound) => self.cast(value, Some(*bound), at, ty),
+            Claim::Below(bound) => self.cast(value, Some(**bound), at, ty),
             Claim::Holds(..) | Claim::Is(_) | Claim::Range | Claim::There | Claim::Viewed { .. } | Claim::Ended | Claim::Laid(_)
                 if self.compound(ty) =>
             {

@@ -5381,7 +5381,7 @@ impl<'a> Checker<'a> {
             return value;
         }
         let (ty, span) = (value.ty.clone(), value.span);
-        let claim = below.map_or(Claim::NotZero, Claim::Below);
+        let claim = below.map_or(Claim::NotZero, |below| Claim::Below(Box::new(below)));
         Expr { kind: ExprKind::Promised { value: Box::new(value), claim, at }, ty, span }
     }
 
