@@ -4554,6 +4554,18 @@ func bytes(xs: []u32, i: u32) -> u8 {
 test "a view" { assert bytes(&[1, 0x203], 5) == 2 && bytes(&[1], 4) == 0 }
 ```
 
+An optional that was found to be there is there inside, and so is one that holds the same.
+
+```ents
+func there(p: ?*u32) -> u32 {
+  return 0 when p == none
+  let same = p
+  func at() -> u32 => p.* + same.*
+  return at()
+}
+test "an optional" { assert there(&4) == 8 && there(none) == 0 }
+```
+
 In a generic it is so for each type and each number.
 
 ```ents
