@@ -1922,8 +1922,7 @@ impl<'a> Checker<'a> {
     /// as where it is read.
     fn part_of_function(&mut self, of: ExprId) -> bool {
         let ast::ExprKind::Ident(name) = &self.ast.expr(of).kind else { return false };
-        let local = matches!(self.scoped(name), Some((super::check::Named::Local { .. }, ..)));
-        if local || self.lookup_nested(name).is_some() || !matches!(self.lookup_symbol(name), Some(Symbol::Func(_))) {
+        if !matches!(self.symbol_named(name), Some(Symbol::Func(_))) {
             return false;
         }
         self.infer(of);
@@ -1934,9 +1933,8 @@ impl<'a> Checker<'a> {
     /// the value of a def, which is put in where the def is named.
     fn def_written(&self, e: ExprId) -> Option<ExprId> {
         let ast::ExprKind::Ident(name) = &self.ast.expr(e).kind else { return None };
-        let local = matches!(self.scoped(name), Some((super::check::Named::Local { .. }, ..)));
-        match (local, self.visible_symbol(name)) {
-            (false, Some(super::check::Symbol::Def(id))) => self.def_exprs.get(id).copied(),
+        match self.symbol_named(name) {
+            Some(Symbol::Def(id)) => self.def_exprs.get(id).copied(),
             _ => None,
         }
     }

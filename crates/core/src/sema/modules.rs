@@ -385,11 +385,13 @@ impl<'a> Checker<'a> {
         Some(held)
     }
 
-    /// The function `from` that a name of the module is called by is `to`.
-    pub(super) fn rebind(&mut self, name: &ast::Name, from: FuncId, to: FuncId) {
+    /// What an import calls `name` is this function in the module. (One
+    /// that imports it again declares no name: the first is what the name
+    /// means.)
+    pub(super) fn rebind(&mut self, name: &ast::Name, to: FuncId) {
         let module = self.names_mut();
         let Some(&i) = module.by_name.get(&name.text) else { return };
-        if same(module.names[i].symbol, Symbol::Func(from)) {
+        if module.names[i].at == name.span.start {
             module.names[i].symbol = Symbol::Func(to);
         }
     }
@@ -483,7 +485,7 @@ impl<'a> Checker<'a> {
         // The same function or global of a file again is that one, and what
         // is written of it is compared all the same. (So it is of another
         // function: that its name is taken is said where its declaration is.)
-        let again = matches!((first, &exported), (Some((first, true)), Ok(Some(theirs))) if same(first, *theirs));
+        let again = matches!((first, &exported), (Some((first, true)), Ok(Some(theirs))) if self.same_export(first, *theirs));
         let func = matches!((first, &exported), (Some((Symbol::Func(_), _)), Ok(Some(Symbol::Func(_)))));
         // (a capitalised name and a second function stand where they are
         // written, and any other where the import's item begins)
@@ -535,7 +537,7 @@ impl<'a> Checker<'a> {
             return self.error(at, format!("a test imports no {no}: import {by} at the top of the module"));
         }
         let first = self.names().declared(&name.text).filter(|first| first.imported.is_some()).map(|first| first.symbol);
-        let again = matches!((first, &exported), (Some(first), Ok(Some(theirs))) if same(first, *theirs))
+        let again = matches!((first, &exported), (Some(first), Ok(Some(theirs))) if self.same_export(first, *theirs))
             && !matches!(self.scoped(&name), Some((Named::Local { .. } | Named::Func(_), ..)));
         if !again && self.taken_in_test(&name, at) {
             return;
@@ -564,6 +566,13 @@ impl<'a> Checker<'a> {
                 self.no_primitive(&name, item.at);
             }
             self.bind_own(&name, symbol);
+        } else if let (Symbol::Func(mine), Some(Symbol::Func(was))) = (symbol, self.lookup_symbol(&name)) {
+            // (calls in the test are held to the signature written there, and
+            // in one block the first import's is the name's, as in a module)
+            let here = self.scopes.last().is_some_and(|scope| scope.named(&name.text).is_some());
+            if mine != was && !here {
+                self.bind_own(&name, symbol);
+            }
         }
     }
 
@@ -571,6 +580,7 @@ impl<'a> Checker<'a> {
     /// import writes another signature the two are said, and what is called
     /// here is held to the one that is written here: a function of its own.
     pub(super) fn func_as_exported(&mut self, imported: &Imported<'a>, id: FuncId, sig: &'a ast::FuncSig) -> FuncId {
+        self.param_names(sig, |_, _| {});
         let said = self.diagnostics.len();
         let (params, result) = self.signature_types(sig);
         // (a type that is refused has its own error, here or where it is
@@ -589,8 +599,19 @@ impl<'a> Checker<'a> {
         let name = self.funcs[id.0 as usize].name.clone();
         self.host_func(name);
         self.declared_as_func(mine, sig, params, result);
+        self.funcs[mine.0 as usize].exported = Some(id);
         self.not_as_exported(imported, written, there);
         mine
+    }
+
+    /// Whether what a name means is the function or the global that a file
+    /// exports, whatever signature its import writes.
+    fn same_export(&self, name: Symbol, exported: Symbol) -> bool {
+        match (name, exported) {
+            (Symbol::Func(name), Symbol::Func(exported)) => name == exported || self.funcs[name.0 as usize].exported == Some(exported),
+            (Symbol::Global(name), Symbol::Global(exported)) => name == exported,
+            _ => false,
+        }
     }
 
     /// A global of another file has the type it has there, whatever the
@@ -695,14 +716,5 @@ fn unknown_then(kind: &ImportKind) -> bool {
     match kind {
         ImportKind::Func { sig, .. } => !is_generic(sig),
         kind => matches!(kind, ImportKind::Global { .. }),
-    }
-}
-
-/// Whether two are one function or one global.
-fn same(a: Symbol, b: Symbol) -> bool {
-    match (a, b) {
-        (Symbol::Func(a), Symbol::Func(b)) => a == b,
-        (Symbol::Global(a), Symbol::Global(b)) => a == b,
-        _ => false,
     }
 }

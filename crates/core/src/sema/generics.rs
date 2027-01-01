@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::rc::Rc;
 
-use super::check::{Assigned, Checker, FuncInfo, Named, Symbol, Take, Use};
+use super::check::{Assigned, Checker, FuncInfo, Symbol, Take, Use};
 use super::expr::Taken;
 use super::hir::{self, DataId, Expr, ExprKind, Func, FuncId, Ty};
 use super::memory::Open;
@@ -999,10 +999,7 @@ impl<'a> Checker<'a> {
     /// for a comptime parameter, or a nested one.
     fn names_function(&self, e: ExprId) -> bool {
         let ast::ExprKind::Ident(name) = &self.ast.expr(self.ungrouped(e)).kind else { return false };
-        match self.scoped(name) {
-            None | Some((Named::Own(_), ..)) => matches!(self.visible_symbol(name), Some(Symbol::Func(_))),
-            Some(_) => self.lookup_nested(name).is_some(),
-        }
+        self.lookup_nested(name).is_some() || matches!(self.symbol_named(name), Some(Symbol::Func(_)))
     }
 
     /// The values among the arguments of a call that is refused, which say
@@ -1057,7 +1054,7 @@ impl<'a> Checker<'a> {
             if self.lookup_nested(name).is_some() {
                 let within = if self.nested_in_test(name) { "a test" } else { "a function" };
                 must = format!("a function declared at module level: '{}' is declared in {within}", name.text);
-            } else if let (None | Some((Named::Own(_), ..)), Some(Symbol::Func(id))) = (self.scoped(name), self.visible_symbol(name)) {
+            } else if let Some(Symbol::Func(id)) = self.symbol_named(name) {
                 return Some(id);
             }
         }

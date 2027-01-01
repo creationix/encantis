@@ -36,9 +36,22 @@ pub struct Program {
     /// Where an expression starts inside the parentheses that its span
     /// begins and ends with
     pub grouped: HashMap<Span, u32>,
+    /// Where each of its files starts, and how a message names it, in the
+    /// order of their places
+    pub files: Vec<(u32, String)>,
 }
 
 impl Program {
+    /// The file that a place is in, as a message of another file names it:
+    /// nothing in one that is in the same.
+    pub fn in_file(&self, at: u32, said_at: u32) -> String {
+        let file = |at: u32| self.files.partition_point(|(from, _)| *from <= at).saturating_sub(1);
+        match self.files.get(file(at)) {
+            Some((_, name)) if file(at) != file(said_at) => format!(", in {name}"),
+            _ => String::new(),
+        }
+    }
+
     /// Where an expression is written, the parentheses around it left out:
     /// what lowering names the locals it adds for one after.
     pub fn starts(&self, e: &Expr) -> u32 {
@@ -141,8 +154,8 @@ pub struct Datum {
     pub first: bool,
     /// Of a test: after all of the program's
     pub late: bool,
-    /// Where `@` places it
-    pub at: Option<u32>,
+    /// Where `@` places it, and where that is written
+    pub at: Option<(u32, u32)>,
     /// What a message names it by: the name of the `data`
     pub name: Option<String>,
     /// Where it is written

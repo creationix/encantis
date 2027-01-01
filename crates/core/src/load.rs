@@ -104,10 +104,24 @@ impl Sources {
     /// A file as a message names it: by its name, or by its path from the
     /// entry's folder where another has that name too.
     pub fn shown(&self, file: usize) -> String {
+        let name = name_of(&self.files[file].path);
+        self.called(file, self.files.iter().filter(|other| name_of(&other.path) == name).count() < 2)
+    }
+
+    /// Every file as a message names it, in their order.
+    pub fn all_shown(&self) -> Vec<String> {
+        let mut with: HashMap<&str, usize> = HashMap::new();
+        for file in &self.files {
+            *with.entry(name_of(&file.path)).or_default() += 1;
+        }
+        (0..self.files.len()).map(|file| self.called(file, with[name_of(&self.files[file].path)] < 2)).collect()
+    }
+
+    /// The name of a file, where it is the one of its name, or its path.
+    fn called(&self, file: usize, alone: bool) -> String {
         let path = &self.files[file].path;
-        let name = name_of(path);
-        if self.files.iter().filter(|other| name_of(&other.path) == name).count() < 2 {
-            return name.to_string();
+        if alone {
+            return name_of(path).to_string();
         }
         let entry = &self.files[0].path;
         path_from(entry.rsplit_once(['/', '\\']).map_or("", |(folder, _)| folder), path)
@@ -202,8 +216,13 @@ pub fn path_of(import: &str, from: &str) -> String {
             part => parts.push(part),
         }
     }
-    let end = if import.ends_with(".ents") { "" } else { ".ents" };
-    format!("{root}{}{end}", parts.join(if windows { "\\" } else { "/" }))
+    let path = format!("{root}{}", parts.join(if windows { "\\" } else { "/" }));
+    // (asked of the path that it is, and not of how it is written)
+    if path.ends_with(".ents") {
+        path
+    } else {
+        path + ".ents"
+    }
 }
 
 /// The path of a file as it is written from a folder.
@@ -322,8 +341,10 @@ impl Loader {
         // its imports
         let mut chain: Vec<(usize, usize)> = Vec::new();
         let mut open: HashSet<usize> = HashSet::new();
-        // What is wrong with a file is said once, however many import it
+        // What is wrong with a file is said once, however many import it,
+        // and by whatever paths
         let mut said: HashSet<String> = HashSet::new();
+        let mut refused: HashSet<usize> = HashSet::new();
         let mut next = Some(self.entry.clone());
         loop {
             if let Some(path) = next.take() {
@@ -343,7 +364,7 @@ impl Loader {
                     }
                     Some(Some(read)) => match (&self.reads[*read].parsed, numbers.get(read)) {
                         (Err(error), _) => {
-                            if said.insert(path.clone()) {
+                            if refused.insert(*read) {
                                 out.errors.push(LoadError { message: error.render(&self.reads[*read].text), path });
                             }
                             None
@@ -483,6 +504,9 @@ mod tests {
         assert_eq!(path_of("./util", from), "/app/src/util.ents");
         assert_eq!(path_of("./a/../a/./util.ents", from), "/app/src/a/util.ents");
         assert_eq!(path_of("../../../../lib/set", from), "/lib/set.ents");
+        assert_eq!(path_of("./util.ents/.", from), "/app/src/util.ents");
+        assert_eq!(path_of("./a/../util.ents/", from), "/app/src/util.ents");
+        assert_eq!(path_of("./util.ents/..", from), "/app/src.ents");
         assert_eq!(path_of("/lib/set", from), "/lib/set.ents");
         assert_eq!(path_of("./lib/set", "main.ents"), "lib/set.ents");
         assert_eq!(path_of("../lib/set", "C:\\app\\main.ents"), "C:\\lib\\set.ents");
@@ -560,7 +584,8 @@ mod tests {
             ("/m.ents", "import \"./no\" (\"f\")\nimport \"./bad\" (\"f\")\nimport \"./a\" (\"f\")\nimport \"./no\" (\"g\")\n"),
             ("/bad.ents", "func f( {\n"),
             ("/a.ents", "import \"./b\" (\"f\")\n"),
-            ("/b.ents", "import \"./a\" (\"f\")\nimport \"./bad\" (\"f\")\n"),
+            ("/b.ents", "import \"./a\" (\"f\")\nimport \"./bad\" (\"f\")\nimport \"./same\" (\"f\")\n"),
+            ("/same.ents", "-> /bad.ents"),
         ];
         let said = paths(&files);
         assert_eq!(said.len(), 3);

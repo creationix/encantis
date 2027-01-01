@@ -670,8 +670,7 @@ impl<'a> Checker<'a> {
         // (a def's name is its value written out: what the value is decides)
         let mut written = self.ast.exprs.iter().find(|e| e.span == span).map(|e| &e.kind);
         if let Some(ast::ExprKind::Ident(name)) = written {
-            let local = matches!(self.scoped(name), Some((super::check::Named::Local { .. }, ..)));
-            if let (false, Some(Symbol::Def(id))) = (local, self.visible_symbol(name)) {
+            if let Some(Symbol::Def(id)) = self.symbol_named(name) {
                 if !self.def_named.get(&id).copied().unwrap_or(true) {
                     written = self.def_exprs.get(id).map(|&value| &self.ast.expr(value).kind);
                 }
@@ -1841,12 +1840,8 @@ impl<'a> Checker<'a> {
             e = self.ast.expr(*inner);
         }
         let ast::ExprKind::Ident(name) = &e.kind else { return None };
-        // (a variable or a nested function of the name is what it names)
-        if self.scoped(name).is_some() {
-            return None;
-        }
         // (nor has a comptime function parameter, which says so where it is read)
-        match self.visible_symbol(name) {
+        match self.symbol_named(name) {
             Some(Symbol::Func(id)) if self.given_func(name).is_none() => Some(id),
             _ => None,
         }

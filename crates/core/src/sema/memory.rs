@@ -10,7 +10,7 @@
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
 
-use super::check::{Checker, Named, Symbol};
+use super::check::{Checker, Symbol};
 use super::consts::Const;
 use super::count::Count;
 use super::expr::Taken;
@@ -630,7 +630,7 @@ impl<'a> Checker<'a> {
             root = self.ungrouped(*expr);
         }
         let variable = match &ast.expr(root).kind {
-            ast::ExprKind::Ident(name) if self.variable_type(name).is_some() => Some(name.text.as_str()),
+            ast::ExprKind::Ident(name) if self.type_of_name(name).is_some() => Some(name.text.as_str()),
             _ => None,
         };
         match variable {
@@ -4075,19 +4075,16 @@ impl<'a> Checker<'a> {
                 _ => before.into_iter().chain(self.placed.range(start..end)).min_by_key(|(_, (_, turn, ..))| *turn),
             };
             if let Some((at, (to, _, other, written))) = other {
-                let said = format!("cannot place {name} at {address}: it overlaps {other}, at {at} to {to}");
-                if self.is_here(*written) {
-                    self.late_errors.push((offset, said));
-                } else {
-                    let file = self.sources.shown(self.sources.file_at(*written));
-                    self.shared_errors.push((offset, format!("{said}, in {file}")));
-                }
+                let file = self.program.in_file(*written, offset);
+                let said = format!("cannot place {name} at {address}: it overlaps {other}, at {at} to {to}{file}");
+                let errors = if file.is_empty() { &mut self.late_errors } else { &mut self.shared_errors };
+                errors.push((offset, said));
             } else {
                 if size > 0 {
                     let turn = self.placed.len() as u32;
                     self.placed.insert(start, (end, turn, name.to_string(), offset));
                 }
-                self.program.data[data.0 as usize].at = Some(start as u32);
+                self.program.data[data.0 as usize].at = Some((start as u32, offset));
             }
         }
     }
@@ -5567,26 +5564,12 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The type of a variable of a name, asked with nothing said.
-    fn variable_type(&self, name: &ast::Name) -> Option<TyId> {
-        if let Some((named, level, _)) = self.scoped(name) {
-            let Named::Local { local, .. } = named else { return None };
-            let locals = if level == 0 { &self.locals } else { &self.outer[self.outer.len() - level].locals };
-            return locals.get(local.0 as usize).map(|l| l.ty);
-        }
-        match self.visible_symbol(name) {
-            Some(Symbol::Global(id)) => Some(self.globals[id.0 as usize].ty),
-            _ => None,
-        }
-    }
-
     /// Whether a name is a variable that holds an address.
     fn name_is_pointer(&mut self, name: &ast::Name) -> bool {
-        let declared = self.scoped(name).is_some_and(|(named, ..)| !matches!(named, super::check::Named::Own(_)));
-        if !declared && matches!(self.visible_symbol(name), Some(Symbol::Data(_))) {
+        if matches!(self.symbol_named(name), Some(Symbol::Data(_))) {
             return true;
         }
-        self.variable_type(name).is_some_and(|ty| self.types().takes_pointer(ty))
+        self.type_of_name(name).is_some_and(|ty| self.types().takes_pointer(ty))
     }
 
     /// Whether a part of a variable, `a.b.c`, is an address held there.
@@ -5599,7 +5582,7 @@ impl<'a> Checker<'a> {
         let ast = self.ast;
         match &ast.expr(e).kind {
             ast::ExprKind::Paren(inner) => self.part_type(*inner),
-            ast::ExprKind::Ident(name) => self.variable_type(name),
+            ast::ExprKind::Ident(name) => self.type_of_name(name),
             ast::ExprKind::Pun { expr, prim } => {
                 let (of, to) = (self.part_type(*expr)?, Types::primitive(&prim.text)?);
                 self.view_type(of, to)

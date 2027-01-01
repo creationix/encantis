@@ -6,7 +6,6 @@
 
 use std::collections::HashMap;
 
-use encantis_core::load::name_of;
 use encantis_core::syntax::Rule;
 use encantis_core::wasm::emit::emit;
 use encantis_core::{compile_sources, Compiled, Options};
@@ -98,10 +97,11 @@ pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
         }
         tally.compared += 1;
         let own = Options { check_host: case.block.check_host, ..Options::default() };
-        // What is said, and in which file and where it is
+        // What is said, and where: in which file, by its whole path, since
+        // two files may have one name
         type Said = (String, String, u32, u32);
         let ours: Vec<Said> = match case.sources(&case.block.content, true) {
-            Err(errors) => errors.into_iter().map(|e| (e.message, name_of(&e.path).to_string(), 0, 0)).collect(),
+            Err(errors) => errors.into_iter().map(|e| (e.message, e.path, 0, 0)).collect(),
             Ok(sources) => {
                 let compiled = compile_sources(&sources, Options { tests: true, ..own });
                 if compiled.unsupported().next().is_some() {
@@ -110,7 +110,7 @@ pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
                 }
                 let said = |d: &encantis_core::diag::Diagnostic| {
                     let (line, col) = sources.line_col(d.span.start);
-                    (d.message.clone(), sources.shown(sources.file_at(d.span.start)), line, col)
+                    (d.message.clone(), sources.files[sources.file_at(d.span.start)].path.clone(), line, col)
                 };
                 compiled.errors().map(said).collect()
             }
@@ -122,7 +122,7 @@ pub fn diff(cases: &[Case], oracle: &HashMap<String, Value>) -> Tally {
                 let text = |k: &str| e.get(k).and_then(Value::as_str).unwrap_or("");
                 // (of a program of one file it says no file)
                 let file = if text("file").is_empty() { &case.path } else { text("file") };
-                (text("message").to_string(), name_of(file).to_string(), n("line"), n("col"))
+                (text("message").to_string(), file.to_string(), n("line"), n("col"))
             })
             .collect();
         let same_messages = ours.len() == theirs_list.len() && ours.iter().zip(&theirs_list).all(|(a, b)| a.0 == b.0);

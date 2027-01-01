@@ -168,13 +168,7 @@ impl<'a> Checker<'a> {
         let text = value.span.text(self.source).trim_matches(|c: char| c == '(' || c == ')' || c.is_whitespace());
         match text {
             "true" | "false" => true,
-            name => match self.visible_symbol((name, value.span.start)) {
-                Some(Symbol::Def(id)) => {
-                    let local = matches!(self.scoped((name, value.span.start)), Some((super::check::Named::Local { .. }, ..)));
-                    !local && self.defs[id].written_bool
-                }
-                _ => false,
-            },
+            name => matches!(self.symbol_named((name, value.span.start)), Some(Symbol::Def(id)) if self.defs[id].written_bool),
         }
     }
 

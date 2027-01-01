@@ -980,7 +980,7 @@ impl<'c, 'a> Scan<'c, 'a> {
         if self.declared.contains_key(name.text.as_str())
             || declares(&checker.cx)
             || checker.outer.last().is_some_and(|outer| declares(&outer.cx))
-            || checker.scoped(name).is_some()
+            || matches!(checker.scoped(name), Some((Named::Local { .. } | Named::Func(_), ..)))
         {
             return false;
         }

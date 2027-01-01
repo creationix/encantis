@@ -444,6 +444,7 @@ fn errors_of(compiled: &Compiled) -> Vec<String> {
 fn said<'d>(diagnostics: impl Iterator<Item = &'d Diagnostic>) -> Vec<String> {
     let plain = |message: &str| {
         let message = message.split(" — did you mean '").next().unwrap_or(message).replace("lib.ents:", "").replace(" (lib.ents)", "");
+        let message = message.replace(", in lib.ents", "").replace(", in main.ents", "");
         let mut out = String::new();
         let mut rest = message.as_str();
         // (`3:14`, and `on line 3`)

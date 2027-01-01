@@ -258,6 +258,9 @@ pub(super) struct FuncInfo {
     /// The generic that it stands for, in the check of a declaration that
     /// calls it
     pub generic: Option<usize>,
+    /// Of a function of another file that an import writes another
+    /// signature for: the function that the file exports
+    pub exported: Option<FuncId>,
 }
 
 impl FuncInfo {
@@ -277,6 +280,7 @@ impl FuncInfo {
             taken: None,
             instance: None,
             generic: None,
+            exported: None,
         }
     }
 }
@@ -902,7 +906,10 @@ impl<'a> Checker<'a> {
             sources,
             current: 0,
             modules: sources.files.iter().map(|_| Module::default()).collect(),
-            program: Program::default(),
+            program: Program {
+                files: sources.files.iter().map(|file| file.span.start).zip(sources.all_shown()).collect(),
+                ..Program::default()
+            },
             diagnostics: Vec::new(),
             results_in_order: false,
             signature: None,
@@ -2218,6 +2225,19 @@ impl<'a> Checker<'a> {
             }
         }
         None
+    }
+
+    /// What a name is where no variable and no nested function has it: one
+    /// of the module, or the test's own, which it may have imported. Who
+    /// asks what a name means asks this, or `type_of_name`: what a test
+    /// imports is in its scope and is no variable.
+    pub(super) fn symbol_named<'n>(&self, name: impl Into<Called<'n>>) -> Option<Symbol> {
+        let name = name.into();
+        match self.scoped(name) {
+            Some((Named::Local { .. } | Named::Func(_), ..)) => None,
+            Some((Named::Own(symbol), ..)) => Some(symbol),
+            None => self.visible_symbol(name),
+        }
     }
 
     /// A `test` declaration: a test's statements are a function's, and a

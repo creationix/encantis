@@ -792,6 +792,29 @@ import 'add' of './util' writes func(a: u32) -> u32, but the module exports func
 import 'counter' of './util' writes u64, but the module exports u32
 ```
 
+What is imported again under its name is that one again, and its name means what the first import writes of it:
+
+```ents
+import "./util" ("add" "add" func add(a: u32) -> u32)
+func f() -> u32 => add(1, 2)
+func g() -> u32 => add(1)
+```
+
+```errors
+import 'add' of './util' writes func(a: u32) -> u32, but the module exports func(a: u32, b: u32) -> u32
+'add' expected 2 arguments, got 1
+```
+
+Each parameter that an import writes has a name of its own, as where it is declared:
+
+```ents known-bug=#979
+import "./util" "add" func add(a: u32, a: u32) -> u32
+```
+
+```errors
+parameter 'a' is declared twice
+```
+
 ```ents
 import "./util" (
   "counter" func tick() -> u32
@@ -940,6 +963,123 @@ test "and another's, of the same module" {
 }
 data after = "after"
 export func f() -> []u8 => after
+```
+
+A global of a file is one wherever it is imported: a part of what it points to is written, the variants of its enum are all there are, and it has no address. So is a function, which is no value.
+
+```ents
+// held.ents
+export enum Flag { On, Off }
+export global flag: Flag = Off
+export global cell: *mut (a: u32, b: u8) = 64 as *mut (a: u32, b: u8)
+export func twice(n: u32) -> u32 => n * 2
+```
+
+```ents
+export memory 1
+import "./held" ("On" "Off")
+test "a global that a test imports" {
+  import "./held" ("flag" "cell")
+  cell.a = 5
+  cell.b += 3
+  assert cell.a == 5 && cell.b == 3
+  let v: u32 = if let On = flag { 1 } elif let Off = flag { 2 }
+  assert v == 2
+}
+```
+
+```ents
+import "./held" ("On")
+test "a global that a test imports" {
+  import "./held" ("flag" "cell" "twice")
+  let v: u32 = if let On = flag { 1 }
+  let p = &flag
+  cell.c = 1
+  let n = twice + 1
+}
+```
+
+```errors
+this if has a value only where one of its branches runs, and it takes no 'Off': add an elif let for it, or an else
+'flag' has no address: a variable is held in registers
+no field 'c' on type *mut (a: u32, b: u8)
+'+' cannot be applied to func(n: u32) -> u32 and int(1): 'twice' is a function, which has no run-time value yet
+```
+
+A test may import a function again that its module imports by that name. Each call is held to the signature that its own import writes:
+
+```ents known-bug=#1011
+import "./held" "twice" func twice(n: u32) -> u32
+func f() -> u32 => twice(1)
+test "with another signature" {
+  import "./held" "twice" func twice(n: u32, m: u32) -> u32
+  assert twice(1, 2) == f()
+}
+test "without an import of its own" { assert twice(1, 2) == 2 }
+```
+
+```errors
+import 'twice' of './held' writes func(n: u32, m: u32) -> u32, but the module exports func(n: u32) -> u32
+'twice' expected 1 argument, got 2
+```
+
+```ents known-bug=#1011
+import "./held" "twice" func twice(n: u32, m: u32) -> u32
+test "as the file exports it" {
+  import "./held" ("twice")
+  assert twice(1) == 2
+}
+```
+
+```errors
+import 'twice' of './held' writes func(n: u32, m: u32) -> u32, but the module exports func(n: u32) -> u32
+```
+
+What the tests lay out moves nothing of the program, and what they place with `@` is not put on it:
+
+```ents
+// scratch.ents
+data scratch @ 8 = mut [0:u8; 4]
+export func touch() -> u8 { scratch[0] = 1  return scratch[0] }
+```
+
+```ents known-bug=#1011
+data buf = mut [0:u8; 4]
+export func at() -> u32 => buf as u32
+test "in another file" {
+  import "./scratch" ("touch")
+  assert at() == 8 && touch() == 1
+}
+```
+
+```errors
+cannot place scratch at 8: it overlaps buf, at 8 to 12, in example.ents, and the program's data keeps its addresses
+```
+
+```ents known-bug=#1011
+export func at() -> u32 => "a name that is long" as u32
+test "in the test" {
+  data here @ 26 = [1:u8, 2]
+  assert at() == 8 && here[0] == 1
+}
+```
+
+```errors
+cannot place here at 26: it overlaps a literal, at 8 to 27, and the program's data keeps its addresses
+```
+
+```ents
+data buf = mut [0:u8; 4]
+data last @ 20 = mut [0:u8; 4]
+export func at() -> u32 => buf as u32
+test "beside what the program has" {
+  data here @ 12 = mut [0:u8; 4]
+  data more = mut [0:u32; 2]
+  here[0] = 1
+  last[0] = 1
+  more[0] = 1
+  assert at() == 8 && (more as u32) == 24
+}
 ```
 
 What is in a test sees all of the module, and so an import that is written below it:

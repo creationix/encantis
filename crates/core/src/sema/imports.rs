@@ -250,7 +250,7 @@ impl<'a> Checker<'a> {
                 }
                 What::TheirFunc(id, sig) => {
                     let mine = self.func_as_exported(import, id, sig);
-                    self.rebind(&known_as(import.item), id, mine);
+                    self.rebind(&known_as(import.item), mine);
                 }
                 What::TheirGlobal(id, ty) => self.global_as_exported(import, id, ty),
             }

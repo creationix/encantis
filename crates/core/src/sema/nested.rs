@@ -384,14 +384,13 @@ impl<'a> Checker<'a> {
     /// The type of the variable or global a name is here, with nothing
     /// said of it and nothing captured: what a look ahead asks.
     pub fn type_of_name(&self, name: &ast::Name) -> Option<TyId> {
-        match self.scoped(name) {
-            Some((Named::Local { local, .. }, 0, _)) => Some(self.locals[local.0 as usize].ty),
-            Some((Named::Local { local, .. }, level, _)) => Some(self.outer[self.outer.len() - level].locals[local.0 as usize].ty),
-            Some(_) => None,
-            None => match self.visible_symbol(name) {
-                Some(super::check::Symbol::Global(id)) => Some(self.globals[id.0 as usize].ty),
-                _ => None,
-            },
+        if let Some((Named::Local { local, .. }, level, _)) = self.scoped(name) {
+            let locals = if level == 0 { &self.locals } else { &self.outer[self.outer.len() - level].locals };
+            return locals.get(local.0 as usize).map(|local| local.ty);
+        }
+        match self.symbol_named(name) {
+            Some(Symbol::Global(id)) => Some(self.globals[id.0 as usize].ty),
+            _ => None,
         }
     }
 
