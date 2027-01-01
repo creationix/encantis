@@ -581,7 +581,8 @@ fn a_chain_of_types_made_of_types_costs_what_its_steps_do() {
 }
 
 /// Each function calls the one before it twice, for a number or a type that is
-/// computed from its own: there is one instance for each.
+/// computed from its own: there is one instance for each. (They are `s0` to
+/// `s40`: an `f32` is a name that no function takes.)
 #[test]
 fn a_chain_of_generic_calls_costs_what_its_steps_do() {
     let mut programs: Vec<Program> = Vec::new();
@@ -591,12 +592,12 @@ fn a_chain_of_generic_calls_costs_what_its_steps_do() {
         for number in constants(instance) {
             let chain = move |steps: usize| {
                 let params = "comptime n: u32, comptime T: int, comptime F: float, x: u32";
-                let mut source = format!("func f0({params}) -> u32 => x + n\n");
+                let mut source = format!("func s0({params}) -> u32 => x + n\n");
                 for i in 1..=steps {
-                    let before = format!("f{}({number}, T, F, x)", i - 1);
-                    source += &format!("func f{i}({params}) -> u32 => {before} + {before}\n");
+                    let before = format!("s{}({number}, T, F, x)", i - 1);
+                    source += &format!("func s{i}({params}) -> u32 => {before} + {before}\n");
                 }
-                source + &if instance { format!("export func g(x: u32) -> u32 => f{steps}(1, i64, f32, x)\n") } else { String::new() }
+                source + &if instance { format!("export func g(x: u32) -> u32 => s{steps}(1, i64, f32, x)\n") } else { String::new() }
             };
             add(format!("{}, instance {instance}", chain(1).lines().nth(1).unwrap_or_default()), Becomes::Accepted, Box::new(chain));
         }
@@ -610,12 +611,12 @@ fn a_chain_of_generic_calls_costs_what_its_steps_do() {
         let class = if arg.contains("min") { "int" } else { "type" };
         for instance in [false, true] {
             let chain = move |steps: usize| {
-                let mut source = format!("func f0(comptime {found}: {class}, x: T) -> u32 => 1\n");
+                let mut source = format!("func s0(comptime {found}: {class}, x: T) -> u32 => 1\n");
                 for i in 1..=steps {
-                    let before = format!("f{}({arg})", i - 1);
-                    source += &format!("func f{i}(comptime {found}: {class}, x: T) -> u32 => {before} + {before}\n");
+                    let before = format!("s{}({arg})", i - 1);
+                    source += &format!("func s{i}(comptime {found}: {class}, x: T) -> u32 => {before} + {before}\n");
                 }
-                source + &if instance { format!("export func g(x: u32) -> u32 => f{steps}(x)\n") } else { String::new() }
+                source + &if instance { format!("export func g(x: u32) -> u32 => s{steps}(x)\n") } else { String::new() }
             };
             add(format!("found in {arg}, instance {instance}"), if instance { becomes } else { Becomes::Accepted }, Box::new(chain));
         }
