@@ -892,6 +892,10 @@ impl<'c, 'a> Scan<'c, 'a> {
     fn written_constant(&self, e: ExprId, depth: u32) -> Option<Const> {
         match &self.checker.ast.expr(self.checker.standing(e)).kind {
             ExprKind::Int { negative, radix, digits } => Some(Const::Int(parse_int(*negative, *radix, digits))),
+            // (the name of a comptime parameter is the parameter's wherever
+            // it is written, so no scope is asked here, as `names_number`
+            // asks one: a variable, a loop's, a binding or a nested function
+            // of that name is refused where it is declared)
             ExprKind::Ident(name) => self.checker.given_number(&name.text),
             ExprKind::Annotation { expr, .. } if depth < 64 => self.written_constant(*expr, depth + 1),
             ExprKind::Binary { op, lhs, rhs } if depth < 64 => {
