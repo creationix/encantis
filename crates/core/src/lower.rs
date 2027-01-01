@@ -319,7 +319,10 @@ pub fn lower(program: &Program, build: &Build) -> Result<Module, Vec<Diagnostic>
         let variable = |func: &hir::Func| {
             let captured: std::collections::HashSet<usize> = func.captures.iter().map(|c| c.local.0 as usize).collect();
             let mut own = func.locals.iter().enumerate().filter(|(i, l)| !l.name.is_empty() && !captured.contains(i));
-            own.any(|(_, l)| address(l.ty))
+            // (what the host gives an exported function is an address in
+            // the memory of the module, whatever it is a part of)
+            let given = func.export.is_some().then(|| func.locals.iter().take(func.params)).into_iter().flatten();
+            own.any(|(_, l)| address(l.ty)) || given.into_iter().any(|l| program.types.holds_address(l.ty))
         };
         // (one of the host's is an address in a memory of its own)
         let held = program.globals.iter().any(|g| !g.from_host && address(g.ty))

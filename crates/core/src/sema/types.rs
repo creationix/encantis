@@ -824,7 +824,8 @@ impl Types {
                     knotted: of.knotted,
                     made: of.made,
                     unsure: of.unsure || len.known().is_none(),
-                    address: of.address,
+                    // (an array of no elements holds none)
+                    address: of.address && n > 0,
                     present: None,
                     open: of.open,
                 }

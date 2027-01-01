@@ -14289,7 +14289,7 @@ export "_start" func main() {
 
 ### 7.3 Memory Declarations
 
-A program has at most one linear memory, measured in pages of 64 KiB (65536 bytes). It has one when it uses memory: when it has data (a `data` declaration, or a literal laid out in memory), when a parameter, a local or a global of it is a pointer or a slice, also where nothing reads through it, when an exported function takes one as a part of a parameter (a field of a struct, an element of an array or what a variant of an enum holds; anywhere else such a part makes none by itself), when its code loads or stores (through a pointer cast from an integer, `(p as *u32).*`, or one a pattern binds, `Darker(c: inner) => inner.*`), or when a module declares the memory. A program that uses none has no memory.
+A program has at most one linear memory, measured in pages of 64 KiB (65536 bytes). It has one when it uses memory: when it has data (a `data` declaration, or a literal laid out in memory), when a parameter, a local or a global of it is a pointer or a slice, also where nothing reads through it, when an exported function takes one as a part of a parameter (a field of a struct, an element of an array or what a variant of an enum holds; anywhere else such a part makes none by itself), when what an imported function gives is checked to lie in memory ([What the host sees](#what-the-host-sees)), when its code loads or stores (through a pointer cast from an integer, `(p as *u32).*`, or one a pattern binds, `Darker(c: inner) => inner.*`), or when a module declares the memory. A program that uses none has no memory.
 
 A memory declaration, `memory`, then optionally its size in pages, chooses the memory's size; `export` before it also gives it to the host:
 
