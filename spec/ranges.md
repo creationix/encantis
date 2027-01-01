@@ -3620,6 +3620,41 @@ runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x =
 index 50 on []u8 requires 'if let' or '??': a slice's length is only known at run time
 ```
 
+## What a part is given by its name
+
+A part of a struct in a variable is at most what its own value is, wherever that is written among the others. A number beside a narrower one is that number.
+
+```ents
+type Two = (low: u32, high: u32)
+func a(x: u32, p: *[12]u8) -> u8 {
+  let w: Two = (high: x & 3, low: 13)
+  return p[w.low]
+}
+func b(x: u32, p: *[12]u8) -> u8 {
+  let w: (n: u32, two: Two) = (two: (high: x & 3, low: 13), n: 5)
+  return p[w.two.low]
+}
+func c(x: u32, p: *[12]u8) -> u8 {
+  let w: (low: u32, mid: u32, high: u32) = (1, high: x & 3, mid: 13)
+  return p[w.mid]
+}
+```
+
+```errors
+runtime index on *[12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on *[12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+```ents
+type Two = (low: u32, high: u32)
+func a(x: u32, p: *[12]u8) -> u8 {
+  let w: Two = (high: x & 3, low: 13)
+  return p[w.high]
+}
+test "the part is the part" { assert a(7, &[1:u8, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) == 4 }
+```
+
 ## The length of a slice is a register of its variable
 
 An assignment to `s.len` or `s.ptr` writes that register of the variable `s`, and no memory. What a nested function, a deferred call or a loop knows of the slice's length ends at an assignment to `s.len`, and what it has read through the slice at one to `s.ptr`, which leaves the length as it is.

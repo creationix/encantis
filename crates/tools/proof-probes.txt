@@ -197,3 +197,11 @@ func f(i: u32, n: u32, c: bool) -> u8 {
   return 0
 }
 test "f" { assert f(9, 1, true) == 0 }
+--- a number that a name gives to a part has not the range of the part written at its place
+data buf = mut [0:u8; 12]
+type Two = (low: u32, high: u32)
+func f(x: u32) -> u8 {
+  let w: Two = (high: x & 3, low: 2000)
+  return buf[w.low]
+}
+test "f" { assert f(3) == 0 }

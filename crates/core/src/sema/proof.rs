@@ -882,11 +882,20 @@ impl<'a> Checker<'a> {
         parts.iter_mut().filter(|ty| ty.is_none_or(|ty| types.untyped(ty))).for_each(|ty| *ty = Some(agreed));
     }
 
-    /// The type of a part in the type that its literal was given, by the
-    /// place it has in that.
-    fn part_given(&self, given: Option<TyId>, field: usize) -> Option<TyId> {
+    /// The type that the part for a field of `ty` has in the type that its
+    /// literal was given. That type has the fields of a literal as they are
+    /// written, so one that is given by its name is found by it.
+    fn part_given(&self, given: Option<TyId>, ty: TyId, field: usize) -> Option<TyId> {
         match self.types().kind(given?) {
-            TyKind::Tuple(fields) => fields.get(field).map(|field| field.ty),
+            TyKind::Tuple(fields) => {
+                let name = match self.types().kind(ty) {
+                    TyKind::Tuple(own) => own.get(field)?.name.as_ref(),
+                    _ => None,
+                };
+                let named = name.and_then(|name| fields.iter().find(|field| field.name.as_ref() == Some(name)));
+                let placed = || fields.get(field).filter(|field| name.is_none() || field.name.is_none());
+                named.or_else(placed).map(|field| field.ty)
+            }
             TyKind::Array { elem, .. } => Some(*elem),
             _ => None,
         }
@@ -937,7 +946,7 @@ impl<'a> Checker<'a> {
                     // (one that had no type where it was written has the one
                     // that its literal met)
                     let own = types.as_ref().and_then(|types| types[part]).filter(|&ty| !self.types().untyped(ty));
-                    let own = own.or_else(|| self.part_given(given, field));
+                    let own = own.or_else(|| self.part_given(given, ty, field));
                     self.registers_held(&parts[part], own, out);
                     // (a number is also what the type it has in the literal
                     // says: a constant that had no type where it was
