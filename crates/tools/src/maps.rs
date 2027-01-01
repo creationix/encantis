@@ -7,7 +7,8 @@ use std::collections::{HashMap, HashSet};
 use encantis_cli::code::functions;
 use encantis_cli::optimize::{binaryen_version, optimize_by_plan, Mode, Plan};
 use encantis_cli::sourcemap::{from_vlq, function_names, with_source_map, Build, Mapped};
-use encantis_core::syntax::Rule;
+use encantis_core::syntax::ast::Ast;
+use encantis_core::syntax::{parse, Rule};
 use encantis_core::wasm::emit::emit;
 use encantis_core::{compile_sources, Options};
 use serde_json::Value;
@@ -256,11 +257,10 @@ fn stray(wasm: &[u8], map: &str, names: &[Option<String>]) -> Vec<String> {
     let (printed, imports) = (printed(wasm), names.len() - code.len().min(names.len()));
     let name = |n: usize| names.get(n).and_then(Option::as_deref).unwrap_or("");
     let own = code.iter().zip(imports..).filter(|(_, n)| !name(*n).ends_with("%entry"));
-    let traps = |line: &str| [".load", ".div_", ".rem_", ".trunc_f"].iter().any(|op| line.contains(op));
     let own = own.flat_map(|(function, n)| function.named().map(move |i| (i.at, n)));
     let strays = own.filter_map(|(at, n)| {
         let line = printed.get(&at)?;
-        if traps(line) {
+        if trap_of(line).is_some() {
             let word = map.place(at).map_or("", |place| map.name(place).0);
             return STATEMENTS.contains(&word).then(|| format!("{} has {line} at the {word} it is in", name(n)));
         }
@@ -278,21 +278,20 @@ fn stray(wasm: &[u8], map: &str, names: &[Option<String>]) -> Vec<String> {
 /// that: each is where it has to be.
 fn right_places(wasm: &[u8], map: &str, names: &[Option<String>]) -> HashSet<[usize; 3]> {
     let Ok(map) = read(map) else { return HashSet::new() };
-    // (`sort<u32>` of `module$sort`, and `f.nested%entry`)
-    let called = |line: &str| {
-        let name = names.get(line.strip_prefix("call ")?.parse::<usize>().ok()?)?.as_deref()?;
-        let name = name.split(['<', '%']).next()?;
-        name.rsplit(['$', '.']).next().map(str::to_string)
-    };
     let right = printed(wasm).into_iter().filter_map(|(at, line)| {
         let place = map.place(at)?;
-        let is = match called(&line) {
-            Some(name) => name == map.name(place).0,
-            None => traps_there(&line, &map, place),
-        };
-        is.then_some(place)
+        is_there(&line, names, &map, place)?.then_some(place)
     });
     right.collect()
+}
+
+/// Whether a call is at the name of what it calls, and an instruction that
+/// can trap at what it is for; none for any other instruction.
+fn is_there(line: &str, names: &[Option<String>], read: &Read, place: [usize; 3]) -> Option<bool> {
+    let Some(number) = line.strip_prefix("call ") else { return Some(traps_there(trap_of(line)?, read, place)) };
+    // (`sort<u32>` of `module$sort`, and `f.nested%entry`)
+    let name = names.get(number.parse::<usize>().ok()?)?.as_deref()?.split(['<', '%']).next()?;
+    Some(name.rsplit(['$', '.']).next() == Some(read.name(place).0))
 }
 
 /// A map beside the oracle's: the same, where the modules are. `right` are
@@ -320,6 +319,7 @@ fn compared(tally: &mut Tally, id: &str, (wasm, ours, build): (&[u8], &Mapped, &
             }
             let printed = printed(wasm);
             let names = function_names(build).unwrap_or_default();
+            let trees: Vec<Option<Ast>> = ours.contents.iter().map(|text| parse(text).ok()).collect();
             let imports = names.len() - code.len().min(names.len());
             for (n, function) in code.iter().enumerate() {
                 for at in std::iter::once(function.start).chain(function.named().map(|i| i.at)) {
@@ -327,12 +327,13 @@ fn compared(tally: &mut Tally, id: &str, (wasm, ours, build): (&[u8], &Mapped, &
                     if own == their {
                         continue;
                     }
+                    let what = if at == function.start { "the function" } else { printed.get(&at).map_or("", String::as_str) };
                     let both = ours.place(at).zip(theirs.place(at));
-                    if both.is_some_and(|(own, their)| known((&ours, own), (&theirs, their), right)) {
+                    let there = |own| is_there(what, &names, &ours, own).unwrap_or(right.contains(&own));
+                    if both.is_some_and(|(own, their)| known((&ours, own), (&theirs, their), &trees, there(own))) {
                         excused += 1;
                     } else {
                         let name = names.get(imports + n).cloned().flatten().unwrap_or_default();
-                        let what = if at == function.start { "the function" } else { printed.get(&at).map_or("", String::as_str) };
                         let said = |place: Option<String>| place.unwrap_or("nowhere".to_string());
                         lines.push(format!("  {name} byte {at} {what}: {}, there {}", said(own), said(their)));
                     }
@@ -367,24 +368,37 @@ pub fn printed(wasm: &[u8]) -> HashMap<usize, String> {
 /// - A call and what can trap has its place, and so has what goes on from
 ///   it, where the released command may give it that of what it is in: a
 ///   call with no arguments always, and others where the value is an operand
-///   of `min`, is not used, or is a constant. `right` are the places of
-///   those where the source has what the instruction is.
+///   of `min`, is not used, or is a constant. So the two places are in one
+///   statement, and `there` is that ours is the instruction's: what it is
+///   stands there (`is_there`), or, of any other, one of the places that
+///   are right by that does (`right_places`).
 /// - What a `def` computes where the program runs is where its name stands,
 ///   and not where the `def` is.
-fn known(ours: (&Read, [usize; 3]), theirs: (&Read, [usize; 3]), right: &HashSet<[usize; 3]>) -> bool {
+fn known(ours: (&Read, [usize; 3]), theirs: (&Read, [usize; 3]), trees: &[Option<Ast>], there: bool) -> bool {
     let of_def =
         |(read, [source, line, _]): (&Read, [usize; 3])| read.text([source, line, 0]).split_whitespace().take(2).any(|word| word == "def");
-    let (name, rest) = ours.0.name(ours.1);
-    let no_arguments = rest.strip_prefix('(').is_some_and(|rest| past_spaces(rest).starts_with(')'));
-    right.contains(&ours.1) || !name.is_empty() && no_arguments || name == "unreachable" || of_def(theirs) && !of_def(ours)
+    // (the statement or the declaration that a place is in, the innermost)
+    let around = |(read, place): (&Read, [usize; 3])| {
+        let ast = trees[place[0]].as_ref()?;
+        let at = (read.contents[place[0]].len() - read.from(place).len()) as u32;
+        let spans = ast.stmts.iter().map(|stmt| stmt.span).chain(ast.decls.iter().map(|decl| decl.span));
+        Some((place[0], spans.filter(|span| span.start <= at && at < span.end).min_by_key(|span| span.end - span.start)?))
+    };
+    there && around(ours).is_some_and(|own| around(theirs) == Some(own)) || of_def(theirs) && !of_def(ours)
+}
+
+/// What of an instruction can trap, as its text has it: none where it
+/// can't. (A store is the statement it is.)
+fn trap_of(line: &str) -> Option<&str> {
+    let (_, op) = line.split_once('.').filter(|(ty, _)| matches!(*ty, "i32" | "i64" | "f32" | "f64"))?;
+    ["load", "div_", "rem_", "trunc_f"].iter().any(|trap| op.starts_with(trap)).then_some(op)
 }
 
 /// Whether an instruction that can trap is at what it is for in the source:
 /// a load at a name after a dot, a `*` or an index, a division at its
 /// operator, and a float made an integer at its cast.
-fn traps_there(line: &str, read: &Read, place: [usize; 3]) -> bool {
+fn traps_there(op: &str, read: &Read, place: [usize; 3]) -> bool {
     let text = read.text(place);
-    let Some((_, op)) = line.split_once('.').filter(|(ty, _)| matches!(*ty, "i32" | "i64" | "f32" | "f64")) else { return false };
     match op {
         _ if op.starts_with("load") => {
             let [source, line, column] = place;
@@ -394,7 +408,6 @@ fn traps_there(line: &str, read: &Read, place: [usize; 3]) -> bool {
         }
         _ if op.starts_with("div") => text.starts_with('/'),
         _ if op.starts_with("rem") => text.starts_with('%'),
-        _ if op.starts_with("trunc_f") => text.starts_with("to"),
-        _ => false,
+        _ => text.starts_with("to"),
     }
 }

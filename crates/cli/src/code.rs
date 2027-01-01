@@ -65,3 +65,32 @@ pub fn same((a, in_a): (&[u8], &Function), (b, in_b): (&[u8], &Function)) -> boo
     };
     p.len() == q.len() && locals(a, in_a) == locals(b, in_b) && p.iter().zip(q).all(same_one)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether the first functions of two modules are the same.
+    fn alike(a: &str, b: &str) -> bool {
+        let [a, b] = [a, b].map(|text| wat::parse_str(format!("(module {text})")).unwrap());
+        same((&a, &functions(&a).unwrap()[0]), (&b, &functions(&b).unwrap()[0]))
+    }
+
+    // The two that are compared for a map are always the same. Were they
+    // not, the places of the one would be wrong in the other without a word.
+    #[test]
+    fn functions_are_the_same_by_what_their_instructions_are() {
+        let add = "(func (param i32 i32) (result i32) (local i32) local.get 0 local.get 1 i32.add)";
+        assert!(alike(add, add));
+        // Of the same length: another instruction, another number in one,
+        // and another local
+        for (one, other) in [("i32.add", "i32.sub"), ("get 1", "get 2"), ("(local i32)", "(local f32)")] {
+            assert!(!alike(add, &add.replace(one, other)), "{other}");
+        }
+        assert!(!alike(add, &add.replace("i32.add", "i32.add nop")));
+        // A type has another number in another module
+        let call = |types: &str, n: u32| format!("{types} (type $t (func)) (table 1 funcref) (func i32.const {n} call_indirect (type $t))");
+        assert!(alike(&call("", 0), &call("(type (func (param i64)))", 0)));
+        assert!(!alike(&call("", 0), &call("", 1)));
+    }
+}

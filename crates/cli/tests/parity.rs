@@ -233,7 +233,6 @@ const LINES: &[&[&str]] = &[
     &["wasm", "a.ents", "--expect", "several.wasm", "-o", "expected.wasm"],
     &["wasm", "a.ents", "--expect", "missing.wasm"],
     &["wasm", "a.ents", "--compare", "a.ents"],
-    &["wasm", "a.ents", "--compare", "sub"],
     &["wasm", "a.ents", "--compare"],
     &["wasm", "a.ents", "--compare", "f.wasm", "--expect", "f.wasm"],
     &["wasm", "a.ents", "--compare", "f.wasm", "--compare", "f.wasm"],

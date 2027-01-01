@@ -396,11 +396,13 @@ fn build(input: &str, args: &Args) -> ExitCode {
         return ended;
     }
     // The build to compare with is read before anything is written: -o may
-    // name the same file
+    // name the same file. It is read once, as it may be a pipe
+    // (`--expect <(git show HEAD:game.wasm)`).
     let old = match &args.other {
-        Some((flag, file)) if !Path::new(file).is_file() => return fail(format!("{flag}: File not found: {file}")),
         Some((flag, file)) => match std::fs::read(file) {
             Ok(bytes) => bytes,
+            Err(_) if !Path::new(file).exists() => return fail(format!("{flag}: File not found: {file}")),
+            Err(_) if Path::new(file).is_dir() => return fail(format!("{flag}: {file} is a directory, not a wasm module")),
             Err(e) => return fail(format!("{flag}: couldn't read {file}: {e}")),
         },
         None => Vec::new(),
@@ -907,5 +909,22 @@ mod tests {
         assert_eq!(beside("dir/a.ents", ".wasm"), "dir/a.wasm");
         assert_eq!(beside("dir/a.ents", "-lib"), "dir/a-lib");
         assert_eq!(beside("a.txt", ".wasm"), "a.txt.wasm");
+    }
+
+    #[test]
+    fn an_old_map_does_not_stay_beside_a_module_with_none() {
+        let dir = std::env::temp_dir().join(format!("ents-no-map-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str| dir.join(name).to_str().unwrap().to_string();
+        std::fs::write(file("a.ents"), "export func f() -> u32 => 1").unwrap();
+        std::fs::write(file("a.wasm.map"), "{}").unwrap();
+        let Ok(Built { sources, module, .. }) = built(&file("a.ents"), Options::default()) else { panic!("it compiles") };
+        let wasm = emit(&module);
+        // (built without places: what a map needs is not there)
+        let build = sourcemap::Build { sources: &sources, module: &module, places: &[], unoptimized: &wasm, wasm: &wasm, plan: None };
+        let mapped = write_mapped(&build, &file("a.wasm"), true);
+        let (there, map) = (std::fs::read(file("a.wasm")).unwrap(), Path::new(&file("a.wasm.map")).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(matches!(mapped, Ok(None)) && there == wasm && !map);
     }
 }

@@ -4557,8 +4557,10 @@ impl<'a> Checker<'a> {
                 return Ok(Indexed::Element(self.part(value, n.to_usize().unwrap_or(0), span)));
             }
         }
-        // (any other is reached through the array's address)
-        let of = if in_place { self.address_of(value, span) } else { value };
+        // (any other is reached through the array's address, which is made
+        // where the array is named)
+        let named = value.span;
+        let of = if in_place { self.address_of(value, named) } else { value };
         if let Some(len) = len {
             let side = self.side_of_len(len);
             let proven = self.index_proven(&index, &side);

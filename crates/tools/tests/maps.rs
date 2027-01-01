@@ -243,7 +243,7 @@ fn every_module_has_a_map_of_all_its_code() {
 /// column of each instruction. A condition is where it starts and so is the
 /// branch on it, a call is at its name, and what goes on on the line of a
 /// call goes on from there; what is on another line than its statement is
-/// at its operator.
+/// at its operator, and what a statement writes to is where that starts.
 const PLACES: &str = "\
 1:29 local.get 0
 1:29 i32.const 2
@@ -310,7 +310,47 @@ const PLACES: &str = "\
 14:11 unreachable
 17:12 local.get 0
 14:3 local.set 1
-18:3 local.get 1";
+18:3 local.get 1
+
+22:30 local.get 0
+
+25:3 local.get 0
+25:11 call $at
+25:11 local.set 1
+26:3 local.get 1
+26:3 i32.const 4
+26:3 i32.add
+27:8 local.get 0
+27:8 i32.const 3
+27:8 i32.and
+26:3 i32.add
+26:3 local.get 1
+26:3 i32.const 4
+26:3 i32.add
+27:8 local.get 0
+27:8 i32.const 3
+27:8 i32.and
+26:3 i32.add
+26:3 i32.load8_u
+26:3 i32.const 1
+26:3 i32.add
+26:3 i32.store8
+29:6 local.get 1
+29:6 i32.const 4
+29:6 i32.add
+29:10 local.get 0
+29:10 i32.const 3
+29:10 i32.and
+28:3 i32.add
+28:3 i32.const 2
+28:3 i32.store8
+31:6 local.get 1
+31:6 i32.const 4
+31:6 i32.add
+30:3 local.set 2
+32:3 local.get 2
+32:3 i32.const 3
+32:3 i32.store8";
 
 // The rules of a place, one by one
 #[test]
@@ -334,6 +374,20 @@ export func g(n: u32) -> u32 {
     half(n)
   } else { n }
   return v
+}
+
+type P = (n: u32, m: [4]u8)
+func at(n: u32) -> *mut P => n as *mut P
+
+export func h(n: u32) {
+  let p = at(n)
+  p.m
+    [n & 3] += 1
+  p
+    .m[n & 3] = 2
+  let m = &p
+    .m
+  m[0] = 3
 }
 ";
     let (_, mapped) = built(&sources(&[("/app/a.ents", text)]), None, Options::default());

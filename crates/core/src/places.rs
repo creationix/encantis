@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::load::Sources;
 use crate::span::Span;
-use crate::syntax::ast::{AssignOp, Ast, BinOp, Decl, DeclKind, ExprId, ExprKind, StmtKind, UnOp};
+use crate::syntax::ast::{Ast, BinOp, Decl, DeclKind, ExprId, ExprKind, StmtKind, UnOp};
 use crate::wasm::emit::{noted, Kind, Note};
 use crate::wasm::{Mark, Module};
 
@@ -125,7 +125,7 @@ impl From {
 /// Where the expressions are from, by their spans: each that does not start
 /// with what it is for. After an operand it is the operator, the `[` of an
 /// index or the name after a dot. In parentheses it is the same one, and `&`
-/// of an array or a string is that.
+/// of a field, an array or a string is that.
 fn operators(ast: &Ast) -> HashMap<Span, [From; 3]> {
     let mut out: HashMap<Span, [From; 3]> = HashMap::new();
     // (an expression comes after what it holds)
@@ -158,14 +158,14 @@ fn operators(ast: &Ast) -> HashMap<Span, [From; 3]> {
                 Some([own, ..]) => own.all(),
                 None => continue,
             },
-            ExprKind::Unary { op: UnOp::Ref, operand } if is_data(ast, *operand) => inner(*operand),
+            ExprKind::Unary { op: UnOp::Ref, operand } if is_itself(ast, *operand) => inner(*operand),
             _ => continue,
         };
         out.insert(e.span, from);
     }
-    // (what `+=` reads is where it writes)
+    // (what a statement writes to starts where it does)
     for stmt in &ast.stmts {
-        if let StmtKind::Assign { target, op: AssignOp::Op(_), .. } = &stmt.kind {
+        if let StmtKind::Assign { target, .. } = &stmt.kind {
             let span = ast.expr(*target).span;
             out.insert(span, From::At(span.start).all());
         }
@@ -173,11 +173,13 @@ fn operators(ast: &Ast) -> HashMap<Span, [From; 3]> {
     out
 }
 
-/// Whether an expression is an array or a string that is written out.
-fn is_data(ast: &Ast, id: ExprId) -> bool {
+/// Whether `&` of an expression is where the expression is: of an array or
+/// a string that is written out, and of a field.
+fn is_itself(ast: &Ast, id: ExprId) -> bool {
     match &ast.expr(id).kind {
         ExprKind::Array(_) | ExprKind::Repeat { .. } | ExprKind::Str(_) => true,
-        ExprKind::Paren(inside) => is_data(ast, *inside),
+        ExprKind::Field { .. } | ExprKind::TupleIndex { .. } => true,
+        ExprKind::Paren(inside) => is_itself(ast, *inside),
         _ => false,
     }
 }
@@ -237,4 +239,40 @@ fn next(text: &str, at: u32, ends: usize) -> u32 {
         };
     }
     at.min(text.len()) as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wasm::emit::Under;
+
+    /// A function with an instruction for each byte. In its twin the place
+    /// of each is how many are before it.
+    fn function(bytes: &[u8], twin: bool) -> (Vec<u8>, Vec<Note>) {
+        let under = |at: usize| Under { own: None, statement: twin.then_some(at as u32) };
+        let note = |at: usize| Note { from: at, to: at + 1, kind: Kind::Other, under: under(at) };
+        (bytes.to_vec(), (0..bytes.len()).map(note).collect())
+    }
+
+    // The two are always the same. Were they not, a place that is another
+    // instruction's would be wrong without a word.
+    #[test]
+    fn what_differs_from_its_twin_has_no_place() {
+        let places = |own: &[u8], twin: &[u8]| -> Vec<Option<u32>> {
+            let notes = matched(&function(own, false), function(twin, true));
+            assert_eq!(
+                notes.iter().filter(|note| note.from == usize::MAX).count(),
+                notes.iter().filter(|n| n.under.statement.is_none()).count()
+            );
+            notes.iter().map(|note| note.under.statement).collect()
+        };
+        assert_eq!(places(b"abcd", b"abcd"), [Some(0), Some(1), Some(2), Some(3)]);
+        // As many instructions, and one or all of them others
+        assert_eq!(places(b"abcd", b"axcd"), [Some(0), None, Some(2), Some(3)]);
+        assert_eq!(places(b"abcd", b"wxyz"), [None; 4]);
+        // Two more in the twin, and two less
+        assert_eq!(places(b"abcd", b"abxycd"), [Some(0), Some(1), Some(4), Some(5)]);
+        assert_eq!(places(b"abcd", b"ad"), [Some(0), None, None, Some(1)]);
+        assert_eq!(places(b"aaa", b"aa"), [Some(0), Some(1), None]);
+    }
 }

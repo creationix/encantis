@@ -591,7 +591,17 @@ fn a_map_that_can_not_be_written_leaves_the_module_as_it_is() {
     assert!(blocked.err.starts_with("Warning: couldn't write the source map, and the module is written without one: "), "{}", blocked.err);
     assert!(blocked.err.ends_with(&format!("\nWrote {} bytes to b.wasm\n", plain.len())), "{}", blocked.err);
     assert!(std::fs::read(dir.join("b.wasm")).unwrap() == plain);
-    // And one where the module would be
+    // An older build's map that can't be written over does not stay beside
+    // a module that it isn't of
+    #[cfg(unix)]
+    {
+        let old = dir.join("d.wasm.map");
+        std::os::unix::fs::symlink("no-folder/map", &old).unwrap();
+        let blocked = ents(&dir, &["wasm", "a.ents", "--source-map", "-o", "d.wasm"]);
+        assert!(blocked.code == 0 && blocked.err.starts_with("Warning: couldn't write the source map"), "{}", blocked.err);
+        assert!(std::fs::read(dir.join("d.wasm")).unwrap() == plain && old.symlink_metadata().is_err());
+    }
+    // And a folder where the module would be
     std::fs::create_dir(dir.join("c.wasm")).unwrap();
     for flags in [&["--source-map"][..], &[]] {
         let none = ents(&dir, &[&["wasm", "a.ents", "-o", "c.wasm"], flags].concat());
@@ -649,5 +659,67 @@ fn the_functions_of_a_build_are_listed_and_compared() {
         failed(&["wasm", "a.ents", "--expect", "notes.txt"]),
         (1, "Error: --expect: notes.txt is not a wasm module: it does not start as a wasm module does\n".to_string())
     );
+    std::fs::create_dir(dir.join("folder")).unwrap();
+    assert_eq!(
+        failed(&["wasm", "a.ents", "--expect", "folder"]),
+        (1, "Error: --expect: folder is a directory, not a wasm module\n".to_string())
+    );
     assert_eq!(failed(&["compile", "a.ents", "--functions"]), (1, "Error: --functions is for wasm\n".to_string()));
+}
+
+// (as a shell gives it: `--expect <(git show HEAD:a.wasm)`)
+#[cfg(unix)]
+#[test]
+fn a_build_is_compared_with_one_from_a_pipe() {
+    let dir = dir("pipe");
+    std::fs::write(dir.join("a.ents"), PROGRAM).unwrap();
+    assert_eq!(ents(&dir, &["wasm", "a.ents"]).code, 0);
+    let old = std::fs::read(dir.join("a.wasm")).unwrap();
+    for flag in ["--compare", "--expect"] {
+        let same = ents_in(&dir, &["wasm", "a.ents", flag, "/dev/stdin"], &old);
+        assert_eq!((same.code, same.out, same.err), (0, format!("The same bytes as /dev/stdin: {}\n", old.len()), String::new()));
+    }
+}
+
+// (`ents wasm a.ents --functions | head`)
+#[test]
+fn what_nobody_reads_changes_nothing_of_how_the_command_ends() {
+    let dir = dir("closed");
+    std::fs::write(dir.join("a.ents"), AREA).unwrap();
+    std::fs::write(dir.join("b.ents"), "export func add(a: i32, b: i32) -> i32 => a - b").unwrap();
+    std::fs::write(dir.join("wrong.ents"), "func f() -> u32 => c").unwrap();
+    assert_eq!(ents(&dir, &["wasm", "b.ents"]).code, 0);
+    // Whether the other end of the output and of the errors is closed
+    let closed = |args: &[&str], out: bool, err: bool| {
+        let (mut reads, writes) = std::io::pipe().unwrap();
+        let end = |closed: bool| if closed { std::io::pipe().unwrap().1 } else { writes.try_clone().unwrap() };
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ents"));
+        command.args(args).current_dir(&dir).stdout(end(out)).stderr(end(err));
+        let mut child = command.spawn().unwrap();
+        drop((command, writes));
+        let mut said = String::new();
+        std::io::Read::read_to_string(&mut reads, &mut said).unwrap();
+        (child.wait().unwrap().code().unwrap(), said)
+    };
+    let none = String::new();
+    for args in [
+        &["--help"][..],
+        &["compile", "a.ents"],
+        &["wasm", "a.ents", "--functions"],
+        &["wasm", "a.ents", "--size", "--json"],
+        &["check", "a.ents"],
+    ] {
+        assert_eq!(closed(args, true, false), (0, none.clone()), "{args:?}");
+    }
+    // Each file is formatted, and each test run
+    assert_eq!(closed(&["fmt", "a.ents", "b.ents"], true, false), (0, none.clone()));
+    assert_eq!(closed(&["fmt", "--check", "a.ents", "b.ents"], false, false), (0, none.clone()));
+    assert_eq!(closed(&["test", "a.ents"], true, false), (1, none.clone()));
+    assert_eq!(
+        closed(&["wasm", "a.ents", "--expect", "b.wasm"], true, false),
+        (1, "Error: the module is not the bytes of b.wasm\n".to_string())
+    );
+    for args in [&["check", "wrong.ents"][..], &["check", "none.ents"], &["what"]] {
+        assert_eq!(closed(args, true, true), (1, none.clone()), "{args:?}");
+    }
 }
