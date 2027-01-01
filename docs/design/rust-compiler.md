@@ -719,7 +719,7 @@ How it is held: `spec --cases | bun crates/tools/oracle.ts --release > oracle.js
 
 ### Source maps and sizes
 
-A source map says of each instruction of the module where in the source it comes from. The code of a build must be the same with a map and without one, and a build that asks for none must pay nothing for it. So **a program is lowered twice for a map**: as always, for the module, and once more with places in it (`Options::places`), which is read by `core::places` and by nothing else. The two are the same instructions, which is not taken on trust: each function of the one is laid beside the other, byte by byte, and what does not match has no place, with a warning that names the function. Every module of the spec matches whole.
+A source map says of each instruction of the module where in the source it comes from. The code of a build must be the same with a map and without one, and a build that asks for none must pay nothing for it. So **a program is lowered twice for a map**: as always, for the module, and once more with places in it (`compile_placed`), which is read by `core::places` and by nothing else. The two are the same instructions, which is not taken on trust: each function of the one is laid beside the other, byte by byte, and what does not match has no place, with a warning that names the function. Every module of the spec matches whole.
 
 **Lowering says a place by putting it around code**: `Instr::At(mark, code)`, which stands for no instruction. It is put where the instructions of an expression come together (`FuncLower::expr`, `values`) and where those of a statement do (`stmt`), and around the few things written apart from these (a loop's condition, a body put in at its call), and not handed down through the functions that write the code (`lower/placed.rs`). A statement's start is in the typed tree only where places are asked for (`Stmt::At`, `sema::check_placed`). What lowering reads back of its own code (the last value of a list, an operand that is a constant) it reads through the places (`Instr::bare`, `open`).
 
@@ -843,16 +843,16 @@ Nothing ends a check that takes long yet. The server is at one thing at a time, 
 
 | | the module and its script | the released `dist/web/server.js` |
 |---|---|---|
-| raw | 3035 KB | 1139 KB |
-| gzip | 1122 KB | 313 KB |
-| brotli | 845 KB | 262 KB |
+| raw | 2935 KB | 1139 KB |
+| gzip | 1103 KB | 313 KB |
+| brotli | 833 KB | 262 KB |
 | in Chrome: started | 12 ms | 35 ms |
 | `lantern.ents` opened, to its diagnostics | 35 ms | 198 ms |
 | an edit in it, to its diagnostics | 5.8 ms | 126 ms |
 
-**The budget is 916 KB in brotli**, a tenth more than the module and its script were when it was set, 833 KB. `crates/web/test.mjs` fails past it, and so CI does: then it is time to look at what grew before the number is raised. It was 765 KB, which the number parameters passed: they are 254 KB of code before it is packed, in `amount.rs`, `count.rs` and `numbers.rs` (86 KB), in the sums and the generics (57 KB), and all over the checker.
+**The budget is 916 KB in brotli**, a tenth more than the module and its script are, 833 KB. `crates/web/test.mjs` fails past it, and so CI does: then it is time to look at what grew before the number is raised. It was 765 KB, which the number parameters passed: they are 254 KB of code before it is packed, in `amount.rs`, `count.rs` and `numbers.rs` (86 KB), in the sums and the generics (57 KB), and all over the checker.
 
-Of the module, 2886 KB is code and the rest data, most of it messages. The compiler's core is nine tenths of the code, with the parts of Rust's library made for it. What finds the places of a source map is in it, and with it the writer of the binary module, 100 KB of code and 13 KB of what is sent: nothing in the server asks for them, but they are an option of the core's. So the module is as large as the checker, and it is sent as three times the released server. It is built for size (`opt-level = "s"`): for speed (`3`) it is half as large again and an edit takes a tenth less, and with `z` it is a fifth smaller and takes a third more time. `wasm-opt` takes a tenth off the module and less than one percent off what is sent, so there is no such step.
+Of the module, 2788 KB is code and the rest data, most of it messages. The compiler's core is nine tenths of the code, with the parts of Rust's library made for it. What finds the places of a source map is not in it, and with it the writer of the binary module, 97 KB of code and 12 KB of what is sent: that is a function of its own in the core (`compile_placed`), which nothing in the server calls. An option of `compile_sources` would be in it. So the module is as large as the checker, and it is sent as three times the released server. It is built for size (`opt-level = "s"`): for speed (`3`) it is half as large again and an edit takes a tenth less, and with `z` it is a fifth smaller and takes a third more time. `wasm-opt` takes a tenth off the module and less than one percent off what is sent, so there is no such step.
 
 What is generic in Rust's library is written out for each type it is used with. Its sort was 188 KB, 8% of the code, from the 41 places that sorted. So the core has one sort (`order.rs`), a function that is not generic and orders places alone, and 14 KB for all of them. The hash tables are the next: 160 KB, 120 KB of it how each of 75 kinds of table grows. That is inside the library's table, and to have it once would take a table of our own, which is not worth it yet.
 

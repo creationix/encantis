@@ -48,9 +48,6 @@ pub struct Compiled {
     pub offered: Option<sema::offered::Offered>,
     /// The program as it is checked, as far as it is
     pub program: sema::hir::Program,
-    /// The module's functions with the place of each of their instructions,
-    /// where they are asked for (`Options::places`).
-    pub places: Vec<places::Code>,
 }
 
 impl Compiled {
@@ -85,9 +82,6 @@ pub struct Options {
     /// Where a name stands after a dot, for an editor that completes it
     /// (`Compiled::offered`)
     pub asked: Option<u32>,
-    /// Where each instruction comes from in the source is told beside the
-    /// module, which is the same one
-    pub places: bool,
 }
 
 /// Compiles one module that imports no other source.
@@ -118,12 +112,27 @@ pub fn compile_sources(sources: &Sources, options: Options) -> Compiled {
 /// compiler that proves less: where its module is this one, the two differ
 /// in those tests and in nothing else.
 pub fn compile_testing(sources: &Sources, options: Options, tested: &[u32]) -> Compiled {
+    built(sources, options, tested, sema::check)
+}
+
+/// As `compile_sources`, and beside the module, which is the same one, its
+/// functions with where each of their instructions comes from in the source.
+pub fn compile_placed(sources: &Sources, options: Options) -> (Compiled, Vec<places::Code>) {
+    let compiled = built(sources, options, &[], sema::check_placed);
+    let marked = compiled.module.as_ref().and_then(|_| lower::lower(&compiled.program, &build(options, true)).ok());
+    let places = compiled.module.as_ref().zip(marked).map_or(Vec::new(), |(module, marked)| places::places(module, marked, sources));
+    (compiled, places)
+}
+
+fn build(options: Options, places: bool) -> lower::Build {
+    let Options { tests, test_proofs: proofs, check_host, as_released, .. } = options;
+    lower::Build { tests: tests || proofs, proofs, check_host, as_released, places }
+}
+
+fn built(sources: &Sources, options: Options, tested: &[u32], check: fn(&Sources, &sema::Options) -> sema::Checked) -> Compiled {
     let tests = options.tests || options.test_proofs;
-    let check = if options.places { sema::check_placed } else { sema::check };
     let mut checked = check(sources, &sema::Options { tests, tested, asked: options.asked });
     let mut diagnostics = checked.diagnostics;
-    let Options { test_proofs: proofs, check_host, as_released, .. } = options;
-    let build = |places: bool| lower::Build { tests, proofs, check_host, as_released, places };
     let stop = diagnostics.iter().any(|d| d.severity != Severity::Warning);
     let module = if stop {
         None
@@ -131,7 +140,7 @@ pub fn compile_testing(sources: &Sources, options: Options, tested: &[u32]) -> C
         if options.test_proofs {
             claims::claim(&mut checked.program);
         }
-        match lower::lower(&checked.program, &build(false)) {
+        match lower::lower(&checked.program, &build(options, false)) {
             Ok(module) => Some(module),
             Err(errors) => {
                 diagnostics.extend(errors);
@@ -139,8 +148,6 @@ pub fn compile_testing(sources: &Sources, options: Options, tested: &[u32]) -> C
             }
         }
     };
-    let marked = module.as_ref().filter(|_| options.places).and_then(|_| lower::lower(&checked.program, &build(true)).ok());
-    let places = module.as_ref().zip(marked).map_or(Vec::new(), |(module, marked)| places::places(module, marked, sources));
     Compiled {
         diagnostics,
         module,
@@ -149,6 +156,5 @@ pub fn compile_testing(sources: &Sources, options: Options, tested: &[u32]) -> C
         names: checked.names,
         offered: checked.offered,
         program: checked.program,
-        places,
     }
 }

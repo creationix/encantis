@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use encantis_core::load::Sources;
 use encantis_tools::run::{run_case, Outcome};
 use encantis_tools::spec::{all_cases, passing_path, repo_root};
 
@@ -93,9 +94,11 @@ fn no_text_panics() {
         }
         for text in texts {
             for tests in [false, true] {
-                // (a build for a source map is lowered once more)
-                let compiled = encantis_core::compile(&text, encantis_core::Options { tests, places: true, ..Default::default() });
+                let options = encantis_core::Options { tests, ..Default::default() };
+                let compiled = encantis_core::compile(&text, options);
                 if let Some(module) = &compiled.module {
+                    // (a build for a source map is checked and lowered once more)
+                    encantis_core::compile_placed(&Sources::of("main.ents", &text).expect("it reads"), options);
                     encantis_core::wasm::emit::emit(module);
                     encantis_core::wasm::wat::print(module);
                 }

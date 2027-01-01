@@ -26,7 +26,7 @@ use crate::optimize::{trace, Plan};
 pub struct Build<'a> {
     pub sources: &'a Sources,
     pub module: &'a Module,
-    /// Of each of the module's functions (`Options::places`)
+    /// Of each of the module's functions (`compile_placed`)
     pub places: &'a [Code],
     /// The module as the core writes it, and as it is written
     pub unoptimized: &'a [u8],
