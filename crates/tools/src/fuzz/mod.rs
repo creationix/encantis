@@ -796,10 +796,20 @@ const CAST_NO_CONSTANT: &str = "a bug of the TypeScript compiler: a constant cas
 
 /// Whether the TypeScript compiler alone says that a number of a type is no
 /// constant, on a line that casts to a type parameter (`[300 as T]u8`), and
-/// all else is the same.
+/// all else is the same. A type parameter is a name that the program
+/// declares as one, `comptime T:`, and as nothing else: a cast to a type
+/// that is declared, `x as Word`, is not this bug.
 fn cast_to_a_parameter(ours: &[(String, u32, u32)], theirs: &[(String, u32, u32)], source: &str) -> bool {
     let lines: Vec<&str> = source.lines().collect();
-    let to_parameter = |text: &str, word: &str| text.split(word).skip(1).any(|after| after.starts_with(|c: char| c.is_ascii_uppercase()));
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let declared = |name: &str| {
+        let as_type = |kind: &str| source.split(&format!("{kind} {name}")).skip(1).any(|after| !after.starts_with(word));
+        source.contains(&format!("comptime {name}:")) && !as_type("type") && !as_type("enum")
+    };
+    let to_parameter = |text: &str, cast: &str| {
+        let mut names = text.split(cast).skip(1).map(|after| after.split(|c| !word(c)).next().unwrap_or(""));
+        names.any(|name| name.starts_with(|c: char| c.is_ascii_uppercase()) && declared(name))
+    };
     let cast = |(message, line, _): &(String, u32, u32)| {
         let text = line.checked_sub(1).and_then(|line| lines.get(line as usize)).copied().unwrap_or("");
         message.contains("must be a compile-time constant") && (to_parameter(text, " as ") || to_parameter(text, " to "))
@@ -1453,6 +1463,15 @@ mod tests {
         assert!(!cast_to_a_parameter(&[said("cannot assign u32 to u8", 1)], &theirs, source));
         assert!(!cast_to_a_parameter(&[], &[said("array length must be a compile-time constant", 1)], source));
         assert!(!cast_to_a_parameter(&[], &[], source));
+        // (a cast to a type that is declared is another matter, also where
+        // a parameter of another generic has the name)
+        let alias = "type Word = u32\nfunc f(x: u64) -> u32 { let v = [0:u8; x as Word]  return v.len }\n";
+        let said = [("array length must be a compile-time constant".to_string(), 2, 42)];
+        assert!(!cast_to_a_parameter(&[], &said, alias));
+        let both = format!("{alias}func g(comptime Word: int, x: Word) -> Word => x\n");
+        assert!(!cast_to_a_parameter(&[], &said, &both));
+        let parameter = "func f(comptime Word: int) -> u32 {\n  let v = [0:u8; 300 as Word]\n  return v.len\n}\n";
+        assert!(cast_to_a_parameter(&[], &said, parameter));
     }
 
     #[test]
