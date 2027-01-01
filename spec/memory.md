@@ -9634,6 +9634,123 @@ data value must be a literal to lay out: a (ptr, len) pair is a slice already
 cannot assign int(5) to []u8
 ```
 
+## A slice whose length is written first
+
+A slice is made of its address and its length, in either order by their names, and lies in memory as its address and then its length: as what a pointer points to, and as a field, a part or an element.
+
+```ents
+type Part = (at: u32, of: []u8)
+enum Text { Of(at: u32, of: []u8), Nothing }
+data bytes = [5:u8, 6, 7, 8]
+data one: *[]u8 = (len: 3, ptr: 1000 as [*]u8)
+data two: *(u32, []u8) = (1, (len: 2, ptr: bytes))
+data three: *Part = (of: (len: 3, ptr: bytes), at: 1)
+data four: *[3][]u8 = [(len: 1, ptr: bytes), (ptr: bytes, len: 2), (bytes, 3)]
+data five: *[2][]u8 = [(len: 4, ptr: bytes); 2]
+data six: *Text = Of(of: (len: 2, ptr: bytes), at: 1)
+data seven = (1:u32, (len: 3, ptr: 1000 as [*]u8): []u8)
+global eight: []u8 = (len: 2, ptr: bytes)
+func sum(s: []u8) -> u32 {
+  let total = 0:u32
+  for b in s { total += b }
+  return total
+}
+test "the address is the address" {
+  assert one.len == 3 && one.ptr as u32 == 1000
+  assert sum(two.1) == 11 && sum(three.of) == 18 && three.at == 1
+  assert sum(four[0]) == 5 && sum(four[1]) == 11 && sum(four[2]) == 18
+  assert sum(five[0]) == 26 && sum(five[1]) == 26
+  if let Of(at, of) = six.* { assert at == 1 && sum(of) == 11 } else { assert false }
+  assert seven.1.len == 3 && seven.1.ptr as u32 == 1000
+  assert sum(eight) == 11
+}
+```
+
+```ents same-wasm
+type Part = (at: u32, of: []u8)
+enum Text { Of(at: u32, of: []u8), Nothing }
+data bytes = [5:u8, 6, 7, 8]
+data one: *[]u8 = (1000 as [*]u8, 3)
+data two: *(u32, []u8) = (1, (bytes, 2))
+data three: *Part = (1, (bytes, 3))
+data four: *[3][]u8 = [(bytes, 1), (bytes, 2), (bytes, 3)]
+data five: *[2][]u8 = [(bytes, 4); 2]
+data six: *Text = Of(1, (bytes, 2))
+data seven = (1:u32, (1000 as [*]u8, 3): []u8)
+global eight: []u8 = (bytes, 2)
+func sum(s: []u8) -> u32 {
+  let total = 0:u32
+  for b in s { total += b }
+  return total
+}
+test "the address is the address" {
+  assert one.len == 3 && one.ptr as u32 == 1000
+  assert sum(two.1) == 11 && sum(three.of) == 18 && three.at == 1
+  assert sum(four[0]) == 5 && sum(four[1]) == 11 && sum(four[2]) == 18
+  assert sum(five[0]) == 26 && sum(five[1]) == 26
+  if let Of(at, of) = six.* { assert at == 1 && sum(of) == 11 } else { assert false }
+  assert seven.1.len == 3 && seven.1.ptr as u32 == 1000
+  assert sum(eight) == 11
+}
+```
+
+So does one with a part that is computed.
+
+```ents
+type Part = (at: u32, of: []u8)
+data bytes = [5:u8, 6, 7, 8]
+func sum(s: []u8) -> u32 {
+  let total = 0:u32
+  for b in s { total += b }
+  return total
+}
+func one(n: u32) -> *[]u8 => &(len: n, ptr: bytes)
+func two(p: [*]u8) -> *(u32, []u8) => &(1, (len: 2, ptr: p))
+func three(n: u32) -> *Part => &(of: (len: n, ptr: bytes), at: n)
+func four(n: u32) -> *[2][]u8 => &[(len: n, ptr: bytes), (len: 2, ptr: bytes)]
+func five(x: u8) -> *[1][]u8 => &[(len: 2, ptr: &[x, 1])]
+test "the length is the length" {
+  assert sum(one(2).*) == 11 && sum(two(bytes).1) == 11
+  let p = three(3)
+  assert sum(p.of) == 18 && p.at == 3
+  let q = four(1)
+  assert sum(q[0]) == 5 && sum(q[1]) == 11 && sum(five(9)[0]) == 10
+}
+```
+
+The length runs, in its place, also where the address alone is taken:
+
+```ents
+global n: u32 = 0
+func tick() -> u32 { n += 1  return 2 }
+data bytes = [7:u8, 8]
+test "once each" {
+  let p = &[((len: tick(), ptr: bytes): []u8).ptr]
+  assert n == 1 && p[0][1] == 8
+  let q = &[((ptr: bytes, len: tick()): []u8).ptr]
+  assert n == 2 && q[0][1] == 8
+}
+```
+
+A struct with an address and a number is no slice, whichever is written first. Its number has the size of its field:
+
+```ents
+type Named = (at: *[1]u8, kind: u8)
+type Sized = (at: *[1]u8, size: u64)
+type Open = (at: *[1]u8, open: bool)
+func named(x: u8) -> *(Named, u8) => &(Named(at: &[x], kind: 3), 9)
+func sized(x: u8) -> *(Sized, u8) => &(Sized(size: 3, at: &[x]), 9)
+func open(x: u8) -> *Open => &Open(at: &[x], open: true)
+func opened(x: u8) -> *Open => &Open(open: true, at: &[x])
+test "the number is the field's" {
+  let a = named(5)
+  assert a.0.at[0] == 5 && a.0.kind == 3 && a.1 == 9
+  let b = sized(5)
+  assert b.0.at[0] == 5 && b.0.size == 3 && b.1 == 9
+  assert open(5).at[0] == 5 && open(5).open && opened(6).at[0] == 6 && opened(6).open
+}
+```
+
 ## A def that a signature names
 
 A signature may name a def that is written after it. The data below the def names it as well.

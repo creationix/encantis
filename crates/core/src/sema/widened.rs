@@ -6,7 +6,7 @@ use super::check::Checker;
 use super::consts::Const;
 use super::count::Count;
 use super::expr::ungrouped_span;
-use super::hir::{self, Conversion, Expr, ExprKind, Stmt, Ty};
+use super::hir::{self, part_of, Conversion, Expr, ExprKind, Stmt, Ty};
 use super::types::TyId;
 use crate::diag::{Diagnostic, Fix};
 use crate::span::Span;
@@ -48,10 +48,7 @@ impl Checker<'_> {
                         ExprKind::Tuple { parts, .. } if self.types().is_array(of.ty()) => {
                             parts.iter().for_each(|part| self.producers(part, out));
                         }
-                        ExprKind::Tuple { parts, order, .. } => {
-                            let at = order.as_ref().map_or(*index, |order| order[*index as usize]);
-                            self.producers(&parts[at as usize], out);
-                        }
+                        ExprKind::Tuple { parts, order, .. } => self.producers(&parts[part_of(order, *index as usize)], out),
                         ExprKind::Repeat(value, ..) => self.producers(value, out),
                         _ => unreachable!("it is a literal"),
                     }
