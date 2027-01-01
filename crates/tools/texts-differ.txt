@@ -190,11 +190,11 @@ packages/compiler/advice.test.ts e049e3937e034eeb	decision: a literal that is re
 packages/compiler/advice.test.ts e9801a4b4d985d55	decision: a literal that is refused is said as it is written
 packages/compiler/advice.test.ts e9caf588311d5e9b	decision: a literal that is refused is said as it is written
 packages/compiler/advice.test.ts ec2141280055636b	decision: a literal that is refused is said as it is written
-packages/compiler/array-length.test.ts 1cd8292cc460f0d9	open: generics
+packages/compiler/array-length.test.ts 1cd8292cc460f0d9	#884
 packages/compiler/array-length.test.ts 389cbc52439f5ee3	decision or issue on generics: #974; design page
-packages/compiler/array-length.test.ts 4e6fe32f241b9870	open: generics
-packages/compiler/array-length.test.ts c0ca4cc6124d23c3	open: generics
-packages/compiler/array-length.test.ts c5ed9219b2508e7c	open: generics
+packages/compiler/array-length.test.ts 4e6fe32f241b9870	#884
+packages/compiler/array-length.test.ts c0ca4cc6124d23c3	#884
+packages/compiler/array-length.test.ts c5ed9219b2508e7c	#884
 packages/compiler/assignment.test.ts edaf3f7271806dd9	less code here for what never runs, or is known
 packages/compiler/checker.test.ts 285742d0f04b2f38	decision: a literal that is refused is said as it is written
 packages/compiler/checker.test.ts 2c8ab2bcc4cc36c9	decision: a string with its type written is a value of that type, and an array is refused as what it is
@@ -217,7 +217,7 @@ packages/compiler/codegen.test.ts aae1bebf33069683	#934, #943: the order of cell
 packages/compiler/codegen.test.ts b547fd42feb596c0	#938
 packages/compiler/codegen.test.ts cf3937fa0815f562	#934, #943: the order of cells
 packages/compiler/codegen.test.ts ef76f77e8b64dbff	a limit that the released compiler says only when it writes the module
-packages/compiler/comptime-values.test.ts b5d3e77e68adb9c0	open: generics
+packages/compiler/comptime-values.test.ts b5d3e77e68adb9c0	a name is proposed for one that is unknown
 packages/compiler/const-address.test.ts 97061ff615dab9b8	#921
 packages/compiler/data-cells.test.ts 0382531e8face47e	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts 07fb308c00c4afa4	#940
@@ -378,7 +378,7 @@ packages/compiler/data-cells.test.ts a0c9b9e42a6e8e7f	decision: a literal that i
 packages/compiler/data-cells.test.ts a107e88b74bdfeb9	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts a222f23bb09499dc	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts a2429a8393581c98	decision: a string with its type written is a value of that type, and an array is refused as what it is
-packages/compiler/data-cells.test.ts a67dc3f5b910be6d	open: generics
+packages/compiler/data-cells.test.ts a67dc3f5b910be6d	#944
 packages/compiler/data-cells.test.ts acd1c3fc83458f5a	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts ad5deaf72bfcdfc3	decision: a literal that is refused is said as it is written
 packages/compiler/data-cells.test.ts b140660c68eccdf5	decision: a literal that is refused is said as it is written
@@ -637,7 +637,6 @@ packages/compiler/export-def.test.ts f7d6ae3016bdfbc5	the released compiler look
 packages/compiler/export-def.test.ts f881c4edd35a8a66	the released compiler looks for a field of a def's number (reference 3.1: it is not a variable)
 packages/compiler/export-def.test.ts fe002889a942c229	the released compiler looks for a field of a def's number (reference 3.1: it is not a variable)
 packages/compiler/export-def.test.ts ff29e6e59c2e0c71	the released compiler looks for a field of a def's number (reference 3.1: it is not a variable)
-packages/compiler/generic-declared.test.ts 07fff214497225f7	open: generics
 packages/compiler/generic-declared.test.ts 0a092ed522a0b414	the released compiler loses that two elements hold one value
 packages/compiler/generic-declared.test.ts 0b430dccd08fbbcf	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
 packages/compiler/generic-declared.test.ts 0be49ef75ca8f2df	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
@@ -647,8 +646,6 @@ packages/compiler/generic-declared.test.ts 0d3f75d3a25d7b1b	the released compile
 packages/compiler/generic-declared.test.ts 0e9c282db14425f9	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
 packages/compiler/generic-declared.test.ts 0f160c35df6727e2	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
 packages/compiler/generic-declared.test.ts 15c1fdee7e3b6698	decision or issue on generics: #974; design page
-packages/compiler/generic-declared.test.ts 165bea2e82279de3	open: generics
-packages/compiler/generic-declared.test.ts 17e98ed2c7094099	open: generics
 packages/compiler/generic-declared.test.ts 19562d365a6cba2d	decision or issue on generics: the smallest of each kind was looked at
 packages/compiler/generic-declared.test.ts 1b5739054718480d	decision or issue on generics: the smallest of each kind was looked at
 packages/compiler/generic-declared.test.ts 1c2c0067f210f5ea	open: generics
@@ -656,7 +653,6 @@ packages/compiler/generic-declared.test.ts 1dda4b40d3c96016	decision or issue on
 packages/compiler/generic-declared.test.ts 1e561dd3368c80fd	decision or issue on generics: #974; design page
 packages/compiler/generic-declared.test.ts 1e68a375f89aea1c	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-declared.test.ts 1e72311a8f8878e9	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
-packages/compiler/generic-declared.test.ts 204407d94a275e54	open: generics
 packages/compiler/generic-declared.test.ts 233bbf4abe379dc0	decision or issue on generics: #974; design page
 packages/compiler/generic-declared.test.ts 2702dcb294eb917b	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
 packages/compiler/generic-declared.test.ts 2aa89e17b0212531	open: generics, wrong for every number and said in the instances alone
@@ -670,11 +666,8 @@ packages/compiler/generic-declared.test.ts 34de07537e835826	open: generics
 packages/compiler/generic-declared.test.ts 368f3bfb7acb2380	decision or issue on generics: #974; design page
 packages/compiler/generic-declared.test.ts 3828ed40f2036be9	the smallest number that has no element is no index
 packages/compiler/generic-declared.test.ts 38e2aeb4fe14cebb	decision or issue on generics: #974; design page
-packages/compiler/generic-declared.test.ts 3917fdc2015c550d	open: generics
-packages/compiler/generic-declared.test.ts 3f3eb22a1677360e	open: generics
 packages/compiler/generic-declared.test.ts 4273568204e3a26f	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
 packages/compiler/generic-declared.test.ts 433fb1b19674413a	decision or issue on generics: the smallest of each kind was looked at
-packages/compiler/generic-declared.test.ts 45ce0d2b4308799c	open: generics
 packages/compiler/generic-declared.test.ts 47057d43aab4caa3	decision or issue on generics: the smallest of each kind was looked at
 packages/compiler/generic-declared.test.ts 480d9d369964a472	open: generics
 packages/compiler/generic-declared.test.ts 482a139348bccf46	the released compiler loses that two elements hold one value
@@ -682,39 +675,27 @@ packages/compiler/generic-declared.test.ts 48705603dc74d4a6	decision or issue on
 packages/compiler/generic-declared.test.ts 521bdf1bd9646baa	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-declared.test.ts 5510967fefd08673	open: generics
 packages/compiler/generic-declared.test.ts 568d52a7cda3816b	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
-packages/compiler/generic-declared.test.ts 56c27f6d48d40292	open: generics
 packages/compiler/generic-declared.test.ts 56e2c7789089439a	open: generics
 packages/compiler/generic-declared.test.ts 582f8e462fc62fa0	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
-packages/compiler/generic-declared.test.ts 5bb4a4eddf9281db	open: generics
 packages/compiler/generic-declared.test.ts 5fa71690ad8ba04e	open: generics
 packages/compiler/generic-declared.test.ts 60c77a541d1cf7d9	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
-packages/compiler/generic-declared.test.ts 6161944e002805be	open: generics
 packages/compiler/generic-declared.test.ts 69c0868227ca5dbb	decision or issue on generics: #974; design page
 packages/compiler/generic-declared.test.ts 6da18864c5f02da4	open: generics
 packages/compiler/generic-declared.test.ts 6f816ceef24ec28b	open: generics
-packages/compiler/generic-declared.test.ts 70a2810f882e7bb5	open: generics
-packages/compiler/generic-declared.test.ts 72d76fc88f577f2f	open: generics
-packages/compiler/generic-declared.test.ts 773281448c783c54	open: generics
 packages/compiler/generic-declared.test.ts 7883a68a193b7cb8	open: generics
 packages/compiler/generic-declared.test.ts 79fad23679b73020	decision or issue on generics: #974; design page
 packages/compiler/generic-declared.test.ts 804b4d2cb3d57e34	open: generics
-packages/compiler/generic-declared.test.ts 807c7f24ec5f91d9	open: generics
 packages/compiler/generic-declared.test.ts 82ac92db45e3db93	open: generics, wrong for every number and said in the instances alone
-packages/compiler/generic-declared.test.ts 82c1303c77276295	open: generics
 packages/compiler/generic-declared.test.ts 8753fe201b28162e	the released compiler loses that two elements hold one value
 packages/compiler/generic-declared.test.ts 8923fa59710d382c	the released compiler loses that two elements hold one value
 packages/compiler/generic-declared.test.ts 91403b36d70ac957	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-declared.test.ts 9296efead7d0a388	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
-packages/compiler/generic-declared.test.ts 94f2eeaefc33216b	open: generics
 packages/compiler/generic-declared.test.ts 950771537b879e44	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
-packages/compiler/generic-declared.test.ts 960775fa24ebf6fd	open: generics
 packages/compiler/generic-declared.test.ts 9643685948caad7b	open: generics, wrong for every number and said in the instances alone
 packages/compiler/generic-declared.test.ts 97f2337f5593e8fc	open: generics
 packages/compiler/generic-declared.test.ts 9ce6c1a3ac83696b	decision or issue on generics: the smallest of each kind was looked at
 packages/compiler/generic-declared.test.ts 9e96cdd415ccb633	open: generics
-packages/compiler/generic-declared.test.ts 9fcb499c3b47b089	open: generics
 packages/compiler/generic-declared.test.ts a06ab28199982748	open: generics
-packages/compiler/generic-declared.test.ts a073e44ffebb3474	open: generics
 packages/compiler/generic-declared.test.ts a1068d75c1a8c565	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
 packages/compiler/generic-declared.test.ts a2368c54ee2ac0c6	open: generics
 packages/compiler/generic-declared.test.ts a29f0a6cc23c51a7	the length of a range is known from its bounds, also as an element
@@ -723,34 +704,27 @@ packages/compiler/generic-declared.test.ts a5a4c1ab1e9f213f	open: generics
 packages/compiler/generic-declared.test.ts a8642ca5e4507e2d	the released compiler loses the ranges of an array that is copied
 packages/compiler/generic-declared.test.ts aadd88fa45ade7c0	open: generics
 packages/compiler/generic-declared.test.ts acc48aa943cc6b59	decision or issue on generics: the smallest of each kind was looked at
-packages/compiler/generic-declared.test.ts ae6ffae2f26462bf	open: generics
 packages/compiler/generic-declared.test.ts aed06d3a7f4915e4	decision or issue on generics: #974; design page
 packages/compiler/generic-declared.test.ts af55d369a16d9b0e	open: generics, wrong for every number and said in the instances alone
 packages/compiler/generic-declared.test.ts affedd6e8db7110e	open: generics
 packages/compiler/generic-declared.test.ts b40ae7911ff30e54	open: generics
-packages/compiler/generic-declared.test.ts b6e91ed4ee2f71ea	open: generics
 packages/compiler/generic-declared.test.ts b6e9c038563fd069	open: generics, wrong for every number and said in the instances alone
 packages/compiler/generic-declared.test.ts ba97e4de0feec687	the released compiler loses the ranges of an array that is copied
 packages/compiler/generic-declared.test.ts bb166369a8259a44	open: generics
 packages/compiler/generic-declared.test.ts bc41742a2828ec1d	the length of a range is known from its bounds, also as an element
-packages/compiler/generic-declared.test.ts bc8cf13be1e857c8	open: generics
 packages/compiler/generic-declared.test.ts bd9de41bb052e699	decision or issue on generics: #974; design page
-packages/compiler/generic-declared.test.ts c98656e24d9ca3d0	open: generics
 packages/compiler/generic-declared.test.ts cb1755d0c1104b22	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
 packages/compiler/generic-declared.test.ts cc30279c572fd7c6	open: generics
 packages/compiler/generic-declared.test.ts d15b86d0c69b1729	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-declared.test.ts d1a31f49c3234447	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
 packages/compiler/generic-declared.test.ts d1da8aadc5efbab0	decision or issue on generics: the smallest of each kind was looked at
-packages/compiler/generic-declared.test.ts d2429ac2af50669b	open: generics
 packages/compiler/generic-declared.test.ts d9568a299d7bb524	open: generics
 packages/compiler/generic-declared.test.ts d9f062fa6c47697c	decision or issue on generics: #974; design page
 packages/compiler/generic-declared.test.ts da864e84ebdc2934	open: generics
-packages/compiler/generic-declared.test.ts dbffb65416ff3de0	open: generics
 packages/compiler/generic-declared.test.ts e0e5ed097f9d4b6c	decision or issue on generics: #974; design page
 packages/compiler/generic-declared.test.ts e30b631916c93cbb	open: generics
 packages/compiler/generic-declared.test.ts e4ea0b0490591721	the released compiler loses the range of an element of a repeat whose type is written (reference 2.2)
 packages/compiler/generic-declared.test.ts e646d13c0388b1ae	open: generics
-packages/compiler/generic-declared.test.ts e8a96bb6284a6182	open: generics
 packages/compiler/generic-declared.test.ts e9cce0f117dfda2b	the released compiler loses that two elements hold one value
 packages/compiler/generic-declared.test.ts e9f6c6f6b9378023	decision or issue on generics: #974; design page
 packages/compiler/generic-declared.test.ts eb5c8f61f1883027	open: generics
@@ -1036,8 +1010,8 @@ packages/compiler/generic-numbers.test.ts fe857f8ff45cb103	decision or issue on 
 packages/compiler/generic-numbers.test.ts feae136bda7d5ae8	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-numbers.test.ts ffc81f66e4bfa7e3	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generics.test.ts ac6c71ca21631174	open: generics
-packages/compiler/generics.test.ts e444a793f2128689	open: generics
-packages/compiler/generics.test.ts edd182335eadb91f	open: generics
+packages/compiler/generics.test.ts e444a793f2128689	#934, #943: the order of cells
+packages/compiler/generics.test.ts edd182335eadb91f	#934, #943: the order of cells
 packages/compiler/joins.test.ts 6ce80c53ded826c3	decision: an index that a program tests and that is proven is not tested
 packages/compiler/joins.test.ts 74848f0ffbf29d97	#934, #943: the order of cells
 packages/compiler/joins.test.ts 776af42fd1247beb	decision: a literal that is refused is said as it is written
