@@ -4761,6 +4761,44 @@ runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if 
 runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
+A constant that is taken away or added is as large as it is written, up to the largest of its type.
+
+```ents
+func a(s: []u8) -> u8 {
+  assert s.len >= 4294967295:u32
+  return s[s.len - (4294967295:u32)]
+}
+func b(s: []u8, i: u32) -> u8 {
+  assert i >= 3000000000 && i <= s.len
+  return s[i - 3000000000]
+}
+func c(s: []u8, i: u32) -> []u8 {
+  assert i < 3 && i + 3000000000 <= s.len
+  return s[i..i + 3000000000]
+}
+```
+
+```ents
+func a(s: []u8) -> u8 {
+  assert s.len >= 4294967294:u32
+  return s[s.len - (4294967295:u32)]
+}
+func b(s: []u8, i: u32) -> u8 {
+  assert i >= 2999999999 && i <= s.len
+  return s[i - 3000000000]
+}
+func c(s: []u8, i: u32) -> u8 {
+  assert i < 2000000000 && i + 3000000000 <= s.len
+  return s[i]
+}
+```
+
+```errors
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
 ## What two paths know, and what may wrap
 
 After an `if`, a variable is at most what the looser of the paths says, and at least what the looser says.
@@ -5131,6 +5169,69 @@ cannot assign B to bool
 cannot assign B to bool
 cannot assign B to bool
 cannot assign B to bool
+```
+
+The elements of an array literal agree on a type before the array is given to a written one. So a variable holds a constant element as what the elements agreed on, and each that is computed with its own range.
+
+```ents
+func a(c: u32, w: *[4]u8) -> u8 {
+  let t: [3]u32 = [c & 1, 3, 0]
+  return w[t[2]]
+}
+func b(c: u32, w: *[2]u8) -> u8 {
+  let t: [2]u32 = [c & 1, 0]
+  t[0] = 9
+  return w[t[1]]
+}
+func d(c: u32, w: *[2]u8) -> u8 {
+  let t: [2][2]u32 = [[c & 1, 0], [0, 1]]
+  return w[t[1][0]]
+}
+func e(c: u32, w: *[2]u8) -> u8 {
+  let t: [2](u32, u32) = [(c & 1, 0), (0, 1)]
+  return w[t[1].0]
+}
+```
+
+```ents
+func a(c: u32, w: *[2]u8) -> u8 {
+  let t: [3]u32 = [c & 1, 3, 0]
+  return w[t[2]]
+}
+func b(c: u32, w: *[2]u8) -> u8 {
+  let t: [2]u32 = [c & 1, 0]
+  t[1] = 9
+  return w[t[1]]
+}
+func d(c: u32, w: *[2]u8) -> u8 {
+  let t: [2][2]u32 = [[c & 1, 0], [7, 1]]
+  return w[t[1][1]]
+}
+func e(c: u32, w: *[2]u8) -> u8 {
+  let t: [2](u32, u32) = [(c & 1, 0), (0, 1)]
+  return w[t[1].1]
+}
+```
+
+```errors
+index type u32#4 may exceed *[2]u8 bounds (max index 3 >= 2) — narrow the index range to fit, or use '??'
+runtime index on *[2]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+index type u32#8 may exceed *[2]u8 bounds (max index 7 >= 2) — narrow the index range to fit, or use '??'
+runtime index on *[2]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+```
+
+An index that is picked out of a literal and is a constant is that constant, where nothing of the others is left to run.
+
+```ents
+func a(c: u32, w: *[4]u32) -> u32 => w[[c & 1, 2][1]]
+func b(c: u32, w: *[4]u32) -> u32 => w[[c & 1, 0][1]]
+func d(c: u32, w: [*]u32) -> [*]u32 => w + (c, 2).1
+```
+
+```ents same-wasm
+func a(c: u32, w: *[4]u32) -> u32 => w[2]
+func b(c: u32, w: *[4]u32) -> u32 => w[0]
+func d(c: u32, w: [*]u32) -> [*]u32 => w + 2
 ```
 
 ## A member of a set meets the place as what it is

@@ -1508,11 +1508,15 @@ impl<'a> Checker<'a> {
             let mut members: Vec<&mut Expr> = parts.iter_mut().collect();
             let elem = self.agree(&mut members, Set::Elements, layout).map(|ty| self.id_of(&ty));
             // (a number with no type is of the element's type, with the
-            // range the literal has: what names it later names that)
+            // range the literal has: what names it later names that, and a
+            // variable given the array holds one of them)
             if let Some(elem) = elem.filter(|&elem| self.types().bound(elem).is_some()) {
                 for (part, _) in parts.iter().zip(untyped).filter(|(part, untyped)| *untyped && part.constant().is_some()) {
                     self.notes.body.met_first.entry(part.span).or_insert(elem);
                 }
+            }
+            if let Some(elem) = elem {
+                self.parts_meet(span, elem);
             }
             elem
         };

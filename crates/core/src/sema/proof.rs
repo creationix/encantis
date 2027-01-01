@@ -498,11 +498,11 @@ impl<'a> Checker<'a> {
             let (values, by) = side.number.is_none().then(|| side.sum.moved())??;
             Some((self.moved_from(values), by))
         };
-        // (`x` for `x - K`, and `x` for `x + K`)
-        let above = values(a).filter(|(x, by)| by.is_err_and(|less| self.for_some(Count::from(less).at_most(self.least_said(x.id)))));
-        let below = values(b).filter(|(x, by)| {
-            by.is_ok_and(|more| self.most_proven(x).is_some_and(|most| self.for_some(most.plus(more).at_most(u32::MAX))))
-        });
+        // (`x` for `x - K`, and `x` for `x + K`. What a constant adds is
+        // less than `x` where the sum wraps and more where it does not,
+        // whichever of the two it is written as)
+        let above = values(a).filter(|(x, by)| self.for_some(Count::from(by.wrapping_neg()).at_most(self.least_said(x.id))));
+        let below = values(b).filter(|(x, by)| self.most_proven(x).is_some_and(|most| self.for_some(most.plus(*by).at_most(u32::MAX))));
         self.at_most_between(a, b, above.map(|(x, _)| x), below.map(|(x, _)| x))
     }
 
@@ -875,6 +875,24 @@ impl<'a> Checker<'a> {
         self.notes.body.part_types.insert((literal.start, literal.end), types);
     }
 
+    /// The elements of a literal agree on a type: one that had none, a
+    /// number or a literal of numbers, has that.
+    pub(super) fn parts_meet(&mut self, literal: Span, agreed: TyId) {
+        let types = &self.program.types;
+        let Some(parts) = self.notes.body.part_types.get_mut(&(literal.start, literal.end)) else { return };
+        parts.iter_mut().filter(|ty| ty.is_none_or(|ty| types.untyped(ty))).for_each(|ty| *ty = Some(agreed));
+    }
+
+    /// The type of a part in the type that its literal was given, by the
+    /// place it has in that.
+    fn part_given(&self, given: Option<TyId>, field: usize) -> Option<TyId> {
+        match self.types().kind(given?) {
+            TyKind::Tuple(fields) => fields.get(field).map(|field| field.ty),
+            TyKind::Array { elem, .. } => Some(*elem),
+            _ => None,
+        }
+    }
+
     /// What each register of a value holds, and the most its type says it
     /// is. `given`: the type the value had before it was given to a place
     /// of a type written.
@@ -917,7 +935,11 @@ impl<'a> Checker<'a> {
                 for field in 0..parts.len() {
                     let part = order.as_ref().map_or(field, |order| order[field] as usize);
                     let from = out.len();
-                    self.registers_held(&parts[part], types.as_ref().and_then(|types| types[part]), out);
+                    // (one that had no type where it was written has the one
+                    // that its literal met)
+                    let own = types.as_ref().and_then(|types| types[part]).filter(|&ty| !self.types().untyped(ty));
+                    let own = own.or_else(|| self.part_given(given, field));
+                    self.registers_held(&parts[part], own, out);
                     // (a number is also what the type it has in the literal
                     // says: a constant that had no type where it was
                     // written has one here)
