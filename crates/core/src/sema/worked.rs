@@ -7,7 +7,7 @@
 use super::check::Checker;
 use super::consts::{self, Const, Float};
 use super::expr::wrap;
-use super::hir::{Builtin, Conversion, DataId, Expr, ExprKind, Ty};
+use super::hir::{Builtin, Claim, Conversion, DataId, Expr, ExprKind, Ty};
 use super::types::{TyId, TyKind, ValType};
 use crate::diag::Diagnostic;
 use crate::span::Span;
@@ -234,7 +234,14 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Builtin(Builtin::Min | Builtin::Max | Builtin::Abs, operands) => operands.iter().all(|e| self.settled(e)),
             ExprKind::Convert(Conversion::Widen | Conversion::Convert, a) => self.converts(a, held) && self.settled(a),
-            ExprKind::Promised { value, .. } => self.settled(value),
+            ExprKind::Promised { value, claim, .. } => match claim {
+                // (one that is not below its bound is an error before the
+                // program runs)
+                Claim::Below(_) => self.settled(value),
+                // (that one is 0 is seen where it runs, in a test build)
+                Claim::NotZero => matches!(self.constant_value(value), Some(Const::Int(n)) if !n.is_zero()),
+                _ => false,
+            },
             _ => self.constant_value(value).is_some() || self.static_address(value).is_some(),
         }
     }

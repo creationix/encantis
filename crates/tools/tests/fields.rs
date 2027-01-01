@@ -154,13 +154,20 @@ fn a_literal_holds_what_it_is_given_in_any_order() {
 #[test]
 fn a_length_that_traps_traps_where_its_address_alone_is_taken() {
     encantis_cli::with_stack(|| {
-        for length in ["(1.0e10:f64) to u32", "((n + 7) to f64 * 1.0e10) to u32", "(table as u32) / n", "(table as u32) % n"] {
+        for (length, trap) in [
+            ("(1.0e10:f64) to u32", "RuntimeError: Integer overflow"),
+            ("((n + 7) to f64 * 1.0e10) to u32", "RuntimeError: Integer overflow"),
+            ("(table as u32) / n", "RuntimeError: Division by zero"),
+            ("(table as u32) % n", "RuntimeError: Division by zero"),
+            // (a test build tests a cast)
+            ("(((table as u32) - (table as u32)) as *u8) as u32", "a check of the test build"),
+        ] {
             for slice in [format!("(ptr: table, len: {length})"), format!("(len: {length}, ptr: table)")] {
                 let source =
                     format!("{BEFORE}func f() -> *[1][*]u8 => &[({slice}: []u8).ptr]\ntest \"t\" {{ let p = f()  assert p[0][1] == 8 }}\n");
                 let ran = bytes_of(&source, true, false).map(|bytes| run_tests(&bytes));
                 let why = ran.expect("it compiles").expect_err(&slice);
-                assert!(!why.contains("assert at"), "{slice}: {why}");
+                assert!(why.contains(trap), "{slice}: {why}");
             }
         }
     });
