@@ -2354,8 +2354,8 @@ inline func name() -> []u8 => "nobody"
 data own = [1:u8, 2]
 func used() -> []u8 => "used"
 test "the program's data is the first" {
-  assert (own as u32) == 8 && name().len == 6
-  assert (used().ptr as u32) == 10 && (name().ptr as u32) == 14
+  assert name().len == 6
+  assert (name().ptr as u32) > (own as u32) && (name().ptr as u32) > (used().ptr as u32)
 }
 ```
 

@@ -1,6 +1,7 @@
 //! Every program of the spec, written as a program of two files, is the same
 //! program: the same errors, and the same module but for names and order.
-//! `SPLITS=20` splits each in 20 ways.
+//! `SPLITS=20` splits each in 20 ways. A right one is written in other ways
+//! too: one name for two things, a third file, imports of the tests' own.
 
 use std::collections::BTreeMap;
 
@@ -16,6 +17,7 @@ fn a_program_of_two_files_is_the_program_of_one() {
         let mut held: BTreeMap<Held, usize> = BTreeMap::new();
         // How many have a generic in the file that is imported, and in both
         let (mut generic, mut generic_twice) = (0, 0);
+        let mut others: BTreeMap<&str, usize> = BTreeMap::new();
         let mut wrong = Vec::new();
         for (i, case) in cases.iter().enumerate().filter(|(_, case)| case.rule() == "Module" && case.files.is_empty()) {
             for way in 0..ways {
@@ -23,7 +25,11 @@ fn a_program_of_two_files_is_the_program_of_one() {
                 match split.check() {
                     Ok(how) => {
                         *held.entry(how).or_default() += 1;
-                        let in_lib = matches!(how, Held::Bytes | Held::Addresses) && split.lib.contains("(comptime ");
+                        let right = matches!(how, Held::Bytes | Held::Addresses);
+                        for other in split.others().filter(|_| right) {
+                            *others.entry(other).or_default() += 1;
+                        }
+                        let in_lib = right && split.lib.contains("(comptime ");
                         generic += usize::from(in_lib);
                         generic_twice += usize::from(in_lib && split.main.contains("(comptime "));
                     }
@@ -31,11 +37,12 @@ fn a_program_of_two_files_is_the_program_of_one() {
                 }
             }
         }
-        eprintln!("{held:?}, {generic} with a generic in the library, {generic_twice} in both");
+        eprintln!("{held:?}, {generic} with a generic in the library, {generic_twice} in both, {others:?}");
         assert!(wrong.is_empty(), "{} programs are not the same in two files:\n{}", wrong.len(), wrong.join("\n---\n"));
         assert!(
             held.get(&Held::Bytes).is_some_and(|&n| n > 1000) && generic_twice > 10 * ways as usize,
             "{held:?}, {generic}, {generic_twice}"
         );
+        assert!(others.len() == 3 && others.values().all(|&n| n > 30 * ways as usize), "{others:?}");
     });
 }

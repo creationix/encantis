@@ -7,6 +7,10 @@
 //!
 //! A generic is not imported yet, so one goes where all that names it does,
 //! or each file has one of its own, which are two of one name.
+//!
+//! Where the program is right, it is written in other ways too (`others`):
+//! with one name for two things of the two files, with a third file, and
+//! with what only tests name imported by those tests.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -31,9 +35,13 @@ pub struct Split {
     pub main: String,
     /// `lib.ents`, which `main` imports
     pub lib: String,
-    /// Something is written in both, by the import or as a generic of each:
-    /// what is wrong with it is said of both
+    /// Something is written in both, by the import or as a generic of each,
+    /// or is a def that the library gives: what is wrong with it may be said
+    /// more than once
     twice: bool,
+    /// The program of several files written in other ways, each with what is
+    /// other in it
+    others: Vec<(&'static str, String)>,
 }
 
 /// A declaration of a program.
@@ -146,21 +154,27 @@ fn imports_a_file(ast: &Ast) -> bool {
     false
 }
 
-/// The line between the two files of a program that is written as one text,
-/// as the fuzzer hands one over (`fuzz-oracle.ts` reads it too). It is a
-/// comment, so the text is still one that parses, and is made small as any.
-const BETWEEN: &str = "//// lib.ents\n";
-
 const MAIN: &str = "/main.ents";
-const LIB: &str = "/lib.ents";
+const THIRD: &str = "a third file";
+
+/// The files that come after it in a program that is written as one text,
+/// as the fuzzer hands one over (`fuzz-oracle.ts` reads the first too), and
+/// the line before each. It is a comment, so the text is still one that
+/// parses, and is made small as any.
+const AFTER: [(&str, &str); 2] = [("/lib.ents", BETWEEN), ("/mid.ents", "//// mid.ents\n")];
+const BETWEEN: &str = "//// lib.ents\n";
 
 /// The files of a program that is one text: each its path, its text and
 /// where that begins.
 pub fn files_in(text: &str) -> Vec<(&'static str, &str, u32)> {
-    match text.split_once(BETWEEN).filter(|(main, _)| main.ends_with('\n')) {
-        Some((main, lib)) => vec![(MAIN, main, 0), (LIB, lib, (main.len() + BETWEEN.len()) as u32)],
-        None => vec![(MAIN, text, 0)],
+    let mut files = vec![(MAIN, text, 0)];
+    for (path, line) in AFTER {
+        let (_, rest, from) = files[files.len() - 1];
+        let Some((before, after)) = rest.split_once(line).filter(|(before, _)| before.ends_with('\n')) else { break };
+        files.last_mut().expect("the entry").1 = before;
+        files.push((path, after, from + (before.len() + line.len()) as u32));
     }
+    files
 }
 
 /// The program that a text is (`files_in`). An error's place is one of the
@@ -210,6 +224,59 @@ pub fn without_body(source: &str, ast: &Ast, func: &FuncDecl) -> Option<String> 
 /// where it can. None where nothing can move, or the source does not parse
 /// or has files already.
 pub fn split(source: &str, rng: &mut Rng) -> Option<Split> {
+    let mut split = in_two(source, rng, None)?;
+    if rng.chance(50) {
+        let text = one_name_for_two(&split, rng);
+        split.others.extend(text.map(|text| ("one name for two things", text)));
+    }
+    if rng.chance(50) {
+        // (what the library gives stays in it)
+        if let Some(library) = in_two(&split.lib, rng, Some("mid")) {
+            let (_, line) = AFTER[1];
+            let text = format!("{}{BETWEEN}{}{line}{}", split.main, library.main, library.lib);
+            split.others.push((THIRD, text));
+        }
+    }
+    Some(split)
+}
+
+/// The program with the name that something of the rest has given to what
+/// the library has for itself: neither file names the other's.
+fn one_name_for_two(split: &Split, rng: &mut Rng) -> Option<String> {
+    // (the names of instances put them in order)
+    if split.lib.contains("(comptime ") {
+        return None;
+    }
+    let (main, lib) = (parse(&split.main).ok()?, parse(&split.lib).ok()?);
+    let (here, there) = (names_in(&split.main), names_in(&split.lib));
+    let own = lib.decls.iter().filter(|decl| !matches!(decl.kind, DeclKind::Import(_) | DeclKind::Export { .. }));
+    let own: Vec<String> = own.filter_map(|decl| declared(decl).into_iter().next()).filter(|name| !here.contains(name.as_str())).collect();
+    let theirs = main.decls.iter().flat_map(declared).filter(|name| !there.contains(name.as_str()) && !is_primitive(name));
+    let theirs: Vec<String> = theirs.collect();
+    if own.is_empty() || theirs.is_empty() {
+        return None;
+    }
+    let (from, to) = (&own[rng.below(own.len())], &theirs[rng.below(theirs.len())]);
+    if is_type(from) != is_type(to) {
+        return None;
+    }
+    let mut named = String::new();
+    let mut at = 0;
+    for token in lex(&split.lib) {
+        if matches!(token.kind, Tok::Ident | Tok::TypeIdent) && token.span.text(&split.lib) == from {
+            named.push_str(&split.lib[at..token.span.start as usize]);
+            named.push_str(to);
+            at = token.span.end as usize;
+        }
+    }
+    named.push_str(&split.lib[at..]);
+    Some(format!("{}{BETWEEN}{named}", split.main))
+}
+
+/// The program in two files, and written in other ways. `library`: what is
+/// split is a library itself, whose exports stay in it, and this is the name
+/// of the file that it imports.
+fn in_two(source: &str, rng: &mut Rng, library: Option<&str>) -> Option<Split> {
     let ast = parse(source).ok()?;
     if imports_a_file(&ast) {
         return None;
@@ -234,7 +301,9 @@ pub fn split(source: &str, rng: &mut Rng) -> Option<Split> {
     // both files name is written in both, in some of the programs.
     let mut left = |part: &Part| {
         let is_exported = matches!(part.decl.kind, DeclKind::Export { .. });
-        let stays = matches!(part.inner.kind, DeclKind::Test(_)) || rng.chance(if is_exported { 50 } else { 15 });
+        let stays = matches!(part.inner.kind, DeclKind::Test(_))
+            || is_exported && library.is_some()
+            || rng.chance(if is_exported { 50 } else { 15 });
         if stays {
             Goes::Main
         } else {
@@ -300,13 +369,39 @@ pub fn split(source: &str, rng: &mut Rng) -> Option<Split> {
     if wanted.is_empty() {
         return None;
     }
+    // What tests alone name, which they may import for themselves: no type
+    // and no variant, and nothing that another import writes out
+    let in_an_import = |name: &str| {
+        let others = wanted.iter().filter(|(of, _)| *of != name).filter_map(|(_, written)| written.as_ref());
+        others.into_iter().any(|written| names_in(written).contains(name))
+    };
+    let is_test = |part: &Part| matches!(part.inner.kind, DeclKind::Test(_));
+    let by_tests = |name: &str| {
+        let mut rest = parts.iter().zip(&goes).filter(|(_, goes)| **goes != Goes::Lib);
+        rest.all(|(part, _)| is_test(part) || !part.uses.contains(name))
+    };
+    let of_tests: BTreeSet<String> =
+        wanted.keys().filter(|name| !is_type(name) && !in_an_import(name) && by_tests(name)).cloned().collect();
 
     let mut lib = String::new();
     // (what a comment tells the fuzzer is of the whole program)
     let comment = |line: &&str| line.starts_with("// ");
     let mut one: String = source.lines().filter(comment).map(|line| format!("{line}\n")).collect();
-    let items: Vec<String> = wanted.into_iter().map(|(name, written)| written.unwrap_or_else(|| format!("\"{name}\""))).collect();
-    let mut main = format!("{one}import \"./lib\" ({})\n", items.join("\n  "));
+    let items: BTreeMap<String, String> = wanted
+        .into_iter()
+        .map(|(name, written)| {
+            let item = written.unwrap_or_else(|| format!("\"{name}\""));
+            (name, item)
+        })
+        .collect();
+    let import = |which: &dyn Fn(&str) -> bool| {
+        let items: Vec<&str> = items.iter().filter(|(name, _)| which(name)).map(|(_, item)| item.as_str()).collect();
+        (!items.is_empty()).then(|| format!("import \"./{}\" ({})", library.unwrap_or("lib"), items.join("\n  ")))
+    };
+    let mut main = format!("{one}{}\n", import(&|_| true)?);
+    // (the program has the library without its tests too)
+    let mut tests_import =
+        import(&|name| !of_tests.contains(name)).filter(|_| !of_tests.is_empty()).map(|import| format!("{one}{import}\n"));
     for (i, part) in parts.iter().enumerate().filter(|(i, _)| goes[*i] != Goes::Main) {
         let text = part.inner.span.text(source);
         one.push_str(&format!("{text}\n"));
@@ -329,9 +424,30 @@ pub fn split(source: &str, rng: &mut Rng) -> Option<Split> {
             one.push_str(&format!("{text}\n"));
         }
         main.push_str(&format!("{text}\n"));
+        if let Some(program) = &mut tests_import {
+            let own = import(&|name| is_test(part) && of_tests.contains(name) && part.uses.contains(name)).unwrap_or_default();
+            let (title, body) = text.split_at(if own.is_empty() { 0 } else { body_of(text)? });
+            program.push_str(&format!("{title}{own}{body}\n"));
+        }
     }
-    let twice = goes.contains(&Goes::Both) || items.iter().any(|item| !item.ends_with('"'));
-    Some(Split { one, main, lib, twice })
+    // (what is wrong with a def of the library is said at each name of it)
+    let gives_a_def = exported.keys().any(|&i| matches!(parts[i].inner.kind, DeclKind::Def { .. }));
+    let twice = goes.contains(&Goes::Both) || gives_a_def || items.values().any(|item| !item.ends_with('"'));
+    let others = tests_import.map(|program| {
+        // (and has nothing of the library's tests)
+        let text = format!("{program}{BETWEEN}{lib}test \"the library's\" {{ assert is_not_there }}\n");
+        ("what tests name imported by them", text)
+    });
+    Some(Split { one, main, lib, twice, others: others.into_iter().collect() })
+}
+
+/// Where the body of a test begins, behind its brace.
+fn body_of(test: &str) -> Option<usize> {
+    lex(test).iter().find(|token| token.span.text(test) == "{").map(|token| token.span.end as usize)
+}
+
+fn is_type(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_uppercase())
 }
 
 /// The declaration of an import written out, and the names that are in it:
@@ -351,6 +467,11 @@ fn declaration(source: &str, ast: &Ast, decl: &Decl) -> Option<(Vec<String>, Str
 }
 
 impl Split {
+    /// What is other in the ways that the program is written in besides.
+    pub fn others(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.others.iter().map(|(how, _)| *how)
+    }
+
     /// The two files as one text (`files_in`).
     pub fn text(&self) -> String {
         format!("{}{BETWEEN}{}", self.main, self.lib)
@@ -398,6 +519,17 @@ impl Split {
         let (Some(plain), Some(plain_two)) = (one(false)?.module, two(false)?.module) else {
             return Err("no module without the tests".to_string());
         };
+        for (how, text) in &self.others {
+            let (with, without) = (made(text, true)?, made(text, false)?);
+            let (Some(with), Some(without)) = (&with.module, &without.module) else {
+                return Err(format!("with {how} it is refused: {:?}\n{text}", errors_of(&with)));
+            };
+            // (the order of the declarations is another with a third file)
+            let same = emit(without) == emit(&plain_two) || *how == THIRD && forms_of(without, true) == forms_of(&plain_two, true);
+            if !same || gives(with) != gave_two {
+                return Err(format!("with {how} it is another program\n{text}"));
+            }
+        }
         let (forms, forms_two) = (forms_of(&plain, false), forms_of(&plain_two, false));
         if forms == forms_two {
             return Ok(Held::Bytes);
@@ -473,7 +605,10 @@ fn said<'d>(diagnostics: impl Iterator<Item = &'d Diagnostic>) -> Vec<String> {
 /// that one file has: an instance that a generic of each file makes is one.
 /// `moved`: with no number that may be an address, and no data.
 fn forms_of(module: &encantis_core::wasm::Module, moved: bool) -> Vec<String> {
-    let text = wat::print(module).replace("lib$", "").replace("@lib", "").replace("~lib.ents:", "~:").replace("~main.ents:", "~:");
+    let mut text = wat::print(module).replace("~main.ents:", "~:");
+    for file in ["lib", "mid"] {
+        text = text.replace(&format!("{file}$"), "").replace(&format!("@{file}"), "").replace(&format!("~{file}.ents:"), "~:");
+    }
     let mut forms: Vec<String> = Vec::new();
     for line in text.lines().skip(1).filter(|line| *line != ")") {
         match forms.last_mut() {
