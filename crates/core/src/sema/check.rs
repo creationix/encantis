@@ -930,7 +930,7 @@ fn exported_by(export: Option<Option<String>>, own: &ast::Name) -> Option<String
 }
 
 impl<'a> Checker<'a> {
-    fn new(sources: &'a Sources) -> Checker<'a> {
+    pub(super) fn new(sources: &'a Sources) -> Checker<'a> {
         Checker {
             ast: &sources.ast,
             source: &sources.text,

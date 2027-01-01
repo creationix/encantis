@@ -6685,6 +6685,22 @@ argument 1: cannot assign *[3]u8 to *[4]u8
 argument 1: cannot assign *V(3) to *V(4)
 ```
 
+Where two lengths of one argument's type are the name alone, the first that is written decides, and the other is held to it, as the next argument is.
+
+```ents
+func both(comptime n: u32, xs: *[n][n]u8) -> u32 => n
+func pair(comptime n: u32, xs: (*[n]u8, *[n][n]u8)) -> u32 => n
+export memory 1
+export func good(p: *[2][2]u8, q: *[2]u8) -> u32 => both(p) + pair((q, p))
+export func bad(p: *[2][3]u8, q: *[3][2]u8, r: *[2]u8) -> u32 => both(p) + both(q) + pair((r, q))
+```
+
+```errors
+argument 1: cannot assign *[2][3]u8 to *[2][2]u8
+argument 1: cannot assign *[3][2]u8 to *[3][3]u8
+argument 1: cannot assign *[3][2]u8 to *[2][2]u8
+```
+
 ### Rejected in an instance
 
 Each error is reported at its line in the generic, once for each instance, and labelled with it.

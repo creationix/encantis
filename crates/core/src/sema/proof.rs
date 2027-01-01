@@ -1428,6 +1428,27 @@ mod tests {
         in_type(op, a, b, U32, false)
     }
 
+    /// The one guard between an answer for some number and code that is
+    /// written: nothing makes such an answer outside the look at a
+    /// generic's declaration, so no program reaches it.
+    #[test]
+    fn an_answer_for_some_number_proves_nothing_outside_the_look() {
+        let sources = crate::load::Sources::of("main.ents", "func f() {}\n").expect("a program");
+        let mut checker = Checker::new(&sources);
+        checker.heard = (Span::new(5, 6), 0);
+        assert!(!checker.look);
+        assert!(checker.for_some(Answer::Yes) && !checker.for_some(Answer::No));
+        assert_eq!(checker.open_outside.get(), None);
+        assert!(!checker.for_some(Answer::Some), "a proof for code that is written, by a number that no instance has");
+        assert_eq!(checker.open_outside.get(), Some(5), "and it is said, as a mistake of the compiler's");
+        assert!(!checker.by_some.get());
+        // (in the look it is one, and noted as one for some number alone)
+        checker.look = true;
+        assert!(checker.for_some(Answer::Some) && checker.by_some.get());
+        assert_eq!(checker.proven_by(|checker| checker.for_some(Answer::Yes)), (true, false));
+        assert_eq!(checker.proven_by(|checker| checker.for_some(Answer::Some)), (true, true));
+    }
+
     #[test]
     fn a_constant_bounds_a_value() {
         assert_eq!(range(BinOp::BitAnd, &plain(), &number(15)), Some(16));
