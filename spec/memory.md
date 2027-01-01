@@ -7207,6 +7207,23 @@ data d = [4294967296:u8]
 cannot assign int(4294967296) to u8
 ```
 
+A slice whose elements are refused has as many as are written, so what asks for their number says nothing more.
+
+```ents
+data c: []u8 = [1, true, 3]
+data d: []u8 = [true; 3]
+func f() -> u8 {
+  let a: [c.len]u8 = [1, 2, 3]
+  let b: [d.len]u8 = [1, 2, 3]
+  return c[2] + d[2] + a[2] + b[2]
+}
+```
+
+```errors
+cannot assign bool to u8
+cannot assign bool to u8
+```
+
 ## A string of another size that is no elements
 
 A string given to a pointer to an array of floats or of bools is refused for what its bytes would be, and for how many there are where that is not the array's size. Given to a many-pointer of floats it is also refused where it is no whole number of them.

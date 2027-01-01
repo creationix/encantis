@@ -4249,7 +4249,8 @@ impl<'a> Checker<'a> {
     }
 
     /// A `data` whose value is refused: the name is declared all the same,
-    /// so its uses say nothing more.
+    /// so its uses say nothing more. A slice has as many elements as are
+    /// written.
     fn data_refused(&mut self, d: &ast::DataDecl, declared: Option<TyId>, mutable: bool, ty: Option<TyId>) -> DataState {
         self.refused_apart.get_or_insert(d.name.span.start);
         let Some(pointer) = declared.or_else(|| ty.map(|ty| self.program.types.pointer(mutable, ty))) else {
@@ -4257,6 +4258,14 @@ impl<'a> Checker<'a> {
         };
         let laid = match *self.types().kind(pointer) {
             TyKind::Pointer { to, .. } => to,
+            TyKind::Slice { of, .. } => {
+                let count = match &self.ast.expr(self.below_mut(d.value)).kind {
+                    ast::ExprKind::Array(elements) => Count::from(elements.len() as u64),
+                    ast::ExprKind::Repeat { count, .. } => self.notes.body.repeat_times.get(count).cloned().unwrap_or(Count::from(0u32)),
+                    _ => Count::from(0u32),
+                };
+                self.program.types.array(&count, of)
+            }
             _ => TyId::UNIT,
         };
         let size = self.types().laid(laid);

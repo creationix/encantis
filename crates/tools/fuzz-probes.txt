@@ -10415,3 +10415,10 @@ export func f(n: u32) -> u32 => n
 type S = (a: u32, b: ?*u8, c: *u8)
 func area(s: S) -> u32 => (s.b ?? s.c) as u32
 export func f(n: u32) -> u32 => n
+--- constructor-by-names-in-order: the names make it a value that is computed whole, also in the order of the type
+enum E { A, C([]u8, f64) }
+type T = (k: u8, e: E, n: u16)
+data d = [1:u8, 2]
+data et: *mut T = mut (k: 1, e: A, n: 2)
+export func f(x: u32) { et.* = T(1, e: C(d, x to f64), n: 2) }
+export func g(x: u32) { et.* = T(1, C(d, x to f64), 2) }

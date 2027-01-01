@@ -815,8 +815,9 @@ pub enum ExprKind {
     /// written, which is the order they are computed in.
     Tuple {
         parts: Vec<Expr>,
-        /// Where names give the fields in another order than the type has
-        /// them: the part of each field (`part_of`)
+        /// The part of each field (`part_of`), where names give the fields in
+        /// another order than the type has them, and wherever a constructor
+        /// is given names. Otherwise the parts lie in the order of the type
         order: Option<Vec<u32>>,
         /// Of a literal: the name each part is written with, and where. A
         /// destination still converts a literal part by part, by those

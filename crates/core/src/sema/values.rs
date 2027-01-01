@@ -2248,6 +2248,11 @@ impl<'a> Checker<'a> {
             })
             .collect();
         let mut value = self.give_fields(given, span.start, ty, name, "", span);
+        // (given by names, also in the order of the type, it is a value that
+        // is computed whole: lowering asks the order)
+        if let (ExprKind::Tuple { parts, order: order @ None, .. }, true) = (&mut value.kind, args.iter().any(|arg| arg.name.is_some())) {
+            *order = Some((0..parts.len() as u32).collect());
+        }
         // (refused, it is still a value of its type)
         if value.is_error() {
             value.ty = is(ty);
