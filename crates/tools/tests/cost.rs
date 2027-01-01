@@ -1006,6 +1006,24 @@ export memory 4
     all.push(after_a_number("the sums of a variable and a number of each instance", "x", "x + n + $"));
     all.push(after_a_number("what is read from memory, beside a number of each instance", "p[0]", "p[$] + a0"));
     all.push(after_a_number("the sums of an element that a number picks", "x", "v[n] + $"));
+    // (and where every step names the number: `$` is the step, `^` the one
+    // before it)
+    let with_a_number = |name: &'static str, each: &'static str| -> (&'static str, Writes) {
+        let steps = move |length: usize| {
+            let step = |i: usize| format!("  {}\n", each.replace('$', &i.to_string()).replace('^', &(i - 1).to_string()));
+            let statements: String = (1..length.max(2)).map(step).collect();
+            format!(
+                "export memory 1\nfunc steps(comptime n: u32, comptime m: u32, p: *[n]u8, q: *mut [m]u8, x: u32, y: u32) -> (t: u32) {{\n  \
+                 t = 0\n  let v = [x, y, x + 1, y + 1]\n  let a0: u32 = x\n{statements}}}\n"
+            )
+        };
+        (name, Box::new(steps))
+    };
+    all.push(with_a_number("a chain that adds a number of each instance in every step", "let a$: u32 = a^ + n"));
+    all.push(with_a_number("the comparisons of a sum with a number of each instance", "if x + $ < n { t += p[x + $] }"));
+    all.push(with_a_number("the products of a number of each instance, below another", "let a$ = x * (n + $)\n  if a$ < m { q[a$] = 1 }"));
+    all.push(with_a_number("the variables that are below a number of each instance", "let a$: u32 = y + $\n  if a$ < m { q[a$] = 1 }"));
+    all.push(with_a_number("the elements of an array in registers that a number picks", "t += v[(n + $) % 4]"));
     all.push((
         "the functions of a module",
         Box::new(|length| {
