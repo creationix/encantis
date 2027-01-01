@@ -1016,6 +1016,7 @@ packages/compiler/generic-numbers.test.ts fcb4461694bd86e3	errors	12040ca6	decis
 packages/compiler/generic-numbers.test.ts fe857f8ff45cb103	errors	3872472e	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-numbers.test.ts feae136bda7d5ae8	errors	b6e47ed1	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
 packages/compiler/generic-numbers.test.ts ffc81f66e4bfa7e3	errors	f5539937	decision or issue on generics: design page, "A number that is known is shown as what it is in a generic"
+packages/compiler/generics.test.ts 3842124a0acf5b8a	bytes	b89bc14f	decision: a parameter of an exported function makes a memory for an address anywhere in it (reference 7.3)
 packages/compiler/generics.test.ts ac6c71ca21631174	errors	28061709	message only: a type has the name that it was given by
 packages/compiler/generics.test.ts e444a793f2128689	bytes	d46722b1	#934, #943: the order of cells
 packages/compiler/generics.test.ts edd182335eadb91f	bytes	d46722b1	#934, #943: the order of cells
