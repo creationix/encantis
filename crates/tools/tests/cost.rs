@@ -941,6 +941,23 @@ export memory 4
             format!("export func g(x: u32) -> u32 {{\n  let a0 = x\n{statements}  return a{}\n}}\n", length - 1)
         }),
     ));
+    // (in the look at a generic's declaration a sum may be another for some
+    // number: a read asks the sums that may, and not all that were made)
+    let after_a_number = |name: &'static str, first: &'static str, each: &'static str| -> (&'static str, Writes) {
+        let chain = move |length: usize| {
+            let statements: String = (1..length.max(2)).map(|i| format!("  let a{i} = {}\n", each.replace('$', &i.to_string()))).collect();
+            // (nothing calls it: the look at the declaration is what is asked)
+            format!(
+                "export memory 1\nfunc sums(comptime n: u32#3, p: *[{length}]u32, x: u32) -> u32 {{\n  let v: [3]u32 = [x, x, x]\n  \
+                 let a0 = {first}\n  let b = x + n\n{statements}  return a0 + b\n}}\n"
+            )
+        };
+        (name, Box::new(chain))
+    };
+    all.push(after_a_number("the sums of a variable, beside a number of each instance", "x", "x + $"));
+    all.push(after_a_number("the sums of a variable and a number of each instance", "x", "x + n + $"));
+    all.push(after_a_number("what is read from memory, beside a number of each instance", "p[0]", "p[$] + a0"));
+    all.push(after_a_number("the sums of an element that a number picks", "x", "v[n] + $"));
     all.push((
         "the functions of a module",
         Box::new(|length| {

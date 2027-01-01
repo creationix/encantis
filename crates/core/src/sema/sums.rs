@@ -19,7 +19,7 @@
 //! the sums alone: `sema/proof.rs` has those rules.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use num_traits::ToPrimitive;
@@ -200,6 +200,17 @@ pub struct Sums {
     /// that value: a register that holds another holds one that a write of
     /// it made. It says which, and nothing of the number
     gave: HashSet<(u32, Value)>,
+    /// What each value is part of: the sums with a number that have it, and
+    /// the values that are read at the address it is
+    within: HashMap<Value, Vec<Value>>,
+    read_at: HashMap<Value, Vec<Value>>,
+    /// The sums with a number that have a value which each instance has
+    /// otherwise, and the values read at the address that such a sum is. Two
+    /// sums may be one for some number only where one of them has such a
+    /// value (`alike`), so a sum that has none is asked of these alone: what
+    /// a plain variable is read for does not grow with the function
+    moving: BTreeSet<Value>,
+    moving_reads: BTreeSet<Value>,
     /// What is known of the optionals that registers hold
     pub(super) present: super::optionals::Presence,
 }
@@ -314,9 +325,57 @@ impl Sums {
         self.given.insert(value, n);
     }
 
+    /// A sum of more than one value has this number from here on.
+    pub fn is_sum(&mut self, id: Value, sum: &Sum) {
+        self.ids.insert(sum.clone(), id);
+        self.of.insert(id, sum.clone());
+        for value in sum.values() {
+            self.within.entry(value).or_default().push(id);
+        }
+        if self.moves(sum) {
+            self.moving.insert(id);
+        }
+    }
+
+    /// A value is what is read as a type at an address while memory is what
+    /// it is.
+    fn is_read(&mut self, value: Value, read: Read) {
+        if let Ok(address) = read.address {
+            self.read_at.entry(address).or_default().push(value);
+            if self.moves(&self.sum_of(address)) {
+                self.moving_reads.insert(value);
+            }
+        }
+        self.read_of.insert(value, read.clone());
+        self.reads.insert(read, value);
+    }
+
+    /// Whether a sum has a value that each instance has otherwise.
+    fn moves(&self, sum: &Sum) -> bool {
+        sum.values().any(|value| self.amounts.has(value) || self.open.contains_key(&value))
+    }
+
+    /// A value is one that each instance has otherwise from here on, and so
+    /// is what it is part of. (One is said to be where it is made, before
+    /// anything is: this keeps `moving` right where that is not so.)
+    fn moves_now(&mut self, value: Value) {
+        let sums: Vec<Value> = self.within.get(&value).into_iter().flatten().copied().collect();
+        for address in sums.iter().chain([&value]) {
+            self.moving_reads.extend(self.read_at.get(address).into_iter().flatten());
+        }
+        self.moving.extend(sums);
+    }
+
+    /// A value stands for a number that each instance has otherwise.
+    fn stands_for(&mut self, amount: &Amount, value: Value) {
+        self.amounts.add(amount, value);
+        self.moves_now(value);
+    }
+
     /// A value is another in each instance, and nothing is known of it.
     pub fn is_open(&mut self, value: Value) {
         self.open.insert(value, None);
+        self.moves_now(value);
     }
 
     /// The same of what is computed from these sums alone.
@@ -340,6 +399,7 @@ impl Sums {
             }
         }
         self.open.insert(value, Some(of));
+        self.moves_now(value);
     }
 
     /// A number that nothing is known of but what it is of.
@@ -376,7 +436,24 @@ impl Sums {
     /// may be known of: `x + n` is `x` where `n` is 0, and `x + 2` where it
     /// is 2, and `p[n]` is `p[2]`. A value that each instance has otherwise
     /// may be any.
+    ///
+    /// What is between two sums that may be one is of a value that each
+    /// instance has otherwise, so one of the two has such a value: a sum that
+    /// has none is held against those that have one (`moving`), and not
+    /// against every sum of the function.
     pub fn alike(&self, sum: &Sum) -> Vec<Sum> {
+        self.alike_among(sum, None)
+    }
+
+    /// How many sums `alike` holds a sum against, at most.
+    pub fn asked_of(&self, sum: &Sum) -> usize {
+        (if self.moves(sum) { self.of.len() } else { self.moving.len() }) + self.open.len()
+    }
+
+    /// The same among those of these numbers alone, and what the sum has
+    /// beside a number: for a question that only something known of a sum
+    /// answers, where fewer are known of than could be alike.
+    pub fn alike_among(&self, sum: &Sum, among: Option<&[Value]>) -> Vec<Sum> {
         if (self.amounts.is_empty() && self.open.is_empty()) || sum.as_number().is_some() {
             return Vec::new();
         }
@@ -385,12 +462,30 @@ impl Sums {
             let Some(read) = self.read_of.get(&value) else { continue };
             let there = |read: &Read| read.address.map_or_else(Sum::number, |id| self.sum_of(id));
             let at = there(read);
-            let same = |other: &Read| other.ty == read.ty && other.memory == read.memory && self.may_be_one(&there(other), &at);
-            all.extend(self.read_of.iter().filter(|(_, other)| same(other)).filter_map(|(&other, _)| sum.replaced(value, other)));
+            let same = |other: &Value| {
+                let other = &self.read_of[other];
+                other.ty == read.ty && other.memory == read.memory && self.may_be_one(&there(other), &at)
+            };
+            let reads: Box<dyn Iterator<Item = &Value>> =
+                if self.moves(&at) { Box::new(self.read_of.keys()) } else { Box::new(self.moving_reads.iter()) };
+            all.extend(reads.filter(|other| same(other)).filter_map(|&other| sum.replaced(value, other)));
         }
         let own = self.beside(sum);
-        let known = self.of.values().cloned().chain(own).chain(self.open.keys().map(|&value| Sum::value(value)));
-        let moved: Vec<Sum> = known.filter(|other| all.iter().any(|sum| self.may_be_one(other, sum))).collect();
+        let known: Box<dyn Iterator<Item = Sum>> = match among {
+            Some(among) => {
+                let open = |id: &Value| self.open.contains_key(id).then(|| Sum::value(*id));
+                Box::new(among.iter().filter_map(move |id| self.of.get(id).cloned().or_else(|| open(id))))
+            }
+            None => {
+                let sums: Box<dyn Iterator<Item = &Sum>> = if all.iter().any(|sum| self.moves(sum)) {
+                    Box::new(self.of.values())
+                } else {
+                    Box::new(self.moving.iter().map(|id| &self.of[id]))
+                };
+                Box::new(sums.cloned().chain(self.open.keys().map(|&value| Sum::value(value))))
+            }
+        };
+        let moved: Vec<Sum> = known.chain(own).filter(|other| all.iter().any(|sum| self.may_be_one(other, sum))).collect();
         all.into_iter().skip(1).chain(moved).collect()
     }
 
@@ -542,8 +637,7 @@ impl<'a> Checker<'a> {
             return id;
         }
         let id = self.make();
-        self.sums.ids.insert(sum.clone(), id);
-        self.sums.of.insert(id, sum.clone());
+        self.sums.is_sum(id, sum);
         id
     }
 
@@ -742,8 +836,7 @@ impl<'a> Checker<'a> {
             return value;
         }
         let value = self.make();
-        self.sums.read_of.insert(value, read.clone());
-        self.sums.reads.insert(read, value);
+        self.sums.is_read(value, read);
         value
     }
 
@@ -931,7 +1024,7 @@ impl<'a> Checker<'a> {
             return Sum::value(value);
         }
         let value = self.make();
-        self.sums.amounts.add(amount, value);
+        self.sums.stands_for(amount, value);
         Sum::value(value)
     }
 
@@ -1030,6 +1123,65 @@ mod tests {
         sums.is_open(70);
         sums.is_open_of(71, &[&Sum::value(60), &Sum::value(70)]);
         assert_eq!(sums.open[&71], None);
+    }
+
+    /// What may be one with a sum is the same whether it is held against the
+    /// sums that have a value which each instance has otherwise, or against
+    /// every sum: also where a value is said to be such a one after the sums
+    /// that have it were made.
+    #[test]
+    fn a_sum_is_alike_what_it_is_among_all() {
+        let among_all = |sums: &Sums, sum: &Sum| -> Vec<Sum> {
+            let known = sums.of.values().cloned().chain(sums.beside(sum)).chain(sums.open.keys().map(|&value| Sum::value(value)));
+            known.filter(|other| sums.may_be_one(other, sum)).collect()
+        };
+        let sorted = |mut all: Vec<Sum>| {
+            all.sort_by_key(|sum| (sum.terms.clone(), sum.constant));
+            all
+        };
+        let mut sums = Sums::default();
+        // (1 to 4 are plain, 5 is a number of each instance, 6 and 7 are open,
+        // 7 computed from 2 alone; 8 is said to be open last)
+        sums.stands_for(&Amount::given("n"), 5);
+        sums.is_open(6);
+        sums.is_open_of(7, &[&Sum::value(2)]);
+        let mut next = 100;
+        let mut made = Vec::new();
+        for first in 1..=8u32 {
+            for second in first..=8 {
+                for constant in [0, 1, u32::MAX] {
+                    let sum = Sum::value(first).add(&Sum::value(second), 1).unwrap().add(&Sum::number(constant), 1).unwrap();
+                    if sum.as_value().is_none() && sums.id(&sum).is_none() {
+                        sums.is_sum(next, &sum);
+                        next += 1;
+                    }
+                    made.push(sum);
+                }
+            }
+        }
+        let check = |sums: &Sums| {
+            for sum in made.iter().chain(&(1..=8).map(Sum::value).collect::<Vec<_>>()) {
+                assert_eq!(sorted(sums.alike(sum)), sorted(among_all(sums, sum)), "{sum:?}");
+            }
+        };
+        check(&sums);
+        // (a plain sum is held against few)
+        assert!(sums.moving.len() < sums.of.len());
+        assert!(sums.asked_of(&Sum::value(1)) < sums.asked_of(&Sum::value(5)));
+        sums.is_open(8);
+        check(&sums);
+        // (and among some of them it is alike those of them that it is
+        // alike at all, and what it has beside a number)
+        let among: Vec<Value> = (1..next).filter(|id| id % 3 == 0).collect();
+        for sum in &made {
+            let asked = |other: &Sum| sums.id(other).is_some_and(|id| among.contains(&id)) || Some(other) == sums.beside(sum).as_ref();
+            let of_all: Vec<Sum> = sums.alike(sum).into_iter().filter(asked).collect();
+            let mut found = sorted(sums.alike_among(sum, Some(&among)));
+            found.dedup();
+            let mut wanted = sorted(of_all);
+            wanted.dedup();
+            assert_eq!(found, wanted, "{sum:?}");
+        }
     }
 
     #[test]

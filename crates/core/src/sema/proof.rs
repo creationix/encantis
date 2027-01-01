@@ -295,8 +295,14 @@ impl<'a> Checker<'a> {
         }
         let sum = self.sums.sum_of(held);
         let facts = &self.state.as_ref()?.facts;
-        let any = self.sums.open(&sum).then(|| facts.least_most()).flatten();
-        let alike = self.sums.alike(&sum);
+        let open = self.sums.open(&sum);
+        let any = open.then(|| facts.least_most()).flatten();
+        // (the least that anything is at most is at most what each of them
+        // is. Otherwise only a sum that is known to be at most something
+        // answers: where those are fewer than the sums it may be, they are
+        // the ones asked)
+        let few = if open || !self.sums.has_open() { None } else { facts.most_of_few(self.sums.asked_of(&sum)) };
+        let alike = if open { Vec::new() } else { self.sums.alike_among(&sum, few.as_deref()) };
         let mosts = alike.iter().filter_map(|sum| facts.most(self.sums.id(sum)?));
         let least = Count::least_of(mosts.chain(self.most_alike_at_start(&sum)).chain(any))?;
         let less = known.is_none_or(|known| known.at_most(&least) != Answer::Yes);

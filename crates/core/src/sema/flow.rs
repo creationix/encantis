@@ -149,6 +149,25 @@ impl<V: Clone> Trie<V> {
         }
     }
 
+    /// The numbers that have something, where they are at most `limit`: none
+    /// where they are more, which is seen after as many.
+    pub fn keys_within(&self, limit: usize) -> Option<Vec<u32>> {
+        fn walk<V>(node: &Node<V>, key: u32, limit: usize, keys: &mut Vec<u32>) -> bool {
+            match node {
+                Node::Leaf(_) => {
+                    keys.push(key);
+                    keys.len() <= limit
+                }
+                Node::Inner(children) => {
+                    let mut children = children.iter().enumerate();
+                    children.all(|(i, child)| child.as_ref().is_none_or(|child| walk(child, key << 4 | i as u32, limit, keys)))
+                }
+            }
+        }
+        let mut keys = Vec::new();
+        self.root.as_ref().is_none_or(|root| walk(root, 0, limit, &mut keys)).then_some(keys)
+    }
+
     /// Each number that two maps have something else of, or only one of
     /// them something. What is shared between the two is not looked at.
     pub fn differing(&self, other: &Self, visit: &mut impl FnMut(u32))
@@ -408,6 +427,12 @@ impl Facts {
 
     pub fn most(&self, sum: Value) -> Option<Count> {
         self.most.get(sum).cloned()
+    }
+
+    /// The values and sums that are known to be at most something, where
+    /// they are at most `limit`: none where they are more.
+    pub fn most_of_few(&self, limit: usize) -> Option<Vec<Value>> {
+        self.most.keys_within(limit)
     }
 
     /// The least that any value or sum is known to be at most.
