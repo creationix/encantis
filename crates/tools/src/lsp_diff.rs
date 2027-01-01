@@ -7,7 +7,7 @@ use std::io::{BufRead, BufReader};
 
 use encantis_core::diag::{Diagnostic, Severity};
 use encantis_core::span::{LineIndex, Span};
-use encantis_core::syntax::ast::{DataDecl, DeclKind, Expr, Stmt, StmtKind};
+use encantis_core::syntax::ast::{DataDecl, Decl, DeclKind, Expr, Stmt, StmtKind};
 use encantis_core::syntax::lexer::{lex, lex_noting, Tok};
 use encantis_core::syntax::walk::Part;
 use encantis_core::syntax::{parse, read};
@@ -288,13 +288,7 @@ impl Answers<'_> {
                 all
             };
             let (ours, theirs) = (placed(ours), placed(theirs));
-            let refused = !list_of(&said(&ours, 1)).is_empty();
-            let why = if refused {
-                Some("beside an error, another name is taken to be used")
-            } else {
-                self.text.contains("comptime").then_some("a warning in a generic is said once, where it is declared (#975)")
-            };
-            differ(&mut out, why, &said(&ours, 2), &said(&theirs, 2));
+            out.extend(self.warnings(list_of(&said(&ours, 2)), list_of(&said(&theirs, 2)), list_of(&said(&theirs, 1))));
             if out.is_empty() {
                 let bare = |all: &[Value]| -> Vec<Value> { all.iter().map(|one| json!([one["range"], one["message"]])).collect() };
                 let why = (bare(&ours) == bare(&theirs)).then_some("the first place that asks for a generic type is the first in the file");
@@ -302,6 +296,48 @@ impl Answers<'_> {
             }
         }
         out
+    }
+
+    /// The same of each warning that one of them gives alone.
+    fn warnings(&self, ours: &[Value], theirs: &[Value], errors: &[Value]) -> Vec<Difference> {
+        let mistakes: Vec<usize> = errors.iter().map(|one| offset(self.text, &one[0])).collect();
+        let message = |one: &Value| one[1].as_str().unwrap_or_default().to_string();
+        let unused = |one: &Value| !errors.is_empty() && message(one).ends_with("' is never used");
+        // (`…, in pick(T = u8)`, for each instance)
+        let of_instance = |one: &Value, all: &Value| one[0] == all[0] && message(one).starts_with(&format!("{}, in ", message(all)));
+        let why = |one: &Value, here: bool| {
+            let instances =
+                if here { theirs.iter().any(|other| of_instance(other, one)) } else { ours.iter().any(|all| of_instance(one, all)) };
+            let at = offset(self.text, &one[0]);
+            if unused(one) {
+                Some("beside an error, another name is taken to be used")
+            } else if instances || here && self.in_generic(at) {
+                Some("a warning in a generic is said once, where it is declared (#975)")
+            } else {
+                (!here && self.follows(at, &mistakes)).then_some("what is refused has warnings there")
+            }
+        };
+        let mut out = Vec::new();
+        for one in ours.iter().filter(|one| !theirs.contains(one)) {
+            differ(&mut out, why(one, true), &json!([one]), &json!([]));
+        }
+        for one in theirs.iter().filter(|one| !ours.contains(one)) {
+            differ(&mut out, why(one, false), &json!([]), &json!([one]));
+        }
+        if out.is_empty() {
+            differ(&mut out, None, &ours.into(), &theirs.into());
+        }
+        out
+    }
+
+    /// Whether a place is in a generic function.
+    fn in_generic(&self, at: usize) -> bool {
+        let mut found = false;
+        read(self.text).ast.every(&mut |part| {
+            let Part::Decl(Decl { kind: DeclKind::Func(func), span }) = part else { return };
+            found |= func.sig.params.iter().any(|param| param.comptime) && (span.start as usize..span.end as usize).contains(&at);
+        });
+        found
     }
 
     /// Whether digits stand behind a tuple index: `p.0 7`.
