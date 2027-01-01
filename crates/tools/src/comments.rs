@@ -5,19 +5,19 @@
 //! language server.
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use encantis_core::sema::hir::{each_expr, ExprKind};
 use encantis_core::sema::names::Thing;
 use encantis_core::span::{LineIndex, Span};
 use encantis_core::syntax::parse;
 use encantis_core::wasm::emit::emit;
-use encantis_core::{compile, Options, STACK};
+use encantis_core::{compile, Options};
 use serde_json::{json, Value};
 
 use crate::disturb::{apply, gaps, pieces, settle, Edit, Meaning};
 use crate::format_diff::{programs, Program};
 use crate::lsp_diff::Opened;
+use crate::net;
 use crate::spec::{hash, repo_root};
 
 /// What is written between two tokens, by turns: what a search of the text
@@ -30,7 +30,6 @@ const AT_END: &str = "// ( ) : , as \"x";
 const TURNS: usize = 4;
 /// The most names of one program that the server is asked about.
 const NAMES: usize = 12;
-const WORKERS: usize = 3;
 
 /// A text, and where the comments are that were put into it.
 struct Text {
@@ -271,32 +270,12 @@ fn found(program: &Program) -> Vec<String> {
 
 /// Of one program of `every`: how many that are, and what is found.
 pub fn differences(every: usize) -> (usize, Vec<String>) {
-    let all = programs(&repo_root());
-    let some: Vec<_> = all.iter().step_by(every).collect();
-    let next = AtomicUsize::new(0);
-    let work = || {
-        let mut out = Vec::new();
-        while let Some(program) = some.get(next.fetch_add(1, Ordering::Relaxed)) {
-            out.extend(found(program));
-        }
-        out
-    };
-    let mut out: Vec<String> = std::thread::scope(|scope| {
-        let start = |_| std::thread::Builder::new().stack_size(STACK).spawn_scoped(scope, work).expect("a thread");
-        let workers: Vec<_> = (0..WORKERS).map(start).collect();
-        workers.into_iter().flat_map(|worker| worker.join().expect("no program panics")).collect()
-    });
-    out.sort();
-    (some.len(), out)
+    let some: Vec<_> = programs(&repo_root()).into_iter().step_by(every).collect();
+    (some.len(), net::all(&some, found))
 }
 
 /// `spec --comments [--every N]`: all programs, or one of N.
 pub fn main(args: &[String]) {
-    let every = args.iter().position(|arg| arg == "--every").and_then(|at| args.get(at + 1)?.parse().ok());
-    let (programs, differ) = differences(every.unwrap_or(1));
-    differ.iter().for_each(|one| println!("{one}"));
-    println!("comments: {programs} programs, {} places where one says something", differ.len());
-    if !differ.is_empty() {
-        std::process::exit(1);
-    }
+    let (programs, differ) = differences(net::number(args, "--every").unwrap_or(1));
+    net::report(&differ, format!("comments: {programs} programs, {} places where one says something", differ.len()));
 }

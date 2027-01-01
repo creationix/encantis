@@ -149,18 +149,17 @@ impl Document {
         Some(at as u32)
     }
 
-    /// Makes changes to the text, each to what the ones before it left.
-    pub fn change(&mut self, changes: &[Value]) {
+    /// The document after changes to its text, each to what the ones before it
+    /// left. It is another one, which has nothing that was worked out for the
+    /// text before.
+    pub fn changed(&self, changes: &[Value]) -> Document {
+        let mut document = self.with(self.source().to_string());
         for change in changes {
-            if let Some(text) = self.text.changed(change) {
-                self.text = text;
+            if let Some(text) = document.text.changed(change) {
+                document.text = text;
             }
         }
-        self.reading = OnceCell::new();
-        self.compiled = OnceCell::new();
-        self.names = OnceCell::new();
-        self.written = OnceCell::new();
-        self.addresses = OnceCell::new();
+        document
     }
 
     /// What is named at a place: a name in the quotes of an import may be

@@ -38,60 +38,65 @@ pub fn cases(args: &[String]) {
     for program in programs(&root) {
         // (a program keeps its places, whatever is written before it)
         let mut rng = Rng::of(seed, hash(program.source.bytes()));
-        let text = &program.source;
         let file = program.id.split(':').next().unwrap_or_default();
         let uri = format!("file://{}/{file}", root.display());
-        let mut names: Vec<_> = lex(text).into_iter().filter(|token| matches!(token.kind, Tok::Ident | Tok::TypeIdent)).collect();
-        while names.len() > PLACES {
-            names.swap_remove(rng.below(names.len()));
-        }
-        let mut asks = Vec::new();
-        for (n, token) in names.iter().enumerate() {
-            let position = position(text, token.span.start as usize);
-            let mut ask = |method: &str, more: Value| {
-                let mut params = json!({ "position": position });
-                params.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap_or_default());
-                asks.push(json!({ "method": method, "params": params }));
-            };
-            ask("definition", json!({}));
-            ask("references", json!({ "context": { "includeDeclaration": true } }));
-            ask("documentHighlight", json!({}));
-            ask("hover", json!({}));
-            ask("prepareCallHierarchy", json!({}));
-            ask("prepareRename", json!({}));
-            let item = json!({ "item": { "uri": uri, "selectionRange": { "start": position, "end": position } } });
-            ask("incomingCalls", item.clone());
-            ask("outgoingCalls", item);
-            // To a name that is new, and to one that the text has
-            if n < 2 {
-                let kind = if token.kind == Tok::Ident { "renamed" } else { "Renamed" };
-                ask("rename", json!({ "newName": kind }));
-                ask("rename", json!({ "newName": rng.pick(&names).span.text(text) }));
-            }
-        }
-        // What has a type and no name
-        let mut unnamed = unnamed(text);
-        while unnamed.len() > UNNAMED {
-            unnamed.swap_remove(rng.below(unnamed.len()));
-        }
-        let of_unnamed = unnamed.iter().map(|&at| json!({ "position": position(text, at as usize) }));
-        asks.extend(of_unnamed.map(|params| json!({ "method": "hover", "params": params })));
-        // Before some of the names, and behind the dot of a member
-        for token in names.iter().take(COMPLETED) {
-            asks.push(json!({ "method": "completion", "params": { "position": position(text, token.span.start as usize) } }));
-        }
-        // In the arguments of calls, and once of the whole text
-        let mut opened: Vec<_> = lex(text).into_iter().filter(|token| matches!(token.kind, Tok::P(P::LParen | P::Comma))).collect();
-        while opened.len() > CALLS {
-            opened.swap_remove(rng.below(opened.len()));
-        }
-        let in_calls = opened.iter().map(|token| json!({ "position": position(text, token.span.end as usize) }));
-        asks.extend(in_calls.map(|params| json!({ "method": "signatureHelp", "params": params })));
-        let range = json!({ "start": position(text, 0), "end": position(text, text.len()) });
-        asks.push(json!({ "method": "inlayHint", "params": { "range": range } }));
-        asks.push(json!({ "method": "codeAction", "params": { "range": range, "context": { "diagnostics": [] } } }));
-        println!("{}", json!({ "id": program.id, "uri": uri, "text": text, "known_bug": program.known_bug, "asks": asks }));
+        let asks = asks(&program.source, &uri, &mut rng);
+        println!("{}", json!({ "id": program.id, "uri": uri, "text": program.source, "known_bug": program.known_bug, "asks": asks }));
     }
+}
+
+/// What the document of a text is asked.
+pub(crate) fn asks(text: &str, uri: &str, rng: &mut Rng) -> Vec<Value> {
+    let mut names: Vec<_> = lex(text).into_iter().filter(|token| matches!(token.kind, Tok::Ident | Tok::TypeIdent)).collect();
+    while names.len() > PLACES {
+        names.swap_remove(rng.below(names.len()));
+    }
+    let mut asks = Vec::new();
+    for (n, token) in names.iter().enumerate() {
+        let position = position(text, token.span.start as usize);
+        let mut ask = |method: &str, more: Value| {
+            let mut params = json!({ "position": position });
+            params.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap_or_default());
+            asks.push(json!({ "method": method, "params": params }));
+        };
+        ask("definition", json!({}));
+        ask("references", json!({ "context": { "includeDeclaration": true } }));
+        ask("documentHighlight", json!({}));
+        ask("hover", json!({}));
+        ask("prepareCallHierarchy", json!({}));
+        ask("prepareRename", json!({}));
+        let item = json!({ "item": { "uri": uri, "selectionRange": { "start": position, "end": position } } });
+        ask("incomingCalls", item.clone());
+        ask("outgoingCalls", item);
+        // To a name that is new, and to one that the text has
+        if n < 2 {
+            let kind = if token.kind == Tok::Ident { "renamed" } else { "Renamed" };
+            ask("rename", json!({ "newName": kind }));
+            ask("rename", json!({ "newName": rng.pick(&names).span.text(text) }));
+        }
+    }
+    // What has a type and no name
+    let mut unnamed = unnamed(text);
+    while unnamed.len() > UNNAMED {
+        unnamed.swap_remove(rng.below(unnamed.len()));
+    }
+    let of_unnamed = unnamed.iter().map(|&at| json!({ "position": position(text, at as usize) }));
+    asks.extend(of_unnamed.map(|params| json!({ "method": "hover", "params": params })));
+    // Before some of the names, and behind the dot of a member
+    for token in names.iter().take(COMPLETED) {
+        asks.push(json!({ "method": "completion", "params": { "position": position(text, token.span.start as usize) } }));
+    }
+    // In the arguments of calls, and once of the whole text
+    let mut opened: Vec<_> = lex(text).into_iter().filter(|token| matches!(token.kind, Tok::P(P::LParen | P::Comma))).collect();
+    while opened.len() > CALLS {
+        opened.swap_remove(rng.below(opened.len()));
+    }
+    let in_calls = opened.iter().map(|token| json!({ "position": position(text, token.span.end as usize) }));
+    asks.extend(in_calls.map(|params| json!({ "method": "signatureHelp", "params": params })));
+    let range = json!({ "start": position(text, 0), "end": position(text, text.len()) });
+    asks.push(json!({ "method": "inlayHint", "params": { "range": range } }));
+    asks.push(json!({ "method": "codeAction", "params": { "range": range, "context": { "diagnostics": [] } } }));
+    asks
 }
 
 /// Where a text that parses has values that no name stands for: where a
@@ -195,6 +200,9 @@ fn known(text: &str, ask: &Value, ours: &Value, theirs: &Value) -> Option<&'stat
         }
         "rename" if [ours, theirs].iter().all(|said| said.as_str().is_some_and(|said| said.contains("would not check: "))) => {
             Some("a rename that is refused names the first of several errors")
+        }
+        "rename" if ours.as_str().is_some_and(|said| said.contains("the global that the host knows as ")) => {
+            Some("a field that the host's name of a global is made of is renamed there")
         }
         "signatureHelp" if ours.is_null() => Some("the parentheses after `func f` are no call (#993, 15)"),
         "signatureHelp" if help(ours).contains("(comptime ") || help(ours).contains(", comptime ") => {

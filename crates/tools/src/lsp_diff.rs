@@ -55,6 +55,19 @@ fn change(text: &str, before: &str, rng: &mut Rng) -> (usize, usize, String) {
     }
 }
 
+/// Changes a text, and gives what an editor sends of it. (It sends several at
+/// once too, each made to what the ones before it left.) `before` is what the
+/// text was before the last ones.
+pub(crate) fn changes(text: &mut String, before: &str, rng: &mut Rng) -> Value {
+    let mut changes = Vec::new();
+    for _ in 0..if rng.chance(20) { 2 } else { 1 } {
+        let (start, end, new) = change(text, before, rng);
+        changes.push(json!({ "range": { "start": position(text, start), "end": position(text, end) }, "text": new }));
+        text.replace_range(start..end, &new);
+    }
+    changes.into()
+}
+
 /// A place in a text as a client names it.
 pub(crate) fn position(text: &str, offset: usize) -> Value {
     let line = text[..offset].rfind('\n').map_or(0, |at| at + 1);
@@ -79,15 +92,8 @@ pub fn cases(args: &[String]) {
         let mut before = text.clone();
         let mut steps = vec![json!({ "changes": [{ "text": text }], "text": text })];
         for _ in 0..edits {
-            let mut changes = Vec::new();
             let was = text.clone();
-            // (an editor sends several at once too, each made to what the
-            // ones before it left)
-            for _ in 0..if rng.chance(20) { 2 } else { 1 } {
-                let (start, end, new) = change(&text, &before, &mut rng);
-                changes.push(json!({ "range": { "start": position(&text, start), "end": position(&text, end) }, "text": new }));
-                text.replace_range(start..end, &new);
-            }
+            let changes = changes(&mut text, &before, &mut rng);
             before = was;
             steps.push(json!({ "changes": changes, "text": text }));
         }
@@ -120,7 +126,7 @@ impl Opened {
         Opened { server, uri: uri.to_string() }
     }
 
-    fn change(&mut self, version: usize, changes: &Value) {
+    pub(crate) fn change(&mut self, version: usize, changes: &Value) {
         let params = json!({ "textDocument": { "uri": self.uri, "version": version }, "contentChanges": changes });
         self.server.handle(json!({ "jsonrpc": "2.0", "method": "textDocument/didChange", "params": params }));
     }
@@ -136,7 +142,7 @@ impl Opened {
     }
 
     /// What it answers of the text as it is now.
-    fn answers(&mut self) -> Value {
+    pub(crate) fn answers(&mut self) -> Value {
         let diagnostics = self.server.idle().map(|sent| sent["params"]["diagnostics"].clone());
         let mut ask = |method: &str| self.ask(method, &Value::Null)["result"].take();
         json!({

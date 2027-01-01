@@ -725,6 +725,27 @@ fn the_signature_of_the_call_that_is_written() {
     assert_eq!(help(&format!("{text}func f() {{ has($ }}\n")), "has(s: *Set(K, hash), k: K) -> bool [s: *Set(K, hash)]");
 }
 
+/// What an edit leaves is read anew. (`spec --edited` asks everything so, of
+/// every program.)
+#[test]
+fn an_edited_text_is_answered_as_one_that_is_opened() {
+    let mut client = Client::with("func add(a: u32, b: u32) -> u32 => a + b\nfunc f(x: u32) -> u32 => add(x, 1)\n");
+    let mut ask = |method: &str, line: u32, character: u32, change: Option<(u32, Value)>| {
+        if let Some((version, change)) = change {
+            client.change(version, json!([change]));
+        }
+        let at = json!({ "line": line, "character": character });
+        let params = json!({ "textDocument": { "uri": URI }, "position": at, "newName": "k" });
+        client.request(&format!("textDocument/{method}"), params)[0]["result"].take()
+    };
+    assert_eq!(ask("signatureHelp", 1, 32, None)["activeParameter"], 1);
+    let start = json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } });
+    let above = json!({ "range": start, "text": "// One line more\n" });
+    assert_eq!(ask("signatureHelp", 2, 32, Some((2, above)))["activeParameter"], 1);
+    let short = json!({ "text": "func a(b: u32) -> u32 => b\n" });
+    assert_eq!(places(&ask("rename", 0, 7, Some((3, short)))["changes"][URI]), ["0:7-0:8 \"k\"", "0:25-0:26 \"k\""]);
+}
+
 #[test]
 fn what_is_known_is_written_beside_the_source() {
     let text = "data table = [1:u32, 2]\nfunc put(at: u32, x: i32) {}\nfunc f(p: (x: u8, y: u8)) -> u32 {\n  let (x:, y: b) = p\n  for i, n in table { put(3, n: -1) }\n  let w: u32 = 5\n  put(w, -1)\n  return x + b\n}\n";

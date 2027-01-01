@@ -270,8 +270,7 @@ impl Server {
             ("textDocument/didChange", Some(uri)) => {
                 let changes = params.get("contentChanges").and_then(Value::as_array);
                 if let (Some(open), Some(changes)) = (self.documents.get_mut(uri), changes) {
-                    open.0 = version;
-                    open.1.change(changes);
+                    *open = (version, open.1.changed(changes));
                     self.changed.insert(uri.to_string());
                 }
             }
