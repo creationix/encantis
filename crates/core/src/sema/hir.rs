@@ -659,6 +659,28 @@ impl Expr {
         }
     }
 
+    /// Whether nothing has to run for a value: a constant, the address of
+    /// data, and what is computed from them with no load, no call and no
+    /// trap. What is left out is taken to run. It looks at each part once.
+    pub(super) fn settled(&self) -> bool {
+        use BinOp::{Add, BitAnd, BitOr, BitXor, Div, Mul, Rem, Shl, Shr, Sub};
+        match &self.kind {
+            ExprKind::Data(_) => true,
+            ExprKind::Neg(a) | ExprKind::Complement(a) | ExprKind::Convert(Conversion::Widen | Conversion::Convert, a) => a.settled(),
+            ExprKind::Offset { base, .. } => base.settled(),
+            ExprKind::Move { base: a, index: b, .. }
+            | ExprKind::ShrExact(a, b)
+            | ExprKind::Binary(Add | Sub | Mul | BitAnd | BitOr | BitXor | Shl | Shr, a, b) => a.settled() && b.settled(),
+            // (by 0, and the least number by -1, traps)
+            ExprKind::Binary(Div | Rem, a, by) => {
+                a.settled() && matches!(by.known(), Some((Const::Int(n), true)) if n != BigInt::ZERO && n != BigInt::from(-1))
+            }
+            ExprKind::Part { of, .. } if matches!(of.kind, ExprKind::Tuple { .. }) => of.settled(),
+            ExprKind::Tuple { parts, .. } => parts.iter().all(Expr::settled),
+            _ => self.known().is_some_and(|(_, idle)| idle),
+        }
+    }
+
     /// The length of a slice, as `known` gives a number.
     fn known_length(&self) -> Option<(Const, bool)> {
         match &self.kind {

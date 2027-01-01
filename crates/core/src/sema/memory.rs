@@ -3099,7 +3099,8 @@ impl<'a> Checker<'a> {
                 // (where nothing has to run for the length)
                 ExprKind::Tuple { .. } => {
                     let [address, len] = of.pair(types)?;
-                    self.constant_value(len).and_then(|_| self.static_address(address))
+                    let idle = len.settled() || self.constant_value(len).is_some();
+                    idle.then(|| self.static_address(address))?
                 }
                 ExprKind::Range { .. } | ExprKind::View { .. } => self.static_slice(of).map(|(at, _)| at),
                 _ => None,
