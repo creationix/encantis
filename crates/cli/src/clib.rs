@@ -884,23 +884,35 @@ pub fn ffi_files(name: &str, header: &str, threads: bool, shared: &[Shared], che
     let funcs: Vec<&Shared> = shared.iter().filter(exported).collect();
     // A number of a brand is a C type of its own name (reference 2.13), a
     // typedef of the type it is of, which nothing checks: with its file's
-    // name too where another file has a brand of that name.
+    // name too where another file has a brand of that name, and a `_` more
+    // where C has one name for both files (`my-ids.ents` and `my_ids.ents`).
     let brands = |func: &&Shared| match &func.held {
         Held::Func { takes, gives } => takes.iter().chain(gives).flatten().cloned().collect(),
         Held::Global(_) => Vec::new(),
     };
     let brands: Vec<Branded> = funcs.iter().flat_map(brands).collect();
+    let mut named: Vec<(&Branded, String)> = Vec::new();
+    for brand in &brands {
+        if named.iter().all(|(known, _)| *known != brand) {
+            let alike = brands.iter().any(|other| other.name == brand.name && other.file != brand.file);
+            let file = if alike { format!("{}_", c_name(brand.file.trim_end_matches(".ents"))) } else { String::new() };
+            let mut own = format!("{n}_{file}{}", c_name(&brand.name));
+            while named.iter().any(|(_, taken)| *taken == own) {
+                own.push('_');
+            }
+            named.push((brand, own));
+        }
+    }
     let mut typedefs: Vec<String> = Vec::new();
     let mut typed = |t: &str, here: &[Option<Branded>], i: usize| {
-        let Some(Some(brand)) = here.get(i) else { return c_type(t).to_string() };
-        let alike = brands.iter().any(|other| other.name == brand.name && other.file != brand.file);
-        let file = if alike { format!("{}_", c_name(brand.file.trim_end_matches(".ents"))) } else { String::new() };
-        let own = format!("{n}_{file}{}", c_name(&brand.name));
+        let Some((_, own)) = here.get(i).and_then(|brand| named.iter().find(|(known, _)| Some(*known) == brand.as_ref())) else {
+            return c_type(t).to_string();
+        };
         let typedef = format!("typedef {} {own};\n", c_type(t));
         if !typedefs.contains(&typedef) {
             typedefs.push(typedef);
         }
-        own
+        own.clone()
     };
     let mut signature = |e: &FfiExport| {
         let (takes, gives) = match funcs.get(e.nth).map(|func| &func.held) {
@@ -1312,6 +1324,11 @@ mod tests {
         let two = ffi_files("m", header, true, &[two], false).unwrap().unwrap();
         let said = "typedef uint32_t m_my_ids_Id;\ntypedef uint32_t m_m_Id;\nM_FFI_API m_my_ids_Id m_a0x2A0x2Fb(m_ffi* p, m_m_Id a0);\n";
         assert!(two.h.contains(said));
+        // (and C has one name for what two files may be called)
+        let mut two = export.clone();
+        two.held = Held::Func { takes: vec![of("my_ids.ents")], gives: vec![of("my-ids.ents")] };
+        let two = ffi_files("m", header, true, &[two], false).unwrap().unwrap();
+        assert!(two.h.contains("M_FFI_API m_my_ids_Id_ m_a0x2A0x2Fb(m_ffi* p, m_my_ids_Id a0);\n"));
         // (C has one name for a type and a function)
         let same = ffi_files("m", &header.replace("a0x2A0x2Fb(", "Id("), true, std::slice::from_ref(&export), false);
         assert_eq!(same.err(), Some(LibError("the export Id has the name of the C type of a brand (m_Id)".to_string())));
