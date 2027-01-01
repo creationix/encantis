@@ -6,7 +6,7 @@
 
 use crate::order::sort_by_key;
 use crate::sema::hir::{Global, Imported, Program};
-use crate::sema::types::{Brand, Field, TyId, TyKind, Types};
+use crate::sema::types::{Field, TyId, TyKind, Types};
 
 /// A function or global that the host and the program share.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,11 +22,19 @@ pub struct Shared {
 /// The wasm values it has.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Held {
-    /// Those a function takes and gives, each with the name of the brand it
-    /// is a number of
-    Func { takes: Vec<Option<String>>, gives: Vec<Option<String>> },
+    /// Those a function takes and gives, each with the brand it is a number
+    /// of
+    Func { takes: Vec<Option<Branded>>, gives: Vec<Option<Branded>> },
     /// The wasm globals of a global, by name
     Global(Vec<String>),
+}
+
+/// A brand, by its name in the file that declares it: another file may call
+/// it something else, and have one of its own by that name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Branded {
+    pub name: String,
+    pub file: String,
 }
 
 /// A number of a ranged type in what a function takes or gives, or a global
@@ -89,16 +97,14 @@ fn shared_global(types: &Types, global: &Global, name: &str) -> Shared {
     Shared { name: name.to_string(), from: None, held: Held::Global(types.global_names(global.ty, name)), ranges: found.ranges }
 }
 
-/// For each wasm value of a type the name of the brand it is a number of. (A
-/// generic type's application has no name of its own.)
-fn brands(types: &Types, ty: TyId) -> Vec<Option<String>> {
+/// For each wasm value of a type the brand it is a number of. (A generic
+/// type's application has no name of its own.)
+fn brands(types: &Types, ty: TyId) -> Vec<Option<Branded>> {
     let of = types.unbranded(ty);
     let number = types.count(ty) == 1 && (types.is_number(of) || types.is_bool(of));
-    let name = types.brand(ty).filter(|_| number).and_then(|brand| match types.written(brand) {
-        TyKind::Named { name, brand: Brand::Declared(_), .. } => Some(name.clone()),
-        _ => None,
-    });
-    vec![name; types.count(ty) as usize]
+    let declared = types.declared_brand(ty).filter(|_| number);
+    let brand = declared.map(|(id, name)| Branded { name: name.to_string(), file: types.brand_file(id).to_string() });
+    vec![brand; types.count(ty) as usize]
 }
 
 struct Found<'a> {
@@ -114,7 +120,7 @@ struct Found<'a> {
 impl Found<'_> {
     /// The ranges in what a function takes or gives, each under its name or
     /// its number as `path` writes it, and the brands of the wasm values.
-    fn parts(&mut self, parts: &[Field], path: impl Fn(String) -> String) -> Vec<Option<String>> {
+    fn parts(&mut self, parts: &[Field], path: impl Fn(String) -> String) -> Vec<Option<Branded>> {
         let mut out = Vec::new();
         for (i, part) in parts.iter().enumerate() {
             let name = part.name.clone().unwrap_or_else(|| i.to_string());

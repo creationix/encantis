@@ -459,8 +459,9 @@ pub struct Types {
     /// For the plain form of a declared type that names itself: the name's
     /// own stand-in (`TyKind::Rec`), which a pointer to that form points to
     folded: HashMap<TyId, TyId>,
-    /// The name each brand is declared by, by the number of its declaration
-    brands: HashMap<u32, String>,
+    /// The name each brand is declared by, and the file that declares it, by
+    /// the number of its declaration
+    brands: HashMap<u32, (String, String)>,
     /// The type each stand-in is, once that is known
     closed: HashMap<TyId, TyId>,
     /// The types that are open, in the order they are made: each is of
@@ -663,7 +664,7 @@ impl Types {
                 // it is declared by, and its range where a variable holds
                 // it: it is the brand of the plain type it is of
                 let declared = match brand {
-                    Brand::Declared(id) => &self.brands[id],
+                    Brand::Declared(id) => &self.brands[id].0,
                     _ => name,
                 };
                 let plain = if (declared, facts.plain, plain_brand) == (name, *of, *brand) {
@@ -1669,8 +1670,9 @@ impl Types {
     }
     /// `type Name = brand T`: a type of its own, held as `of` is.
     /// `declared`: the number of the declaration, among those of types.
-    pub fn branded(&mut self, name: &str, of: TyId, declared: u32) -> TyId {
-        self.brands.insert(declared, name.to_string());
+    /// `file`: whose it is, as a message names that.
+    pub fn branded(&mut self, name: &str, of: TyId, declared: u32, file: String) -> TyId {
+        self.brands.insert(declared, (name.to_string(), file));
         self.intern(TyKind::Named { name: name.to_string(), of, brand: Brand::Declared(declared) })
     }
     /// A declared type under another name, which another module has for it.
@@ -1745,9 +1747,14 @@ impl Types {
     /// name there: none for one that a generic type gives, or a table.
     pub fn declared_brand(&self, ty: TyId) -> Option<(u32, &str)> {
         match self.written(self.brand(ty)?) {
-            TyKind::Named { brand: Brand::Declared(id), .. } => Some((*id, &self.brands[id])),
+            TyKind::Named { brand: Brand::Declared(id), .. } => Some((*id, &self.brands[id].0)),
             _ => None,
         }
+    }
+
+    /// The file that declares the brand with a number, as a message names it.
+    pub fn brand_file(&self, declared: u32) -> &str {
+        &self.brands[&declared].1
     }
 
     /// The first two declared brands, at one place of two types, that are
@@ -2425,7 +2432,7 @@ impl Types {
     /// is written by.
     fn brand_in_key(&self, brand: Brand, name: &str, home: &dyn Fn(Home) -> String) -> String {
         match brand {
-            Brand::Declared(id) => format!("~{}:{}", home(Home::Declared(id)), self.brands[&id]),
+            Brand::Declared(id) => format!("~{}:{}", home(Home::Declared(id)), self.brands[&id].0),
             Brand::Applied(id, _) => format!("~{}:{}", home(Home::Applied(id)), in_key(name)),
             _ => format!("~:{}", in_key(name)),
         }

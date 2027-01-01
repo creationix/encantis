@@ -397,7 +397,12 @@ impl<'a> Checker<'a> {
             return TyId::ERROR;
         }
         let brand = matches!(decl, TypeSource::Type(decl) if decl.brand);
-        let named = if brand { self.program.types.branded(name, of, id as u32) } else { self.program.types.named(name, of) };
+        let named = if brand {
+            let file = self.sources.shown(self.file_of_type(id as u32));
+            self.program.types.branded(name, of, id as u32, file)
+        } else {
+            self.program.types.named(name, of)
+        };
         // (one of another module that is written out is that module's)
         let is = if self.imported_types.contains_key(&id) { self.imported_type(id, named) } else { named };
         // What stood in for it while it was resolved is it from here on

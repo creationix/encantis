@@ -98,8 +98,8 @@ impl<'a> Checker<'a> {
 
     /// Whose a declared brand is, `ropes.ents's`.
     fn brands_file(&self, ty: TyId) -> String {
-        let id = self.types().declared_brand(ty).map_or(0, |(id, _)| id);
-        format!("{}'s", self.sources.shown(self.file_of_type(id)))
+        let types = self.types();
+        format!("{}'s", types.declared_brand(ty).map_or("", |(id, _)| types.brand_file(id)))
     }
 
     /// What is said of a function or a global that an import writes as it

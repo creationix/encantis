@@ -142,6 +142,13 @@ const SEVERAL: &[(&str, &str)] = &[
     ("wrong.ents", "import \"./lib/bad\" (\"f\")\n\nfunc g() -> bool => f()\n"),
     ("lib/bad.ents", "export func f() -> u32 => 1.5\n"),
     ("lost.ents", "import \"./lib/nowhere\" (\"f\")\n\nfunc g() -> bool => f()\n"),
+    (
+        "brands.ents",
+        "import \"./lib/ropes\" \"RopeId\" type Rope = brand u32\nimport \"./lib/cells\" (\"CellId\" \"RopeId\" type CellRope = brand u32)\n\
+         export func keep(r: Rope, c: CellId, i: u32#6) -> Rope => r\nexport func cell(r: CellRope) -> CellRope => r\n",
+    ),
+    ("lib/ropes.ents", "export type RopeId = brand u32\n"),
+    ("lib/cells.ents", "export type RopeId = brand u32\nexport type CellId = brand u32\n"),
     ("round.ents", "import \"./back\" (\"b\")\nexport def a = 1\n"),
     ("back.ents", "import \"./round\" (\"a\")\nexport def b = 2\n"),
     ("lib/many.ents", "func many(comptime T: type, x: T) -> T => [x; 40000][1]\nfunc twice(comptime T: type, x: T) -> T => many(x)\nexport func pair(p: (u32, u32)) -> u32 => twice(p).0\n"),
@@ -244,6 +251,7 @@ const LINES: &[&[&str]] = &[
     &["wasm", "several/wrong.ents"],
     &["wasm", "several/lost.ents"],
     &["lib", "several/main.ents", "--debug", "-o", "several-lib"],
+    &["lib", "several/brands.ents", "--debug", "-o", "several-brands"],
     &["lib", "several/lost.ents", "--debug"],
     &["test", "several/main.ents"],
     &["test", "several/main.ents", "--only", "traps", "--json"],

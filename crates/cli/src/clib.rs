@@ -19,7 +19,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use encantis_core::crosses::{Held, Range, Shared, Side};
+use encantis_core::crosses::{Branded, Held, Range, Shared, Side};
 
 use crate::COMMAND;
 
@@ -883,11 +883,19 @@ pub fn ffi_files(name: &str, header: &str, threads: bool, shared: &[Shared], che
     let exported = |item: &&Shared| item.from.is_none() && matches!(item.held, Held::Func { .. });
     let funcs: Vec<&Shared> = shared.iter().filter(exported).collect();
     // A number of a brand is a C type of its own name (reference 2.13), a
-    // typedef of the type it is of, which nothing checks.
+    // typedef of the type it is of, which nothing checks: with its file's
+    // name too where another file has a brand of that name.
+    let brands = |func: &&Shared| match &func.held {
+        Held::Func { takes, gives } => takes.iter().chain(gives).flatten().cloned().collect(),
+        Held::Global(_) => Vec::new(),
+    };
+    let brands: Vec<Branded> = funcs.iter().flat_map(brands).collect();
     let mut typedefs: Vec<String> = Vec::new();
-    let mut typed = |t: &str, brands: &[Option<String>], i: usize| {
-        let Some(Some(brand)) = brands.get(i) else { return c_type(t).to_string() };
-        let own = format!("{n}_{}", c_name(brand));
+    let mut typed = |t: &str, here: &[Option<Branded>], i: usize| {
+        let Some(Some(brand)) = here.get(i) else { return c_type(t).to_string() };
+        let alike = brands.iter().any(|other| other.name == brand.name && other.file != brand.file);
+        let file = if alike { format!("{}_", c_name(brand.file.trim_end_matches(".ents"))) } else { String::new() };
+        let own = format!("{n}_{file}{}", c_name(&brand.name));
         let typedef = format!("typedef {} {own};\n", c_type(t));
         if !typedefs.contains(&typedef) {
             typedefs.push(typedef);
@@ -1284,7 +1292,7 @@ mod tests {
         let export = Shared {
             name: "a*/b".into(),
             from: None,
-            held: Held::Func { takes: vec![Some("Id".into())], gives: vec![None] },
+            held: Held::Func { takes: vec![Some(Branded { name: "Id".into(), file: "m.ents".into() })], gives: vec![None] },
             ranges: vec![ranged],
         };
         let files = ffi_files("m", header, true, std::slice::from_ref(&export), false).unwrap().unwrap();
@@ -1297,6 +1305,13 @@ mod tests {
             Shared { name: "log".into(), from: Some("env".into()), held: Held::Func { takes: vec![None], gives: vec![] }, ranges: vec![] };
         let export_alone = ffi_files("m", header, true, &[import, export.clone()], false).unwrap().unwrap();
         assert_eq!(export_alone.h, files.h);
+        // (two files each have an `Id`)
+        let mut two = export.clone();
+        let of = |file: &str| Some(Branded { name: "Id".into(), file: file.into() });
+        two.held = Held::Func { takes: vec![of("m.ents")], gives: vec![of("my-ids.ents")] };
+        let two = ffi_files("m", header, true, &[two], false).unwrap().unwrap();
+        let said = "typedef uint32_t m_my_ids_Id;\ntypedef uint32_t m_m_Id;\nM_FFI_API m_my_ids_Id m_a0x2A0x2Fb(m_ffi* p, m_m_Id a0);\n";
+        assert!(two.h.contains(said));
         // (C has one name for a type and a function)
         let same = ffi_files("m", &header.replace("a0x2A0x2Fb(", "Id("), true, std::slice::from_ref(&export), false);
         assert_eq!(same.err(), Some(LibError("the export Id has the name of the C type of a brand (m_Id)".to_string())));
