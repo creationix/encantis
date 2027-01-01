@@ -3830,6 +3830,20 @@ func f(w: Whole(u32)) -> u32 => w.v
 sizeof: cannot compute size of dynamically sized type, in Head(u32)
 ```
 
+An application that is refused is said once, and nothing more of what else uses it:
+
+```ents
+func Huge(comptime T: type) -> type => [1073741824]T
+func a() -> u32 => sizeof(Huge(u32))
+func b(p: *u32) -> *Huge(u32) => (p as u32) as *Huge(u32)
+func size(comptime T: type, x: T) -> u32 => sizeof(Huge(T))
+func c() -> u32 => size(1:u32) + sizeof(Huge(u32))
+```
+
+```errors
+array [1073741824]u32 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses, in Huge(u32)
+```
+
 ## Comptime function parameters
 
 A comptime parameter of a function type is a field with `comptime` set, like a type parameter.

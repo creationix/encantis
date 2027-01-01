@@ -104,11 +104,20 @@ impl<'a> Module<'a> {
 pub(super) struct Wrong {
     pub at: u32,
     pub message: String,
+    /// The application of a generic type whose body it is in, where the
+    /// message does not name it
+    pub within: Option<String>,
 }
 
 impl Wrong {
     pub fn of(said: &Diagnostic) -> Self {
-        Wrong { at: said.span.start, message: said.message.clone() }
+        Wrong { at: said.span.start, message: said.message.clone(), within: None }
+    }
+
+    /// With the application that it is in, as the error says it.
+    pub fn named(self) -> Self {
+        let within = self.within.map_or(String::new(), |shown| format!(", in {shown}"));
+        Wrong { message: self.message + &within, within: None, ..self }
     }
 }
 
@@ -171,6 +180,7 @@ impl<'a> Checker<'a> {
             written[file] = (std::mem::take(&mut self.program.funcs), std::mem::take(&mut self.program.imports));
         }
         self.put_in();
+        self.told_once_put_in();
         let (mut funcs, imports): (Vec<_>, Vec<_>) = written.into_iter().unzip();
         self.program.imports = imports.into_iter().flatten().collect();
         let instances = self.place_instances(&mut funcs);
@@ -305,7 +315,7 @@ impl<'a> Checker<'a> {
 
     /// What was said in another module, as this one is told: a place that it
     /// names has that file, and after it where it was said.
-    pub(super) fn said_elsewhere(&self, Wrong { at, message }: &Wrong) -> (String, String) {
+    pub(super) fn said_elsewhere(&self, Wrong { at, message, .. }: &Wrong) -> (String, String) {
         const FIRST: &str = "(first declared at ";
         let file = self.sources.file_at(*at);
         let mut told = String::new();

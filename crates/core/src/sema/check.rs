@@ -2013,7 +2013,7 @@ impl<'a> Checker<'a> {
 
     /// An error in what functions take in, said of an instance as one.
     fn error_in(&mut self, f: usize, at: u32, message: String) {
-        let from = self.diagnostics.len();
+        let from = self.so_far();
         self.error(at, message);
         if let Some(instance) = self.funcs[f].instance {
             self.said_in_instance(instance, from);
@@ -2090,7 +2090,7 @@ impl<'a> Checker<'a> {
                 }
                 if alone {
                     let takes = std::mem::take(&mut self.funcs[f].takes);
-                    let from = self.diagnostics.len();
+                    let from = self.so_far();
                     self.funcs[f].taken = self.taken_in(&takes, &|checker| checker.shown_func(f));
                     self.funcs[f].takes = takes;
                     if let Some(instance) = self.funcs[f].instance {

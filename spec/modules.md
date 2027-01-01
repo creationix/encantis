@@ -1295,6 +1295,38 @@ Ring(u8) cannot be applied: -1 does not fit u32: a constant does not wrap (rings
 Two(bool) cannot be applied: -1 does not fit u32: a constant does not wrap (rings.ents:2:56)
 ```
 
+It is refused wherever it is used, by the file that declares it or by another: a type that has it in it, and a generic that uses it.
+
+```ents
+// sizes.ents
+func Huge(comptime T: type) -> type => [1073741824]T
+export func Row(comptime T: type) -> type => (at: *Huge(T), n: u32)
+export func size(comptime T: type, x: T) -> u32 => sizeof(Huge(T))
+export func twice(comptime T: type, x: T) -> u32 => size(x) * 2
+export func fixed(comptime T: type, x: T) -> u32 => sizeof(Huge(u32))
+func own(r: *Huge(u32)) -> u32 => 1
+```
+
+```errors
+array [1073741824]u32 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses, in Huge(u32)
+```
+
+```ents known-bug=#991
+import "./sizes" ("Row" "size" "twice" "fixed")
+func a(r: *Row(u32)) -> u32 => 1
+func b() -> u32 => size(1:u32)
+func c() -> u32 => twice(1:u32) + size(1:u8)
+func d() -> u32 => fixed(1:u32)
+```
+
+```errors
+array [1073741824]u32 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses, in Huge(u32)
+Row(u32) cannot be applied: array [1073741824]u32 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses (sizes.ents:2:40)
+fixed is refused where it is declared (sizes.ents:2:40): array [1073741824]u32 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses, in Huge(u32)
+size(T = u32) cannot be instantiated: array [1073741824]u32 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses, in Huge(u32) (sizes.ents:2:40)
+twice(T = u32) cannot be instantiated: array [1073741824]u32 is too large: 4294967296 bytes, more than the 4294967295 a 32-bit memory addresses, in Huge(u32), in size(T = u32) (sizes.ents:2:40)
+```
+
 A file between the two is told of the other, and the next one of it.
 
 ```ents

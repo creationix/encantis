@@ -87,7 +87,8 @@ struct Application {
     rec: Option<TyId>,
     /// What is wrong in its body, which is said once, where it is first used
     said: Vec<Diagnostic>,
-    /// The first of it that is in the module of the generic type
+    /// Why it is refused, for what comes to it: the first error of its body,
+    /// or what the first is refused for that the body names
     wrong: Option<Wrong>,
     /// The files whose modules were told
     told: Vec<usize>,
@@ -146,6 +147,9 @@ pub(super) struct Applied<'a> {
     attempt: Option<Attempt>,
     /// The applications whose errors were said, in the order they were
     told: Vec<usize>,
+    /// Why each that was come to is refused, as the module there says it:
+    /// also where all of that was said before
+    met: Vec<Wrong>,
     late: Vec<Late>,
     /// The types of the module are being resolved
     pub typing: bool,
@@ -160,6 +164,15 @@ pub(super) struct Applied<'a> {
     quiet: u32,
     /// The errors of declarations, which are said once, that were found in one
     declared: Vec<Diagnostic>,
+}
+
+/// How much was said so far, and of what, to tell what comes after.
+#[derive(Clone, Copy)]
+pub(super) struct SoFar {
+    pub said: usize,
+    told: usize,
+    met: usize,
+    late: usize,
 }
 
 /// Why a type cannot be made at all.
@@ -1048,6 +1061,7 @@ impl<'a> Checker<'a> {
     fn type_of_application(&mut self, app: usize, at: u32) -> TyId {
         if let State::Done(ty) = self.applied.all[app].state {
             self.tell(app, at);
+            self.refused_there(ty);
             if let (TyId::ERROR, Some(attempt)) = (ty, &mut self.applied.attempt) {
                 attempt.failed |= attempt.missing.is_empty();
             }
@@ -1115,15 +1129,25 @@ impl<'a> Checker<'a> {
 
     /// Says what is wrong in an application, where it is first used. Another
     /// module than the one of the generic type is told too, at its own first
-    /// use, `at`.
+    /// use, `at`. Whatever comes to it is refused for it, the first or not.
     fn tell(&mut self, app: usize, at: u32) {
-        let application = &mut self.applied.all[app];
-        if application.sized {
+        if self.applied.all[app].sized {
             self.size_unknown();
         }
         let file = self.sources.file_at(at);
+        let application = &self.applied.all[app];
+        let elsewhere = application.wrong.as_ref().filter(|wrong| self.sources.file_at(wrong.at) != file).map(|wrong| {
+            let (message, place) = self.said_elsewhere(wrong);
+            format!("{} cannot be applied: {message} {place}", application.shown)
+        });
+        let wrong = match &elsewhere {
+            Some(message) => Some(Wrong { at, message: message.clone(), within: None }),
+            None => application.wrong.clone(),
+        };
         let application = &mut self.applied.all[app];
-        if application.said.is_empty() || application.told.contains(&file) {
+        let unsaid = !application.told.contains(&file) && (wrong.is_some() || !application.said.is_empty());
+        self.applied.met.extend(wrong);
+        if !unsaid {
             return;
         }
         if application.told.is_empty() {
@@ -1131,42 +1155,60 @@ impl<'a> Checker<'a> {
         }
         application.told.push(file);
         self.applied.told.push(app);
-        let application = &self.applied.all[app];
-        let Some(wrong) = application.wrong.as_ref().filter(|wrong| self.sources.file_at(wrong.at) != file) else { return };
-        let (message, place) = self.said_elsewhere(wrong);
-        self.error(at, format!("{} cannot be applied: {message} {place}", self.applied.all[app].shown));
+        if let Some(message) = elsewhere {
+            self.error(at, message);
+        }
+    }
+
+    pub(super) fn so_far(&self) -> SoFar {
+        let Applied { told, met, late, .. } = &self.applied;
+        SoFar { said: self.diagnostics.len(), told: told.len(), met: met.len(), late: late.len() }
+    }
+
+    /// Why what was checked since is refused, where that is for an application
+    /// that it came to.
+    pub(super) fn refused_for(&self, since: SoFar) -> Option<Wrong> {
+        self.applied.met.get(since.met).cloned()
     }
 
     /// What `check` finds, with nothing said of what is wrong in it: that is
     /// said where it is come to again.
     pub(super) fn silently<T>(&mut self, check: impl FnOnce(&mut Self) -> T) -> T {
-        let (said, told, late) = (self.diagnostics.len(), self.applied.told.len(), self.applied.late.len());
+        let since = self.so_far();
         self.applied.quiet += 1;
         let found = check(self);
         self.applied.quiet -= 1;
-        self.unsay(said, told, late);
+        self.unsay(since);
         found
     }
 
-    fn unsay(&mut self, said: usize, told: usize, late: usize) {
-        self.diagnostics.truncate(said);
+    pub(super) fn forget_met(&mut self, since: SoFar) {
+        self.applied.met.truncate(since.met);
+    }
+
+    /// Takes back what was said since, and that it is refused for anything.
+    pub(super) fn take_back_said(&mut self, since: SoFar) {
+        self.diagnostics.truncate(since.said);
+        self.forget_met(since);
+    }
+
+    fn unsay(&mut self, since: SoFar) {
+        self.take_back_said(since);
         // (what waits in the body of an application that is made is not
         // come to again)
-        for late in self.applied.late.split_off(late) {
+        for late in self.applied.late.split_off(since.late) {
             if late.within.is_some_and(|app| matches!(self.applied.all[app].state, State::Done(_))) {
                 self.applied.late.push(late);
             }
         }
-        self.untold(told);
+        self.untold(since);
     }
 
-    /// Who was told since is told again. Gives the applications.
-    fn untold(&mut self, since: usize) -> Vec<usize> {
-        let told = self.applied.told.split_off(since);
-        for &app in &told {
+    /// Who was told since is told again.
+    fn untold(&mut self, since: SoFar) {
+        for app in self.applied.told.split_off(since.told) {
             self.applied.all[app].told.pop();
         }
-        told
     }
 
     /// What `check` finds where the module alone is seen, and nothing of the
@@ -1211,7 +1253,7 @@ impl<'a> Checker<'a> {
                 over = Some(Over::Large);
                 break;
             }
-            let (said, told, late) = (self.diagnostics.len(), self.applied.told.len(), self.applied.late.len());
+            let since = self.so_far();
             let checks = (self.sized_checks.len(), self.sequence_checks.as_ref().map_or(0, Vec::len));
             let sized = self.look.as_mut().and_then(|look| look.sized.take());
             let of = self.applied.all[top].of;
@@ -1233,7 +1275,7 @@ impl<'a> Checker<'a> {
                 None => false,
             };
             if !attempt.missing.is_empty() {
-                self.unsay(said, told, late);
+                self.unsay(since);
                 self.sized_checks.truncate(checks.0);
                 if let Some(sequences) = &mut self.sequence_checks {
                     sequences.truncate(checks.1);
@@ -1249,16 +1291,16 @@ impl<'a> Checker<'a> {
             }
             todo.pop();
             self.applied.all[top].sized = asked;
-            self.label(top, said);
+            self.label(top, since.said);
             // (what it was told of others is its own to say now: they say it
             // again where they are asked for by themselves)
-            let own = self.diagnostics.split_off(said);
-            let others = self.untold(told);
-            if self.applied.all[top].wrong.is_none() {
-                let file = |app: usize| self.sources.file_at(self.type_funcs[self.applied.all[app].of].at);
-                let first = others.into_iter().find(|&app| file(app) == file(top));
-                self.applied.all[top].wrong = first.and_then(|app| self.applied.all[app].wrong.clone());
-            }
+            let own = self.diagnostics.split_off(since.said);
+            self.untold(since);
+            let refused_for = self.refused_for(since);
+            self.forget_met(since);
+            let Application { wrong, shown, .. } = &mut self.applied.all[top];
+            let here = |of: Wrong| Wrong { within: of.within.or_else(|| Some(shown.clone())), ..of };
+            *wrong = wrong.take().or(refused_for.map(here));
             let failed = attempt.failed || ty == TyId::ERROR || own.iter().any(|d| d.severity == Severity::Error);
             let ty = if failed { TyId::ERROR } else { self.application_type(top, ty) };
             if self.types().parts(ty, false) > MAX_PARTS {
@@ -1349,7 +1391,7 @@ impl<'a> Checker<'a> {
         let of = &mut self.applied.all[app];
         for diagnostic in &mut self.diagnostics[from..] {
             if diagnostic.severity == Severity::Error && !diagnostic.whole {
-                of.wrong.get_or_insert_with(|| Wrong::of(diagnostic));
+                of.wrong.get_or_insert_with(|| Wrong { within: Some(of.shown.clone()), ..Wrong::of(diagnostic) });
                 diagnostic.message.push_str(&format!(", in {}", of.shown));
                 diagnostic.required_from.clone_from(&uses);
                 diagnostic.whole = true;
