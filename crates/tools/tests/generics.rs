@@ -85,7 +85,7 @@ fn a_parameter_whose_type_applies_its_own_generic_type_is_one_error() {
 fn a_signature_that_is_refused_is_one_error() {
     let source = "func three() -> u32 => 3\n\
         func first(comptime T: type, p: *[3.three()]T, x: T) -> T => x\n\
-        export func f(p: *[3]u8, q: *[3]u16) -> u32 => first(p, 1) + first(u16, q, 2)\n";
+        export func f(p: *[3]u8, q: *[3]u16) -> u32 => first(p, 1:u8) + first(u16, q, 2)\n";
     assert_eq!(said(source), ["array length must be a compile-time constant"]);
 }
 

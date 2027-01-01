@@ -2242,9 +2242,9 @@ impl<'a> Checker<'a> {
     /// has ended, or the nearest name there is.
     pub fn unknown_identifier(&self, name: &str, at: u32) -> String {
         // (a type is read before anything has a name to offer, and so is a
-        // def that one names; a signature is offered what is declared above
-        // its function)
-        let declaring = self.declaring && self.of_type();
+        // def that one names; a signature, and a def that it names, is
+        // offered what is declared above its function)
+        let declaring = self.early_constant();
         if self.declaring && self.applied.typing {
             return format!("unknown identifier '{name}'");
         }
