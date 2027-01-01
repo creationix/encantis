@@ -616,6 +616,9 @@ fn a_rename_leaves_the_program_as_it_was() {
         let text = format!("type P = ($x: u32, y: u32)\nfunc f(p: P) -> u32 {{ {body} }}\n");
         assert_eq!(renamed(&text, "k"), unsure("x"), "{body}");
     }
+    // (a result is a field to who calls its function)
+    let text = "func f() -> ($n: u32) {\n  n = 1\n}\nfunc g() -> u32 {\n  let a = f().n +\n  return 1\n}\n";
+    assert_eq!(renamed(text, "k"), unsure("n"));
     let text = "func $help(a: u32) -> u32 => a + 1\nfunc f(comptime n: u32, a: u32) -> u32 => a.help() + n\n";
     assert_eq!(renamed(text, "k"), unsure("help"));
     // (the word of a type is the type)

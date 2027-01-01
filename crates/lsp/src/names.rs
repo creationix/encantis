@@ -55,12 +55,26 @@ impl Known {
         places
     }
 
+    /// Whether it is written as a member or a label, and whether it is
+    /// written alone. A result is both: a variable of its function, and a
+    /// field to who calls that.
+    fn written_as(&self, document: &Document) -> (bool, bool) {
+        let mut field = false;
+        document.reading().ast.every(&mut |part| {
+            if let Part::Field(Field { name: Some(name), .. }) = part {
+                field |= name.span.start == self.declared;
+            }
+        });
+        let alone = document.names().kind(self.declared) != Some(Kind::Field);
+        (field || !alone, alone)
+    }
+
     /// Whether the name is also written where it is not known what it is: in
     /// what does not read, or as a member or a label of a value that is
     /// refused. Then not all that it stands for can be told.
     fn is_unsure(&self, document: &Document) -> bool {
         let (source, text) = (document.source(), self.text.as_str());
-        let field = document.names().kind(self.declared) == Some(Kind::Field);
+        let (field, alone) = self.written_as(document);
         let tokens = document.tokens();
         // (`test` and `assert` are names but where they start something)
         let mut starts = BTreeSet::new();
@@ -76,7 +90,7 @@ impl Known {
             // and the variable of its name
             let called = member && is(Some(i + 1), P::LParen);
             let both = label && (is(Some(i + 2), P::Comma) || is(Some(i + 2), P::RParen));
-            if (member || label) != field && !called && !both {
+            if !(if member || label { field } else { alone }) && !called && !both {
                 return false;
             }
             let mut here = document.names().all.iter().filter(|name| name.at.start == token.span.start).peekable();
@@ -208,15 +222,8 @@ pub fn rename(document: &Document, params: &Value) -> Result<Value, String> {
 /// by the name it has.
 pub fn goes_out(document: &Document, params: &Value) -> Option<String> {
     let known = Known::at(document, params)?;
-    // (a result is a variable of its function, and a field to who calls it)
-    let mut field = false;
-    document.reading().ast.every(&mut |part| {
-        if let Part::Field(Field { name: Some(name), .. }) = part {
-            field |= name.span.start == known.declared;
-        }
-    });
-    let kind = document.names().kind(known.declared);
-    (field || matches!(kind, Some(Kind::Field | Kind::Type | Kind::Variant))).then_some(known.text)
+    let (field, _) = known.written_as(document);
+    (field || matches!(document.names().kind(known.declared), Some(Kind::Type | Kind::Variant))).then_some(known.text)
 }
 
 /// Whether the host knows every global by the name that it did.
