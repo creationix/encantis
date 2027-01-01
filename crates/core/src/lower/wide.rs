@@ -267,7 +267,8 @@ impl FuncLower<'_> {
         if let (ExprKind::At { address, offset, .. }, true) = (&e.kind, n < has && !self.as_released) {
             let accesses = self.limb_accesses(n);
             let address = self.address(address);
-            return self.load_accesses(&accesses, true, true, address, *offset);
+            let loaded = self.load_accesses(&accesses, true, true, address, *offset);
+            return self.all_of_expr(e, loaded);
         }
         let limbs = self.values(e);
         self.fewer(limbs, has, n)

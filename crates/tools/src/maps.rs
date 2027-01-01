@@ -267,7 +267,11 @@ pub fn check<'a>(cases: impl Iterator<Item = &'a Case>, modes: usize, oracle: Op
                 }
             }
             let (Ok(read), Ok(code)) = (read(&mapped.map), functions(&wasm)) else { continue };
-            for instruction in code.iter().flat_map(|f| f.named()) {
+            let names = function_names(&build).unwrap_or_default();
+            let imports = names.len() - code.len().min(names.len());
+            let named = code.iter().zip(names.iter().skip(imports));
+            let own = named.filter(|(_, name)| !name.as_deref().is_some_and(is_added)).map(|(function, _)| function);
+            for instruction in own.flat_map(|f| f.named()) {
                 *if read.at(instruction.at).is_some() { &mut tally.placed } else { &mut tally.nowhere } += 1;
             }
         }
@@ -276,14 +280,15 @@ pub fn check<'a>(cases: impl Iterator<Item = &'a Case>, modes: usize, oracle: Op
 }
 
 /// The calls of a module, as the compiler writes it, that are not at a name
-/// that is called in the source, and what can trap that is not at the
-/// operator that does. Not those of a function that the host's edge puts
-/// around another.
+/// that is called in the source, or at the operator that the compiler calls a
+/// function for, and what can trap that is not at the operator that does. Not
+/// those of a function that the host's edge puts around another, or that the
+/// compiler adds.
 fn stray(wasm: &[u8], map: &str, names: &[Option<String>]) -> Vec<String> {
     let (Ok(map), Ok(code)) = (read(map), functions(wasm)) else { return Vec::new() };
     let (printed, imports) = (printed(wasm), names.len() - code.len().min(names.len()));
     let name = |n: usize| names.get(n).and_then(Option::as_deref).unwrap_or("");
-    let own = code.iter().zip(imports..).filter(|(_, n)| !name(*n).ends_with("%entry"));
+    let own = code.iter().zip(imports..).filter(|(_, n)| !name(*n).ends_with("%entry") && !is_added(name(*n)));
     let own = own.flat_map(|(function, n)| {
         let before = std::iter::once(None).chain(function.named().map(|i| printed.get(&i.at)));
         function.named().zip(before).map(move |(i, before)| (i.at, before, n))
@@ -301,11 +306,59 @@ fn stray(wasm: &[u8], map: &str, names: &[Option<String>]) -> Vec<String> {
         }
         let called = name(line.strip_prefix("call ")?.parse().ok()?);
         let said = map.place(at).map(|place| (map.name(place), map.text(place)));
-        let right = said.as_ref().is_some_and(|((name, rest), _)| !name.is_empty() && rest.starts_with('('));
+        let right = said.as_ref().is_some_and(|((name, rest), _)| !name.is_empty() && rest.starts_with('('))
+            || map.place(at).is_some_and(|place| computes_there(called, &map, place));
         let text = || said.map_or("nowhere".to_string(), |(_, text)| text.chars().take(40).collect());
         (!right && !called.ends_with("%host")).then(|| format!("{} calls {called} at {}", name(n), text()))
     });
     strays.collect()
+}
+
+/// Whether a function is one that the compiler adds for an operation on wide
+/// integers: nothing in it is in the source.
+fn is_added(name: &str) -> bool {
+    name.starts_with("__w") || name == "__mul_hi"
+}
+
+/// Whether what the compiler calls such a function for is at a place: its
+/// operator, a cast, or an assignment.
+fn computes_there(called: &str, read: &Read, place: [usize; 3]) -> bool {
+    const OPERATORS: [(&str, &str); 16] = [
+        ("add", "+"),
+        ("sub", "-"),
+        ("mul", "*"),
+        ("and", "&"),
+        ("or", "|"),
+        ("xor", "^"),
+        ("shl", "<<"),
+        ("shr_u", ">>"),
+        ("rotl", "<<<"),
+        ("rotr", ">>>"),
+        ("eq", "=="),
+        ("ne", "!="),
+        ("lt_u", "<"),
+        ("gt_u", ">"),
+        ("le_u", "<="),
+        ("ge_u", ">="),
+    ];
+    let Some((_, op)) = called.strip_prefix("__w").and_then(|called| called.split_once('_')) else { return false };
+    let text = read.from(place);
+    let assigned = |by: Option<&str>| {
+        read.tree(place).is_some_and(|(ast, at)| {
+            ast.stmts.iter().filter(|stmt| stmt.span.start == at).any(|stmt| match &stmt.kind {
+                StmtKind::Assign { op: AssignOp::Op(op), .. } => by.is_none_or(|by| by == op.text()),
+                StmtKind::Assign { .. } => by.is_none(),
+                _ => false,
+            })
+        })
+    };
+    match op {
+        "neg" => text.starts_with('-'),
+        "not" => text.starts_with('~'),
+        "store" => assigned(None),
+        _ if op.starts_with("sext_") => ["to", "as"].contains(&read.name(place).0),
+        _ => OPERATORS.iter().any(|&(name, by)| name == op && (text.starts_with(by) || assigned(Some(by)))),
+    }
 }
 
 /// The places of a program's calls by the name of what each calls, and of
