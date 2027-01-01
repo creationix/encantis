@@ -182,6 +182,10 @@ pub fn check<'a>(cases: impl Iterator<Item = &'a Case>, modes: usize, oracle: Op
                 }
             };
             tally.maps += 1;
+            if mode.is_none() {
+                let names = function_names(&build).unwrap_or_default();
+                tally.lines.extend(stray(&wasm, &mapped.map, &names).into_iter().map(|why| format!("{}: {why}", case.id())));
+            }
             tally.lines.extend(wrong(&wasm, &mapped).into_iter().map(|why| format!("{} {key}: {why}", case.id())));
             let theirs = row.flatten().and_then(|row| row.get(key));
             if let Some(theirs) = theirs {
@@ -205,6 +209,24 @@ pub fn check<'a>(cases: impl Iterator<Item = &'a Case>, modes: usize, oracle: Op
         }
     }
     tally
+}
+
+/// The calls of a module, as the compiler writes it, that are not at a name
+/// that is called in the source, but for those of a function that the host's
+/// edge puts around another.
+fn stray(wasm: &[u8], map: &str, names: &[Option<String>]) -> Vec<String> {
+    let (Ok(map), Ok(code)) = (read(map), functions(wasm)) else { return Vec::new() };
+    let (printed, imports) = (printed(wasm), names.len() - code.len().min(names.len()));
+    let name = |n: usize| names.get(n).and_then(Option::as_deref).unwrap_or("");
+    let own = code.iter().zip(imports..).filter(|(_, n)| !name(*n).ends_with("%entry"));
+    let calls = own.flat_map(|(function, n)| function.named().map(move |i| (i.at, n))).filter_map(|(at, n)| {
+        let called = name(printed.get(&at)?.strip_prefix("call ")?.parse().ok()?);
+        let said = map.place(at).map(|place| (map.name(place), map.text(place)));
+        let right = said.as_ref().is_some_and(|((name, rest), _)| !name.is_empty() && rest.starts_with('('));
+        let text = || said.map_or("nowhere".to_string(), |(_, text)| text.chars().take(40).collect());
+        (!right && !called.ends_with("%host")).then(|| format!("{} calls {called} at {}", name(n), text()))
+    });
+    calls.collect()
 }
 
 /// The places of a program's calls by the name of what each calls, and of
