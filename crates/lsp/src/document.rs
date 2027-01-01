@@ -5,7 +5,7 @@ use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 use encantis_core::data::lay_out;
-use encantis_core::diag::{Diagnostic, Severity};
+use encantis_core::diag::{Diagnostic, Fix, Severity};
 use encantis_core::order::sort_by_key;
 use encantis_core::sema::hir::Builtin;
 use encantis_core::sema::names::{Declared, Kind, Named, Names, Thing};
@@ -196,7 +196,8 @@ impl Document {
         self.said().iter().map(|diagnostic| self.diagnostic(diagnostic)).collect()
     }
 
-    /// What mends the diagnostics that a part of the text is about.
+    /// What mends the diagnostics that a part of the text is about, where it
+    /// leaves no error.
     pub fn code_actions(&self, params: &Value) -> Value {
         let place = |end: &str| params.pointer(&format!("/range/{end}")).and_then(|at| self.text.offset(at)).map(|(at, _)| at as u32);
         let (Some(from), Some(to)) = (place("start"), place("end")) else { return json!([]) };
@@ -215,7 +216,12 @@ impl Document {
             let same = |one: &&Value| one["message"] == shown["message"] && one["range"]["start"] == shown["range"]["start"];
             let of: Vec<&Value> =
                 params.pointer("/context/diagnostics").and_then(Value::as_array).into_iter().flatten().filter(same).collect();
-            for (i, fix) in said.fixes.iter().enumerate() {
+            // (a range may need that the number is no larger, as the index
+            // of an array does)
+            let errors = |document: &Document| document.said().iter().filter(|said| said.severity != Severity::Warning).count();
+            let whole = Span::new(0, self.source().len() as u32);
+            let mends = |fix: &&Fix| errors(&self.with(fix.written(self.source(), whole))) <= errors(self);
+            for (i, fix) in said.fixes.iter().filter(mends).enumerate() {
                 let edits = fix.edits.iter().map(|(at, new)| json!({ "range": self.text.range(*at), "newText": new }));
                 let edits: Vec<Value> = edits.collect();
                 let mut action = json!({ "title": fix.title, "kind": "quickfix", "diagnostics": of, "edit": edits });

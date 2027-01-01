@@ -816,6 +816,13 @@ fn a_warning_is_mended() {
     assert_eq!(actions[0], ("Widen to u32 first".to_string(), "0:31-0:31 \"(\", 0:32-0:32 \" as u32)\"".to_string()));
     assert_eq!(actions[1], ("Keep the wrap, as u8".to_string(), "0:31-0:31 \"(\", 0:36-0:36 \") as u8\"".to_string()));
     assert_eq!(asked("$export func f(a: u8) -> u8 => a * a\n", "codeAction", more), Ok(json!([])));
+    // A mend that the program is refused with is none
+    let text = "export func f(xs: *[256]u32, a: u8, b: u8) -> u32 { let i: u32 = $a + b  return xs[i] }\n";
+    let at = text.find('$').unwrap();
+    let at = json!({ "start": { "line": 0, "character": at }, "end": { "line": 0, "character": at } });
+    let actions = asked(text, "codeAction", json!({ "range": at, "context": { "diagnostics": [] } })).unwrap();
+    let titles: Vec<&str> = actions.as_array().unwrap().iter().map(|action| action["title"].as_str().unwrap()).collect();
+    assert_eq!(titles, ["Keep the wrap, as u8"]);
 }
 
 /// The names that are offered at the `$` of a text, by their `sortText`.

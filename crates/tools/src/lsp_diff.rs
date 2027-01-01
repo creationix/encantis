@@ -282,7 +282,7 @@ fn differ(out: &mut Vec<Difference>, why: Option<&'static str>, ours: &Value, th
 }
 
 /// The offset of a place, in a text of lines that end at `\n`.
-fn offset(text: &str, place: &Value) -> usize {
+pub(crate) fn offset(text: &str, place: &Value) -> usize {
     let number = |name: &str| place[name].as_u64().unwrap_or(0) as usize;
     let line: usize = text.split_inclusive('\n').take(number("line")).map(str::len).sum();
     let mut units = 0;
