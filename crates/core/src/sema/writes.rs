@@ -1439,6 +1439,14 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether a captured variable may have been assigned between the
+    /// declaration of the nested function and a place in it that reads it:
+    /// each of its registers is written by the function or after it.
+    pub(super) fn assigned_since(&self, name: &str, count: u32) -> bool {
+        let Some(Capturing { own, later: Some(later), .. }) = &self.capturing else { return true };
+        !(0..count).any(|index| own.says(name, index, 1) == Answer::No && later.touches(name, index) == Answer::No)
+    }
+
     /// A deferred call starts: it reads each variable as it is where the
     /// block is left.
     pub(super) fn freeze(&mut self) {
@@ -1622,6 +1630,29 @@ export {f}
             let [seen, unseen] = said(f);
             assert!(seen.len() == 1 && seen[0].starts_with("runtime index on *mut [12]u8 requires"), "{f}: {seen:?}");
             assert_eq!(unseen, [UNSEEN], "{f}");
+        }
+    }
+
+    /// The declaration that an error suggests for a copy is right only of a
+    /// variable that keeps it: not where the nested function, or what
+    /// follows it, assigns the variable whole.
+    #[test]
+    fn a_captured_variable_that_is_assigned_since_is_not_called_a_copy() {
+        let said = |of: &str| {
+            let source = format!(
+                "export memory\nfunc h(a: *[2]u32) -> u32 => a[0]\nexport func f(p: *([2]u32, u32)) -> u32 {{ let w = p.0  {of} }}\n"
+            );
+            compile(&source, Options::default()).diagnostics.into_iter().map(|d| d.message).collect::<Vec<_>>()
+        };
+        let error = "argument 1: cannot assign [2]u32 to *[2]u32";
+        let copy = format!("{error}: w is a copy of p.0; for its address, write let w = &p.0");
+        assert_eq!(said("func g() -> u32 => h(w)  return g()"), [&*copy]);
+        for since in [
+            "func g() -> u32 => h(w)  w = [1, 2]  return g()",
+            "func g() -> u32 => h(w)  let t = 0:u32  while t < 9 { t += g()  w = [t, t] }  return t",
+            "func g() -> u32 { let first = h(w)  w = [1, 2]  return first }  return g() + g()",
+        ] {
+            assert_eq!(said(since), [error], "{since}");
         }
     }
 

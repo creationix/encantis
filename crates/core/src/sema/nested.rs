@@ -407,7 +407,9 @@ impl<'a> Checker<'a> {
         let outer = self.outer.last().expect("a function to capture from");
         let variable = &outer.locals[theirs.0 as usize];
         let (name, ty) = (variable.name.clone(), variable.ty);
-        let copy = outer.copies.get(&theirs).cloned();
+        // (one that is assigned since is no copy of that)
+        let count = self.types().count(ty) as u32;
+        let copy = outer.copies.get(&theirs).filter(|_| !self.assigned_since(&name, count)).cloned();
         let assigned = match &outer.state {
             None => true,
             Some(state) => state.has(theirs),
