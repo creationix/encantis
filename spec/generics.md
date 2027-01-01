@@ -6235,6 +6235,20 @@ data u = [1:u8, 2, 3, 4, 5, 6, 7, 8]
 test "the length that is the name alone decides" { assert d(u as *U([4]u8, 4)) + e(u as *U([4]u8, 4)) + h(k4) == 12 }
 ```
 
+The literals of a declaration are measured by the number too, also those of an array that one is picked from.
+
+```ents
+func only(comptime n: u32, c: i16) -> *[n]i16 => &[c]
+func either(comptime n: u32, c: i16) -> [n]i16 => [[c], [1]][1]
+test "one" { assert only(1, 7).*[0] == 7 && either(1, 7)[0] == 1 }
+```
+
+```ents known-bug=#1068
+func pick(comptime n: u32, c: i16) -> *[n]i16 => [&[c], &[1]][1]
+func among(comptime n: u32, c: i16) -> *[1]*[n]i16 => [&[(&[c], "ab").0], &[&[1]]][1]
+test "one" { assert pick(1, 7).*[0] == 1 && among(1, 7).*[0].*[0] == 1 }
+```
+
 ### Rejected at the declaration
 
 Each of these is one mistake and one error.
