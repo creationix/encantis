@@ -148,11 +148,12 @@ jobs:
           bun-version-file: .bun-version
       - run: bun install --frozen-lockfile
       - run: cargo build --release -p encantis-tools
-      # Two files take longer than a part of all the others: they make half of
-      # their programs here, which is still more than the 50 of a line. The
-      # released compiler's own job runs all of them
+      # Three files make fewer programs here, still more than the 50 of a
+      # line: two take longer than a part of all the others, and one that runs
+      # into its time limit would give another sample each time. The released
+      # compiler's own job runs all of them
       - name: Write down the programs
-        run: GENERIC_NUMBERS=75 GENERIC_DECLARED=60 sh crates/tools/test-texts.sh "$RUNNER_TEMP/texts" ${{ matrix.part }} 4
+        run: GENERIC_NUMBERS=75 GENERIC_DECLARED=60 NONE_PROGRAMS=60 sh crates/tools/test-texts.sh "$RUNNER_TEMP/texts" ${{ matrix.part }} 4
       - name: Compare with the TypeScript compiler
         shell: bash   # with pipefail
         run: |
