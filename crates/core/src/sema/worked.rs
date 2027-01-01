@@ -7,7 +7,7 @@
 use super::check::Checker;
 use super::consts::{self, Const, Float};
 use super::expr::wrap;
-use super::hir::{Builtin, Conversion, DataId, Expr, ExprKind, Ty};
+use super::hir::{Builtin, Claim, Conversion, DataId, Expr, ExprKind, Ty};
 use super::types::{TyId, TyKind, ValType};
 use crate::diag::Diagnostic;
 use crate::span::Span;
@@ -128,6 +128,20 @@ impl Held {
         }
     }
 
+    /// Whether an operator that computes one of these always has a result,
+    /// with `by` the constant on its right: a shift is by a constant, and a
+    /// division of integers by one that is not 0, nor the -1 that the least
+    /// number has no quotient by.
+    fn takes(self, op: BinOp, by: Option<&BigInt>) -> bool {
+        match op {
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => true,
+            BinOp::Shl | BinOp::Shr => by.is_some(),
+            BinOp::Div | BinOp::Rem if !matches!(self, Held::Int { .. }) => true,
+            BinOp::Div | BinOp::Rem => by.is_some_and(|n| !n.is_zero() && *n != BigInt::from(-1)),
+            _ => false,
+        }
+    }
+
     fn float(self, number: f64) -> Const {
         Const::Float(Float::computed(match self {
             Held::F32 => consts::widen_f32(consts::narrow_f64(number)),
@@ -188,13 +202,7 @@ impl<'a> Checker<'a> {
                     Worked::Number(Const::Int(n)) => Some(n),
                     _ => None,
                 };
-                let taken = match op {
-                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => true,
-                    BinOp::Shl | BinOp::Shr => by.is_some(),
-                    BinOp::Div | BinOp::Rem if !matches!(held, Held::Int { .. }) => true,
-                    BinOp::Div | BinOp::Rem => by.is_some_and(|n| !n.is_zero() && *n != BigInt::from(-1)),
-                    _ => false,
-                };
+                let taken = held.takes(*op, by);
                 taken.then_some(Worked::Binary(*op, a, b, held))
             }
             ExprKind::Builtin(builtin @ (Builtin::Min | Builtin::Max), operands) => {
@@ -203,16 +211,48 @@ impl<'a> Checker<'a> {
             ExprKind::Builtin(Builtin::Abs, operands) => Some(Worked::Abs(of(&operands[0])?, held)),
             // (a float has no integer of every type)
             ExprKind::Convert(Conversion::Widen | Conversion::Convert, a) => {
-                let from = match a.ty {
-                    Ty::Is(ty) => self.held_as(ty)?,
-                    Ty::Lit(_) => return None,
-                };
-                let whole = matches!((from, held), (Held::F32 | Held::F64, Held::Int { .. }));
-                (!whole).then_some(Worked::Convert(of(a)?, held))
+                self.converts(a, held).then(|| of(a).map(|a| Worked::Convert(a, held)))?
             }
             ExprKind::Promised { value, .. } => self.worked(value),
             _ => None,
         }
+    }
+
+    /// Whether nothing has to run for a number, by the rules of `worked`,
+    /// which it does not compute: each part is looked at once, however
+    /// deep addresses and the lengths beside them lie in one another.
+    pub(super) fn settled(&self, value: &Expr) -> bool {
+        let Ty::Is(ty) = value.ty else { return self.constant_value(value).is_some() };
+        let Some(held) = self.held_as(ty) else { return false };
+        match &value.kind {
+            ExprKind::Neg(a) | ExprKind::Complement(a) => self.settled(a),
+            ExprKind::ShrExact(a, b) => self.settled(a) && self.settled(b),
+            ExprKind::Binary(op, a, b) => {
+                let by = match b.number() {
+                    Some(Const::Int(n)) => Some(n),
+                    _ => None,
+                };
+                held.takes(*op, by.as_ref()) && self.settled(a) && self.settled(b)
+            }
+            ExprKind::Builtin(Builtin::Min | Builtin::Max | Builtin::Abs, operands) => operands.iter().all(|e| self.settled(e)),
+            ExprKind::Convert(Conversion::Widen | Conversion::Convert, a) => self.converts(a, held) && self.settled(a),
+            ExprKind::Promised { value, claim, .. } => match claim {
+                // (one that is not below its bound is an error before the
+                // program runs)
+                Claim::Below(_) => self.settled(value),
+                // (that one is 0 is seen where it runs, in a test build)
+                Claim::NotZero => matches!(self.constant_value(value), Some(Const::Int(n)) if !n.is_zero()),
+                _ => false,
+            },
+            _ => self.constant_value(value).is_some() || self.static_address(value).is_some(),
+        }
+    }
+
+    /// Whether a number is another type's with no trap: a float has no
+    /// integer of every type.
+    fn converts(&self, from: &Expr, to: Held) -> bool {
+        let Ty::Is(from) = from.ty else { return false };
+        self.held_as(from).is_some_and(|from| !matches!((from, to), (Held::F32 | Held::F64, Held::Int { .. })))
     }
 
     /// The numbers a register of a type holds: an address is one of 32 bits.

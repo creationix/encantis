@@ -3440,6 +3440,28 @@ runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if 
 runtime index on *mut [12]u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
 ```
 
+## The length of a slice made by its names
+
+The length is what is written as `len`, whichever of the two is written first.
+
+```ents
+func a(p: [*]u8, n: u32) -> u8 {
+  let s: []u8 = (len: n, ptr: p)
+  let i = p as u32
+  assert i > 0
+  return s[i - 1]
+}
+func b() -> u8 {
+  let s: []u8 = (len: 4, ptr: 100 as [*]u8)
+  return s[50]
+}
+```
+
+```errors
+runtime index on []u8 requires 'if let' or '??' (as in xs[i] ?? v, or if let x = xs[i] { ... })
+index 50 on []u8 requires 'if let' or '??': a slice's length is only known at run time
+```
+
 ## The length of a slice is a register of its variable
 
 An assignment to `s.len` or `s.ptr` writes that register of the variable `s`, and no memory. What a nested function, a deferred call or a loop knows of the slice's length ends at an assignment to `s.len`, and what it has read through the slice at one to `s.ptr`, which leaves the length as it is.
