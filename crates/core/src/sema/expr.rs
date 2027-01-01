@@ -2946,7 +2946,9 @@ impl<'a> Checker<'a> {
             let numbers = self.types().param(to).map(|(_, class)| class.and_then(Class::numbers).unwrap_or_default());
             let out = numbers.unwrap_or(std::slice::from_ref(&to)).iter().find_map(|&to| {
                 self.types().int_range(to)?;
-                let fits = |f: &Float| BigInt::from_f64(f.value.trunc()).is_some_and(|n| consts::int_fits(self.types(), &n, to));
+                // (a number that is known is held to the range by itself)
+                let within = if value.known().is_some() { self.types().base(to) } else { to };
+                let fits = |f: &Float| consts::truncated_fits(self.types(), f, within);
                 values.iter().find(|f| !fits(f)).map(|out| (out.value, to))
             });
             if let Some((out, to)) = out {
