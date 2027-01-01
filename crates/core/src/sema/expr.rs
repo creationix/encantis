@@ -258,20 +258,16 @@ impl<'a> Checker<'a> {
     pub(super) fn string_as_values(&mut self, e: ExprId, want: TyId, prefix: &str) -> Option<Expr> {
         let around = self.string_prefix.clone();
         let prefix = if prefix.is_empty() { around.as_str() } else { prefix };
-        let ast = self.ast;
-        let mut inner = self.ungrouped(e);
-        while let ast::ExprKind::Annotation { expr, .. } = &ast.expr(inner).kind {
-            inner = self.ungrouped(*expr);
-        }
-        let ast::ExprKind::Str(written) = &ast.expr(inner).kind else { return None };
+        // (one that has its type written on it is refused as of that type)
+        let written = self.untyped_string(e)?;
         let bytes = match *self.types().held(want) {
-            TyKind::Slice { of, .. } => of,
+            TyKind::Slice { of, .. } | TyKind::Many { to: of, .. } => of,
             TyKind::Pointer { to, .. } if matches!(self.types().kind(to), TyKind::Array { .. }) => to,
             TyKind::Array { .. } | TyKind::Bool if self.laid_in.is_some() => want,
             _ => return None,
         };
         let why = self.string_as_values_text(bytes)?;
-        let span = ast.expr(e).span;
+        let span = self.ast.expr(e).span;
         self.error(span.start, format!("{prefix}{why}"));
         self.string_size(written.len(), want, span, prefix);
         Some(Expr::error(span))

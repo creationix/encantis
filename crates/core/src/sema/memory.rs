@@ -654,6 +654,8 @@ impl<'a> Checker<'a> {
             if let (ExprKind::Data(id), &TyKind::Pointer { to, .. }, None) = (&value.kind, self.types().kind(value.ty()), want) {
                 let id = *id;
                 let bytes = self.place_at(value.clone(), to, value.span);
+                // (with the type that is written on it, if one is)
+                let written = self.ungrouped(operand);
                 self.open_literals.insert(id, Rc::new(Open { id, value: bytes, written }));
             }
             // (and what is wrong with one that is a slice is said there)
@@ -1110,7 +1112,11 @@ impl<'a> Checker<'a> {
         match self.types().held(want).clone() {
             TyKind::Array { len, elem } if listed && !cell => self.laid_in_place(e, len, elem, want, shown, prefix),
             // (a string for a row: its bytes are the row's elements)
-            TyKind::Array { .. } if self.string_bytes(e).is_some() && self.filled(want).is_some() => {
+            TyKind::Array { .. }
+                if self.string_bytes(e).is_some()
+                    && self.filled(want).is_some()
+                    && (self.untyped_string(e).is_some() || self.string_as_values_text(want).is_none()) =>
+            {
                 if let Some(refused) = self.string_as_values(e, want, prefix) {
                     return refused;
                 }
@@ -1279,7 +1285,7 @@ impl<'a> Checker<'a> {
                 // but among integers of more than one byte)
                 let strings = |part: &Expr| {
                     self.types().int(elem).is_none()
-                        && elements.iter().any(|&e| ast.expr(e).span == part.span && self.string_bytes(e).is_some())
+                        && elements.iter().any(|&e| ast.expr(e).span == part.span && self.untyped_string(e).is_some())
                 };
                 let counted = parts.iter().filter(|part| part.is_error()).all(strings);
                 let refused = parts.iter().any(Expr::is_error);
@@ -1376,6 +1382,14 @@ impl<'a> Checker<'a> {
             inner = self.ungrouped(*expr);
         }
         match &ast.expr(inner).kind {
+            ast::ExprKind::Str(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+
+    /// The same of a string that has no type written on it.
+    pub(super) fn untyped_string(&self, e: ExprId) -> Option<&'a [u8]> {
+        match &self.ast.expr(self.ungrouped(e)).kind {
             ast::ExprKind::Str(bytes) => Some(bytes),
             _ => None,
         }
@@ -1484,8 +1498,38 @@ impl<'a> Checker<'a> {
 
     fn laid_member(&mut self, element: ExprId, elem: TyId) -> Vec<Expr> {
         let span = self.ast.expr(element).span;
-        let among = self.string_bytes(element).and_then(|bytes| self.string_among(bytes, elem, span));
-        among.unwrap_or_else(|| vec![self.laid(element, elem, elem)])
+        let untyped = self.untyped_string(element).is_some();
+        // (one that has its type written on it is a value of that type, but
+        // among bytes, where it is its own)
+        let bytes = |string: &&[u8]| untyped || (!string.is_empty() && matches!(self.types().int(elem), Some((8, _))));
+        if let Some(among) = self.string_bytes(element).filter(bytes).and_then(|bytes| self.string_among(bytes, elem, span)) {
+            return among;
+        }
+        if let Some(why) = untyped.then(|| self.string_behind(elem)).flatten() {
+            let prefix = self.string_prefix.clone();
+            self.error(super::expr::ungrouped_span(self.source, span).start, format!("{prefix}{why}"));
+            return vec![Expr::error(span)];
+        }
+        vec![self.laid(element, elem, elem)]
+    }
+
+    /// Why a string is no element that is an address, and what to write.
+    /// None where it may be one, or where its bytes lie in an array.
+    fn string_behind(&self, elem: TyId) -> Option<String> {
+        let types = self.types();
+        match *types.held(elem) {
+            TyKind::Slice { of, .. } | TyKind::Many { to: of, .. } => self.string_as_values_text(of),
+            TyKind::Pointer { to, .. } if !types.is_array(to) => self.string_as_values_text(to).or_else(|| {
+                if types.takes_pointer(to) {
+                    let holds = if matches!(types.held(to), TyKind::Slice { .. }) { "slice" } else { "address" };
+                    let elem = self.show(elem);
+                    return Some(format!("cannot assign a string literal to {elem}: write & before it, for a cell that holds its {holds}"));
+                }
+                let part = types.is_float(to).then_some(to).or_else(|| types.no_bytes(to));
+                part.map(|part| super::expr::string_as_other_text(&self.show(part)))
+            }),
+            _ => None,
+        }
     }
 
     /// A string written among elements of a type: as many of them as it has
@@ -2170,6 +2214,12 @@ impl<'a> Checker<'a> {
     /// slice or an address: a cell that holds the string as one.
     fn string_cell(&mut self, value: Expr, holds: TyId, prefix: &str) -> Expr {
         let span = value.span;
+        // (in the cell it is the string by itself, with no `&` before it)
+        if matches!(*self.types().held(holds), TyKind::Pointer { to, .. } if !self.types().is_array(to)) {
+            let (from, to) = (self.show_ty(&value.ty), self.show(holds));
+            self.error(span.start, format!("{prefix}cannot assign {from} to {to}"));
+            return Expr::error(span);
+        }
         let value = self.coerce(value, holds, prefix);
         if value.is_error() {
             return value;
@@ -3092,6 +3142,11 @@ impl<'a> Checker<'a> {
         if let Some((Some(id), more)) = self.static_address(&value) {
             return Some(Lay::Address(id, more));
         }
+        // (so is a part of a tuple written out that has registers of its
+        // own, where nothing runs for the others: as in a global)
+        if let Some(part) = self.field_alone(&value).filter(|part| self.initial_values(part, &mut Vec::new())) {
+            return self.lay_of(part.clone(), at, top, stores);
+        }
         // (a none is zeros, also one that is the range of data or the
         // address of an element that is not there)
         if self.static_none(&value) {
@@ -3142,11 +3197,6 @@ impl<'a> Checker<'a> {
                 let count = parts.len();
                 let elements = top && matches!(self.types().kind(ty), TyKind::Array { .. });
                 let field_of: Vec<usize> = match &order {
-        // (so is a part of a tuple written out that has registers of its
-        // own, where nothing runs for the others: as in a global)
-        if let Some(part) = self.field_alone(&value).filter(|part| self.initial_values(part, &mut Vec::new())) {
-            return self.lay_of(part.clone(), at, top, stores);
-        }
                     None => (0..count).collect(),
                     Some(order) => {
                         let mut field_of = vec![0; count];
@@ -3613,10 +3663,27 @@ impl<'a> Checker<'a> {
         if self.program.data[id.0 as usize].name.is_some() {
             return Err(value);
         }
-        let Some(bytes) = self.strings.get(&id).cloned() else { return Err(value) };
         let written = self.open_literals.get(&id).map(|open| open.written);
         let span = self.string_span(id, value.span);
-        if let Some(refused) = written.and_then(|written| self.string_as_values(written, want, prefix)) {
+        let Some(bytes) = self.strings.get(&id).cloned() else {
+            // (one that has its type written on it, after `&`, is given to
+            // what the pointer points to, as any other is)
+            let typed = |&e: &ExprId| self.string_bytes(e).is_some() && self.untyped_string(e).is_none();
+            return match *self.types().held(want) {
+                TyKind::Pointer { to, .. }
+                    if written.as_ref().is_some_and(typed) && !self.types().is_array(to) && !self.types().takes_pointer(to) =>
+                {
+                    let (from, to) = (self.show_ty(&value.ty), self.show(to));
+                    let at = self.open_literals.get(&id).map_or(span, |open| open.value.span);
+                    self.error(at.start, format!("{prefix}cannot assign {from} to {to}"));
+                    Ok(Expr::error(span))
+                }
+                _ => Err(value),
+            };
+        };
+        // (after `&` it is the address of bytes, and no bools by itself)
+        let behind = self.types().takes_pointer(want);
+        if let Some(refused) = written.filter(|_| behind).and_then(|written| self.string_as_values(written, want, prefix)) {
             return Ok(refused);
         }
         // (the empty string has nothing to write: the empty slice is `[]`)
@@ -3648,6 +3715,11 @@ impl<'a> Checker<'a> {
             }
             _ => return Err(value),
         };
+        if let Some(why) = self.string_as_values_text(given) {
+            self.error(span.start, format!("{prefix}{why}"));
+            self.string_size(bytes.len(), want, span, prefix);
+            return Ok(Expr::error(span));
+        }
         let mut filled = given;
         while let TyKind::Array { elem, .. } = *self.types().kind(filled) {
             filled = elem;
@@ -3664,7 +3736,7 @@ impl<'a> Checker<'a> {
         };
         let bits = match self.types().int(filled) {
             Some((bits, _)) if !slice || bits == 8 => u64::from(bits),
-            _ if slice && (number || fields || matches!(self.types().kind(filled), TyKind::Bool)) => {
+            _ if slice && (number || fields) => {
                 let (to, elements) = (self.show(want), self.show(filled));
                 let example = if number { " ([1, 2, 3])" } else { "" };
                 self.error(
@@ -4425,6 +4497,17 @@ impl<'a> Checker<'a> {
                     }
                     continue;
                 }
+                // (a generic type says it of what it is given, behind the
+                // address that the data is)
+                TypeKind::Apply { .. } => {
+                    let was = std::mem::replace(&mut self.needs, Need::Behind);
+                    let made = self.silently(|checker| checker.resolve_type(ty));
+                    self.needs = was;
+                    return match self.types().kind(made) {
+                        TyKind::Array { len, .. } => Some(len.clone()),
+                        _ => None,
+                    };
+                }
                 _ => return None,
             };
             let (said, silent) = (self.diagnostics.len(), self.silent.len());
@@ -4497,17 +4580,6 @@ impl<'a> Checker<'a> {
             Ty::Is(_) => index.number(),
         }
     }
-                // (a generic type says it of what it is given, behind the
-                // address that the data is)
-                TypeKind::Apply { .. } => {
-                    let was = std::mem::replace(&mut self.needs, Need::Behind);
-                    let made = self.silently(|checker| checker.resolve_type(ty));
-                    self.needs = was;
-                    return match self.types().kind(made) {
-                        TyKind::Array { len, .. } => Some(len.clone()),
-                        _ => None,
-                    };
-                }
 
     /// An index as it is used: an integer of at most 32 bits.
     fn index_value(&mut self, of: TyId, index: ExprId) -> Option<Expr> {

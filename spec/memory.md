@@ -12811,6 +12811,64 @@ data all: *[2][2]u8 = "abcd"
 test "rows" { assert rows.len == 2 && rows[1][0] == 'c' && all[1][1] == 'd' }
 ```
 
+Where an element of an array that is laid out is an address, the string is none of what lies there, and the error says what to write.
+
+```ents
+type Named = (name: []u8, n: u32)
+type Padded = extern (a: u8, n: u32)
+enum Kind { Plain, Of(u8) }
+data slices: []*[]u8 = ["ab"]
+data addresses: *[2]**u8 = ["ab"; 2]
+data named: []*Named = ["ab"]
+data padded: []*Padded = ["ab"]
+data floats: []*f32 = ["ab"]
+data kinds: []*Kind = ["ab"]
+data flags: [][*]bool = ["ab"]
+func cells() -> []?*[]u8 => &["ab", none]
+```
+
+```errors
+cannot assign a string literal to *[]u8: write & before it, for a cell that holds its slice
+cannot assign a string literal to **u8: write & before it, for a cell that holds its address
+cannot use a string literal as []u8 — a string's bytes fill integers
+cannot use a string literal as Padded — a string's bytes fill integers
+cannot use a string literal as f32 — a string's bytes fill integers
+cannot use a string literal as Kind values
+cannot use a string literal as bools
+cannot assign a string literal to ?*[]u8: write & before it, for a cell that holds its slice
+```
+
+Bytes are no bools and no variants wherever the string stands.
+
+```ents
+enum Kind { Plain, Of(u8) }
+func flags() -> [*]bool => "ab"
+func kinds() -> [*]Kind => "ab"
+func element() -> [1][]bool => ["ab"]
+func part() -> ([]Kind, u8) => ("ab", 1)
+func branch(c: bool) -> []bool => if c { "ab" } else { &[true] }
+```
+
+```errors
+cannot use a string literal as bools
+cannot use a string literal as Kind values
+cannot use a string literal as bools
+cannot use a string literal as Kind values
+cannot use a string literal as bools
+```
+
+`&"ab"` for a cell that holds the address of something else is a string where the cell holds that.
+
+```ents
+func cell() -> **u8 => &"ab"
+func typed() -> *u32 => &"ab":*[2]u8
+```
+
+```errors
+cannot assign *[2]u8 to *u8
+cannot assign *[2]u8 to u32
+```
+
 ## A cast to a range of a number the compiler knows
 
 A wrong promise about a constant is an error in every build (2.2, Ranged Integers). What is worked out from an address of data is such a constant: it is known once the data is laid out. So is a number that a cast alone makes something else.
