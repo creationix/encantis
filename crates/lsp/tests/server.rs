@@ -3,7 +3,7 @@
 //! repository (`spec --lsp`); here is what that one doesn't do, or does in
 //! another way.
 
-use encantis_lsp::Server;
+use encantis_lsp::{Server, FIND_FILES};
 use serde_json::{json, Value};
 
 const URI: &str = "file:///w/main.ents";
@@ -463,6 +463,11 @@ fn formatting_writes_the_text_anew_where_it_changes() {
 /// What is answered about the place in a text that is marked with a `$`, or
 /// why nothing is.
 fn asked(text: &str, method: &str, more: Value) -> Result<Value, String> {
+    asked_beside(&[], text, method, more)
+}
+
+/// The same, in a workspace that has other files too.
+fn asked_beside(files: &[(&str, &str)], text: &str, method: &str, more: Value) -> Result<Value, String> {
     let at = text.find('$').expect("a place");
     let mut client = Client::with(&text.replacen('$', "", 1));
     let line = text[..at].rsplit('\n').next().unwrap();
@@ -470,6 +475,12 @@ fn asked(text: &str, method: &str, more: Value) -> Result<Value, String> {
     let mut params = json!({ "textDocument": { "uri": URI }, "position": line });
     params.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap_or_default());
     let mut said = client.request(&format!("textDocument/{method}"), params);
+    while said[0]["method"].is_string() {
+        let read = |question: &Value| files.iter().find(|(uri, _)| question["params"]["uri"] == *uri).map(|(_, text)| *text);
+        let list: Vec<&str> = files.iter().map(|(uri, _)| *uri).filter(|uri| uri.starts_with("file:///w/")).collect();
+        let answer = |question: &Value| if question["method"] == FIND_FILES { json!(list) } else { json!(read(question)) };
+        said = said.iter().flat_map(|question| client.answer(question, answer(question))).collect();
+    }
     match said[0]["error"]["message"].as_str() {
         Some(why) => Err(why.to_string()),
         None => Ok(said[0]["result"].take()),
@@ -486,6 +497,11 @@ fn places(found: &Value) -> Vec<String> {
 /// The edits of a rename at the `$` of a text.
 fn renamed(text: &str, new: &str) -> Result<Vec<String>, String> {
     asked(text, "rename", json!({ "newName": new })).map(|edit| places(&edit["changes"][URI]))
+}
+
+/// The same in a workspace that has other files, or why there are none.
+fn renamed_beside(files: &[(&str, &str)], text: &str, new: &str) -> Result<Vec<String>, String> {
+    asked_beside(files, text, "rename", json!({ "newName": new })).map(|edit| places(&edit["changes"][URI]))
 }
 
 fn hover(text: &str) -> String {
@@ -621,6 +637,53 @@ fn a_rename_leaves_the_program_as_it_was() {
     // (`b` is declared nowhere)
     let text = "func f($a: u32) -> u32 => a + b\n";
     assert_eq!(why(text, "b"), "'b' is a name here already: renamed to it, some of its uses would mean another thing");
+}
+
+/// The server writes in one file. What another file calls by the same name
+/// gets no other name here.
+#[test]
+fn a_rename_leaves_no_other_file_behind() {
+    const LIB: &str = "file:///w/lib.ents";
+    const APP: &str = "file:///w/app.ents";
+    let text = "export type P = (x: u32, y: u32)\nexport enum Shape { Dot, Line(tip: P) }\ntype Own = (x: u32)\n\
+                export func make(x: u32) -> (at: P, n: u32) => ((x, x), x)\nexport func own(o: Own) -> u32 => o.x\n";
+    let at = |place: &str| text.replacen(place, &format!("${place}"), 1);
+    let app = "import \"./main\" (\"P\" \"Shape\" \"Line\" \"make\")\nfunc f(x: u32) -> u32 {\n  let made = make(x)\n  \
+               return made.n + made.at.x\n}\nfunc g(p: P) -> Shape => Line(tip: p)\n";
+    let alone = "in this file alone, app.ents would not check: ";
+    for (place, why) in
+        [("x: u32, y", "no field 'x' on type P"), ("P = ", ""), ("Shape", ""), ("Line", ""), ("tip: P", ""), ("at: P", ""), ("n: u32)", "")]
+    {
+        let new = if place.starts_with(|c: char| c.is_ascii_uppercase()) { "K" } else { "k" };
+        let said = renamed_beside(&[(APP, app)], &at(place), new);
+        assert!(said.is_err_and(|said| said.contains(&format!("renamed to '{new}' {alone}")) && said.contains(why)), "{place}");
+        // (and where nothing imports it, it has it)
+        assert!(renamed_beside(&[(APP, "func f(x: u32) -> u32 => x\n")], &at(place), new).is_ok(), "{place}");
+    }
+    // What another file has no name of is renamed, and so is what is
+    // exported by the name it has
+    assert_eq!(renamed_beside(&[(APP, app)], &at("x: u32)\nexport func make"), "k").unwrap(), ["2:12-2:13 \"k\"", "4:36-4:37 \"k\""]);
+    assert_eq!(renamed_beside(&[(APP, app)], &at("own(o"), "k").unwrap(), ["4:7-4:7 \"\\\"own\\\" \"", "4:12-4:15 \"k\""]);
+    // A file that is imported through another one, one that is in no folder
+    // of the workspace, and one that does not compile
+    let mid = "import \"./main\" \"make\" func make(x: u32) -> (at: (x: u32, y: u32), n: u32)\nexport func top() -> u32 => make(1).n\n";
+    let app = "import \"./lib\" \"top\" func top() -> u32\nfunc f() -> u32 => top()\n";
+    let why = renamed_beside(&[(APP, app), (LIB, mid)], &at("n: u32)"), "k").unwrap_err();
+    assert!(why.contains(" would not check: "), "{why}");
+    let text = "import \"../o/own\" \"area\" func area(r: R) -> u32\ntype R = ($w: u32, h: u32)\nfunc f() -> u32 => area((2, 3))\n";
+    let own = [("file:///o/own.ents", "export func area(r: (w: u32, h: u32)) -> u32 => r.w * r.h\n")];
+    let why = renamed_beside(&own, text, "k").unwrap_err();
+    assert!(why.starts_with("renamed to 'k' in this file alone, main.ents would not check: "), "{why}");
+    let text = "export type P = ($x: u32, y: u32)\n";
+    let why = |app: &str| renamed_beside(&[(APP, app)], text, "k");
+    let unsure = "'x' is also written in app.ents, and app.ents is refused: unknown identifier 'nope'";
+    assert_eq!(why("import \"./main\" (\"P\")\nfunc f(p: P) -> u32 => p.x + nope\n"), Err(unsure.to_string()));
+    assert!(why("import \"./main\" (\"P\")\nfunc f(p: P) -> u32 => nope\n").is_ok());
+    // (the tests of a file are its own too)
+    assert!(why("import \"./main\" (\"P\")\ntest \"t\" {\n  let p: P = (1, 2)\n  assert p.x == 1\n}\n").is_err());
+    // What the host knows a global by is made of the names of its fields
+    let why = why("import \"./main\" (\"P\")\nexport global size: P = (1, 2)\n").unwrap_err();
+    assert_eq!(why, "renamed to 'k', the global that the host knows as 'size_x' would be 'size_k'");
 }
 
 /// A single value may have a name in its type, which is that of no field.

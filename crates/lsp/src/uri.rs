@@ -26,6 +26,19 @@ pub fn imported(document: &str, path: &str) -> Option<String> {
     Some(format!("{}/{}", &document[..root], parts.join("/")))
 }
 
+/// The path that a URI ends in, as it is not encoded, and what is before it:
+/// the scheme and the place the path is at.
+pub fn path(uri: &str) -> Option<(&str, String)> {
+    let after = uri.find("://")? + 3;
+    let (root, path) = uri.split_at(after + uri[after..].find('/')?);
+    Some((root, decoded(path.split(['?', '#']).next()?)))
+}
+
+/// The URI of a path.
+pub fn at(root: &str, path: &str) -> String {
+    root.to_string() + &path.split('/').map(encoded).collect::<Vec<_>>().join("/")
+}
+
 /// A name as a part of a URI's path.
 pub fn encoded(name: &str) -> String {
     let plain = |b: u8| b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@".contains(&b);
@@ -66,5 +79,8 @@ mod tests {
         assert_eq!(decoded("file:///c%3A/my%20dir/%C3%A9.ents"), "file:///c:/my dir/é.ents");
         assert_eq!(decoded("50%/%zz%"), "50%/%zz%");
         assert_eq!(decoded(&encoded("a #1?%.ents")), "a #1?%.ents");
+        assert_eq!(path("file:///my%20dir/a%23.ents?x"), Some(("file://", "/my dir/a#.ents".to_string())));
+        assert_eq!(at("file://", "/my dir/a#.ents"), "file:///my%20dir/a%23.ents");
+        assert_eq!(path("untitled:Untitled-1"), None);
     }
 }

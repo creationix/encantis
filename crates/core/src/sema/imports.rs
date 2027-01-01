@@ -179,7 +179,7 @@ impl<'a> Checker<'a> {
             return Of::File(file);
         }
         if import.items.first().is_some_and(|first| first.span == item.span) {
-            self.unsupported(span, "an import of another file");
+            self.unsupported(span, "reading an imported file here");
         }
         Of::Nothing
     }

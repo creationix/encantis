@@ -138,7 +138,12 @@ impl Opened {
         params.as_object_mut().expect("params").extend(more.as_object().cloned().unwrap_or_default());
         let of = if method.ends_with("Calls") { "callHierarchy" } else { "textDocument" };
         let method = format!("{of}/{method}");
-        let sent = self.server.handle(json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }));
+        let mut sent = self.server.handle(json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }));
+        // (it asks for the files that the document imports: there is none)
+        while sent.first().is_some_and(|one| one["method"].is_string()) {
+            let none = |asked: Value| json!({ "jsonrpc": "2.0", "id": asked["id"], "result": null });
+            sent = sent.into_iter().flat_map(|asked| self.server.handle(none(asked))).collect();
+        }
         sent.into_iter().next().unwrap_or_default()
     }
 

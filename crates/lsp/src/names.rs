@@ -6,10 +6,12 @@ use std::collections::{BTreeSet, HashMap};
 
 use encantis_core::diag::{Diagnostic, Severity};
 use encantis_core::order::sort_by_key;
-use encantis_core::sema::hir::{Builtin, Imported};
+use encantis_core::sema::hir::{Builtin, Imported, Program};
 use encantis_core::sema::names::{Kind, Named, Thing};
 use encantis_core::span::Span;
-use encantis_core::syntax::ast::{Decl, DeclKind, ExprKind, ImportItem, ImportKind, Pattern, PatternElem, PatternKind, Stmt, StmtKind};
+use encantis_core::syntax::ast::{
+    Decl, DeclKind, ExprKind, Field, ImportItem, ImportKind, Pattern, PatternElem, PatternKind, Stmt, StmtKind,
+};
 use encantis_core::syntax::lexer::{is_ident_char, lex, Tok, Token, P};
 use encantis_core::syntax::parser::is_primitive;
 use encantis_core::syntax::walk::Part;
@@ -197,17 +199,37 @@ pub fn rename(document: &Document, params: &Value) -> Result<Value, String> {
     }
     let after = document.with(text);
     means_the_same(document, &after, &edits, name, new)?;
-    let (before, after) = (host_names(document), host_names(&after));
-    if let Some((before, after)) = before.iter().zip(&after).find(|(before, after)| before != after) {
-        return Err(format!("renamed to '{new}', the global that the host knows as '{before}' would be '{after}'"));
-    }
+    same_for_the_host(&document.compiled().program, &after.compiled().program, new)?;
     Ok(edits.iter().map(|(at, written)| json!({ "range": document.text.range(*at), "newText": written })).collect())
+}
+
+/// The name at a place, where another file may have it too: that of a field,
+/// a type or a variant. Anything else that is exported goes on being exported
+/// by the name it has.
+pub fn goes_out(document: &Document, params: &Value) -> Option<String> {
+    let known = Known::at(document, params)?;
+    // (a result is a variable of its function, and a field to who calls it)
+    let mut field = false;
+    document.reading().ast.every(&mut |part| {
+        if let Part::Field(Field { name: Some(name), .. }) = part {
+            field |= name.span.start == known.declared;
+        }
+    });
+    let kind = document.names().kind(known.declared);
+    (field || matches!(kind, Some(Kind::Field | Kind::Type | Kind::Variant))).then_some(known.text)
+}
+
+/// Whether the host knows every global by the name that it did.
+pub fn same_for_the_host(before: &Program, after: &Program, new: &str) -> Result<(), String> {
+    match host_names(before).iter().zip(&host_names(after)).find(|(before, after)| before != after) {
+        Some((before, after)) => Err(format!("renamed to '{new}', the global that the host knows as '{before}' would be '{after}'")),
+        None => Ok(()),
+    }
 }
 
 /// The names by which the host knows the globals: one of several values has a
 /// name for each, made from the names of its fields.
-fn host_names(document: &Document) -> Vec<String> {
-    let program = &document.compiled().program;
+fn host_names(program: &Program) -> Vec<String> {
     let exported = program.globals.iter().filter_map(|global| Some((global, global.export.as_ref()?)));
     let imported = program.imports.iter().filter_map(|import| match import.what {
         Imported::Global(id) => Some((&program.globals[id.0 as usize], &import.name)),
