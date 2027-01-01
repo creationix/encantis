@@ -115,10 +115,16 @@ fn answer(request: &Value) -> Value {
         folders.filter_map(|uri| path_of(uri.as_str()?)).for_each(|folder| list(&folder, &mut found));
         found.iter().map(|path| Value::from(uri_of(path))).collect()
     } else {
-        let bytes = params["uri"].as_str().and_then(path_of).and_then(|path| std::fs::read(path).ok());
-        bytes.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).into()
+        params["uri"].as_str().and_then(path_of).and_then(|path| read(&path)).into()
     };
     json!({ "jsonrpc": "2.0", "id": request["id"], "result": result })
+}
+
+/// A file, with its own URI, where links are followed.
+fn read(path: &Path) -> Option<Value> {
+    let bytes = std::fs::read(path).ok()?;
+    let is = std::fs::canonicalize(path).ok()?;
+    Some(json!({ "text": String::from_utf8_lossy(&bytes), "uri": uri_of(&is) }))
 }
 
 /// The path of a `file:` URI: `file:///a`, and on Windows `file:///c:/a` and
@@ -133,7 +139,9 @@ fn path_of(uri: &str) -> Option<PathBuf> {
 
 fn uri_of(path: &Path) -> String {
     let path = path.to_string_lossy();
-    let path = if cfg!(windows) { path.replace('\\', "/") } else { path.into_owned() };
+    // (what Windows calls a path whose links are followed)
+    let path = path.trim_start_matches(r"\\?\");
+    let path = if cfg!(windows) { path.replace('\\', "/") } else { path.to_string() };
     let parts: Vec<String> = path.split('/').map(encoded).collect();
     let path = parts.join("/");
     match path.strip_prefix("//") {

@@ -31,11 +31,14 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use serde_json::{json, Value};
 
 use document::Document;
+use encantis_core::load::Given;
+use others::{Files, Imports};
 use outline::Kind;
 use text::Encoding;
 
 /// The two requests the server makes: `{ folders }` in and a list of URIs
-/// out, and `{ uri }` in and a text or null out.
+/// out, and `{ uri }` in and `{ text, uri }` or null out. That second URI is
+/// the file's own, where links are followed.
 pub const FIND_FILES: &str = "encantis/findFiles";
 pub const READ_FILE: &str = "encantis/readFile";
 
@@ -82,7 +85,8 @@ struct Request {
     method: String,
     params: Value,
     files: Option<Vec<String>>,
-    texts: BTreeMap<String, Option<String>>,
+    /// What was read, by the URIs it was asked for by
+    texts: BTreeMap<String, Option<Given>>,
     /// The questions not answered yet, by the ids they went out with
     waits_for: BTreeMap<u64, Question>,
 }
@@ -354,7 +358,9 @@ impl Server {
                 request.files = Some(listed.map(String::from).collect());
             }
             Question::Text(uri) => {
-                request.texts.insert(uri, result.as_str().map(String::from));
+                let said = |what: &str| result[what].as_str().map(String::from);
+                let file = said("text").map(|text| Given { text, is: said("uri").unwrap_or(uri.clone()) });
+                request.texts.insert(uri, file);
             }
         }
         if request.waits_for.is_empty() {
@@ -392,6 +398,11 @@ impl Server {
         // A document that is not open is answered for as an empty one
         let empty = (Value::Null, Document::new(uri, String::new(), self.encoding));
         let (version, document) = self.documents.get(uri).unwrap_or(&empty);
+        let program = match request.method.as_str() {
+            "textDocument/prepareRename" | "textDocument/rename" => self.in_its_program(request, document)?,
+            _ => None,
+        };
+        let document = program.as_ref().unwrap_or(document);
         let mut answer = about(document, &request.params).map_err(|why| Stop::Error(Code::RequestFailed, why))?;
         match request.method.as_str() {
             "textDocument/rename" if !answer.is_null() => {
@@ -408,6 +419,48 @@ impl Server {
         Ok(answer)
     }
 
+    /// Some files with all that they import, and the open ones: each as it is
+    /// open, or as it was read.
+    fn files(&self, request: &Request, root: &str, from: &[String]) -> Result<(Files, Imports), Stop> {
+        let here = |uri: &str| uri::path(uri).filter(|(other, _)| *other == root).map(|(_, path)| path);
+        let mut files = Files::new();
+        for (uri, file) in &request.texts {
+            let Some(path) = here(uri) else { continue };
+            let is = |file: &Given| here(&file.is).unwrap_or(path.clone());
+            let file = file.as_ref().map(|file| Given { text: file.text.clone(), is: is(file) });
+            files.insert(path, file);
+        }
+        let read: BTreeSet<String> = files.keys().cloned().collect();
+        // (one that is open may have no file yet, or is read by a link)
+        let mut open: Vec<String> = Vec::new();
+        for (path, document) in self.documents.iter().filter_map(|(uri, (_, document))| Some((here(uri)?, document))) {
+            let text = document.source().to_string();
+            let is = files.get(&path).and_then(Option::as_ref).map_or(path.clone(), |file| file.is.clone());
+            files.values_mut().flatten().filter(|file| file.is == is).for_each(|file| file.text = text.clone());
+            files.insert(path.clone(), Some(Given { text, is }));
+            open.push(path);
+        }
+        let imports = others::imports(&files);
+        let wanted = others::reached(&imports, from.iter().chain(&open).map(String::as_str));
+        let unread = wanted.iter().filter(|path| !read.contains(**path));
+        let unread: Vec<Question> = unread.map(|path| Question::Text(uri::at(root, path))).collect();
+        match unread.is_empty() {
+            true => Ok((files, imports)),
+            false => Err(Stop::Needs(unread)),
+        }
+    }
+
+    /// The document with the files that it imports, where it imports any. A
+    /// name of it may be one of theirs.
+    fn in_its_program(&self, request: &Request, document: &Document) -> Result<Option<Document>, Stop> {
+        let Some((root, own)) = uri::path(&document.uri) else { return Ok(None) };
+        if others::imported(&document.reading().ast, &own).is_empty() {
+            return Ok(None);
+        }
+        let (files, _) = self.files(request, root, &[])?;
+        Ok(Some(document.beside(own, files)))
+    }
+
     /// Refuses a rename that would leave another file behind: of the open
     /// documents as they are open, of the workspace's other files, and of
     /// what these import.
@@ -419,18 +472,8 @@ impl Server {
             None if self.folders.is_empty() => &[],
             None => return Err(Stop::Needs(vec![Question::Files])),
         };
-        let here = |uri: &str| uri::path(uri).filter(|(other, _)| *other == root).map(|(_, path)| path);
-        let read = request.texts.iter().map(|(uri, text)| (uri, text.as_deref()));
-        let open = self.documents.iter().map(|(uri, (_, document))| (uri, Some(document.source())));
-        let files: others::Files = read.chain(open).filter_map(|(uri, text)| Some((here(uri)?, text))).collect();
-        let imports = others::imports(&files);
-        let imported = imports.values().flatten().cloned();
-        let wanted: BTreeSet<String> = listed.iter().filter_map(|uri| here(uri)).chain(imported).collect();
-        let unread = wanted.iter().filter(|path| !files.contains_key(*path));
-        let unread: Vec<Question> = unread.map(|path| Question::Text(uri::at(root, path))).collect();
-        if !unread.is_empty() {
-            return Err(Stop::Needs(unread));
-        }
+        let listed = listed.iter().filter_map(|uri| uri::path(uri)).filter(|(other, _)| *other == root).map(|(_, path)| path);
+        let (files, imports) = self.files(request, root, &listed.collect::<Vec<_>>())?;
         let written = edits.as_array().into_iter().flatten().rev();
         let changes: Vec<Value> = written.map(|edit| json!({ "range": edit["range"], "text": edit["newText"] })).collect();
         let new = request.params["newName"].as_str().unwrap_or_default();
@@ -469,8 +512,8 @@ impl Server {
             if found.len() >= MOST_SYMBOLS {
                 break;
             }
-            if let Some(Some(text)) = request.texts.get(uri) {
-                search(&Document::new(uri, text.clone(), self.encoding), &query, &mut found);
+            if let Some(Some(file)) = request.texts.get(uri) {
+                search(&Document::new(uri, file.text.clone(), self.encoding), &query, &mut found);
             }
         }
         Ok(Value::Array(found))

@@ -7,12 +7,12 @@ use std::collections::{BTreeSet, HashMap};
 use encantis_core::diag::{Diagnostic, Severity};
 use encantis_core::order::sort_by_key;
 use encantis_core::sema::hir::{Builtin, Imported, Program};
-use encantis_core::sema::names::{Kind, Named, Thing};
+use encantis_core::sema::names::{Declared, Kind, Named, Names, Thing};
 use encantis_core::span::Span;
 use encantis_core::syntax::ast::{
-    Decl, DeclKind, ExprKind, Field, ImportItem, ImportKind, Name, Pattern, PatternElem, PatternKind, Stmt, StmtKind,
+    Decl, DeclKind, ExprKind, Field, ImportItem, ImportKind, Pattern, PatternElem, PatternKind, Stmt, StmtKind,
 };
-use encantis_core::syntax::lexer::{is_ident_char, lex, Tok, Token, P};
+use encantis_core::syntax::lexer::{is_ident_char, lex, Tok, P};
 use encantis_core::syntax::parser::is_primitive;
 use encantis_core::syntax::walk::Part;
 use serde_json::{json, Value};
@@ -59,52 +59,84 @@ impl Known {
     /// written alone. A result is both: a variable of its function, and a
     /// field to who calls that.
     fn written_as(&self, document: &Document) -> (bool, bool) {
-        let mut field = false;
-        document.reading().ast.every(&mut |part| {
-            if let Part::Field(Field { name: Some(name), .. }) = part {
-                field |= name.span.start == self.declared;
-            }
-        });
         let alone = document.names().kind(self.declared) != Some(Kind::Field);
-        (field || !alone, alone)
+        (!alone || fields(document).contains(&self.declared), alone)
     }
 
-    /// Whether the name is also written where it is not known what it is: in
-    /// what does not read, or as a member or a label of a value that is
-    /// refused. Then not all that it stands for can be told.
-    fn is_unsure(&self, document: &Document) -> bool {
-        let (source, text) = (document.source(), self.text.as_str());
+    /// A place that writes the name where it is not known what it is. Then
+    /// not all that it stands for can be told. A member or a label there may
+    /// be a field, or `x.f(a)` the call of a function; anything else stands
+    /// alone.
+    fn unsure(&self, document: &Document) -> Option<u32> {
         let (field, alone) = self.written_as(document);
-        let tokens = document.tokens();
-        // (`test` and `assert` are names but where they start something)
-        let mut starts = BTreeSet::new();
-        document.reading().ast.every(&mut |part| {
-            if let Part::Decl(Decl { kind: DeclKind::Test(_), span }) | Part::Stmt(Stmt { kind: StmtKind::Assert(_), span }) = part {
-                starts.insert(span.start);
-            }
-        });
-        let is = |i: Option<usize>, p: P| i.and_then(|i| tokens.get(i)).is_some_and(|token| token.kind == Tok::P(p));
-        let unsure = |(i, token): (usize, &Token)| {
-            let (member, label) = (is(i.checked_sub(1), P::Dot), is(Some(i + 1), P::Colon));
-            // `x.f(a)` may be the call `f(x, a)`, and `x:` alone is a field
-            // and the variable of its name
-            let called = member && is(Some(i + 1), P::LParen);
-            let both = label && (is(Some(i + 2), P::Comma) || is(Some(i + 2), P::RParen));
-            if !(if member || label { field } else { alone }) && !called && !both {
-                return false;
-            }
-            let mut here = document.names().all.iter().filter(|name| name.at.start == token.span.start).peekable();
-            here.peek().is_none() && !is_primitive(text) || (field || member) && here.any(|name| name.thing == Thing::Unknown)
-        };
-        let written = |(_, token): &(usize, &Token)| token.span.text(source) == text && !starts.contains(&token.span.start);
-        // (in what does not read, what stands in a string or a comment may be
-        // outside of it once its end is written)
-        let bytes = source.as_bytes();
-        let word = |at: usize| !is_ident_char(bytes[at - 1]) && !bytes.get(at + text.len()).copied().is_some_and(is_ident_char);
-        let hidden = |at: usize| word(at) && tokens.binary_search_by_key(&at, |token| token.span.start as usize).is_err();
-        let hides = |span: &Span| span.text(source).match_indices(text).any(|(at, _)| at > 0 && hidden(span.start as usize + at));
-        tokens.iter().enumerate().filter(written).any(unsure) || document.broken().iter().any(hides)
+        let primitive = is_primitive(&self.text);
+        // (`u8` in `head(u8, xs)` is the type, if that is what `head` takes)
+        let either = primitive && document.wrong().is_some();
+        writes(document, &self.text).into_iter().find(|&at| {
+            let member = document.before(at).is_some_and(|dot| dot.kind == Tok::P(P::Dot));
+            let called = || document.after(at + self.text.len() as u32).is_some_and(|next| next.kind == Tok::P(P::LParen));
+            let may_be = |name: &&Named| {
+                if name.label {
+                    field
+                } else if member {
+                    field || called()
+                } else {
+                    alone
+                }
+            };
+            let mut here = document.names().all.iter().filter(|name| name.at.start == at).peekable();
+            either && at != self.declared
+                || here.peek().is_none() && !primitive
+                || here.any(|name| name.thing == Thing::Unknown && may_be(&name))
+        })
     }
+}
+
+/// The names that are written as those of fields, by their places.
+fn fields(document: &Document) -> BTreeSet<u32> {
+    let mut found = BTreeSet::new();
+    document.reading().ast.every(&mut |part| {
+        if let Part::Field(Field { name: Some(name), .. }) = part {
+            found.insert(name.span.start);
+        }
+    });
+    found
+}
+
+/// Every place of a document that writes a word, and where it may: in what
+/// does not read, and behind a quote or a `/*` that is not closed yet, which
+/// ends where the next one does.
+fn writes(document: &Document, word: &str) -> BTreeSet<u32> {
+    let (source, reading) = (document.source(), document.reading());
+    let end = source.len() as u32;
+    // (`test` and `assert` are names but where they start something)
+    let mut starts = BTreeSet::new();
+    reading.ast.every(&mut |part| {
+        if let Part::Decl(Decl { kind: DeclKind::Test(_), span }) | Part::Stmt(Stmt { kind: StmtKind::Assert(_), span }) = part {
+            starts.insert(span.start);
+        }
+    });
+    let tokens = reading.tokens.iter().filter(|token| token.span.text(source) == word).map(|token| token.span.start);
+    let mut found: BTreeSet<u32> = tokens.filter(|at| !starts.contains(at)).collect();
+    // (one in the quotes of an import is no token)
+    let named = document.names().all.iter().take_while(|name| name.at.end <= end);
+    found.extend(named.filter(|name| document.named(name.at) == word).map(|name| name.at.start));
+    let mut hides = document.broken();
+    let may_be_two = |comment: &&Span| comment.text(source).strip_prefix("/*").is_some_and(|rest| rest.contains("/*"));
+    hides.extend(reading.comments.iter().filter(may_be_two));
+    // (from an open quote on, strings and code have changed places)
+    let over_lines = reading.tokens.iter().find(|token| token.span.text(source).contains('\n'));
+    if let Some(open) = over_lines.filter(|_| document.wrong().is_some()) {
+        let line = source[..open.span.start as usize].rfind('\n').map_or(0, |end| end as u32 + 1);
+        hides.push(Span::new(line, end));
+    }
+    let apart = |byte: Option<&u8>| !byte.copied().is_some_and(is_ident_char);
+    let whole = |at: usize| apart(source.as_bytes()[..at].last()) && apart(source.as_bytes().get(at + word.len()));
+    for hidden in hides {
+        let inside = hidden.text(source).match_indices(word).map(|(at, _)| hidden.start as usize + at);
+        found.extend(inside.filter(|&at| whole(at)).map(|at| at as u32).filter(|at| !starts.contains(at)));
+    }
+    found
 }
 
 pub fn definition(document: &Document, params: &Value) -> Value {
@@ -114,7 +146,7 @@ pub fn definition(document: &Document, params: &Value) -> Value {
 }
 
 pub fn references(document: &Document, params: &Value) -> Value {
-    let Some(known) = Known::at(document, params).filter(|known| !known.is_unsure(document)) else { return Value::Null };
+    let Some(known) = Known::at(document, params).filter(|known| known.unsure(document).is_none()) else { return Value::Null };
     let declared = params.pointer("/context/includeDeclaration") == Some(&json!(true));
     let places = known.places().into_iter().filter(|at| declared || at.start != known.declared);
     places.map(|at| json!({ "uri": document.uri, "range": document.text.range(at) })).collect()
@@ -127,7 +159,7 @@ pub fn highlights(document: &Document, params: &Value) -> Value {
     if let Some(group) = document.place(params).and_then(|at| branches::group(document, at)) {
         return group.into_iter().map(|at| shown(at, TEXT)).collect();
     }
-    let Some(known) = Known::at(document, params).filter(|known| !known.is_unsure(document)) else { return Value::Null };
+    let Some(known) = Known::at(document, params).filter(|known| known.unsure(document).is_none()) else { return Value::Null };
     let written = written(document);
     // (`(x:, y:) = p` writes the variable, and reads the field)
     let read = |at: Span| known.all.iter().any(|name| name.at == at && name.label);
@@ -165,25 +197,23 @@ fn written(document: &Document) -> BTreeSet<u32> {
 
 // -------------------------------------------------------------------- rename
 
-/// The names that imports write alone. What each is, its file says.
-fn imported_alone(document: &Document) -> impl Iterator<Item = &Name> {
-    let mut names = Vec::new();
-    document.reading().ast.every(&mut |part| {
-        if let Part::Import(ImportItem { kind: ImportKind::Name(name), .. }) = part {
-            names.push(name);
-        }
-    });
-    names.into_iter()
-}
-
 /// The name that can be renamed at a place, or why it cannot be.
 fn renamed(document: &Document, params: &Value) -> Result<Option<Known>, String> {
     let Some(known) = Known::at(document, params) else { return Ok(None) };
     let name = &known.text;
-    if known.is_unsure(document) {
-        return Err(format!("'{name}' is also written where the text does not parse yet, or is refused"));
+    if let Some(file) = document.file_of(known.declared) {
+        return Err(format!("'{name}' is a name of {file}: rename it there"));
     }
-    if imported_alone(document).any(|name| name.span.start == known.declared) {
+    if let Some(at) = known.unsure(document) {
+        return Err(format!("'{name}' is also written at {}, and what it is there is not known{}", document.shown_at(at), why(document)));
+    }
+    let mut alone = false;
+    document.reading().ast.every(&mut |part| {
+        if let Part::Import(ImportItem { kind: ImportKind::Name(name), .. }) = part {
+            alone |= name.span.start == known.declared;
+        }
+    });
+    if alone {
         // (a capital may be an enum's, which has no other name anywhere)
         let own = match name.starts_with(|c: char| c.is_ascii_uppercase()) {
             true => String::new(),
@@ -193,6 +223,12 @@ fn renamed(document: &Document, params: &Value) -> Result<Option<Known>, String>
         return Err(format!("'{name}' {why}{own}"));
     }
     Ok(Some(known))
+}
+
+/// What keeps the compiler from seeing all of the program, behind what is not
+/// known for it.
+fn why(document: &Document) -> String {
+    document.wrong().map_or(String::new(), |wrong| format!(": {wrong}"))
 }
 
 pub fn prepare_rename(document: &Document, params: &Value) -> Result<Value, String> {
@@ -211,9 +247,23 @@ pub fn rename(document: &Document, params: &Value) -> Result<Value, String> {
     if new == name {
         return Ok(json!([]));
     }
-    if known.written_as(document).1 && imported_alone(document).any(|other| other.text == new) {
-        // (a def, which no variable may have the name of, or anything else)
-        return Err(format!("'{new}' is imported here by its name alone: choose another name"));
+    // Where the compiler sees all of the program, it says of the text that
+    // comes out whether the two names meet. Else the new one has to be new to
+    // the text, and no other field may have the old one: a value of the one's
+    // struct may be given to the other's.
+    if document.wrong().is_some() {
+        let why = why(document);
+        if let Some(&at) = writes(document, new).first() {
+            let at = document.shown_at(at);
+            return Err(format!("'{new}' is written here already, at {at}, and whether the two would meet is not known{why}"));
+        }
+        let fields = fields(document);
+        let field = |one: &&Declared| one.kind == Kind::Field || fields.contains(&one.at.start);
+        let mut others = document.names().declared.iter().filter(field).filter(|one| one.at.start != known.declared);
+        let other = others.find(|one| document.written_at(one.at) == name).filter(|_| known.written_as(document).0);
+        if let Some(at) = other.map(|other| document.shown_at(other.at.start)) {
+            return Err(format!("the '{name}' at {at} is another field, and whether the two have to have one name is not known{why}"));
+        }
     }
     let edits = edits(document, &known, new);
     let mut text = source.to_string();
@@ -341,17 +391,17 @@ fn means_the_same(before: &Document, after: &Document, edits: &[(Span, String)],
     if let Some(said) = added.or(refused.first().filter(|_| refused.len() > known.len())) {
         return Err(format!("renamed to '{new}', the program would not check: {}", said.message));
     }
-    if meaning(before) != meaning(after) {
+    if meaning(before.names()) != meaning(after.names()) {
         return Err(format!("'{new}' is a name here already: renamed to it, some of its uses would mean another thing"));
     }
     Ok(())
 }
 
-/// What each name of a text stands for, in order: what is declared is told
+/// What each name of a program stands for, in order: what is declared is told
 /// by which of the names declares it, and not by a place, which an edit
 /// before it moves.
-fn meaning(document: &Document) -> Vec<Thing> {
-    let mut names = document.names().all.clone();
+pub fn meaning(names: &Names) -> Vec<Thing> {
+    let mut names = names.all.clone();
     // (`x: new` has its two names in another order than `x:`)
     sort_by_key(&mut names, |name| name.label);
     let declares = |(i, name): (usize, &Named)| (name.thing == Thing::Declared(name.at.start)).then_some((name.thing, i as u32));

@@ -57,7 +57,9 @@ impl Editor<'_> {
         while said[0]["method"].is_string() {
             let answer = |asked: &Value| match asked["method"] == FIND_FILES {
                 true => json!([uri(0), uri(1)]),
-                false => (0..2).find(|&file| asked["params"]["uri"] == uri(file)).map_or(Value::Null, |file| json!(self.files[file].1)),
+                false => (0..2)
+                    .find(|&file| asked["params"]["uri"] == uri(file))
+                    .map_or(Value::Null, |file| json!({ "text": self.files[file].1, "uri": uri(file) })),
             };
             let answers: Vec<Value> = said.iter().map(|one| json!({ "jsonrpc": "2.0", "id": one["id"], "result": answer(one) })).collect();
             said = answers.into_iter().flat_map(|answer| self.server.handle(answer)).collect();

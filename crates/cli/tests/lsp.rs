@@ -169,6 +169,29 @@ fn the_files_of_a_workspace() {
     assert_eq!(found(&dir.join("out")), ["o", "p"]);
 }
 
+/// A file is one file, also where another imports it by a link to its folder.
+#[cfg(unix)]
+#[test]
+fn a_rename_finds_a_file_behind_a_link() {
+    let dir = workspace("link", &["real/geo.ents", "app.ents"]);
+    let geo = "export type Point = (x: u32, y: u32)\n";
+    std::fs::write(dir.join("real/geo.ents"), geo).unwrap();
+    std::fs::write(dir.join("app.ents"), "import \"./link/geo\" (\"Point\")\nfunc f(p: Point) -> u32 => p.x\n").unwrap();
+    std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
+    for folder in ["real", "link"] {
+        let mut client = Client::open(&dir);
+        let uri = uri(&dir.join(folder).join("geo.ents"));
+        let document = json!({ "uri": uri, "languageId": "encantis", "version": 1, "text": geo });
+        client.send(json!({ "method": "textDocument/didOpen", "params": { "textDocument": document } }));
+        client.next();
+        let position = json!({ "line": 0, "character": 21 });
+        let params = json!({ "textDocument": { "uri": uri }, "position": position, "newName": "k" });
+        client.send(json!({ "id": 1, "method": "textDocument/rename", "params": params }));
+        let why = "renamed to 'k' in this file alone, app.ents would not check: no field 'x' on type Point";
+        assert_eq!(client.next()["error"]["message"], why, "{folder}");
+    }
+}
+
 #[test]
 fn a_repository_in_a_folder_lists_its_own() {
     let files = ["one/a.ents", "one/out/b.ents", "one/clone/c.ents", "one/clone/out/d.ents", "two/e.ents"];

@@ -155,7 +155,7 @@ test('it asks for the files of the workspace, and finds what the pipe finds', on
   const files = readdirSync(folder, { recursive: true }).filter((name) => name.endsWith('.ents'))
   const answers = {
     'encantis/findFiles': () => files.map((name) => pathToFileURL(join(folder, name)).href),
-    'encantis/readFile': ({ uri }) => readFileSync(new URL(uri), 'utf8'),
+    'encantis/readFile': ({ uri }) => ({ text: readFileSync(new URL(uri), 'utf8'), uri }),
   }
   const found = []
   for (const client of [new Page(t), new Pipe(t)]) {

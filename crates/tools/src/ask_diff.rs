@@ -435,8 +435,8 @@ impl Asked<'_> {
             Some("test and assert are names where they start no statement (#993, 2)")
         } else if ours.is_null() && theirs["placeholder"].as_str().is_some_and(|name| Builtin::named(name).is_some()) {
             Some("a builtin has no other name, also beside a variable of its name (#993, 1)")
-        } else if refused(ours, "is also written where the text does not parse yet, or is refused") {
-            self.unsure(at)
+        } else if refused(ours, " is not known: ") {
+            Some("a rename is given where the compiler sees all that has the one name or the other")
         } else if ours.is_string() && theirs.is_string() {
             Some("a rename that is refused names the first of several errors")
         } else if refused(ours, "the global that the host knows as ") {

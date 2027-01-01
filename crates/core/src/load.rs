@@ -16,6 +16,7 @@ use crate::syntax::ast::{Ast, Decl, DeclKind, ImportDecl, StmtKind};
 use crate::syntax::{parse, SyntaxError};
 
 /// A file as the caller has it.
+#[derive(Clone, Debug)]
 pub struct Given {
     pub text: String,
     /// What the file is: two paths with one of these are one file, whose
@@ -53,6 +54,17 @@ pub struct File {
 pub struct LoadError {
     pub path: String,
     pub message: String,
+}
+
+impl LoadError {
+    /// It in one line: where a file does not parse, the message shows the
+    /// lines around the place.
+    pub fn short(&self) -> String {
+        match self.message.contains('\n') {
+            true => format!("{} does not parse", name_of(&self.path)),
+            false => self.message.clone(),
+        }
+    }
 }
 
 impl Sources {
@@ -290,6 +302,14 @@ impl Loader {
         }
     }
 
+    /// The same, of an entry that is there already, with its tree or what of
+    /// it reads.
+    pub fn from(entry: &str, file: Given, ast: Ast) -> Loader {
+        let mut loader = Loader::new(entry, true);
+        loader.put(entry, Some((file, Ok(ast))));
+        loader
+    }
+
     /// The paths of the files that are wanted now. None once the program is
     /// whole.
     pub fn wanted(&mut self) -> &[String] {
@@ -303,12 +323,21 @@ impl Loader {
 
     /// The file of a path that was asked for, or none where there is none.
     pub fn give(&mut self, path: &str, file: Option<Given>) {
+        // (one that is known is not parsed again)
+        let parsed = |file: Given| {
+            let parsed = if self.known.contains_key(&file.is) { Ok(Ast::default()) } else { parse(&file.text) };
+            (file, parsed)
+        };
+        let file = file.map(parsed);
+        self.put(path, file);
+    }
+
+    fn put(&mut self, path: &str, file: Option<(Given, Result<Ast, SyntaxError>)>) {
         self.wanted.retain(|wanted| wanted != path);
         let before = self.reads.len();
-        let read = file.map(|file| match self.known.get(&file.is) {
+        let read = file.map(|(file, parsed)| match self.known.get(&file.is) {
             Some(&read) => read,
             None => {
-                let parsed = parse(&file.text);
                 let tests = self.tests && path == self.entry;
                 let written = |import: &ImportDecl| (String::from_utf8_lossy(&import.module.bytes).into_owned(), import.module.span.start);
                 let imports = |ast: &Ast| imports_of(ast, &ast.decls, tests).into_iter().map(written).collect();

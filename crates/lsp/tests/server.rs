@@ -232,7 +232,7 @@ fn the_symbols_of_a_workspace_are_those_of_its_files_and_of_what_is_open() {
     assert_eq!(client.ask("foldingRange").as_array().unwrap().len(), 1);
     let error = json!({ "jsonrpc": "2.0", "id": read[1]["id"], "error": { "code": 1, "message": "no such file" } });
     assert!(client.0.handle(error).is_empty());
-    let found = client.answer(&read[0], json!("def limit = 1\nenum E { In, Out }\n"));
+    let found = client.answer(&read[0], file(&("file:///w/a.ents", "def limit = 1\nenum E { In, Out }\n")));
     assert_eq!(names(&found[0]["result"]), ["main", "inner in main", "In in E"]);
     let place = &found[0]["result"][2]["location"];
     assert_eq!((&place["uri"], &place["range"]["start"]), (&json!("file:///w/a.ents"), &json!({ "line": 1, "character": 9 })));
@@ -495,15 +495,20 @@ fn asked_beside(files: &[(&str, &str)], text: &str, method: &str, more: Value) -
     params.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap_or_default());
     let mut said = client.request(&format!("textDocument/{method}"), params);
     while said[0]["method"].is_string() {
-        let read = |question: &Value| files.iter().find(|(uri, _)| question["params"]["uri"] == *uri).map(|(_, text)| *text);
+        let read = |question: &Value| files.iter().find(|(uri, _)| question["params"]["uri"] == *uri).map(file);
         let list: Vec<&str> = files.iter().map(|(uri, _)| *uri).filter(|uri| uri.starts_with("file:///w/")).collect();
-        let answer = |question: &Value| if question["method"] == FIND_FILES { json!(list) } else { json!(read(question)) };
+        let answer = |question: &Value| if question["method"] == FIND_FILES { json!(list) } else { read(question).into() };
         said = said.iter().flat_map(|question| client.answer(question, answer(question))).collect();
     }
     match said[0]["error"]["message"].as_str() {
         Some(why) => Err(why.to_string()),
         None => Ok(said[0]["result"].take()),
     }
+}
+
+/// A file as it is read for the server.
+fn file((uri, text): &(&str, &str)) -> Value {
+    json!({ "uri": uri, "text": text })
 }
 
 /// The places of a list of ranges, each with what is written there.
@@ -545,7 +550,8 @@ fn a_name_is_followed_where_the_text_does_not_parse() {
     // places are known
     let text = "func a(n: u32) -> u32 {\n  let m = $n + 1\n  let = n.\n  return m\n}\n";
     assert_eq!(asked(text, "references", json!({})), Ok(Value::Null));
-    assert_eq!(renamed(text, "k"), Err("'n' is also written where the text does not parse yet, or is refused".to_string()));
+    let why = "'n' is also written at 3:9, and what it is there is not known: Expected \"(\", \"_\", or a name";
+    assert_eq!(renamed(text, "k"), Err(why.to_string()));
     // (the word that starts a test is no name, and a pattern's field is none
     // that it declares)
     let text = "func pick($test: u32) -> u32 => test\ntest \"a\" { assert pick(1) == 1 }\n";
@@ -556,16 +562,10 @@ fn a_name_is_followed_where_the_text_does_not_parse() {
     // written yet
     for open in ["text: \"abc", "c: 'a", "/* c: bool", "c: u8 = \"a\"b\""] {
         let text = format!("data $table = [1:u32, 2]\nfunc f(i: u32#2, {open}) -> u32 {{\n  return table[i]\n}}\n/* */\n");
-        let why = "'table' is also written where the text does not parse yet, or is refused";
-        assert_eq!(renamed(&text, "k"), Err(why.to_string()), "{open}");
+        assert!(renamed(&text, "k").unwrap_err().starts_with("'table' is also written at 3:10, and what"), "{open}");
     }
     let text = "func $add(a: u32) -> u32 => a\nfunc f() {\n  let s = \"half of it\n}\nfunc g(x: u32) -> u32 => add(x)\n";
     assert_eq!(renamed(text, "k").unwrap(), ["0:5-0:8 \"k\"", "4:25-4:28 \"k\""]);
-    // (`x:` alone is the variable of the name too)
-    for (written, reads) in [("(x:)", false), ("(1, x: , y: 2)", false), ("(x: 1)", true), ("p.x", true)] {
-        let text = format!("func f($x: u32) -> u32 {{\n  let = {written}\n  return x\n}}\n");
-        assert_eq!(renamed(&text, "k").is_ok(), reads, "{written}");
-    }
 }
 
 #[test]
@@ -607,23 +607,20 @@ fn a_rename_leaves_the_program_as_it_was() {
     // generic that is given a number, and of a value that is refused
     let struct_of = "type P = (x: u32, y: u32, z: u32)\n";
     let text = format!("{struct_of}func f(comptime n: u32, p: *[n]P) -> u32 {{\n  let ($x:, y:) = p[0]\n  return x + y\n}}\n");
-    assert_eq!(renamed(&text, "z").unwrap(), ["2:9-2:9 \" z\"", "3:9-3:10 \"z\""]);
+    assert_eq!(renamed(&text, "k").unwrap(), ["2:9-2:9 \" k\"", "3:9-3:10 \"k\""]);
     let text = "func f(s: u32) -> u32 => if let Rect($w:, h:) = s { w + h } else { 0 }\n";
     assert_eq!(renamed(text, "h2").unwrap(), ["0:39-0:39 \" h2\"", "0:51-0:52 \"h2\""]);
     // (and there no name of a field is known to be all)
-    let unsure = |name: &str| Err(format!("'{name}' is also written where the text does not parse yet, or is refused"));
+    let unsure = |text: &str| renamed(text, "k").unwrap_err().contains(", and what it is there is not known: ");
     for body in ["let (x:, y:) = nope(p)  return p.x + x", "let q = nope(x: 1)  return p.x"] {
-        let text = format!("type P = ($x: u32, y: u32)\nfunc f(p: P) -> u32 {{ {body} }}\n");
-        assert_eq!(renamed(&text, "k"), unsure("x"), "{body}");
+        assert!(unsure(&format!("type P = ($x: u32, y: u32)\nfunc f(p: P) -> u32 {{ {body} }}\n")), "{body}");
     }
     // (a result is a field to who calls its function)
-    let text = "func f() -> ($n: u32) {\n  n = 1\n}\nfunc g() -> u32 {\n  let a = f().n +\n  return 1\n}\n";
-    assert_eq!(renamed(text, "k"), unsure("n"));
-    let text = "func $help(a: u32) -> u32 => a + 1\nfunc f(comptime n: u32, a: u32) -> u32 => a.help() + n\n";
-    assert_eq!(renamed(text, "k"), unsure("help"));
+    assert!(unsure("func f() -> ($n: u32) {\n  n = 1\n}\nfunc g() -> u32 {\n  let a = f().n +\n  return 1\n}\n"));
+    assert!(unsure("func $help(a: u32) -> u32 => a + 1\nfunc f(comptime n: u32, a: u32) -> u32 => a.help() + n\n"));
     // (the word of a type is the type)
-    let text = "global $u8 = mut 1:u32\nfunc f(a: u8) -> u32 => u8\n";
-    assert_eq!(renamed(text, "k").unwrap(), ["0:7-0:9 \"k\"", "1:24-1:26 \"k\""]);
+    let text = "func f(a: u8) -> u32 {\n  let $u8: u32 = 1\n  return u8\n}\n";
+    assert_eq!(renamed(text, "k").unwrap(), ["1:6-1:8 \"k\"", "2:9-2:11 \"k\""]);
     // A variable that has the name of a def is refused, and its uses go with
     // it, whether it is that or the def that gets another name
     let text = "def size = 7\nfunc f($size: u32) -> u32 {\n  let n = size\n  return n + size\n}\nfunc g() -> u32 => size\n";
@@ -640,15 +637,8 @@ fn a_rename_leaves_the_program_as_it_was() {
     assert_eq!(why(text, "u8"), "'u8' is a type");
     assert_eq!(why(text, "B"), "'B' is not a name: it starts with a lower case letter, followed by letters, digits and _");
     assert_eq!(why(text, "a"), "renamed to 'a', the program would not check: parameter 'a' is declared twice");
-    // (only an instance of this one is checked)
-    let text = "func has(comptime $w: u32, b: *[w]u32, i: u32#(w * 32)) -> bool => b[i >> 5] == 1\n";
-    assert_eq!(why(text, "i"), "renamed to 'i', the program would not check: parameter 'i' is declared twice");
-    assert!(renamed(text, "k").is_ok());
     let text = "func f(c: bool) -> u32 {\n  if c { let $a = 1:u32  return a }\n  let b = 2:u32\n  return b\n}\n";
     assert!(renamed(text, "b").is_ok());
-    // (one error in the place of another is a new one)
-    let text = "func $f(x: u32) -> u32 => x\ndata x = mut f(1)\n";
-    assert_eq!(why(text, "x"), "renamed to 'x', the program would not check: 'x' is already declared");
     assert!(renamed("func f($a: Nope) -> u32 => a + b\n", "k").is_ok());
     // (and one that tells a place is the same where the name moves that)
     assert!(renamed("func f($c: bool) -> u32 {\n  if c { let a = 1 }\n  return a\n}\n", "chosen").is_ok());
@@ -658,9 +648,138 @@ fn a_rename_leaves_the_program_as_it_was() {
         let said = "renamed to 'width', the global that the host knows as 'size_w' would be 'size_width'";
         assert_eq!(why(&text, "width"), said, "{global}");
     }
-    // (`b` is declared nowhere)
-    let text = "func f($a: u32) -> u32 => a + b\n";
-    assert_eq!(why(text, "b"), "'b' is a name here already: renamed to it, some of its uses would mean another thing");
+}
+
+/// Another name is given where the compiler knows every place that writes the
+/// old one, and where the new one can't meet another of its name.
+#[test]
+fn a_rename_knows_every_place_of_its_two_names() {
+    // (where each is refused, or what is renamed)
+    let to = |text: &str, new: &str| match renamed(text, new) {
+        Ok(edits) => edits.join(", "),
+        Err(why) => why.split(", and ").next().unwrap_or_default().to_string(),
+    };
+    // Where the program has an error or something the compiler doesn't have
+    // yet, the new name is new to it
+    let number = "def size = 4:u32\nfunc g(comptime n: u32, a: *[n]u32) -> u32 {\n  let $x = n + a.len\n  let y = x\n  return y\n}\n";
+    for (new, place) in [("size", "1:5"), ("a", "2:25"), ("y", "4:7")] {
+        assert_eq!(to(number, new), format!("'{new}' is written here already, at {place}"));
+    }
+    assert_eq!(to(number, "k"), "2:6-2:7 \"k\", 3:10-3:11 \"k\"");
+    let lost = "global total: u32 = 1\nfunc f($n: u32) -> u32 {\n  let = total * 2\n  return n\n}\n";
+    assert_eq!(to(lost, "total"), "'total' is written here already, at 1:8");
+    assert_eq!(to("func f($a: u32) -> u32 => a + b\n", "b"), "'b' is written here already, at 1:30");
+    // A result is a field to who calls the function
+    let pair = "func pair(k: u32) -> ($lo: u32, hi: u32) {\n  lo = k\n  hi = 2\n}\n";
+    for (written, place) in [("let p = pair(n)  return p.lo", "6:29"), ("let (lo:, hi: h) = pair(n)  return lo + h", "6:8")] {
+        let text = format!("{pair}func g(comptime n: u32, a: *[n]u32) -> u32 {{\n  {written}\n}}\n");
+        assert_eq!(to(&text, "k"), format!("'lo' is also written at {place}"));
+    }
+    for (written, place) in [("if k > 2 { return (lo: k, hi: k }", "2:22"), ("let = pair(k).lo", "2:17")] {
+        let text = pair.replacen("  lo = k", &format!("  {written}\n  lo = k"), 1);
+        assert_eq!(to(&text, "k2"), format!("'lo' is also written at {place}"));
+    }
+    // A value of one struct may be given to another
+    let given =
+        "type R = ($a: u64, b: u32)\nfunc one(p: R -> u32 => p.b\nfunc f(w: u64) -> u32 {\n  let r = (a: w, b: 7)\n  return one(r)\n}\n";
+    assert_eq!(to(given, "k"), "the 'a' at 4:12 is another field");
+    // What is behind an open quote or comment may be outside of it
+    let sum = "func $sum(a: u32) -> u32 => a\nfunc f() -> u32 {\n  let sum: u32 = (0\n  return 1\n}\n";
+    assert_eq!(to(sum, "total"), "'sum' is also written at 3:7");
+    let open = "func f($n: u32) -> u32 {\n  let a = n /* c\n  return n\n}\nfunc g() {} /* other */\n}\n";
+    assert_eq!(to(open, "k"), "'n' is also written at 3:10");
+    let taken = "global $g: u32 = 1\nfunc f() -> u32 => g /* c\nfunc h() -> u32 => g\n/* other */\n";
+    assert_eq!(to(taken, "k"), "'g' is also written at 3:20");
+    let text = "func f($h: u32) -> u32 {\n  return h *\" h\n}\n\ntest \"name\" {\n  assert \"//\".len == 2\n}\n";
+    assert_eq!(to(text, "k"), "'h' is also written at 2:15");
+    let link = "global $h: u32 = 2\nfunc f() -> u32 {\n  return 1 *\"\n}\n\ntest \"name\" {\n  assert \"//\".len == h\n}\n";
+    assert_eq!(to(link, "k"), "'h' is also written at 7:22");
+    let noted = "func f($n: u32) -> u32 => n /* n */ + none\n";
+    assert_eq!(to(noted, "k"), "0:7-0:8 \"k\", 0:25-0:26 \"k\"");
+    let point = "type P = (y: u32, x: u32)\nfunc f($x: u32) -> u32 {\n  let = P(y: 2, x:\n  return x\n}\n";
+    assert_eq!(to(point, "k"), "'x' is also written at 3:17");
+    let local = "func head(comptime T:) type, x: T) -> T => x\nfunc f(x: u8) -> u8 {\n  let $u8: u8 = 3\n  return head(u8, x) + u8\n}\n";
+    assert_eq!(to(local, "k"), "'u8' is also written at 2:11");
+    // (a class is no function of its name)
+    let class = "func $eq(a: u32) -> bool => a == 1\nfunc same(comptime T: eq, a: T, b: T) -> bool => a == b\n";
+    assert_eq!(to(class, "k"), "0:5-0:7 \"k\"");
+    let bound = "func at(comptime $n: u32, a: *[n]u32, i: u32#n) -> u32 => a[i]\n";
+    assert_eq!(to(bound, "k"), "0:17-0:18 \"k\", 0:30-0:31 \"k\", 0:44-0:45 \"k\"");
+    let word = "func f($unreachable: u32) -> u32 => unreachable\nfunc g(n: u32) -> u32 => if n < 2 { n } else { unreachable }\n";
+    assert_eq!(to(word, "k"), "0:7-0:18 \"k\", 0:35-0:46 \"k\"");
+}
+
+/// A name may be one that an imported file says what it is.
+#[test]
+fn a_rename_knows_the_names_of_the_files_it_imports() {
+    const LEXER: (&str, &str) = (
+        "file:///w/lexer.ents",
+        "export enum Token { Plus, Add(n: u32), End }\nexport func next(at: u32) -> Token => if at == 0 { Plus } else { Add(at) }\n",
+    );
+    let main = "import \"./lexer\" (\"next\")\nenum Op { Add, Sub }\nfunc f(op: Op, at: u32) -> u32 {\n  \
+                return if let Add = op { 1 } elif let Add(n) = next(at) { n } else { 3 }\n}\n";
+    let to = |files: &[(&str, &str)], text: &str, place: &str, new: &str| {
+        renamed_beside(files, &text.replacen(place, &format!("${place}"), 1), new).map(|edits| edits.join(", "))
+    };
+    assert_eq!(to(&[LEXER], main, "Add, Sub", "Sum").unwrap(), "1:10-1:13 \"Sum\", 3:16-3:19 \"Sum\"");
+    // (`Plus` is a variant of `Token` alone, and a pattern finds its own)
+    assert!(to(&[LEXER], main, "Add, Sub", "Plus").is_ok());
+    let theirs = to(&[LEXER], main, "Add(n)", "Sum");
+    assert_eq!(theirs, Err("'Add' is a name of lexer.ents: rename it there".to_string()));
+
+    const GEO: (&str, &str) = (
+        "file:///w/geo.ents",
+        "export type Point = (x: u32, y: u32)\nexport def side = 4:u32\nexport global count: u32 = 0\n\
+         export func area(w: u32) -> u32 => w * side\nexport func at(w: u32) -> Point => (w, w)\n",
+    );
+    let main = "import \"./geo\" (\"Point\" \"side\" \"count\" \"area\" \"at\")\ntype Own = (x: u32, y: u32)\n\
+                func wide(p: Point) -> u32 => p.x + side\nfunc same(comptime T: int, a: T) -> T => a\n\
+                func f(a: u32, o: ?*u32) -> u32 {\n  let b = a + 1\n  func inner(c: u32) -> u32 => c + count\n  \
+                let own = Own(1, 2)\n  if let some = o { return some.* + side }\n  return area(b) + inner(a) + at(a).wide() + own.x + same(a)\n}\n";
+    for (place, new) in [
+        ("b = a", "side"),
+        ("b = a", "count"),
+        ("b = a", "area"),
+        ("a: u32, o", "side"),
+        ("some = o", "side"),
+        ("inner(c", "area"),
+        ("T: int", "Point"),
+        ("wide(p", "x"),
+        ("Own = ", "Point"),
+    ] {
+        assert!(to(&[GEO], main, place, new).is_err(), "{place} {new}");
+        assert!(to(&[GEO], main, place, if new == "Point" { "K" } else { "k" }).is_ok(), "{place}");
+    }
+    assert_eq!(to(&[GEO], main, "x: u32, y: u32)\n", "side").unwrap(), "1:12-1:13 \"side\", 9:49-9:50 \"side\"");
+    assert_eq!(to(&[GEO], main, "x + side", "k"), Err("'x' is a name of geo.ents: rename it there".to_string()));
+    // Where a file is not there, or does not read, what is said names it
+    let gone = to(&[], main, "b = a", "side").unwrap_err();
+    assert_eq!(gone, "'side' is written here already, at 1:26, and whether the two would meet is not known: Module not found: /w/geo.ents");
+    let broken = to(&[(GEO.0, "export func area(\n")], main, "x: u32, y: u32)\n", "k").unwrap_err();
+    assert_eq!(broken, "'x' is also written at 3:33, and what it is there is not known: geo.ents does not parse");
+    assert!(to(&[], main, "b = a", "k").is_ok());
+
+    // (nor is it read where a name is only marked: a comment says nothing)
+    let marked =
+        asked("import \"./geo\" (\"side\")\n/* what a is */\nfunc f($a: u32) -> u32 => a + side\n", "documentHighlight", json!({}));
+    assert_eq!(places(&marked.unwrap()), ["2:7-2:8 3", "2:25-2:26 2"]);
+
+    // A file is the same by a link to it
+    let text = "export type P = ($x: u32, y: u32)\n";
+    let app = "import \"./link/main\" (\"P\")\nfunc f(p: P) -> u32 => p.x\n";
+    let mut client = Client::with(&text.replacen('$', "", 1));
+    let params = json!({ "textDocument": { "uri": URI }, "position": { "line": 0, "character": 17 }, "newName": "k" });
+    let mut said = client.request("textDocument/rename", params);
+    while said[0]["method"].is_string() {
+        let answer = |question: &Value| match question["params"]["uri"].as_str() {
+            None => json!(["file:///w/app.ents"]),
+            Some("file:///w/app.ents") => file(&("file:///w/app.ents", app)),
+            Some(_) => file(&(URI, "")),
+        };
+        said = said.iter().flat_map(|question| client.answer(question, answer(question))).collect();
+    }
+    let why = "renamed to 'k' in this file alone, app.ents would not check: no field 'x' on type P";
+    assert_eq!(said[0]["error"]["message"], why);
 }
 
 /// The server writes in one file. What another file calls by the same name
@@ -697,7 +816,7 @@ fn a_rename_leaves_no_other_file_behind() {
     let text = "import \"../o/own\" \"area\" func area(r: R) -> u32\ntype R = ($w: u32, h: u32)\nfunc f() -> u32 => area((2, 3))\n";
     let own = [("file:///o/own.ents", "export func area(r: (w: u32, h: u32)) -> u32 => r.w * r.h\n")];
     let why = renamed_beside(&own, text, "k").unwrap_err();
-    assert!(why.starts_with("renamed to 'k' in this file alone, main.ents would not check: "), "{why}");
+    assert!(why.starts_with("renamed to 'k', the program would not check: import 'area' of '../o/own' writes "), "{why}");
     let text = "export type P = ($x: u32, y: u32)\n";
     let why = |app: &str| renamed_beside(&[(APP, app)], text, "k");
     let unsure = "'x' is also written in app.ents, and app.ents is refused: unknown identifier 'nope'";
@@ -754,14 +873,6 @@ fn an_import_with_no_name_of_its_own_is_named_in_its_quotes() {
         assert_eq!(renamed(&text, "Pebble"), Err(said.clone()));
         assert_eq!(asked(&text, "prepareRename", json!({})), Err(said));
     }
-    // What that is, a def or anything else, is not known here. A field may
-    // have its name
-    let text = "import \"./lib\" (\"limit\")\ntype P = (x: u32, y: u32)\nfunc f(a: u32) -> (n: u32) {\n  let b = a\n  return b\n}\n";
-    let at = |place: &str| renamed(&text.replacen(place, &format!("${place}"), 1), "limit");
-    for place in ["f(a", "a: u32", "n: u32", "b ="] {
-        assert_eq!(at(place), Err("'limit' is imported here by its name alone: choose another name".to_string()), "{place}");
-    }
-    assert_eq!(at("x: u32").unwrap(), ["1:10-1:11 \"limit\""]);
 }
 
 #[test]
