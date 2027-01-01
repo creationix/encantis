@@ -1927,21 +1927,26 @@ impl<'a> Checker<'a> {
 
     /// The elements of an array literal given where a slice of `of` is
     /// wanted: an array of as many as are written.
+    /// How many elements of a type an array literal is written with: a
+    /// string among bytes is as many as it has bytes.
+    fn elements_laid(&mut self, e: ExprId, of: TyId) -> Option<u64> {
+        let ast = self.ast;
+        let each = |checker: &Self, element: ExprId| checker.spread(element, of).map_or(1, |bytes| bytes.len() as u64);
+        match &ast.expr(self.ungrouped(e)).kind {
+            ast::ExprKind::Array(elements) => Some(elements.iter().map(|&element| each(self, element)).sum()),
+            ast::ExprKind::Repeat { value, count } => Some(self.repeat_count(*count)? as u64 * each(self, *value)),
+            _ => None,
+        }
+    }
+
     fn laid_elements(&mut self, e: ExprId, of: TyId, shown: TyId, prefix: &str) -> Expr {
         let ast = self.ast;
         let span = ast.expr(e).span;
-        // (a string among bytes is as many elements as it has bytes)
-        let each = |checker: &Self, element: ExprId| checker.spread(element, of).map_or(1, |bytes| bytes.len() as u64);
-        let count = match &ast.expr(self.ungrouped(e)).kind {
-            ast::ExprKind::Array(elements) => elements.iter().map(|&element| each(self, element)).sum::<u64>(),
-            ast::ExprKind::Repeat { value, count } => match self.repeat_count(*count) {
-                Some(n) => n as u64 * each(self, *value),
-                None => {
-                    self.infer(*value);
-                    return Expr::error(span);
-                }
-            },
-            _ => return Expr::error(span),
+        let Some(count) = self.elements_laid(e, of) else {
+            if let ast::ExprKind::Repeat { value, .. } = ast.expr(self.ungrouped(e)).kind {
+                self.infer(value);
+            }
+            return Expr::error(span);
         };
         let Ok(count) = u32::try_from(count) else {
             self.unsupported(span, "a literal of so many elements");
@@ -3886,6 +3891,13 @@ impl<'a> Checker<'a> {
             TyKind::Pointer { to, .. } => to,
             _ => TyId::UNIT,
         };
+            // (as long as it is written)
+            TyKind::Slice { of, .. } => {
+                let said = self.diagnostics.len();
+                let count = self.elements_laid(self.below_mut(d.value), of).and_then(|count| u32::try_from(count).ok());
+                self.diagnostics.truncate(said);
+                count.map_or(TyId::UNIT, |count| self.program.types.array(count, of))
+            }
         let size = self.types().laid(laid);
         let at = d.name.span.start;
         let data = self.datum(Datum {

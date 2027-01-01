@@ -348,6 +348,21 @@ cannot assign (int(1), int(2)) to A
 cannot assign (int(1), int(2)) to A
 ```
 
+A slice that is refused is as long as it is written, so an index into it says nothing more.
+
+```ents
+data a: []u8 = [1, 2, true]
+data b: []mut u8 = mut [true; 4]
+data c: [][]u8 = ["ab", 1]
+func f() -> u32 => (a[2] as u32) + (b[3] as u32) + c[1].len
+```
+
+```errors
+cannot assign bool to u8
+cannot assign bool to u8
+cannot assign int(1) to []u8
+```
+
 ## The order of data
 
 A literal is laid out when it meets the type of its place. One given no type is laid out where its function ends, after those that were, and the strings that met no type after it.
