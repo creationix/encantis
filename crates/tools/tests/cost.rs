@@ -736,6 +736,28 @@ fn a_generic_type_that_names_itself_comes_to_an_end() {
     try_all(programs);
 }
 
+/// A def that names the one before it twice is worked out once, wherever the
+/// last is named: also where a loop is looked through for what it writes.
+#[test]
+fn a_chain_of_defs_costs_what_its_steps_do() {
+    let bodies = [
+        "p[$] = k",
+        "for i in k { p[$] = i }",
+        "for i in k { p[$:u32] = i }",
+        "for i in k { let a = [i; $ + 1]  p[0] = a[0] }",
+        "while p[$] > k { do { p[$] -= 1 } }",
+        "for i in k { for j in k { p[$] += p[$ + 1] } }",
+    ];
+    let programs = bodies.into_iter().map(|body| {
+        let chain = move |steps: usize| {
+            let defs: String = (1..=steps).map(|i| format!("def d{i} = d{0} + d{0}\n", i - 1)).collect();
+            format!("def d0 = 0\n{defs}export func f(p: *mut [4]u32, k: u32) {{\n  {}\n}}\n", body.replace('$', &format!("d{steps}")))
+        };
+        Program { name: body.to_string(), chain: Box::new(chain), becomes: Becomes::Refused("def values") }
+    });
+    try_all(programs.collect());
+}
+
 // ------------------------------------------------------------------ the nests
 
 /// What the calls of a nest are of: generics that are given a number or a
