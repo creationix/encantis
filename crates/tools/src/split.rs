@@ -304,6 +304,11 @@ fn by_another_name(split: &Split) -> Option<String> {
     let main = parse(&split.main).ok()?;
     let tokens = lex(&split.lib);
     let mut text = split.main.clone();
+    // (the parts of a global are exported by the names of its fields)
+    let own = lex(&split.main);
+    let is_global = |decl: &Decl| matches!(&decl.kind, DeclKind::Export { item, .. } if matches!(item.kind, DeclKind::Global { .. }));
+    let exports_fields = main.decls.iter().any(is_global);
+    let is_field = |name: &str| own.windows(2).any(|pair| pair[0].span.text(&split.main) == name && pair[1].span.text(&split.main) == ":");
     for import in main.decls.iter().filter_map(|decl| if let DeclKind::Import(import) = &decl.kind { Some(import) } else { None }) {
         for item in &import.items {
             let (ImportKind::Func { name: Some(name), .. }
@@ -314,7 +319,7 @@ fn by_another_name(split: &Split) -> Option<String> {
                 continue;
             };
             // (a variable of a builtin's name leaves the builtin to be called)
-            if Builtin::named(&name.text).is_some() {
+            if Builtin::named(&name.text).is_some() || exports_fields && is_field(&name.text) {
                 continue;
             }
             let other = format!("{}_here", name.text);
@@ -595,6 +600,14 @@ impl Split {
         let in_both = said(double.errors().chain(double.unsupported()).filter(own).filter(there));
         if of_lib != in_both {
             return Err(format!("the library has other errors\n  alone:   {of_lib:?}\n  in both: {in_both:?}"));
+        }
+        // And one that is refused for what the other file asks of it is told of
+        // there.
+        let is_main = |at: u32| sources.file_at(at) == 0;
+        let asked = |d: &&Diagnostic| !is_main(d.span.start) && d.required_from.iter().any(|&at| is_main(at));
+        let told = |d: &Diagnostic| is_main(d.span.start) && TOLD.iter().any(|told| d.message.contains(told));
+        if let Some(wrong) = double.errors().find(asked).filter(|_| !double.errors().any(told)) {
+            return Err(format!("the one that imports is not told of what it asks for: {}", wrong.message));
         }
         let (Some(with), Some(with_two)) = (&single.module, &double.module) else {
             return if alone.is_empty() { Err("no module, and no error".to_string()) } else { Ok(Held::Errors) };
