@@ -4081,35 +4081,26 @@ impl<'a> Checker<'a> {
     }
 
     /// Whether the value of a `data` is written as a literal that is one
-    /// cell: a number, a number cast, `none`, a tuple or a type that is
-    /// called, or the name of a def that is one.
+    /// cell: a number, a number that is cast, a bool, `none`, a tuple or a
+    /// type that is called, each with a type written on it or not, or the
+    /// name of a def that is one.
     fn data_form(&self, e: ExprId) -> bool {
-        let ast = self.ast;
-        let e = self.standing(e);
-        let number = |e: ExprId| {
-            let literal = |e: ExprId| {
-                matches!(ast.expr(self.standing(e)).kind, ast::ExprKind::Int { .. } | ast::ExprKind::Float(_) | ast::ExprKind::Codepoint(_))
-            };
-            match ast.expr(self.standing(e)).kind {
-                ast::ExprKind::Annotation { expr, .. } => literal(expr),
-                _ => literal(e),
-            }
+        let kind = |e: ExprId| &self.ast.expr(self.standing(e)).kind;
+        let number = |e: ExprId| matches!(kind(e), ast::ExprKind::Int { .. } | ast::ExprKind::Float(_) | ast::ExprKind::Codepoint(_));
+        let typed = |e: ExprId| number(e) || matches!(*kind(e), ast::ExprKind::Annotation { expr, .. } if number(expr));
+        let one = |e: ExprId| match *kind(e) {
+            ast::ExprKind::Cast { expr, .. } | ast::ExprKind::Annotation { expr, .. } => typed(expr),
+            _ => number(e),
         };
-        let e = match &ast.expr(e).kind {
-            ast::ExprKind::Unary { op: UnOp::Neg, operand } => self.standing(*operand),
+        let e = match *kind(e) {
+            ast::ExprKind::Annotation { expr, .. } => expr,
             _ => e,
         };
-        match &ast.expr(e).kind {
-            ast::ExprKind::Int { .. }
-            | ast::ExprKind::Float(_)
-            | ast::ExprKind::Codepoint(_)
-            | ast::ExprKind::Bool(_)
-            | ast::ExprKind::None
-            | ast::ExprKind::Unit
-            | ast::ExprKind::Tuple(_) => true,
-            ast::ExprKind::Cast { expr, .. } | ast::ExprKind::Annotation { expr, .. } => number(*expr),
+        match kind(e) {
+            ast::ExprKind::Bool(_) | ast::ExprKind::None | ast::ExprKind::Unit | ast::ExprKind::Tuple(_) => true,
+            ast::ExprKind::Unary { op: UnOp::Neg, operand } => one(*operand),
             ast::ExprKind::Call { callee, .. } => self.makes_a_struct(*callee),
-            _ => false,
+            _ => one(e),
         }
     }
 

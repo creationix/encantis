@@ -10447,6 +10447,20 @@ test "laid out" {
 }
 ```
 
+So is a def of any one value with its type: a bool, a number cast and typed again, or the same under a sign.
+
+```ents
+def yes = true:bool
+def low = (300 as u8):u16
+def few = 3:u8
+data a = yes
+data b = low
+data c = mut low
+data d: *u16 = few
+data e = -(3:i8):i16
+test "each is its value" { c.* = 7  assert a.* && b.* == 44 && c.* == 7 && d.* == 3 && e.* == -3 }
+```
+
 ## Where an array that a zero ends lies
 
 It lies before the other data wherever it is written (reference 9.0): as the value of a `data`, as an element, or in a struct.
