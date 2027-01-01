@@ -432,14 +432,27 @@ fn put(path: &str, content: &[u8]) -> std::io::Result<()> {
 /// Whether two paths lead to one file, by a link too. One that leads to none
 /// is no other's.
 fn is_one_file(a: &str, b: &str) -> bool {
-    #[cfg(unix)]
-    let is = |path: &str| {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::metadata(path).map(|file| (file.dev(), file.ino())).ok()
-    };
-    #[cfg(not(unix))]
-    let is = |path: &str| std::fs::canonicalize(path).ok();
-    is(a).is_some_and(|a| is(b) == Some(a))
+    which(a).is_some_and(|a| which(b) == Some(a))
+}
+
+/// The disk a file is on and its number there, which every path to it has.
+#[cfg(not(windows))]
+fn which(path: &str) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).map(|file| (file.dev(), file.ino())).ok()
+}
+
+#[cfg(windows)]
+fn which(path: &str) -> Option<(u64, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
+    let file = std::fs::File::open(path).ok()?;
+    let mut is = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `file` is open until the function ends, and `is` is this
+    // function's own, of the type that the call writes.
+    let read = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut is) };
+    let number = (u64::from(is.nFileIndexHigh) << 32) | u64::from(is.nFileIndexLow);
+    (read != 0).then(|| (is.dwVolumeSerialNumber.into(), number))
 }
 
 /// A file's name with `.ents` replaced by an ending, which is added where
@@ -664,14 +677,16 @@ fn write_mapped(build: &sourcemap::Build, path: &str, asked: bool, old: Option<&
         return write(path, build.wasm).map(|()| None);
     }
     let map_path = format!("{path}.map");
-    // (nobody names the map's file: one that was read is not written over,
-    // and not taken away)
-    let read = build.sources.files.iter().map(|file| file.path.as_str()).chain(old).chain([path]);
-    if let Some(file) = read.into_iter().find(|file| is_one_file(file, &map_path)) {
+    let mapped = with_source_map(build, &resolve(path));
+    write(path, mapped.as_ref().map_or(build.wasm, |mapped| &mapped.wasm))?;
+    // (nobody names the map's file: what was read is not written over, and
+    // not taken away, and nor is the module. It is there now, with its
+    // folder, so a link that leads to it leads somewhere)
+    let kept = build.sources.files.iter().map(|file| file.path.as_str()).chain(old).chain([path]);
+    if let Some(file) = kept.into_iter().find(|file| is_one_file(file, &map_path)) {
         eprintln!("Warning: couldn't write the source map, and the module is written without one: {map_path} is {file}");
         return write(path, build.wasm).map(|()| None);
     }
-    let mapped = with_source_map(build, &resolve(path));
     match &mapped {
         Ok(mapped) if mapped.partial.is_empty() => {}
         Ok(mapped) => eprintln!(
@@ -680,7 +695,6 @@ fn write_mapped(build: &sourcemap::Build, path: &str, asked: bool, old: Option<&
         ),
         Err(why) => eprintln!("Warning: no source map could be made, and the module is written without one: {why}. {REPORT}"),
     }
-    write(path, mapped.as_ref().map_or(build.wasm, |mapped| &mapped.wasm))?;
     let Ok(mapped) = mapped else {
         // (an older build's map is not this module's)
         let _ = std::fs::remove_file(&map_path);

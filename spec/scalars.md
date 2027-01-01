@@ -6501,6 +6501,20 @@ func f(a: u8, b: u8) -> u8 => ((a + b) as u8) / 2
 func f(a: i8, b: i8) -> i32 => ((a * b) as i8) as i32
 ```
 
+A conversion inside a cast to the type it gives is there all the same, and the cast is nothing.
+
+```ents
+export func a(x: f64) -> i32 => (x to i32) as i32
+export func b(x: f32, n: u32) -> u32 =>
+  ((x to u32)
+    as u32) + n
+```
+
+```ents same-wasm
+export func a(x: f64) -> i32 => x to i32
+export func b(x: f32, n: u32) -> u32 => (x to u32) + n
+```
+
 ```ents
 func f(a: u8, b: u8) -> u8 => ((a + b) to u8) / 2
 ```

@@ -10,6 +10,7 @@ use encantis_cli::optimize::{binaryen_version, optimize_by_plan, Mode, Plan};
 use encantis_cli::sourcemap::{from_vlq, function_names, with_source_map, Build, Mapped};
 use encantis_core::span::Span;
 use encantis_core::syntax::ast::{AssignOp, Ast, BinOp, DeclKind, ExprKind, StmtKind};
+use encantis_core::syntax::lexer::{lex, Kw, Tok, Token, P};
 use encantis_core::syntax::{parse, Rule};
 use encantis_core::wasm::emit::emit;
 use encantis_core::{compile_placed, compile_sources, Options};
@@ -47,8 +48,9 @@ pub struct Read {
     pub sources: Vec<String>,
     pub contents: Vec<String>,
     pub segments: Vec<(usize, Option<[usize; 3]>)>,
-    /// What each source reads as, when it is asked for
+    /// What each source reads as, and its tokens, when they are asked for
     trees: OnceCell<Vec<Option<Ast>>>,
+    tokens: OnceCell<Vec<Vec<Token>>>,
 }
 
 /// Reads a map back, or says what in it is no number of a map's.
@@ -69,10 +71,14 @@ pub fn read(map: &str) -> Result<Read, String> {
         let place = if numbers.len() == 4 { Some([number(1)?, number(2)?, number(3)?]) } else { None };
         segments.push((number(0)?, place));
     }
-    Ok(Read { sources: texts("sources"), contents: texts("sourcesContent"), segments, trees: OnceCell::new() })
+    Ok(Read::new(texts("sources"), texts("sourcesContent"), segments))
 }
 
 impl Read {
+    fn new(sources: Vec<String>, contents: Vec<String>, segments: Vec<(usize, Option<[usize; 3]>)>) -> Self {
+        Read { sources, contents, segments, trees: OnceCell::new(), tokens: OnceCell::new() }
+    }
+
     /// The source, the line and the column of an offset, from 0.
     pub fn place(&self, offset: usize) -> Option<[usize; 3]> {
         self.segments[..self.segments.partition_point(|(at, _)| *at <= offset)].last()?.1
@@ -97,10 +103,23 @@ impl Read {
         at.map_or("", |(at, _)| &text[at..])
     }
 
+    /// Where a place is in its source.
+    fn offset(&self, place: [usize; 3]) -> u32 {
+        (self.contents[place[0]].len() - self.from(place).len()) as u32
+    }
+
     /// What the source of a place reads as, and where in that it is.
     fn tree(&self, place: [usize; 3]) -> Option<(&Ast, u32)> {
         let trees = self.trees.get_or_init(|| self.contents.iter().map(|text| parse(text).ok()).collect());
-        Some((trees[place[0]].as_ref()?, (self.contents[place[0]].len() - self.from(place).len()) as u32))
+        Some((trees[place[0]].as_ref()?, self.offset(place)))
+    }
+
+    /// The token that starts at a place, and the one before it, whatever
+    /// stands between them.
+    fn token(&self, place: [usize; 3]) -> Option<(Option<Tok>, Tok)> {
+        let tokens = &self.tokens.get_or_init(|| self.contents.iter().map(|text| lex(text)).collect())[place[0]];
+        let at = tokens.binary_search_by_key(&self.offset(place), |token| token.span.start).ok()?;
+        Some((at.checked_sub(1).map(|before| tokens[before].kind), tokens[at].kind))
     }
 
     /// The statement or the declaration that a place is in, the innermost.
@@ -430,17 +449,17 @@ fn trap_of(line: &str) -> Option<&str> {
 /// at a name or a `*` after a dot or at an index, a division at its `/`, and
 /// a float made an integer at its `to`. Or at what has no operator for it: a
 /// `for`, which loads each element, an assignment as `a /= b`, a `??`, which
-/// starts where its value does, and `cstr`, which looks for an end.
+/// starts where its value does, and `cstr` and `cstr_len`, which look for an
+/// end.
 fn traps_there(op: &str, read: &Read, place: [usize; 3]) -> bool {
-    let text = read.from(place);
+    let Some((before, token)) = read.token(place) else { return false };
     let (by, operator) = match op {
-        _ if op.starts_with("trunc_f") => return read.name(place).0 == "to",
-        _ if op.starts_with("div") => (Some(BinOp::Div), text.starts_with('/')),
-        _ if op.starts_with("rem") => (Some(BinOp::Rem), text.starts_with('%')),
+        _ if op.starts_with("trunc_f") => return token == Tok::Kw(Kw::To),
+        _ if op.starts_with("div") => (Some(BinOp::Div), token == Tok::P(P::Slash)),
+        _ if op.starts_with("rem") => (Some(BinOp::Rem), token == Tok::P(P::Percent)),
         _ => {
-            let source = &read.contents[place[0]];
-            let after_dot = source[..source.len() - text.len()].trim_end().ends_with('.');
-            (None, after_dot || text.starts_with('[') || text.starts_with("cstr"))
+            let reaches = token == Tok::P(P::LBracket) || before == Some(Tok::P(P::Dot));
+            (None, reaches || matches!(read.name(place).0, "cstr" | "cstr_len"))
         }
     };
     operator
@@ -474,7 +493,7 @@ export func f(x: f32, p: *u32) -> f32 {
     /// command has it at another, is there for a reason that is known. Each
     /// is the line and what stands there.
     fn is_known(line: &str, ours: (usize, &str), theirs: (usize, &str)) -> bool {
-        let read = Read { sources: vec!["a.ents".into()], contents: vec![TEXT.into()], segments: Vec::new(), trees: OnceCell::new() };
+        let read = Read::new(vec!["a.ents".into()], vec![TEXT.into()], Vec::new());
         let place = |(line, text): (usize, &str)| [0, line - 1, TEXT.lines().nth(line - 1).unwrap().rfind(text).unwrap()];
         let right = HashSet::from([place((6, "g()")), place((6, "* p"))]);
         let names = [Some("g".to_string()), Some("f".to_string())];
@@ -500,5 +519,20 @@ export func f(x: f32, p: *u32) -> f32 {
         assert!(!is_known("f32.const 0.5", (7, "y"), (1, "0.5")));
         assert!(!is_known("f32.const 0.5", (2, "half"), (1, "0.5")));
         assert!(!is_known("f32.const 1", (5, "half"), (2, "2.0")));
+    }
+    #[test]
+    fn what_traps_is_at_its_operator_past_a_comment_too() {
+        let text = "export func f(p: *(a: *u32, b: u32), q: *u8) -> u32 => p./* a * */a./* the * */* + p. // b\n  b * q.* / 3";
+        let read = Read::new(vec!["a.ents".into()], vec![text.into()], Vec::new());
+        let traps = |op: &str| -> Vec<usize> {
+            let place = |at: usize| match text[..at].rfind('\n') {
+                Some(line) => [0, 1, at - line - 1],
+                None => [0, 0, at],
+            };
+            (0..text.len()).filter(|&at| traps_there(op, &read, place(at))).collect()
+        };
+        let at = |what: &str, on: usize| text.find(what).unwrap() + on;
+        assert_eq!(traps("load"), [at("/a./*", 1), at("*/* +", 2), at("  b * q", 2), at("q.* /", 2)]);
+        assert_eq!(traps("div_u"), [at("/ 3", 0)]);
     }
 }
