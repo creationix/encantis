@@ -437,12 +437,15 @@ impl<'a> Checker<'a> {
     /// `x + n` where it cannot wrap.
     fn may_be_known(&self, a: &Side, b: &Side, strict: bool) -> bool {
         let alike = |side: &Side| self.sums.alike(&side.sum).into_iter().map(|sum| self.side_of(sum));
-        let beside = |side: &Side| self.sums.beside(&side.sum).map(|sum| self.side_of(sum));
+        let beside = |side: &Side| self.sums.beside(&side.sum).map(|sum| self.moved_from(sum));
         alike(a).any(|a| self.at_most_said(&a, b, strict))
             || self.most_alike_at_start(&a.sum).into_iter().any(|most| most.ordered(self.least_of(b), strict).may())
             || alike(b).any(|b| self.at_most_said(a, &b, strict))
-            || beside(a).is_some_and(|a| self.least_said(a.id).any().may() && self.at_most_as_is(&a, b, false))
-            || beside(b).is_some_and(|b| self.most_known(b.id, None).is_some() && self.at_most_as_is(a, &b, false))
+            || {
+                let above = beside(a).filter(|x| self.least_said(x.id).any().may());
+                let below = beside(b).filter(|x| self.most_proven(x).is_some());
+                self.at_most_between(a, b, above, below)
+            }
     }
 
     /// The number that a sum is by the numbers its values were made for.
@@ -466,17 +469,29 @@ impl<'a> Checker<'a> {
         }
         let values = |side: &Side| {
             let (values, by) = side.number.is_none().then(|| side.sum.moved())??;
-            let mut values = self.side_of(values);
-            values.typed = values.id.and_then(|id| self.width_read(id));
-            Some((values, by))
+            Some((self.moved_from(values), by))
         };
         // (`x` for `x - K`, and `x` for `x + K`)
         let above = values(a).filter(|(x, by)| by.is_err_and(|less| Count::from(less).at_most(self.least_said(x.id)).may()));
         let below = values(b)
             .filter(|(x, by)| by.is_ok_and(|more| self.most_proven(x).is_some_and(|most| most.plus(more).at_most(u32::MAX).may())));
-        above.as_ref().is_some_and(|(above, _)| self.at_most_as_is(above, b, false))
-            || below.as_ref().is_some_and(|(below, _)| self.at_most_as_is(a, below, false))
-            || above.zip(below).is_some_and(|((above, _), (below, _))| self.at_most_as_is(&above, &below, false))
+        self.at_most_between(a, b, above.map(|(x, _)| x), below.map(|(x, _)| x))
+    }
+
+    /// The side that a sum is a number more or less than, and the most that
+    /// its type says it is.
+    fn moved_from(&self, sum: Sum) -> Side {
+        let mut side = self.side_of(sum);
+        side.typed = side.id.and_then(|id| self.width_read(id));
+        side
+    }
+
+    /// Whether `a` is at most `b` by what `a` is at most (`above`), by what
+    /// `b` is at least (`below`), or by the two.
+    fn at_most_between(&self, a: &Side, b: &Side, above: Option<Side>, below: Option<Side>) -> bool {
+        above.as_ref().is_some_and(|above| self.at_most_as_is(above, b, false))
+            || below.as_ref().is_some_and(|below| self.at_most_as_is(a, below, false))
+            || above.zip(below).is_some_and(|(above, below)| self.at_most_as_is(&above, &below, false))
     }
 
     /// The most a value is by the unsigned type it was read as.
