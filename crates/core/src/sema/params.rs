@@ -80,7 +80,7 @@ impl<'a> Checker<'a> {
     /// is one of each type the parameter may be, and where to say it.
     pub(super) fn constant_of_param(&self, value: &Expr, set: &LitSet, want: TyId, taken: Taken) -> Option<(u32, String)> {
         let (name, class) = self.types().param(want)?;
-        let at = value.span.start;
+        let at = self.met_at(value.span);
         let written = value.span.text(self.source);
         let literal = matches!(value.kind, ExprKind::Const(_)) && self.written_literal_at(value.span);
         let number = |text: &str| {
@@ -207,7 +207,11 @@ impl<'a> Checker<'a> {
                 return refused;
             }
         } else if let Some(set) = literal {
-            if let Some((at, message)) = self.constant_of_param(other, &set, ty, Taken::Nothing) {
+            // (said where the operand is written, parentheses and all)
+            let around = std::mem::replace(&mut self.part_of_literal, true);
+            let problem = self.constant_of_param(other, &set, ty, Taken::Nothing);
+            self.part_of_literal = around;
+            if let Some((at, message)) = problem {
                 self.error(at, message);
                 return refused;
             }

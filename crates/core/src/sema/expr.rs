@@ -246,7 +246,7 @@ impl<'a> Checker<'a> {
         let span = ast.expr(e).span;
         let (single, double, to) = (spelled('\''), spelled('"'), self.show(want));
         self.literal_mistake(
-            span.start,
+            ungrouped(self.source, span),
             format!("{prefix}cannot assign {single} to {to} — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ({double})"),
         );
         Some(Expr::error(span))
@@ -752,13 +752,9 @@ impl<'a> Checker<'a> {
                 // the literal to give a type, wherever in the expression it is
                 let fits_i64 = values.iter().all(|v| consts::int_fits(types, v, TyId::I64));
                 match large_leaf(types, value, true) {
-                    Some((n, leaf_at, part)) if fits_i64 => {
-                        // (a number that is cast is named inside the
-                        // parentheses around it)
-                        let leaf_at = match taken {
-                            Taken::Cast { .. } if leaf_at == at => ungrouped(self.source, value.span),
-                            _ => leaf_at,
-                        };
+                    // (named inside the parentheses around it)
+                    Some((n, leaf, part)) if fits_i64 => {
+                        let leaf_at = ungrouped(self.source, leaf);
                         Some((leaf_at, format!("{n} doesn't fit i32{}", self.type_for_large(&n, values, part, taken))))
                     }
                     _ => Some((at, format!("cannot assign {} to {to}: write a type", set.show()))),
@@ -784,9 +780,12 @@ impl<'a> Checker<'a> {
                 };
                 if let Some(inexact) = values.iter().find(|v| !fits(v)) {
                     let why = if (inexact.value as f32).is_finite() { ": not exactly representable" } else { "" };
-                    // (said at the expression, inside the parentheses around
-                    // it; a literal written in them is said where they are)
-                    let at = if inexact.text.is_some() && self.exact { value.span.start } else { ungrouped(self.source, value.span) };
+                    // (one that the type is too small for is said where the
+                    // value is, and one it has not exactly at the
+                    // expression, inside the parentheses around it; but for
+                    // a literal written in them)
+                    let inside = !why.is_empty() && !(inexact.text.is_some() && self.exact);
+                    let at = if inside { ungrouped(self.source, value.span) } else { at };
                     return Some((at, format!("cannot assign {} to {to}{why}", set.show())));
                 }
                 None
@@ -4787,13 +4786,13 @@ fn operators_of(e: &Expr, out: &mut Vec<&'static str>) {
 /// The first literal of an expression that an `i32` cannot hold and an
 /// `i64` can, where it is, and whether it is a part of the value (not an
 /// operand it is computed from).
-pub(super) fn large_leaf(types: &Types, value: &Expr, part: bool) -> Option<(BigInt, u32, bool)> {
+pub(super) fn large_leaf(types: &Types, value: &Expr, part: bool) -> Option<(BigInt, Span, bool)> {
     if !matches!(value.ty, Ty::Lit(_)) {
         return None;
     }
     match &value.kind {
         ExprKind::Const(Const::Int(n)) => {
-            (!consts::int_fits(types, n, TyId::I32) && consts::int_fits(types, n, TyId::I64)).then(|| (n.clone(), value.span.start, part))
+            (!consts::int_fits(types, n, TyId::I32) && consts::int_fits(types, n, TyId::I64)).then(|| (n.clone(), value.span, part))
         }
         ExprKind::Neg(a) | ExprKind::Complement(a) => large_leaf(types, a, false),
         ExprKind::Binary(_, a, b) | ExprKind::ShrExact(a, b) => large_leaf(types, a, false).or_else(|| large_leaf(types, b, false)),

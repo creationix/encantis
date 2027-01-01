@@ -2593,7 +2593,8 @@ impl<'a> Checker<'a> {
             if value.refused() && self.coerced.is_some_and(set) {
                 return Expr::error(span);
             }
-            self.error(span.start, format!("{prefix}cannot convert {from} to {to} implicitly: convert its fields"));
+            let at = self.met_at(span);
+            self.error(at, format!("{prefix}cannot convert {from} to {to} implicitly: convert its fields"));
         } else {
             let hint = match self.address_hint(&value, Some(want), prefix.starts_with("receiver")) {
                 Some(hint) => hint,
@@ -2661,6 +2662,16 @@ impl<'a> Checker<'a> {
                 Expr { span: value.span, ty: is(ty), kind: ExprKind::Convert(Conversion::Widen, Box::new(value)) }
             }
             _ => value,
+        }
+    }
+
+    /// Where a value that is no number meets its type: inside the
+    /// parentheses around it, but for a part of a literal.
+    pub(super) fn met_at(&self, span: Span) -> u32 {
+        if self.part_of_literal {
+            span.start
+        } else {
+            super::expr::ungrouped(self.source, span)
         }
     }
 
@@ -3073,6 +3084,7 @@ impl<'a> Checker<'a> {
                     if values.iter().all(|v| super::consts::int_fits(types, v, TyId::I64)) {
                         if let Some((n, leaf, part)) = sites.iter().find_map(|site| super::expr::large_leaf(types, site, true)) {
                             let write = self.type_for_large(&n, values, part, self.taking);
+                            let leaf = super::expr::ungrouped(self.source, leaf);
                             if large.as_ref().is_none_or(|&(first, _)| leaf < first) {
                                 *large = Some((leaf, format!("{prefix}{n} doesn't fit i32{write}")));
                             }

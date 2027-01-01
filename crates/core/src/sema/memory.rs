@@ -605,7 +605,9 @@ impl<'a> Checker<'a> {
                 let bytes = self.place_at(value.clone(), to, value.span);
                 self.open_literals.insert(id, Rc::new(Open { id, value: bytes, written }));
             }
-            return Expr { span, ..value };
+            // (and what is wrong with one that is a slice is said there)
+            let slice = string && self.types().is_slice(value.ty());
+            return if slice { value } else { Expr { span, ..value } };
         }
         // An address that lies nowhere in memory has no address itself
         // (nor has a refused cast to one, which says no more)
@@ -1440,6 +1442,7 @@ impl<'a> Checker<'a> {
     /// another number type, which is said here. None among what is no
     /// number: there it is one element, a row, an address or a slice.
     fn string_among(&mut self, bytes: &[u8], elem: TyId, span: Span) -> Option<Vec<Expr>> {
+        let span = super::expr::ungrouped_span(self.source, span);
         let prefix = self.string_prefix.clone();
         let shown = self.show(elem);
         let said = match *self.types().kind(elem) {
@@ -1513,6 +1516,7 @@ impl<'a> Checker<'a> {
     /// A string for a row of integers: its bytes are the row's elements,
     /// all of them.
     fn string_row(&mut self, bytes: &[u8], row: TyId, span: Span, prefix: &str) -> Expr {
+        let span = super::expr::ungrouped_span(self.source, span);
         if self.types().size(row).is(bytes.len() as u64).no() {
             let (n, plural, to) = (bytes.len(), if bytes.len() == 1 { "" } else { "s" }, self.show(row));
             self.error(span.start, format!("{prefix}cannot assign a string of {n} byte{plural} to {to}"));
@@ -3824,7 +3828,7 @@ impl<'a> Checker<'a> {
                     // holds the address of: they are written too)
                     let apart = mutable && (listed || written_string) && self.types().takes_pointer(to);
                     let around = self.laid_in.replace(declared);
-                    let value = self.laid(if apart { whole } else { written }, to, declared);
+                    let value = self.laid(if apart { whole } else { self.ungrouped(written) }, to, declared);
                     self.laid_in = around;
                     value
                 }
@@ -3841,7 +3845,7 @@ impl<'a> Checker<'a> {
                 self.no_elements(written, declared, mutable, span)
             }
             // An array: its elements in place
-            (Some(declared), Some(TyKind::Pointer { to, .. })) => self.laid(written, to, declared),
+            (Some(declared), Some(TyKind::Pointer { to, .. })) => self.laid(self.ungrouped(written), to, declared),
             // An array that a zero ends: its elements, and the zero
             (Some(declared), Some(TyKind::Terminated { elem })) if !string => self.laid_elements(written, elem, declared, ""),
             (Some(declared), Some(TyKind::Terminated { .. })) => self.laid(written, declared, declared),

@@ -12783,3 +12783,44 @@ cannot assign *u8 to u8
 cannot assign *[2]u8 to u8
 cannot assign *u16 to *u8
 ```
+
+What is wrong with a literal by itself is said inside them too: that it is too large for the `i32` it gets by default, that it is no value of every type a parameter may be, that a float has no exact value in an `f32`. So is a struct that is not converted, and a codepoint where a string goes. A float that is past every `f32` is a number given to a number.
+
+```ents
+func a(c: bool) { let v = (5000000000)  let w = if c { ((5000000000)) } else { 1 }  let x = (4294967295) + 1 }
+func b(comptime T: int, c: bool) -> T => if c { (300) } else { ((70000)) }
+func c() { let v: f32 = ((0.1 * 0.1))  let w: f32 = ((1.0e200 * 2.0)) }
+func d(p: (u32, u32)) -> (u64, u64) => (p)
+func e() { let s: []u8 = ('h') }
+```
+
+```errors
+5000000000 doesn't fit i32: write the type it is used as, 5000000000:i64 or 5000000000:u64
+5000000000 doesn't fit i32: write the type it is used as, 5000000000:i64 or 5000000000:u64
+4294967295 doesn't fit i32: write a type on the literals it is computed from
+300|70000 is not a value of every type T: int may be, such as i8
+cannot assign float(0.010000000000000002) to f32: not exactly representable
+cannot assign float(2e+200) to f32
+cannot convert (u32, u32) to (u64, u64) implicitly: convert its fields
+cannot assign 'h' to []u8 — a single-quoted literal is a codepoint, not a string: a string is written with double quotes ("h")
+```
+
+A part of a literal and an operand are said with their parentheses, as the number they are there; a string among elements that are no bytes is said inside them.
+
+```ents
+func a(comptime T: int, x: T) -> [1]T => [(300)]
+func b(comptime T: int, x: T) -> T => x + ((300))
+func c(p: (u32, u32)) -> [1](u64, u64) => [(p)]
+data d: *[1]u32 = [("ab")]
+data e: *[1][2]u8 = [("abc")]
+data f: *u8 = (300)
+```
+
+```errors
+cannot use a string literal among u32 elements — a string is bytes ([]u8); write the u32 elements as an array literal ([1, 2, 3])
+cannot assign a string of 3 bytes to [2]u8
+cannot assign int(300) to u8
+300 is not a value of every type T: int may be, such as i8
+300 is not a value of every type T: int may be, such as i8
+cannot convert (u32, u32) to (u64, u64) implicitly: convert its fields
+```
