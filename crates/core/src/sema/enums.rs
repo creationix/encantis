@@ -480,11 +480,12 @@ impl<'a> Checker<'a> {
         at: u32,
     ) -> Found {
         let none = Found { index: None, fields: None };
-        // (what it names of the type is found below)
-        self.name_used(name);
+        // (a pattern finds its variant in the type of the value)
         if value.is_error() {
+            self.name_of(name, Thing::Unknown);
             return none;
         }
+        self.name_used(name);
         let shown = self.show_ty(&value.ty);
         let of = match value.ty {
             Ty::Is(ty) if self.types().variants(ty).is_some() => Some(ty),
