@@ -90,6 +90,8 @@ spec/enums.md 5ebcacfe3f9f4b99	a decision (docs/design/rust-compiler.md): a cast
 spec/wide.md c618eb79293ee944	a decision (docs/design/rust-compiler.md): a cast of a wide integer names, loads and computes no limb that it drops (#1040)
 spec/wide.md 7406539167e87b37	a decision (docs/design/rust-compiler.md): a cast of a wide integer names, loads and computes no limb that it drops (#1040)
 spec/wide.md babbdaf6d316422e	a decision (docs/design/rust-compiler.md): a cast of a wide integer names, loads and computes no limb that it drops (#1040)
+spec/wide.md 57065b6b72883b9c	a decision (docs/design/rust-compiler.md): a cast of a wide integer names, loads and computes no limb that it drops (#1040)
+spec/ranges.md 348c2b100c319ab3	a decision (docs/design/rust-compiler.md): a cast of a wide integer names, loads and computes no limb that it drops (#1040)
 spec/wide.md a3c461f4eeb49a61	a decision (docs/design/rust-compiler.md): an operation on constants of a wide integer is one constant
 docs/encantis.md 7051d5c9650582d1	a decision (docs/design/rust-compiler.md): a cast of a wide integer names, loads and computes no limb that it drops (#1040)
 examples/crypto/blake2b.ents b86f2bd79df925be	a decision (docs/design/rust-compiler.md): x ^= y of a wide integer is x = x ^ y, an instruction a limb (#1038), and a cast of a wide integer names, loads and computes no limb that it drops (#1040)

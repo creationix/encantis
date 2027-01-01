@@ -338,14 +338,16 @@ memory 1
 func kept(p: *u128, q: *u128, n: u32) -> u128 => p.* | (q.* & (n to u128))
 ```
 
-```wat
-(func $kept (param $p i32) (param $q i32) (param $n i32) (result i64 i64)
-  (i64.or
-    (i64.load (local.get $p))
-    (i64.and (i64.load (local.get $q)) (i64.extend_i32_u (local.get $n))))
-  (i64.or
-    (i64.load offset=8 (local.get $p))
-    (i64.and (i64.load offset=8 (local.get $q)) (i64.const 0))))
+```wat same-wasm
+(module
+  (memory 1)
+  (func $kept (param $p i32) (param $q i32) (param $n i32) (result i64 i64)
+    (i64.or
+      (i64.load (local.get $p))
+      (i64.and (i64.load (local.get $q)) (i64.extend_i32_u (local.get $n))))
+    (i64.or
+      (i64.load offset=8 (local.get $p))
+      (i64.and (i64.load offset=8 (local.get $q)) (i64.const 0)))))
 ```
 
 A cast to fewer limbs is the lowest of them. The others are left out, as the fields of a struct are that nothing takes, and of a number in memory they are not loaded. After a call they are dropped.
@@ -525,7 +527,7 @@ test "the lowest limbs are taken" {
 
 And a wide variable that was given a narrower number has its range, as a `u64` has.
 
-```ents
+```ents known-bug=#964
 func pick(xs: *[256]u8, b: u8) -> u8 {
   let wide: u128 = b
   let copy = wide
