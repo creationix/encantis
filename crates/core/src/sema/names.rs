@@ -47,6 +47,13 @@ impl Names {
     pub fn thing(&self, at: u32) -> Option<Thing> {
         let found = self.all.binary_search_by_key(&(at, false), |name| (name.at.start, name.label)).ok()?;
         Some(self.all[found].thing)
+    /// The names that start here: of a `x:` for a field and a variable two.
+    pub fn at(&self, at: u32) -> &[Named] {
+        let from = self.all.partition_point(|name| name.at.start < at);
+        let many = self.all[from..].partition_point(|name| name.at.start == at);
+        &self.all[from..from + many]
+    }
+
     }
 
     /// The name that is declared here.

@@ -75,7 +75,7 @@ impl Known {
         writes(document, &self.text).into_iter().find(|&at| {
             let member = document.before(at).is_some_and(|dot| dot.kind == Tok::P(P::Dot));
             let called = || document.after(at + self.text.len() as u32).is_some_and(|next| next.kind == Tok::P(P::LParen));
-            let may_be = |name: &&Named| {
+            let may_be = |name: &Named| {
                 if name.label {
                     field
                 } else if member {
@@ -84,10 +84,10 @@ impl Known {
                     alone
                 }
             };
-            let mut here = document.names().all.iter().filter(|name| name.at.start == at).peekable();
+            let here = document.names().at(at);
             either && at != self.declared
-                || here.peek().is_none() && !primitive
-                || here.any(|name| name.thing == Thing::Unknown && may_be(&name))
+                || here.is_empty() && !primitive
+                || here.iter().any(|name| name.thing == Thing::Unknown && may_be(name))
         })
     }
 }
@@ -162,7 +162,8 @@ pub fn highlights(document: &Document, params: &Value) -> Value {
     let Some(known) = Known::at(document, params).filter(|known| known.unsure(document).is_none()) else { return Value::Null };
     let written = written(document);
     // (`(x:, y:) = p` writes the variable, and reads the field)
-    let read = |at: Span| known.all.iter().any(|name| name.at == at && name.label);
+    let own = Thing::Declared(known.declared);
+    let read = |at: Span| document.names().at(at.start).iter().any(|name| name.thing == own && name.label);
     let kind = |at: Span| if at.start == known.declared || written.contains(&at.start) && !read(at) { WRITE } else { READ };
     known.places().into_iter().map(|at| shown(at, kind(at))).collect()
 }
@@ -322,7 +323,6 @@ fn refused_name(old: &str, new: &str) -> Result<(), String> {
 /// What a rename writes, and in the place of what, in order.
 fn edits(document: &Document, known: &Known, new: &str) -> Vec<(Span, String)> {
     let (source, name) = (document.source(), known.text.as_str());
-    let names = &document.names().all;
     let mut edits: Vec<(Span, String)> = Vec::new();
     // (an import with no name of its own gets one, after its `func`: the
     // one in the quotes is the host's)
@@ -334,8 +334,8 @@ fn edits(document: &Document, known: &Known, new: &str) -> Vec<(Span, String)> {
     });
     edits.extend(quoted.map(|at| (Span::new(at, at), format!(" {new}"))));
     for at in known.places().into_iter().filter(|at| quoted.is_none() || at.start != known.declared) {
-        let here: Vec<&Named> = names.iter().filter(|other| other.at.start == at.start).collect();
-        let ours: Vec<&Named> = known.all.iter().filter(|other| other.at.start == at.start).collect();
+        let here = document.names().at(at.start);
+        let ours: Vec<&Named> = here.iter().filter(|name| name.thing == Thing::Declared(known.declared)).collect();
         if here.len() == ours.len() {
             edits.push((at, new.to_string()));
             continue;
