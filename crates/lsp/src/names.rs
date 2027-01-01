@@ -10,7 +10,7 @@ use encantis_core::sema::hir::{Builtin, Imported, Program};
 use encantis_core::sema::names::{Kind, Named, Thing};
 use encantis_core::span::Span;
 use encantis_core::syntax::ast::{
-    Decl, DeclKind, ExprKind, Field, ImportItem, ImportKind, Pattern, PatternElem, PatternKind, Stmt, StmtKind,
+    Decl, DeclKind, ExprKind, Field, ImportItem, ImportKind, Name, Pattern, PatternElem, PatternKind, Stmt, StmtKind,
 };
 use encantis_core::syntax::lexer::{is_ident_char, lex, Tok, Token, P};
 use encantis_core::syntax::parser::is_primitive;
@@ -165,6 +165,17 @@ fn written(document: &Document) -> BTreeSet<u32> {
 
 // -------------------------------------------------------------------- rename
 
+/// The names that imports write alone. What each is, its file says.
+fn imported_alone(document: &Document) -> impl Iterator<Item = &Name> {
+    let mut names = Vec::new();
+    document.reading().ast.every(&mut |part| {
+        if let Part::Import(ImportItem { kind: ImportKind::Name(name), .. }) = part {
+            names.push(name);
+        }
+    });
+    names.into_iter()
+}
+
 /// The name that can be renamed at a place, or why it cannot be.
 fn renamed(document: &Document, params: &Value) -> Result<Option<Known>, String> {
     let Some(known) = Known::at(document, params) else { return Ok(None) };
@@ -172,13 +183,7 @@ fn renamed(document: &Document, params: &Value) -> Result<Option<Known>, String>
     if known.is_unsure(document) {
         return Err(format!("'{name}' is also written where the text does not parse yet, or is refused"));
     }
-    let mut alone = false;
-    document.reading().ast.every(&mut |part| {
-        if let Part::Import(ImportItem { kind: ImportKind::Name(name), .. }) = part {
-            alone |= name.span.start == known.declared;
-        }
-    });
-    if alone {
+    if imported_alone(document).any(|name| name.span.start == known.declared) {
         // (a capital may be an enum's, which has no other name anywhere)
         let own = match name.starts_with(|c: char| c.is_ascii_uppercase()) {
             true => String::new(),
@@ -205,6 +210,10 @@ pub fn rename(document: &Document, params: &Value) -> Result<Value, String> {
     refused_name(name, new)?;
     if new == name {
         return Ok(json!([]));
+    }
+    if known.written_as(document).1 && imported_alone(document).any(|other| other.text == new) {
+        // (a def, which no variable may have the name of, or anything else)
+        return Err(format!("'{new}' is imported here by its name alone: choose another name"));
     }
     let edits = edits(document, &known, new);
     let mut text = source.to_string();

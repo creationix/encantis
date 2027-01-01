@@ -754,6 +754,14 @@ fn an_import_with_no_name_of_its_own_is_named_in_its_quotes() {
         assert_eq!(renamed(&text, "Pebble"), Err(said.clone()));
         assert_eq!(asked(&text, "prepareRename", json!({})), Err(said));
     }
+    // What that is, a def or anything else, is not known here. A field may
+    // have its name
+    let text = "import \"./lib\" (\"limit\")\ntype P = (x: u32, y: u32)\nfunc f(a: u32) -> (n: u32) {\n  let b = a\n  return b\n}\n";
+    let at = |place: &str| renamed(&text.replacen(place, &format!("${place}"), 1), "limit");
+    for place in ["f(a", "a: u32", "n: u32", "b ="] {
+        assert_eq!(at(place), Err("'limit' is imported here by its name alone: choose another name".to_string()), "{place}");
+    }
+    assert_eq!(at("x: u32").unwrap(), ["1:10-1:11 \"limit\""]);
 }
 
 #[test]
