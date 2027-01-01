@@ -13,7 +13,7 @@ impl FuncLower<'_> {
     /// Code of an expression.
     pub(super) fn of_expr(&self, e: &Expr, code: Instr) -> Instr {
         if self.places && is_written(e) {
-            around(code, Mark::Expr(e.span))
+            around(code, mark(e))
         } else {
             code
         }
@@ -22,7 +22,7 @@ impl FuncLower<'_> {
     /// The same of a value of several registers.
     pub(super) fn all_of_expr(&self, e: &Expr, code: Vec<Instr>) -> Vec<Instr> {
         if self.places && is_written(e) {
-            let mark = Mark::Expr(e.span);
+            let mark = mark(e);
             code.into_iter().map(|code| around(code, mark)).collect()
         } else {
             code
@@ -65,6 +65,20 @@ fn is_written(e: &Expr) -> bool {
     !matches!(e.kind, ExprKind::Payload { .. } | ExprKind::Tag(_) | ExprKind::Stored)
 }
 
+/// The place of an expression: of its own operator, or of what it is where
+/// a cast, a name after a dot or a `??` around it leaves it as it is, which
+/// then has the place of the whole.
+fn mark(e: &Expr) -> Mark {
+    // (the element that `??` tests, or the place where it is one or the other)
+    let chosen = |e: &Expr| matches!(e.kind, ExprKind::Coalesce { .. });
+    match &e.kind {
+        ExprKind::Convert(..) | ExprKind::View { .. } | ExprKind::Promised { .. } | ExprKind::Coalesce { .. } => Mark::Expr(e.span),
+        ExprKind::Call(..) => Mark::Call(e.span),
+        ExprKind::At { address, .. } if chosen(address) => Mark::Expr(e.span),
+        _ => Mark::Within(e.span),
+    }
+}
+
 /// An expression's place around its instruction, or around each of several.
 /// One that has a place keeps it. A read or a constant by itself gets none:
 /// it is for what reads it.
@@ -87,22 +101,16 @@ fn stands(code: Instr, at: u32) -> Instr {
     }
 }
 
-/// The places of an `if` whose arms set what it gives: it is no expression
-/// then, and its arms are their own.
-pub(super) fn arms(mut places: Vec<Mark>) -> Vec<Mark> {
-    places.retain(|mark| matches!(mark, Mark::Statement(_)));
-    places
-}
-
-/// Whether an instruction holds no other.
+/// Whether an instruction holds no other, and is no call and no trap.
 fn holds_none(code: &Instr) -> bool {
     match code {
-        Instr::Op(_, operands) | Instr::Call(_, operands) | Instr::Mem(_, _, operands) | Instr::Bulk(_, operands) => operands.is_empty(),
+        Instr::Op(_, operands) | Instr::Mem(_, _, operands) | Instr::Bulk(_, operands) => operands.is_empty(),
+        Instr::Call(..) | Instr::Unreachable => false,
         Instr::Block { result, body, .. } | Instr::Loop { result, body, .. } => result.is_empty() && body.is_empty(),
         Instr::LocalSet(..) | Instr::LocalTee(..) | Instr::GlobalSet(..) | Instr::BrIf(..) => false,
         Instr::If { .. } | Instr::Chain { .. } | Instr::Seq(..) | Instr::Beside(_) | Instr::At(..) => false,
         Instr::I32Const(_) | Instr::I64Const(_) | Instr::F32Const(_) | Instr::F64Const(_) => true,
         Instr::LocalGet(_) | Instr::LocalTake(_) | Instr::GlobalGet(_) | Instr::GlobalTake(_) => true,
-        Instr::MemorySize | Instr::Drop | Instr::Br(_) | Instr::Return | Instr::Unreachable => true,
+        Instr::MemorySize | Instr::Drop | Instr::Br(_) | Instr::Return => true,
     }
 }

@@ -222,8 +222,8 @@ fn run() {
             println!("{} maps, of {} instructions with a place and {} with none", tally.maps, tally.placed, tally.nowhere);
             if oracle.is_some() {
                 println!(
-                    "beside the released command's: the same {}, other {}, of other modules {}, not answered {}",
-                    tally.same, tally.other, tally.other_modules, tally.unanswered
+                    "beside the released command's: the same {}, the same but for a known reason {}, other {}, of other modules {}, not answered {}",
+                    tally.same, tally.known, tally.other, tally.other_modules, tally.unanswered
                 );
             }
             if !tally.lines.is_empty() {

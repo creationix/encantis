@@ -3146,6 +3146,10 @@ impl<'a> Checker<'a> {
                 let at = self.cast_at(&value);
                 let mut converted = self.convert(how, value, to);
                 converted.span = span;
+                // (of a number that is known, the cast that runs)
+                if let ExprKind::Known { of, .. } = &mut converted.kind {
+                    of.span = span;
+                }
                 if self.types().is_address(to) && !self.types().is_address(from) {
                     return self.promised(converted, None, at);
                 }

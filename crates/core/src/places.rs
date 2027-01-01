@@ -115,50 +115,69 @@ enum From {
     At(u32),
 }
 
-/// What each expression is from that does not start with what it is for, by
-/// its span. After an operand it is the operator, the `[` of an index or the
-/// name after a dot. In parentheses it is the same one, and `&` of an array
-/// is the array.
-fn operators(ast: &Ast) -> HashMap<Span, From> {
-    let mut out: HashMap<Span, From> = HashMap::new();
-    let end = |id: ExprId| Some(From::After(ast.expr(id).span.end));
+impl From {
+    /// Of each `Mark` of an expression: `Expr`, `Within` and `Call`
+    fn all(self) -> [From; 3] {
+        [self; 3]
+    }
+}
+
+/// Where the expressions are from, by their spans: each that does not start
+/// with what it is for. After an operand it is the operator, the `[` of an
+/// index or the name after a dot. In parentheses it is the same one, and `&`
+/// of an array or a string is that.
+fn operators(ast: &Ast) -> HashMap<Span, [From; 3]> {
+    let mut out: HashMap<Span, [From; 3]> = HashMap::new();
     // (an expression comes after what it holds)
     for e in &ast.exprs {
+        let after = |id: ExprId| From::After(ast.expr(id).span.end);
         let inner = |id: ExprId| {
             let span = ast.expr(id).span;
-            Some(out.get(&span).copied().unwrap_or(From::At(span.start)))
+            out.get(&span).copied().unwrap_or(From::At(span.start).all())
+        };
+        // What is in it, which it may leave as it is
+        let around = |own: From, id: ExprId| {
+            let [_, within, call] = inner(id);
+            [own, within, call]
         };
         let from = match &e.kind {
-            ExprKind::Binary { op: BinOp::Coalesce, .. } => None,
-            ExprKind::Binary { lhs, .. } => end(*lhs),
-            ExprKind::Cast { expr, .. }
-            | ExprKind::Field { expr, .. }
+            // (`??` is a choice: it starts where its value does)
+            ExprKind::Binary { op: BinOp::Coalesce, lhs, .. } => around(From::At(e.span.start), *lhs),
+            ExprKind::Binary { lhs, .. } => after(*lhs).all(),
+            ExprKind::Cast { expr, .. } | ExprKind::Pun { expr, .. } => around(after(*expr), *expr),
+            ExprKind::Annotation { expr, .. } | ExprKind::Paren(expr) => inner(*expr),
+            ExprKind::Field { expr, .. }
             | ExprKind::TupleIndex { expr, .. }
             | ExprKind::Deref(expr)
-            | ExprKind::Pun { expr, .. }
             | ExprKind::Index { expr, .. }
-            | ExprKind::Range { expr, .. } => end(*expr),
-            ExprKind::Call { callee, .. } => out.get(&ast.expr(*callee).span).copied(),
-            ExprKind::Paren(inside) => inner(*inside),
-            ExprKind::Unary { op: UnOp::Ref, operand } if is_array(ast, *operand) => inner(*operand),
-            _ => None,
+            | ExprKind::Range { expr, .. } => {
+                let [.., call] = inner(*expr);
+                [after(*expr), after(*expr), call]
+            }
+            ExprKind::Call { callee, .. } => match out.get(&ast.expr(*callee).span) {
+                Some([own, ..]) => own.all(),
+                None => continue,
+            },
+            ExprKind::Unary { op: UnOp::Ref, operand } if is_data(ast, *operand) => inner(*operand),
+            _ => continue,
         };
-        out.extend(from.map(|from| (e.span, from)));
+        out.insert(e.span, from);
     }
     // (what `+=` reads is where it writes)
     for stmt in &ast.stmts {
         if let StmtKind::Assign { target, op: AssignOp::Op(_), .. } = &stmt.kind {
             let span = ast.expr(*target).span;
-            out.insert(span, From::At(span.start));
+            out.insert(span, From::At(span.start).all());
         }
     }
     out
 }
 
-fn is_array(ast: &Ast, id: ExprId) -> bool {
+/// Whether an expression is an array or a string that is written out.
+fn is_data(ast: &Ast, id: ExprId) -> bool {
     match &ast.expr(id).kind {
-        ExprKind::Array(_) | ExprKind::Repeat { .. } => true,
-        ExprKind::Paren(inside) => is_array(ast, *inside),
+        ExprKind::Array(_) | ExprKind::Repeat { .. } | ExprKind::Str(_) => true,
+        ExprKind::Paren(inside) => is_data(ast, *inside),
         _ => false,
     }
 }
@@ -168,6 +187,7 @@ fn is_array(ast: &Ast, id: ExprId) -> bool {
 fn find(marks: HashSet<Mark>, sources: &Sources) -> HashMap<Mark, Place> {
     let text = &sources.text;
     let operators = operators(&sources.ast);
+    let from = |span: Span| operators.get(&span).copied().unwrap_or(From::At(span.start).all());
     // (a comment that never ends is none: where the last one ends in each
     // file is looked for once)
     let ends: Vec<usize> =
@@ -176,17 +196,17 @@ fn find(marks: HashSet<Mark>, sources: &Sources) -> HashMap<Mark, Place> {
         let file = sources.file_at(at);
         next(&text[..sources.files[file].span.end as usize], at, ends[file])
     };
-    let mut offsets: Vec<(u32, Mark)> = marks
-        .into_iter()
-        .map(|mark| match mark {
-            Mark::Statement(at) => (at, mark),
-            Mark::Expr(span) => match operators.get(&span) {
-                Some(From::After(at)) => (after(*at), mark),
-                Some(From::At(at)) => (*at, mark),
-                None => (span.start, mark),
-            },
-        })
-        .collect();
+    let offset = |mark: &Mark| match mark {
+        Mark::Statement(at) => From::At(*at),
+        Mark::Expr(span) => from(*span)[0],
+        Mark::Within(span) => from(*span)[1],
+        Mark::Call(span) => from(*span)[2],
+    };
+    let offset = |mark: &Mark| match offset(mark) {
+        From::At(at) => at,
+        From::After(at) => after(at),
+    };
+    let mut offsets: Vec<(u32, Mark)> = marks.into_iter().map(|mark| (offset(&mark), mark)).collect();
     offsets.sort_by_key(|(at, _)| *at);
     let mut offsets = offsets.into_iter().peekable();
     let mut out = HashMap::new();

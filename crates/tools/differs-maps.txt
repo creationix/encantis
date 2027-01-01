@@ -1,0 +1,10 @@
+# Cases whose source map is another than the released command's for the same
+# module, and why it is meant to be (docs/design/rust-compiler.md, "What
+# differs from the released command, on purpose"). What a rule tells apart is
+# not listed here but known in src/maps.rs.
+# A case is named as in differs.txt.
+spec/generics.md 3b14658363e127d5	the name of an instance that is given a function does not say where the module was built
+spec/modules.md 77580005d405e7bc	the name of an instance that is given a function does not say where the module was built
+spec/memory.md 0e08a28ce810a2d3	each + of a sum of u8 over several lines is where it is written, not where the last one is
+spec/memory.md 14d17d5a7b1062cc	the value of a branch that is a string after & is at the string, as an array after & is at the array
+spec/scalars.md 5da6294726eda812	the body of a nested arrow function that gives nothing is a statement of its own, as one that gives a value is

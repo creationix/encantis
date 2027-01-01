@@ -1504,22 +1504,24 @@ impl<'a> FuncLower<'a> {
                     value.extend(body);
                 }
             }
+            // (an `if` whose arms set what it gives is no expression, and has
+            // no place of its own)
             // (a test of several expressions is not told from the arms)
             let several = |cond: &Instr| matches!(cond, Instr::Beside(_));
             let simple =
                 |arm: &[Instr]| self.split(arm, 2) && arm.iter().all(|i| matches!(i.bare(), Instr::LocalGet(_) | Instr::I32Const(_)));
             match value.pop().map(Instr::open) {
-                Some((marks, Instr::If { label, result, cond, then, otherwise }))
+                Some((_, Instr::If { label, result, cond, then, otherwise }))
                     if result.len() == 2 && !several(&cond) && !(simple(&then) && simple(&otherwise)) =>
                 {
                     out.extend(value);
                     let (mut yes, mut no) = (Vec::new(), Vec::new());
                     self.set_registers(regs, then, &mut yes);
                     self.set_registers(regs, otherwise, &mut no);
-                    out.push(Instr::If { label, result: Vec::new(), cond, then: yes, otherwise: no }.at(&placed::arms(marks)));
+                    out.push(Instr::If { label, result: Vec::new(), cond, then: yes, otherwise: no });
                     return;
                 }
-                Some((marks, Instr::Chain { result, mut arms, otherwise }))
+                Some((_, Instr::Chain { result, mut arms, otherwise }))
                     if result.len() == 2 && !arms.first().is_some_and(|(cond, _)| several(cond)) =>
                 {
                     out.extend(value);
@@ -1551,7 +1553,7 @@ impl<'a> FuncLower<'a> {
                         ),
                         (None, None) => self.set_registers(regs, otherwise, &mut rest),
                     }
-                    out.push(Instr::Chain { result: Vec::new(), arms: tests, otherwise: rest }.at(&placed::arms(marks)));
+                    out.push(Instr::Chain { result: Vec::new(), arms: tests, otherwise: rest });
                     return;
                 }
                 Some((marks, last)) => value.push(last.at(&marks)),

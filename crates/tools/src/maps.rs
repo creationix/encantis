@@ -2,7 +2,7 @@
 //! beside the released command's (`map-oracle.ts`), where the two compilers
 //! make the same module.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use encantis_cli::code::functions;
 use encantis_cli::optimize::{binaryen_version, optimize_by_plan, Mode, Plan};
@@ -12,6 +12,7 @@ use encantis_core::wasm::emit::emit;
 use encantis_core::{compile_sources, Options};
 use serde_json::Value;
 
+use crate::diff::read_listed;
 use crate::spec::Case;
 
 /// Where the module of each case is written, as `map-oracle.ts` has it.
@@ -28,6 +29,8 @@ pub struct Tally {
     /// Of an oracle's: modules of the same bytes, whose maps are the same,
     /// and those of other bytes, which are not compared
     pub same: usize,
+    /// (but for what is known to be another place: `known`)
+    pub known: usize,
     pub other: usize,
     pub other_modules: usize,
     pub unanswered: usize,
@@ -63,10 +66,28 @@ pub fn read(map: &str) -> Result<Read, String> {
 }
 
 impl Read {
+    /// The source, the line and the column of an offset, from 0.
+    pub fn place(&self, offset: usize) -> Option<[usize; 3]> {
+        self.segments[..self.segments.partition_point(|(at, _)| *at <= offset)].last()?.1
+    }
+
     /// The place of an offset, as `file:line:column`, from 1.
     pub fn at(&self, offset: usize) -> Option<String> {
-        let (_, place) = self.segments[..self.segments.partition_point(|(at, _)| *at <= offset)].last()?;
-        place.map(|[source, line, column]| format!("{}:{}:{}", self.sources[source], line + 1, column + 1))
+        let [source, line, column] = self.place(offset)?;
+        Some(format!("{}:{}:{}", self.sources[source], line + 1, column + 1))
+    }
+
+    /// The source from a place to the end of its line.
+    fn text(&self, [source, line, column]: [usize; 3]) -> String {
+        let units: Vec<u16> = self.contents[source].split('\n').nth(line).unwrap_or("").encode_utf16().skip(column).collect();
+        String::from_utf16_lossy(&units)
+    }
+
+    /// The name at a place, and what comes after it.
+    fn name(&self, place: [usize; 3]) -> (String, String) {
+        let text = self.text(place);
+        let end = text.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(text.len());
+        (text[..end].to_string(), text[end..].split_whitespace().collect())
     }
 }
 
@@ -115,6 +136,7 @@ pub fn wrong(plain: &[u8], mapped: &Mapped) -> Vec<String> {
 /// held to what has to hold, and to the oracle's where there is one.
 pub fn check<'a>(cases: impl Iterator<Item = &'a Case>, modes: usize, oracle: Option<&HashMap<String, Value>>) -> Tally {
     let mut tally = Tally::default();
+    let listed = read_listed("differs-maps.txt");
     for case in cases {
         // (what the compiler makes of a case with a bug the other has is not compared)
         if Rule::named(case.rule()) != Some(Rule::Module) {
@@ -161,7 +183,13 @@ pub fn check<'a>(cases: impl Iterator<Item = &'a Case>, modes: usize, oracle: Op
             tally.lines.extend(wrong(&wasm, &mapped).into_iter().map(|why| format!("{} {key}: {why}", case.id())));
             let theirs = row.flatten().and_then(|row| row.get(key));
             if let Some(theirs) = theirs {
-                compared(&mut tally, &format!("{} {key}", case.id()), (&wasm, &mapped, &build), theirs);
+                let before = (tally.other, tally.lines.len());
+                compared(&mut tally, &format!("{} {key} (key {})", case.id(), case.key()), (&wasm, &mapped, &build), theirs);
+                if tally.other > before.0 && listed.contains_key(&case.key()) {
+                    tally.other = before.0;
+                    tally.lines.truncate(before.1);
+                    tally.known += 1;
+                }
             }
             let (Ok(read), Ok(code)) = (read(&mapped.map), functions(&wasm)) else { continue };
             for instruction in code.iter().flat_map(|f| f.named()) {
@@ -184,7 +212,7 @@ fn compared(tally: &mut Tally, id: &str, (wasm, ours, build): (&[u8], &Mapped, &
         tally.same += 1;
         return;
     }
-    tally.other += 1;
+    let mut excused = 0;
     let mut lines = vec![format!("{id}: another map")];
     match (read(&ours.map), read(text("map")), functions(wasm)) {
         (Ok(ours), Ok(theirs), Ok(code)) => {
@@ -194,10 +222,31 @@ fn compared(tally: &mut Tally, id: &str, (wasm, ours, build): (&[u8], &Mapped, &
             let printed = printed(wasm);
             let names = function_names(build).unwrap_or_default();
             let imports = names.len() - code.len().min(names.len());
+            // (`sort<u32>` of `module$sort`, and `f.nested%entry`)
+            let called = |line: &str| {
+                let name = names.get(line.strip_prefix("call ")?.parse::<usize>().ok()?)?.as_deref()?;
+                let name = name.split(['<', '%']).next()?;
+                name.rsplit(['$', '.']).next().map(str::to_string)
+            };
+            let right = printed.iter().filter_map(|(at, line)| {
+                let place = ours.place(*at)?;
+                let is = match called(line) {
+                    Some(name) => name == ours.name(place).0,
+                    None => traps_there(line, &ours, place),
+                };
+                is.then_some(place)
+            });
+            let right: HashSet<[usize; 3]> = right.collect();
             for (n, function) in code.iter().enumerate() {
                 for at in std::iter::once(function.start).chain(function.named().map(|i| i.at)) {
                     let (own, their) = (ours.at(at), theirs.at(at));
-                    if own != their {
+                    if own == their {
+                        continue;
+                    }
+                    let both = ours.place(at).zip(theirs.place(at));
+                    if both.is_some_and(|(own, their)| known((&ours, own), (&theirs, their), &right)) {
+                        excused += 1;
+                    } else {
                         let name = names.get(imports + n).cloned().flatten().unwrap_or_default();
                         let what = if at == function.start { "the function" } else { printed.get(&at).map_or("", String::as_str) };
                         let said = |place: Option<String>| place.unwrap_or("nowhere".to_string());
@@ -208,9 +257,14 @@ fn compared(tally: &mut Tally, id: &str, (wasm, ours, build): (&[u8], &Mapped, &
         }
         (Err(why), ..) | (_, Err(why), _) | (_, _, Err(why)) => lines.push(why),
     }
+    if lines.len() == 1 && excused > 0 {
+        tally.known += 1;
+        return;
+    }
     if lines.len() == 1 {
         lines.push("  (the names, or the order)".to_string());
     }
+    tally.other += 1;
     tally.lines.push(lines.join("\n"));
 }
 
@@ -219,4 +273,42 @@ fn printed(wasm: &[u8]) -> HashMap<usize, String> {
     let mut text = String::new();
     let lines = wasmprinter::Config::new().offsets_and_lines(wasm, &mut text).into_iter().flatten();
     lines.filter_map(|(at, line)| Some((at? as usize, line.trim().to_string()))).collect()
+}
+
+/// Whether a place is another than the released command's for a reason that
+/// is known, and that the source shows to be right (reference 1.5: each
+/// statement, call, condition and instruction that can trap has its line and
+/// column).
+///
+/// - A call and what can trap has its place, and so has what goes on from
+///   it, where the released command may give it that of what it is in: a
+///   call with no arguments always, and others where the value is an operand
+///   of `min`, is not used, or is a constant. `right` are the places of
+///   those where the source has what the instruction is.
+/// - What a `def` computes where the program runs is where its name stands,
+///   and not where the `def` is.
+fn known(ours: (&Read, [usize; 3]), theirs: (&Read, [usize; 3]), right: &HashSet<[usize; 3]>) -> bool {
+    let of_def =
+        |(read, [source, line, _]): (&Read, [usize; 3])| read.text([source, line, 0]).split_whitespace().take(2).any(|word| word == "def");
+    let (name, rest) = ours.0.name(ours.1);
+    right.contains(&ours.1) || !name.is_empty() && rest.starts_with("()") || name == "unreachable" || of_def(theirs) && !of_def(ours)
+}
+
+/// Whether an instruction that can trap is at what it is for in the source:
+/// a load at a name after a dot, a `*` or an index, a division at its
+/// operator, and a float made an integer at its cast.
+fn traps_there(line: &str, read: &Read, place: [usize; 3]) -> bool {
+    let text = read.text(place);
+    let Some((_, op)) = line.split_once('.').filter(|(ty, _)| matches!(*ty, "i32" | "i64" | "f32" | "f64")) else { return false };
+    match op {
+        _ if op.starts_with("load") => {
+            let [source, line, column] = place;
+            let after_dot = column > 0 && read.text([source, line, column - 1]).starts_with('.');
+            after_dot || text.starts_with(['[', '*'])
+        }
+        _ if op.starts_with("div") => text.starts_with('/'),
+        _ if op.starts_with("rem") => text.starts_with('%'),
+        _ if op.starts_with("trunc_f") => text.starts_with("to"),
+        _ => false,
+    }
 }

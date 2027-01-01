@@ -315,6 +315,12 @@ pub enum Mark {
     /// What an expression is from: its operator, where it is written in the
     /// middle of it, and else where it starts (`places`)
     Expr(Span),
+    /// The same of one that a cast or a `??` may have left as it is: of
+    /// what is in that
+    Within(Span),
+    /// The same of a call, which also a name after a dot may have left so:
+    /// `f().ptr`
+    Call(Span),
 }
 
 macro_rules! ops {
