@@ -2912,8 +2912,8 @@ impl<'a> Checker<'a> {
                 stores.push((None, value));
                 Some(Lay::Address(data, 0))
             }
-            ExprKind::Tuple { .. } if value.is_inner_cell() => {
-                let [address, len] = value.pair()?;
+            ExprKind::Tuple { .. } if value.is_inner_cell(self.types()) => {
+                let [address, len] = value.pair(self.types())?;
                 let (ExprKind::Cell { data, .. }, Some(Const::Int(len))) = (&address.kind, len.constant()) else { return None };
                 let lay = Lay::Seq(vec![Lay::Address(*data, 0), Lay::Bytes(self.const_bytes(&Const::Int(len.clone()), TyId::U32))]);
                 stores.push((None, value));
@@ -2931,7 +2931,7 @@ impl<'a> Checker<'a> {
                     if computed.is_empty() {
                         return Some(Lay::Seq(out));
                     }
-                    let written = parts.iter().any(|part| part.span != value_span);
+                    let written = parts.windows(2).any(|two| two[0].span != two[1].span);
                     let kind = ExprKind::Tuple { parts, order, literal: None, constants: false };
                     stores.push((Some(at), Expr { kind, ty: is(ty), span: value_span }));
                     return Some(if written { Lay::Seq(out) } else { Lay::Zeros(size) });
@@ -3096,8 +3096,10 @@ impl<'a> Checker<'a> {
             // (the address of a slice that is known: of data that is one, or
             // of a range of data)
             ExprKind::Part { of, index: 0 } => match &of.kind {
-                ExprKind::Tuple { .. } if matches!(of.ty, Ty::Is(ty) if matches!(types.held(ty), TyKind::Slice { .. })) => {
-                    self.static_address(of.pair()?[0])
+                // (where nothing has to run for the length)
+                ExprKind::Tuple { .. } => {
+                    let [address, len] = of.pair(types)?;
+                    self.constant_value(len).and_then(|_| self.static_address(address))
                 }
                 ExprKind::Range { .. } | ExprKind::View { .. } => self.static_slice(of).map(|(at, _)| at),
                 _ => None,
@@ -3142,8 +3144,8 @@ impl<'a> Checker<'a> {
                 let ((id, more), start, end, whole) = self.static_range(value)?;
                 (start <= end && end <= whole).then(|| ((id, more.wrapping_add(start.wrapping_mul(*size))), end - start))
             }
-            ExprKind::Tuple { .. } if matches!(value.ty, Ty::Is(ty) if matches!(self.types().held(ty), TyKind::Slice { .. })) => {
-                let [address, len] = value.pair()?;
+            ExprKind::Tuple { .. } => {
+                let [address, len] = value.pair(self.types())?;
                 Some((self.static_address(address)?, self.static_number(len)?))
             }
             _ => None,
@@ -3201,7 +3203,7 @@ impl<'a> Checker<'a> {
         let slice = matches!(self.types().held(ty), TyKind::Slice { .. });
         // A literal laid out in a cell of its own that stores parts of its
         // own is computed too: its address is stored
-        if value.is_inner_cell() {
+        if value.is_inner_cell(self.types()) {
             let whole = value.clone();
             let lay = self.lay_of(value, at, false, &mut Vec::new())?;
             stores.push((Some(at), whole));
@@ -3232,7 +3234,7 @@ impl<'a> Checker<'a> {
             Expr { kind: ExprKind::Move { base, index, size: 1, back: false, picked: true, within: None }, ty, span }
         };
         let value = Expr { kind, ty: ty.clone(), span };
-        if value.is_inner_cell() {
+        if value.is_inner_cell(self.types()) {
             return value;
         }
         if let Some(address) = self.static_address(&value) {
@@ -4309,8 +4311,8 @@ impl<'a> Checker<'a> {
 
     /// The length of data that is a slice, which is known where the
     /// program is compiled: the value is the data's address with it.
-    fn data_len(value: &Expr) -> Option<u32> {
-        let [_, len] = value.pair().filter(|[address, _]| matches!(address.kind, ExprKind::Data(_)))?;
+    fn data_len(types: &Types, value: &Expr) -> Option<u32> {
+        let [_, len] = value.pair(types).filter(|[address, _]| matches!(address.kind, ExprKind::Data(_)))?;
         match len.number()? {
             Const::Int(n) => n.to_u32(),
             _ => None,
@@ -4517,7 +4519,7 @@ impl<'a> Checker<'a> {
                 // with its length says so
                 if len.as_ref().is_some_and(|len| self.index_proven(&index, len)) && self.without_test(asked, index.span.start) {
                     let size = self.types().laid(of) as u32;
-                    let known = Self::data_len(&value).and_then(|len| Some((value.pair()?[0].clone(), len)));
+                    let known = Self::data_len(self.types(), &value).and_then(|len| Some((value.pair(self.types())?[0].clone(), len)));
                     let (address, within) = match known {
                         Some((address, len)) => (address, Within::Length(len)),
                         None => (self.part(value, 0, span), Within::Slice),

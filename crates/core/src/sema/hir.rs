@@ -449,10 +449,16 @@ pub struct Expr {
 }
 
 impl Expr {
-    /// The two fields of a value that is made of two, in the order that its
-    /// type has them: of a slice its address and its length, whichever of
-    /// them is written first.
-    pub fn pair(&self) -> Option<[&Expr; 2]> {
+    /// The address and the length of a slice that is made of the two,
+    /// whichever of them is written first. None for any other value of two
+    /// parts: a struct may have an address and a number too.
+    pub fn pair(&self, types: &Types) -> Option<[&Expr; 2]> {
+        let Ty::Is(ty) = self.ty else { return None };
+        matches!(types.held(ty), super::types::TyKind::Slice { .. }).then(|| self.two())?
+    }
+
+    /// `pair`, of what is known to be a slice.
+    fn two(&self) -> Option<[&Expr; 2]> {
         let ExprKind::Tuple { parts, order, literal: None, .. } = &self.kind else { return None };
         (parts.len() == 2).then(|| [0, 1].map(|field| &parts[part_of(order, field)]))
     }
@@ -476,10 +482,10 @@ impl Expr {
     /// parts stored when it is evaluated: its address, or the slice of
     /// it. Among the stores of a cell it is in, it is evaluated for
     /// those stores alone: its address is in the cell already.
-    pub fn is_inner_cell(&self) -> bool {
+    pub fn is_inner_cell(&self, types: &Types) -> bool {
         match &self.kind {
             ExprKind::Cell { stores, .. } => !stores.is_empty(),
-            _ => self.pair().is_some_and(|[address, len]| {
+            _ => self.pair(types).is_some_and(|[address, len]| {
                 matches!(&address.kind, ExprKind::Cell { stores, .. } if !stores.is_empty()) && len.constant().is_some()
             }),
         }
@@ -671,7 +677,7 @@ impl Expr {
             }
             // Data that is a slice: the address of the data with its
             // number of elements
-            ExprKind::Tuple { .. } => self.pair().filter(|[address, _]| matches!(address.kind, ExprKind::Data(_)))?[1].known(),
+            ExprKind::Tuple { .. } => self.two().filter(|[address, _]| matches!(address.kind, ExprKind::Data(_)))?[1].known(),
             ExprKind::View { of, from, to } => match of.known_length()? {
                 (Const::Int(n), idle) => {
                     let len = viewed_length(u32::try_from(n).ok()?, *from, *to)?;

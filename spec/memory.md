@@ -9692,6 +9692,39 @@ test "the length is the length" {
 }
 ```
 
+The length runs, in its place, also where the address alone is taken:
+
+```ents
+global n: u32 = 0
+func tick() -> u32 { n += 1  return 2 }
+data bytes = [7:u8, 8]
+test "once each" {
+  let p = &[((len: tick(), ptr: bytes): []u8).ptr]
+  assert n == 1 && p[0][1] == 8
+  let q = &[((ptr: bytes, len: tick()): []u8).ptr]
+  assert n == 2 && q[0][1] == 8
+}
+```
+
+A struct with an address and a number is no slice, whichever is written first. Its number has the size of its field:
+
+```ents
+type Named = (at: *[1]u8, kind: u8)
+type Sized = (at: *[1]u8, size: u64)
+type Open = (at: *[1]u8, open: bool)
+func named(x: u8) -> *(Named, u8) => &(Named(at: &[x], kind: 3), 9)
+func sized(x: u8) -> *(Sized, u8) => &(Sized(size: 3, at: &[x]), 9)
+func open(x: u8) -> *Open => &Open(at: &[x], open: true)
+func opened(x: u8) -> *Open => &Open(open: true, at: &[x])
+test "the number is the field's" {
+  let a = named(5)
+  assert a.0.at[0] == 5 && a.0.kind == 3 && a.1 == 9
+  let b = sized(5)
+  assert b.0.at[0] == 5 && b.0.size == 3 && b.1 == 9
+  assert open(5).at[0] == 5 && open(5).open && opened(6).at[0] == 6 && opened(6).open
+}
+```
+
 ## A def that a signature names
 
 A signature may name a def that is written after it. The data below the def names it as well.

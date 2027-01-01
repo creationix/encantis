@@ -692,7 +692,7 @@ impl<'a> Checker<'a> {
     /// it runs, of which the TypeScript compiler has no number either (it
     /// has one of data whose address it knows).
     fn length_given(&self, value: &Expr) -> bool {
-        match value.pair().map(|[address, _]| &address.kind) {
+        match value.pair(self.types()).map(|[address, _]| &address.kind) {
             Some(ExprKind::Cell { stores, .. }) => stores.is_empty(),
             Some(ExprKind::Data(data)) => {
                 let datum = &self.program.data[data.0 as usize];
