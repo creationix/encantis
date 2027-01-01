@@ -71,6 +71,8 @@ pub fn advise(source: &str, pos: usize, tried: &Tried) -> Option<Advice> {
     if let Some((at, opened)) = unclosed_body(source, pos) {
         return said(at, format!("Expected \"}}\": the body that starts at line {opened} does not end before this declaration"));
     }
+    let source = without_comments(source);
+    let source = source.as_str();
     let missing = if tried.eq { missing_value(source, pos) } else { None };
     if let Some(advice) = missing.or_else(|| common_mistake(source, pos, tried)) {
         return Some(advice);
@@ -1491,9 +1493,7 @@ fn alone_from(before: &str, after: usize) -> Option<(&str, &str, Option<&str>)> 
     Some((module, name, Some(&before[declared..declared_end])))
 }
 
-fn common_mistake(source: &str, pos: usize, tried: &Tried) -> Option<Advice> {
-    let code = without_comments(source);
-    let code = code.as_str();
+fn common_mistake(code: &str, pos: usize, tried: &Tried) -> Option<Advice> {
     let bytes = code.as_bytes();
     let here = &code[pos..];
     let here_bytes = here.as_bytes();
@@ -1603,7 +1603,7 @@ fn common_mistake(source: &str, pos: usize, tried: &Tried) -> Option<Advice> {
         let argument =
             here_bytes.get(skip_space(here_bytes, keyword.len())) == Some(&b':') && before.ends_with(['(', ',']) && in_call(before);
         let name = declared_thing(before).is_some() || before.ends_with('.') || ends_word(before, "comptime") || argument;
-        if name || (tried.name && removed_form(source, pos).is_none() && unsupported_function_syntax(source, pos, tried).is_none()) {
+        if name || (tried.name && removed_form(code, pos).is_none() && unsupported_function_syntax(code, pos, tried).is_none()) {
             return said(pos, format!("'{keyword}' is a keyword: choose another name"));
         }
     }
@@ -2134,7 +2134,7 @@ fn unsupported_function_syntax(source: &str, pos: usize, tried: &Tried) -> Optio
     }
     if here.starts_with("=>") {
         // The body of an if, elif, else or loop is a block: if c => x
-        if awaits_body(&without_quotes(&without_comments(source))[..pos]) {
+        if awaits_body(&without_quotes(source)[..pos]) {
             return Some(BODY_IS_BLOCK);
         }
         // (x) => ..., x => ...

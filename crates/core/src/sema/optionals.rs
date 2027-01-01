@@ -333,7 +333,7 @@ impl<'a> Checker<'a> {
         } else {
             return;
         };
-        let text = super::expr::ungrouped_span(self.source, optional.span).text(self.source).to_string();
+        let text = self.quoted(super::expr::ungrouped_span(self.source, optional.span)).into_owned();
         self.sums.present.asked.push(Asked { text, place, there: stands });
         let (Some(mut present), Some(none)) = (self.state.clone(), self.state.clone()) else { return };
         present.facts.at_least(stands, Count::Known(1));
@@ -412,10 +412,8 @@ impl<'a> Checker<'a> {
     /// the function's own.
     pub(super) fn asked_hint(&self, at: u32) -> String {
         let Some(state) = &self.state else { return String::new() };
-        let written = &self.source[at as usize..];
-        let begins =
-            |text: &str| written.strip_prefix(text).is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'));
-        let known = self.sums.present.asked.iter().filter(|asked| state.facts.least(asked.there).any().may() && begins(&asked.text));
+        let here = |asked: &&Asked| state.facts.least(asked.there).any().may() && self.stands_at(at, &asked.text);
+        let known = self.sums.present.asked.iter().filter(here);
         let Some(Asked { text, place, .. }) = known.max_by_key(|asked| asked.text.len()) else { return String::new() };
         let copied = "could change it: copy it to a local before the comparison, and compare that";
         match place {
@@ -576,8 +574,8 @@ impl<'a> Checker<'a> {
     pub(super) fn optional_cast_hint(&self, value: &Expr, to: TyId) -> Option<String> {
         let types = self.types();
         let from = value.ty();
-        let text = value.span.text(self.source);
-        let x = if text.len() <= 40 && !text.contains('\n') { text } else { "x" };
+        let text = self.quoted(value.span);
+        let x = if text.len() <= 40 && !text.contains('\n') { &*text } else { "x" };
         if let Some(there) = types.present(to).filter(|_| !types.takes_pointer(from)) {
             let address = match types.int(from) {
                 Some((bits, _)) if types.is_address(there) && !matches!(value.known(), Some((Const::Int(n), _)) if n.is_zero()) => {

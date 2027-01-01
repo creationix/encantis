@@ -13,6 +13,8 @@
 //! An operation on constants alone is computed exactly and has to fit its
 //! type (`fold`).
 
+use std::borrow::Cow;
+
 use num_bigint::BigInt;
 use num_traits::{FromPrimitive, One, Signed, ToPrimitive, Zero};
 
@@ -28,7 +30,7 @@ use super::worked::{Promise, Worked};
 use crate::order::sort;
 use crate::span::Span;
 use crate::syntax::ast::{self, BinOp, ExprId, UnOp};
-use crate::syntax::lexer::lex;
+use crate::syntax::lexer::{lex, without_comments, Kw, Tok, P};
 use crate::syntax::parser::is_primitive;
 
 fn is(ty: TyId) -> Ty {
@@ -682,8 +684,8 @@ impl<'a> Checker<'a> {
             return None;
         }
         let local = &self.locals[local.0 as usize];
-        let value = written.text(self.source);
-        let value = if value.chars().count() <= 40 && !value.contains('\n') { value } else { "..." };
+        let value = self.quoted(*written);
+        let value = if value.chars().count() <= 40 && !value.contains('\n') { &value } else { "..." };
         Some(format!(
             "'{}' is {}, as its let writes no type: write let {}: {} = {value}",
             local.name,
@@ -697,7 +699,7 @@ impl<'a> Checker<'a> {
     /// where the cast would bind tighter than what it is, and in words
     /// where it is long.
     pub(super) fn cast_operand(&self, span: Span) -> String {
-        let text = span.text(self.source);
+        let text = self.quoted(span);
         if text.is_empty() || text.chars().count() > 40 || text.contains('\n') {
             return "a cast, as in x".to_string();
         }
@@ -1120,10 +1122,7 @@ impl<'a> Checker<'a> {
     /// it, with its type or without, in parentheses or not, or the name of
     /// a `def` whose value is one.
     pub(super) fn written_literal_at(&self, span: Span) -> bool {
-        let mut text = span.text(self.source).trim();
-        while let Some(inside) = text.strip_prefix('(').and_then(|rest| rest.strip_suffix(')')) {
-            text = inside.trim();
-        }
+        let text = &*self.quoted(ungrouped_span(self.source, span));
         let number = |text: &str| {
             let digits = text.split(':').next().unwrap_or("").trim();
             let digits = digits.strip_prefix('-').unwrap_or(digits);
@@ -2994,13 +2993,32 @@ impl<'a> Checker<'a> {
         cast
     }
 
-    /// Where the `as` or `to` stands that a cast writes after its operand.
-    /// None where it writes neither, and where the operand is not in it: a
-    /// name that stands for a def has the value of that.
+    /// What is written there, without the comments in it.
+    pub(super) fn quoted(&self, span: Span) -> Cow<'a, str> {
+        without_comments(span.text(self.source))
+    }
+
+    /// The words and signs of the source from a place on, without the
+    /// comments among them.
+    pub(super) fn words(&self, at: u32) -> impl Iterator<Item = &'a str> + '_ {
+        let tokens = self.tokens.get_or_init(|| lex(self.source));
+        let before = tokens.partition_point(|token| token.span.start < at);
+        tokens[before..].iter().map(|token| token.span.text(self.source))
+    }
+
+    /// Whether the words of a text stand at a place.
+    pub(super) fn stands_at(&self, at: u32, text: &str) -> bool {
+        let (mut here, words) = (self.words(at), lex(text));
+        words[..words.len() - 1].iter().all(|word| here.next() == Some(word.span.text(text)))
+    }
+
+    /// Where the word stands that a cast writes after its operand and what
+    /// closes that. None where it writes none, and where the operand is not in
+    /// it: a name that stands for a def has the value of that.
     pub(super) fn conversion_word(&self, operand: Span, cast: Span) -> Option<u32> {
         let after = cast.after(operand, self.source)?;
-        let first = lex(after).first()?.span;
-        matches!(first.text(after), "as" | "to").then_some(operand.end + first.start)
+        let first = lex(after).into_iter().find(|token| token.kind != Tok::P(P::RParen))?;
+        matches!(first.kind, Tok::Kw(Kw::As | Kw::To | Kw::Asbits | Kw::Within)).then_some(operand.end + first.span.start)
     }
 
     /// A value cast to a type: what a range or an address asks of the
@@ -3011,7 +3029,7 @@ impl<'a> Checker<'a> {
         // A cast to a ranged type takes what a cast to its plain type
         // takes and gives the same value, which it says is in the range
         if let Some(below) = self.types().bound(to) {
-            let name = Some(value.span.text(self.source)).filter(|text| text.len() <= 40 && !text.contains('\n')).map(str::to_string);
+            let name = Some(self.quoted(value.span)).filter(|text| text.len() <= 40 && !text.contains('\n')).map(Cow::into_owned);
             let shown_from = self.show(value.ty());
             let base = self.program.types.base(to);
             // No instruction saturates to a range: the type with none, then
@@ -3075,7 +3093,7 @@ impl<'a> Checker<'a> {
             };
         let nulled = |checker: &mut Self| {
             // (an operand too long to show is not named)
-            let text = checker.ast.expr(operand).span.text(checker.source);
+            let text = checker.quoted(checker.ast.expr(operand).span);
             let name = if text.len() <= 40 && !text.contains('\n') { text.to_string() } else { checker.show(from) };
             let refused = format!("cannot cast {name} to {}", checker.show(to));
             checker.null_refused(span.start, span, to, refused)
@@ -3146,7 +3164,7 @@ impl<'a> Checker<'a> {
                     format!("cannot cast {shown_from} to {shown_to} with asbits: asbits needs a float and an integer of the same width"),
                 );
             } else if how == ast::Conversion::Within {
-                let what = cast_named(shown(value.span.text(self.source)), "within", &shown_to);
+                let what = cast_named(shown(&self.quoted(value.span)), "within", &shown_to);
                 let a_from = self.types().show_a(from);
                 self.error(span.start, format!("{what} on {a_from} is invalid: within takes a float to i32, u32, i64 or u64"));
             } else if !scalar(from) && !scalar(to) && self.passes(read, to) {
@@ -3159,7 +3177,7 @@ impl<'a> Checker<'a> {
                 let hint = self.cast_hint(&value, to, how);
                 // (a 0 is said as it is written: it is no none)
                 let zero = matches!(value.known(), Some((Const::Int(n), _)) if n.is_zero());
-                let shown_from = match value.span.text(self.source) {
+                let shown_from = match self.quoted(value.span) {
                     text if zero && self.types().present(to).is_some() && text.len() <= 40 && !text.contains('\n') => text.to_string(),
                     _ => shown_from,
                 };
@@ -3180,7 +3198,7 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        let written = shown(value.span.text(self.source)).to_string();
+        let written = shown(&self.quoted(value.span)).to_string();
         match cast_rule(self.types(), from, to, self.cast_as.unwrap_or(to), how, &written) {
             // (a cast to the type a value has is the value as it is)
             Ok(Some(_)) if from == to && (self.types().int(to).is_some() || self.types().is_bool(to)) => {
@@ -3189,7 +3207,7 @@ impl<'a> Checker<'a> {
                 value
             }
             Ok(Some(how)) => {
-                let at = self.cast_at(&value);
+                let at = self.conversion_word(value.span, span).unwrap_or(span.start);
                 let mut converted = self.convert(how, value, to);
                 converted.span = span;
                 if self.types().is_address(to) && !self.types().is_address(from) {
@@ -4333,8 +4351,9 @@ impl<'a> Checker<'a> {
     /// branches. (An `if` with a type written on it is one value.)
     pub(super) fn is_choice(&self, value: &Expr) -> bool {
         matches!(value.kind, ExprKind::If { otherwise: Some(_), .. })
-            && value.span.text(self.source).trim_end_matches([')', ' ', '\n']).ends_with('}')
+            && ungrouped_span(self.source, value.span).text(self.source).ends_with('}')
     }
+
     /// A member of a set as the type the set agreed on. A member that is an
     /// `if` is the values of its branches: each of them takes the type.
     pub(super) fn joined(&mut self, mut value: Expr, ty: TyId) -> Expr {
@@ -4535,42 +4554,41 @@ fn settle_branches(value: &mut Expr, ty: &Ty) -> bool {
     none
 }
 
-/// Where an expression starts inside the parentheses around the whole of
-/// it: `((a + b))` starts at `a`, and `(a) + b` where it is written.
+/// An expression inside the parentheses around the whole of it: `a + b` of
+/// `((a + b))`, and `(a) + b` as it is written.
 pub(super) fn ungrouped_span(source: &str, span: Span) -> Span {
-    let bytes = source.as_bytes();
-    let (mut start, mut end) = (span.start as usize, (span.end as usize).min(bytes.len()));
-    loop {
-        if end <= start || bytes[start] != b'(' || bytes[end - 1] != b')' {
-            return Span { start: start as u32, end: end as u32 };
-        }
-        // The first parenthesis closes at the last one, and not before
-        let mut depth = 0usize;
-        let closes_at = bytes[start..end].iter().position(|b| {
-            depth = match b {
-                b'(' => depth + 1,
-                b')' => depth - 1,
-                _ => depth,
-            };
-            depth == 0
-        });
-        if closes_at != Some(end - start - 1) {
-            return Span { start: start as u32, end: end as u32 };
-        }
-        start += 1;
-        end -= 1;
-        while start < end && bytes[start].is_ascii_whitespace() {
-            start += 1;
-        }
-        while end > start && bytes[end - 1].is_ascii_whitespace() {
-            end -= 1;
-        }
-    }
+    grouped(source, span).1
 }
 
-/// Where that is.
+/// Where that starts.
 pub(super) fn ungrouped(source: &str, span: Span) -> u32 {
     ungrouped_span(source, span).start
+}
+
+/// The same with where the innermost of the parentheses opens, or the whole
+/// starts where there are none.
+pub(super) fn grouped(source: &str, span: Span) -> (u32, Span) {
+    let text = &source[span.start as usize..(span.end as usize).min(source.len())];
+    if !text.starts_with('(') {
+        return (span.start, span);
+    }
+    let tokens = lex(text);
+    // By each parenthesis the one that closes it
+    let (mut closes, mut open) = (vec![None; tokens.len()], Vec::new());
+    for (i, token) in tokens.iter().enumerate() {
+        match token.kind {
+            Tok::P(P::LParen) => open.push(i),
+            Tok::P(P::RParen) => open.pop().into_iter().for_each(|opened: usize| closes[opened] = Some(i)),
+            _ => {}
+        }
+    }
+    let (mut first, mut last) = (0, tokens.len() - 2);
+    while closes[first] == Some(last) {
+        (first, last) = (first + 1, last - 1);
+    }
+    let at = |place: u32| span.start + place;
+    let start = tokens[first].span.start;
+    (at(tokens[first.saturating_sub(1)].span.start), Span::new(at(start), at(tokens[last].span.end.max(start))))
 }
 
 /// An operator that is refused. One that gives a bool gives one all the

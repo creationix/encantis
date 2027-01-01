@@ -2488,11 +2488,12 @@ impl<'a> Checker<'a> {
             let at = if self.part_of_literal || self.types().is_number(want) {
                 span.start
             } else {
-                let inside = super::expr::ungrouped(self.source, span);
+                let (opens, inside) = super::expr::grouped(self.source, span);
                 let own = matches!(value.kind, ExprKind::Tuple { literal: Some(_), .. }) && self.types().fields(have).is_some();
-                match self.source[span.start as usize..inside as usize].rfind('(') {
-                    Some(paren) if own => span.start + paren as u32,
-                    _ => inside,
+                if own {
+                    opens
+                } else {
+                    inside.start
                 }
             };
             self.error(at, format!("{prefix}cannot assign {from} to {to}{hint}"));
@@ -2813,8 +2814,7 @@ impl<'a> Checker<'a> {
                             let shown = self.show(want);
                             // (the literal is what is wrong, and not the
                             // parentheses around it)
-                            let inside = super::expr::ungrouped(self.source, span) as usize;
-                            let at = self.source[..inside].rfind('(').map_or(span.start, |at| at as u32);
+                            let at = super::expr::grouped(self.source, span).0;
                             let mut made = self.give_fields(given, at, want, &shown, prefix, span);
                             if let ExprKind::Tuple { literal, constants: made_of, .. } = &mut made.kind {
                                 *literal = Some(names);

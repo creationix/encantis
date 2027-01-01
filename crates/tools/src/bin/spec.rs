@@ -23,6 +23,9 @@
 //!                           with the released library (names-oracle.ts, on
 //!                           the rows of --format-cases); --known as with
 //!                           --format
+//!   spec --comments         every program with comments between its tokens,
+//!                           which has to be the program without them; with
+//!                           --every N, one program of N
 //!   spec --lsp-cases        every program as a document that is opened and
 //!                           edited, as JSON lines for lsp-oracle.ts, with
 //!                           --seed S and --edits N
@@ -215,6 +218,7 @@ fn run() {
         Some("--format-cases") => encantis_tools::format_diff::cases(&args[1..]),
         Some("--format") => encantis_tools::format_diff::main(&args[1..]),
         Some("--names") => encantis_tools::names_diff::main(&args[1..]),
+        Some("--comments") => encantis_tools::comments::main(&args[1..]),
         Some("--syntax") => encantis_tools::syntax_diff::main(&cases, &args[1..]),
         None | Some("--list") | Some("--update") => {
             let list = args.first().is_some_and(|a| a == "--list");
@@ -265,7 +269,7 @@ fn run() {
             }
         }
         _ => {
-            eprintln!("usage: spec [--list | --update | --proofs | --made-generic | --diff oracle.jsonl | --release oracle.jsonl | --syntax oracle.jsonl | --cases | --parse | --format-cases | --format oracle.jsonl | --names oracle.jsonl | --lsp-cases | --lsp oracle.jsonl | --ask-cases | --ask oracle.jsonl]");
+            eprintln!("usage: spec [--list | --update | --proofs | --made-generic | --diff oracle.jsonl | --release oracle.jsonl | --syntax oracle.jsonl | --cases | --parse | --format-cases | --format oracle.jsonl | --names oracle.jsonl | --comments | --lsp-cases | --lsp oracle.jsonl | --ask-cases | --ask oracle.jsonl]");
             std::process::exit(2);
         }
     }

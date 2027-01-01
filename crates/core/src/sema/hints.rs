@@ -28,6 +28,8 @@ use super::types::{TyId, TyKind};
 use crate::order::sort;
 use crate::span::Span;
 use crate::syntax::ast::{self, ExprId, StmtKind};
+use crate::syntax::lexer::{lex, Tok, P};
+use crate::syntax::walk::Part;
 
 /// How a value came to be where another was.
 #[derive(Clone, Copy, Debug)]
@@ -518,7 +520,7 @@ impl<'a> Checker<'a> {
             };
             let Some(&Compared { low: a, high: b, .. }) = self.hints.ended_by(fact, write, enough) else { continue };
             let Some(how) = self.write_shown(write) else { continue };
-            let shown = |shown: &Shown| format!("{}{}", shown.span.text(self.source), if shown.len { ".len" } else { "" });
+            let shown = |shown: &Shown| format!("{}{}", self.quoted(shown.span), if shown.len { ".len" } else { "" });
             if matches!(fact, Fact::Filled(_)) {
                 let what = if used == "index" { "the index" } else { "the bounds" };
                 return format!(". The fill or copy of '{}' limited its count, but {how}: compare {what} before this {used}", shown(&a));
@@ -543,7 +545,7 @@ impl<'a> Checker<'a> {
             (Some((local, register)), false) => {
                 let mut path = self.register_path(local, register);
                 // (the address of a slice, assigned by itself)
-                if self.source[at as usize..].strip_prefix(&path).is_some_and(|rest| rest.starts_with(".ptr")) {
+                if self.stands_at(at, &format!("{path}.ptr")) {
                     path.push_str(".ptr");
                 }
                 format!("'{path}' is assigned on line {line}")
@@ -611,7 +613,7 @@ impl<'a> Checker<'a> {
 
     /// A place as it is written, without the parentheses around it.
     fn place_text(&self, span: Span) -> String {
-        ungrouped_span(self.source, span).text(self.source).to_string()
+        self.quoted(ungrouped_span(self.source, span)).into_owned()
     }
 
     /// What stands for a place that a comparison does not narrow: a signed
@@ -749,10 +751,11 @@ impl<'a> Checker<'a> {
             }
             _ => {
                 found.push(id);
-                let text = self.ast.expr(id).span.text(self.source);
-                // (a call or an `if` in it: by its text, which has `(`
-                // after a name, or the word)
-                !runs(text)
+                let mut runs = false;
+                self.ast.all_of(Part::Expr(self.ast.expr(id)), &mut |part| {
+                    runs |= matches!(part, Part::Expr(ast::Expr { kind: ast::ExprKind::Call { .. } | ast::ExprKind::If { .. }, .. }));
+                });
+                !runs
             }
         }
     }
@@ -868,24 +871,10 @@ impl<'a> Checker<'a> {
     /// called. The name of a field after its `.` is none of them.
     fn names_written(&self) -> HashSet<&'a str> {
         let text = self.whole.text(self.source);
-        let bytes = text.as_bytes();
-        let mut names = HashSet::new();
-        let mut i = 0;
-        while i < bytes.len() {
-            let b = bytes[i];
-            if b.is_ascii_alphabetic() || b == b'_' {
-                let start = i;
-                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                    i += 1;
-                }
-                if start == 0 || bytes[start - 1] != b'.' {
-                    names.insert(&text[start..i]);
-                }
-            } else {
-                i += 1;
-            }
-        }
-        names
+        let tokens = lex(text);
+        let own = |i: usize| i == 0 || tokens[i - 1].kind != Tok::P(P::Dot);
+        let names = tokens.iter().enumerate().filter(|(i, token)| token.kind == Tok::Ident && own(*i));
+        names.map(|(_, token)| token.span.text(text)).collect()
     }
 
     // ---------------------------------------- a place of the plain type
@@ -1066,7 +1055,7 @@ impl<'a> Checker<'a> {
             });
             let ended =
                 writes.iter().find(|&&(first, count, ..)| first <= register && register < first + count).map_or(text, |write| write.2);
-            let ended = ended.text(self.source);
+            let ended = self.quoted(ended);
             let hint = if fits {
                 format!(": assigning '{ended}' ends its initial range: write let {name}: {} = ... to keep it", self.show(ranged))
             } else {
@@ -1134,10 +1123,10 @@ impl<'a> Checker<'a> {
             if k + bound - 1 > limit {
                 return None;
             }
-            let text = operand.span.text(self.source);
+            let text = self.quoted(operand.span);
             let hex = constant.span.text(self.source).to_ascii_lowercase().starts_with("0x");
             let shown = if hex { format!("0x{k:x}") } else { k.to_string() };
-            let rest = if text.len() <= 40 && !text.contains('\n') { as_operand(text) } else { "the rest".to_string() };
+            let rest = if text.len() <= 40 && !text.contains('\n') { as_operand(&text) } else { "the rest".to_string() };
             return Some(format!(
                 ": a range bounds a value from above only, so '-' drops it; write the constant part first, {shown} + {rest}"
             ));
@@ -1159,21 +1148,6 @@ impl<'a> Checker<'a> {
             },
         }
     }
-}
-
-/// Whether a text runs a call or an `if`: a name before `(`, or the word.
-fn runs(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let word = |i: usize| bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_';
-    for i in 0..bytes.len() {
-        if bytes[i] == b'(' && i > 0 && word(i - 1) {
-            return true;
-        }
-        if bytes[i..].starts_with(b"if") && (i == 0 || !word(i - 1)) && (i + 2 == bytes.len() || !word(i + 2)) {
-            return true;
-        }
-    }
-    false
 }
 
 /// The names of the functions the language has.

@@ -99,6 +99,21 @@ fn a_def_is_computed_in_another_place() {
     }
 }
 
+/// What is in a comment or in a literal is no part of what is computed.
+#[test]
+fn a_parenthesis_in_a_comment_closes_nothing() {
+    let cases = [
+        ("(a /* ( */) * (a /* ) */)", "((a) as u32) * (a), or ((a) * (a)) as u8"),
+        ("(a + '(') * (a + ')')", "((a as u32) + '(') * ((a as u32) + ')'), or ((a + '(') * (a + ')')) as u8"),
+        ("(a /* ) */ * a)", "(a as u32) * a, or (a * a) as u8"),
+    ];
+    for (body, both) in cases {
+        let said = warned(&format!("export func f(a: u8) -> u32 => {body}\n"), true);
+        let [(said, _)] = said.as_slice() else { panic!("{body}: {said:?}") };
+        assert!(said.ends_with(&format!(": write {both} if the wrap is meant")), "{said}");
+    }
+}
+
 /// What only a test uses is used, whether or not the tests are checked.
 #[test]
 fn what_nothing_uses() {

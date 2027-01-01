@@ -5,10 +5,12 @@
 use std::collections::HashSet;
 
 use encantis_core::sema::names::Kind;
-use encantis_core::sema::offered::Part;
-use encantis_core::syntax::lexer::{lex, Kw, Tok, Token, P};
+use encantis_core::sema::offered;
+use encantis_core::span::Span;
+use encantis_core::syntax::ast::{Decl, DeclKind, Stmt, StmtKind};
+use encantis_core::syntax::lexer::{Kw, Tok, Token, P};
 use encantis_core::syntax::parser::PRIMITIVES;
-use encantis_core::syntax::read;
+use encantis_core::syntax::walk::Part;
 use encantis_core::{compile_tree, Options};
 use serde_json::{json, Value};
 
@@ -34,8 +36,9 @@ enum Shown {
     TypeParameter = 25,
 }
 
-/// What stands for the name that is being written, so that its line reads.
-const WRITTEN: &str = "being_written";
+/// What stands for the name that is being written, so that its line reads:
+/// the name of a value or of a type.
+const WRITTEN: [&str; 2] = ["being_written", "Being_written"];
 
 /// The items of an answer, each name once.
 #[derive(Default)]
@@ -74,66 +77,86 @@ fn completed(document: &Document, params: &Value) -> Option<Items> {
     if source[start..].starts_with(|c: char| c.is_ascii_digit()) {
         return None;
     }
-    let text = format!("{}{WRITTEN}{}", &source[..start], &source[end..]);
-    let tokens = lex(&text);
+    let [value, ty] = WRITTEN.map(|written| document.with(format!("{}{written}{}", &source[..start], &source[end..])));
     // (in a comment or in a literal nothing is a name)
-    let here = tokens.iter().position(|token| token.span.start as usize == start && token.span.text(&text) == WRITTEN)?;
-    let before = here.checked_sub(1).map(|i| &tokens[i]);
-    if before.is_some_and(|token| token.kind == Tok::P(P::Dot)) {
-        return members(document, &text, start as u32);
+    let start = start as u32;
+    value.after(start).filter(|token| token.span.start == start && token.kind == Tok::Ident)?;
+    if value.before(start).is_some_and(|token| token.kind == Tok::P(P::Dot)) {
+        return members(&value, start);
     }
-    Some(names(document, &text, start as u32, &tokens[..here]))
+    // (`brand` and the `u32` of `u32#8` are words, and a name of neither)
+    let word = (start < end as u32).then_some(document);
+    let read = [&value, &ty].into_iter().chain(word).find(|read| reads(read, start));
+    Some(names(read.unwrap_or(&value), start))
 }
 
-fn members(document: &Document, text: &str, at: u32) -> Option<Items> {
+/// Whether what is written at a place reads.
+fn reads(document: &Document, at: u32) -> bool {
+    let ast = &document.reading().ast;
+    let holds = |broken: &[Span]| broken.iter().any(|span| span.start <= at && at < span.end);
+    let mut lost = holds(&ast.broken);
+    ast.every(&mut |part| match part {
+        Part::Block(block) => lost |= holds(&block.broken),
+        Part::Decl(Decl { kind: DeclKind::Test(test), .. }) => lost |= holds(&test.broken),
+        _ => {}
+    });
+    !lost
+}
+
+/// What is seen after the dot before the name that is written at a place.
+fn members(document: &Document, at: u32) -> Option<Items> {
     let options = Options { tests: true, asked: Some(at), ..Options::default() };
-    let compiled = compile_tree(&read(text).ast, text, options);
+    let compiled = compile_tree(&document.reading().ast, document.source(), options);
     let (types, offered) = (&compiled.program.types, compiled.offered?);
     let mut items = Items::default();
     for (name, part, ty) in &offered.parts {
         let ty = types.show(*ty);
         match part {
-            Part::Field => items.add(0, name, Shown::Field, Some(ty), None),
-            Part::Whole => items.add(1, name, Shown::Operator, Some(ty), None),
-            Part::View => items.add(3, name, Shown::TypeParameter, Some(format!("{ty}: the memory read as {name}")), None),
+            offered::Part::Field => items.add(0, name, Shown::Field, Some(ty), None),
+            offered::Part::Whole => items.add(1, name, Shown::Operator, Some(ty), None),
+            offered::Part::View => items.add(3, name, Shown::TypeParameter, Some(format!("{ty}: the memory read as {name}")), None),
         }
     }
-    // The declarations are where they are in the text as it is but for those
-    // after the name that is written: they are asked for in that text
-    let read = document.with(text.to_string());
     for &declared in &offered.methods {
-        if let Some(name) = read.names().declaration(declared).map(|name| name.at.text(text)) {
-            items.add(2, name, Shown::Method, line(&read, name, declared, declared), comment(&read, declared));
+        if let Some(name) = document.names().declaration(declared).map(|name| name.at.text(document.source())) {
+            items.add(2, name, Shown::Method, line(document, name, declared, declared), comment(document, declared));
         }
     }
     Some(items)
 }
 
-fn names(document: &Document, text: &str, at: u32, before: &[Token]) -> Items {
-    let source = document.source();
+/// What is seen where the name is that is written at a place.
+fn names(document: &Document, at: u32) -> Items {
     let ast = &document.reading().ast;
     let mut items = Items::default();
-    let last = before.last();
+    let last = document.before(at);
     // After a value on its line, what makes another of it
     let value = |token: &Token| match token.kind {
         Tok::P(P::RParen | P::RBracket | P::RBrace) | Tok::Ident | Tok::TypeIdent => true,
-        Tok::P(P::Star) => before.len() > 1 && before[before.len() - 2].kind == Tok::P(P::Dot),
+        Tok::P(P::Star) => document.before(token.span.start).is_some_and(|token| token.kind == Tok::P(P::Dot)),
         Tok::Kw(Kw::True | Kw::False | Kw::None) => true,
         Tok::Kw(_) | Tok::P(_) => false,
         _ => true,
     };
-    let on_its_line = |token: &&Token| !text[token.span.end as usize..at as usize].contains('\n');
+    let on_its_line = |_: &&Token| document.after(at).is_some_and(|written| !written.newline_before);
     if last.filter(on_its_line).is_some_and(value) {
         for word in [Kw::As, Kw::To, Kw::Asbits, Kw::Within].map(Kw::text) {
             items.add(0, word, Shown::Keyword, None, meaning(word));
         }
     }
-    let mut seen: Vec<_> = scope::scopes(ast, source.len() as u32);
-    seen.retain(|seen| seen.within.start <= at && at <= seen.within.end);
+    let mut seen: Vec<_> = scope::scopes(ast, document.source().len() as u32);
+    // (it may be written where a name is declared)
+    seen.retain(|seen| seen.within.start <= at && at <= seen.within.end && seen.name.span.start != at);
+    let (mut enums, mut loops) = (HashSet::new(), HashSet::new());
+    ast.every(&mut |part| match part {
+        Part::Decl(Decl { kind: DeclKind::Enum(decl), .. }) => drop(enums.insert(decl.name.span.start)),
+        Part::Stmt(Stmt { kind: StmtKind::Loop { label: Some(label), .. }, .. }) => drop(loops.insert(label.span.start)),
+        _ => {}
+    });
     // A `break` goes to a `do` or a loop, and a `continue` to a loop
     let to = last.map(|token| token.kind);
     for label in seen.iter().rev().filter(|seen| seen.kind == Kind::Label) {
-        let is_loop = source[..label.name.span.start as usize].trim_end().ends_with("loop");
+        let is_loop = loops.contains(&label.name.span.start);
         if to == Some(Tok::Kw(Kw::Break)) || to == Some(Tok::Kw(Kw::Continue)) && is_loop {
             let word = if is_loop { "loop" } else { "do" };
             items.add(0, &label.name.text, Shown::Reference, Some(format!("{word} {}", label.name.text)), None);
@@ -148,7 +171,7 @@ fn names(document: &Document, text: &str, at: u32, before: &[Token]) -> Items {
             Kind::Variant => Shown::EnumMember,
             Kind::Param if seen.name.text.starts_with(|c: char| c.is_ascii_uppercase()) => Shown::TypeParameter,
             Kind::Param | Kind::Field | Kind::Label => Shown::Variable,
-            Kind::Type if source[..declared as usize].trim_end().ends_with("enum") => Shown::Enum,
+            Kind::Type if enums.contains(&declared) => Shown::Enum,
             Kind::Type => Shown::Struct,
         };
         let group = if seen.within.start == 0 { 1 } else { 0 };

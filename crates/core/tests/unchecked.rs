@@ -50,6 +50,8 @@ fn each_read_write_length_and_cast_that_nothing_checks() {
         ("func f(p: *u8) -> *u32 => p as *u32", &[(pointee, "as")]),
         ("func f(x: u32) -> u32#4 => x as u32#4", &[(range, "as")]),
         ("func f(x: f64) -> u32#4 => x to u32#4", &[(range, "to")]),
+        ("func f(x: f32) -> u32#4 => x asbits u32#4", &[(range, "asbits")]),
+        ("func f(x: f32, p: *[4]u8) -> u8 => p[(x /* ) */ /* as */) asbits u32#4]", &[(range, "asbits")]),
         ("func f(x: u32) -> u32#4 => x /* as\n */ as u32#4", &[(range, "as")]),
         ("func f(b: bool) -> u32#1 => b as u32#1", &[(range, "as")]),
         ("func f(p: *u32) -> u32#9 => p as u32#9", &[(range, "as")]),

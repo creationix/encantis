@@ -56,7 +56,7 @@ impl<'a> Checker<'a> {
     /// one as it is, without the parentheses around it, and anything else
     /// in one pair of them.
     fn read_before_as(&self, span: Span) -> String {
-        as_operand(super::expr::ungrouped_span(self.source, span).text(self.source))
+        as_operand(&self.quoted(super::expr::ungrouped_span(self.source, span)))
     }
 
     /// The type a brand is of, as a message shows it.
@@ -79,8 +79,7 @@ impl<'a> Checker<'a> {
         if !matches!(value.kind, ExprKind::Const(_)) || value.ty() != TyId::BOOL {
             return false;
         }
-        let text = value.span.text(self.source).trim_matches(|c: char| c == '(' || c == ')' || c.is_whitespace());
-        match text {
+        match super::expr::ungrouped_span(self.source, value.span).text(self.source) {
             "true" | "false" => true,
             name => match self.visible_symbol(name) {
                 Some(Symbol::Def(id)) => {
@@ -505,7 +504,7 @@ impl<'a> Checker<'a> {
         self.cast_as = named.or(Some(to));
         let mut cast = self.cast_value(value, how, of_to, span);
         self.cast_as = named;
-        let what = cast_named(shown(operand.text(self.source)), "as", &self.show(to));
+        let what = cast_named(shown(&self.quoted(operand)), "as", &self.show(to));
         let of_what = [refused, format!("{what} on {}", self.types().show_a(of_from))];
         for told in &mut self.diagnostics[said..] {
             let Some(rest) = of_what.iter().find_map(|what| told.message.strip_prefix(what.as_str())) else { continue };

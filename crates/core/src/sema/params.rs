@@ -83,14 +83,13 @@ impl<'a> Checker<'a> {
     pub(super) fn constant_of_param(&self, value: &Expr, set: &LitSet, want: TyId, taken: Taken) -> Option<(u32, String)> {
         let (name, class) = self.types().param(want)?;
         let at = value.span.start;
-        let written = value.span.text(self.source);
+        let written = self.quoted(super::expr::ungrouped_span(self.source, value.span));
         let literal = matches!(value.kind, ExprKind::Const(_)) && self.written_literal_at(value.span);
         let number = |text: &str| {
             let digits = text.strip_prefix('-').unwrap_or(text);
             digits.starts_with(|c: char| c.is_ascii_digit()) && digits.chars().all(|c| c.is_alphanumeric() || "_.+-".contains(c))
         };
-        let inner = written.trim_matches(|c: char| c == '(' || c == ')' || c.is_whitespace());
-        let shown = if literal && number(inner) { inner.to_string() } else { set.show_written() };
+        let shown = if literal && number(&written) { written.into_owned() } else { set.show_written() };
         let Some(numbers) = class.and_then(Class::numbers) else {
             let needed = if set.is_int() { Class::Int } else { Class::Float };
             let of = class.map_or(String::new(), |class| format!(": {}", class.name()));
@@ -417,8 +416,8 @@ impl<'a> Checker<'a> {
             None => types.is_number(ty),
         };
         let (from_number, to_number) = (numbered(from, &of_from), numbered(to, &of_to));
-        let text = value.span.text(self.source);
-        let written = if text.len() <= 40 && !text.contains('\n') { text } else { "" };
+        let text = self.quoted(value.span);
+        let written = if text.len() <= 40 && !text.contains('\n') { &*text } else { "" };
         // (an address that may be none is one here: it says so of each number)
         let word = |ty: TyId| types.is_word(types.there(ty));
         let refused = if how == ast::Conversion::To && !to_number && !types.is_address(types.there(to)) {

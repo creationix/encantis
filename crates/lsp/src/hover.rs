@@ -9,7 +9,7 @@ use encantis_core::span::Span;
 use encantis_core::syntax::ast::{
     DeclKind, ExprId, ExprKind, Field, FuncDecl, FuncSig, ImportItem, ImportKind, Name, TypeDecl, TypeFuncDecl,
 };
-use encantis_core::syntax::lexer::lex;
+use encantis_core::syntax::lexer::{Tok, Token, P};
 use encantis_core::syntax::walk::Part;
 use serde_json::{json, Value};
 
@@ -24,7 +24,7 @@ const MOST_INSTANCES: usize = 8;
 pub fn hover(document: &Document, params: &Value) -> Value {
     let Some(at) = document.place(params) else { return Value::Null };
     let what = |token| name(document, token).or_else(|| value(document, token)).or_else(|| word(document, token));
-    let said = branches::goes(document, at).or_else(|| tokens(document.source(), at).find_map(what));
+    let said = branches::goes(document, at).or_else(|| tokens(document, at).find_map(what));
     said.map_or(
         Value::Null,
         |(span, said)| json!({ "contents": { "kind": "markdown", "value": said }, "range": document.text.range(span) }),
@@ -63,8 +63,7 @@ pub fn line(document: &Document, text: &str, at: u32, declared: u32) -> Option<S
     let ty = names.type_at(at).or_else(|| names.type_at(declared));
     let ty = ty.map_or(String::new(), |ty| format!(": {}", document.compiled().program.types.show(ty)));
     // (`f().n`, of a result n)
-    let before = document.source()[..at as usize].trim_end();
-    let member = before.ends_with('.') && !before.ends_with("..");
+    let member = document.before(at).is_some_and(|token| token.kind == Tok::P(P::Dot));
     let written = || document.written().get(&declared).cloned();
     Some(match names.kind(declared)? {
         Kind::Variable if member => format!("{text}{ty}"),
@@ -207,10 +206,10 @@ pub fn comment(document: &Document, declared: u32) -> Option<String> {
 
 /// The token at a place, and behind it a word, a number or a string that
 /// ends there.
-fn tokens(source: &str, at: u32) -> impl Iterator<Item = Span> + '_ {
-    let word = |token: &Span| token.text(source).ends_with(|c: char| c.is_alphanumeric() || "_\"'".contains(c));
+fn tokens(document: &Document, at: u32) -> impl Iterator<Item = Span> + '_ {
+    let word = |token: &Span| token.text(document.source()).ends_with(|c: char| c.is_alphanumeric() || "_\"'".contains(c));
     let here = move |token: &Span| token.start <= at && (at < token.end || at == token.end && word(token));
-    lex(source).into_iter().map(|token| token.span).filter(here).rev()
+    document.tokens().iter().map(|token| token.span).filter(here).rev()
 }
 
 /// A value that no name stands for. A literal is told at the token that it
@@ -223,10 +222,8 @@ fn value(document: &Document, token: Span) -> Option<(Span, String)> {
     ast.every(&mut |part| {
         let Part::Expr(e) = part else { return };
         let (starts, ends) = (e.span.start == token.start, e.span.end == token.end);
-        let opens = |of: ExprId| {
-            let before = ast.expr(of).span.end;
-            before <= token.start && token.text(source) == "[" && Span::new(before, token.start).text(source).trim().is_empty()
-        };
+        let bracket = |after: &&Token| after.span == token && after.kind == Tok::P(P::LBracket);
+        let opens = |of: ExprId| document.after(ast.expr(of).span.end).filter(bracket).is_some();
         let at = match e.kind {
             ExprKind::Index { expr, .. } | ExprKind::Range { expr, .. } if ends || opens(expr) => e.span.end - 1,
             ExprKind::Deref(_) if ends => e.span.end - 1,

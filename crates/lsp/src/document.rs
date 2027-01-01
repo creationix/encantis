@@ -11,6 +11,7 @@ use encantis_core::sema::hir::Builtin;
 use encantis_core::sema::names::{Declared, Kind, Named, Names, Thing};
 use encantis_core::span::Span;
 use encantis_core::syntax::ast::{Expr, ExprKind, Name, TypeExpr, TypeKind};
+use encantis_core::syntax::lexer::{lex, Token};
 use encantis_core::syntax::parser::is_primitive;
 use encantis_core::syntax::walk::Part;
 use encantis_core::syntax::{format::format, read, Reading};
@@ -25,6 +26,7 @@ pub struct Document {
     pub uri: String,
     pub text: Text,
     encoding: Encoding,
+    tokens: OnceCell<Vec<Token>>,
     reading: OnceCell<Reading>,
     compiled: OnceCell<Compiled>,
     names: OnceCell<Names>,
@@ -39,6 +41,7 @@ impl Document {
             uri: uri.to_string(),
             text,
             encoding,
+            tokens: OnceCell::new(),
             reading: OnceCell::new(),
             compiled: OnceCell::new(),
             names: OnceCell::new(),
@@ -56,8 +59,25 @@ impl Document {
         self.text.as_str()
     }
 
-    /// What of the text reads: worked out once for each text, when it is
-    /// first asked for.
+    /// The words and signs of the text, without its comments: worked out once
+    /// for each text, when they are first asked for, as all that follows.
+    pub fn tokens(&self) -> &[Token] {
+        self.tokens.get_or_init(|| lex(self.source()))
+    }
+
+    /// The token that ends before a place, or at it.
+    pub fn before(&self, at: u32) -> Option<&Token> {
+        let after = self.tokens().partition_point(|token| token.span.end <= at);
+        self.tokens()[..after].last()
+    }
+
+    /// The token that starts after a place, or at it.
+    pub fn after(&self, at: u32) -> Option<&Token> {
+        let before = self.tokens().partition_point(|token| token.span.start < at);
+        self.tokens().get(before)
+    }
+
+    /// What of the text reads.
     pub fn reading(&self) -> &Reading {
         self.reading.get_or_init(|| read(self.source()))
     }

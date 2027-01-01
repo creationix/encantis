@@ -254,6 +254,20 @@ fn named(text: &[u8], dir: &Path) -> String {
         .replace("encantis --help", "ents --help")
 }
 
+/// What a run of tests says with its results sorted, each with the lines
+/// below it that say what failed.
+fn in_any_order(said: String) -> String {
+    let mut results: Vec<String> = Vec::new();
+    for line in said.split_inclusive('\n') {
+        match results.last_mut() {
+            Some(result) if line.starts_with("     ") => result.push_str(line),
+            _ => results.push(line.to_string()),
+        }
+    }
+    results.sort();
+    results.concat()
+}
+
 #[test]
 fn the_released_command_and_this_one_answer_alike() {
     if std::env::var_os("ENTS_PARITY").is_none() {
@@ -277,7 +291,11 @@ fn the_released_command_and_this_one_answer_alike() {
             .output()
             .expect("bun runs the released command");
         let here = Command::new(env!("CARGO_BIN_EXE_ents")).args(*line).current_dir(&ours).output().unwrap();
+        // (the released command runs the files of a directory in an order that
+        // varies, #1002)
+        let varies = line[0] == "test" && line.iter().any(|arg| theirs.join(arg).is_dir());
         let mut said = |what: &str, a: String, b: String| {
+            let [a, b] = [a, b].map(|said| if varies { in_any_order(said) } else { said });
             if a != b {
                 let shown = |said: &str| if said.is_empty() { "(nothing)".to_string() } else { said.to_string() };
                 differ.push(format!("{line:?} {what}\n--- released\n{}\n--- ents\n{}", shown(&a), shown(&b)));

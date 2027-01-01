@@ -7,7 +7,7 @@ use encantis_core::order::sort_by_key;
 use encantis_core::sema::names::{Kind, Thing};
 use encantis_core::span::Span;
 use encantis_core::syntax::ast::{Ast, Decl, DeclKind, Expr, ExprKind, FuncDecl, FuncSig, ImportItem, ImportKind, Param};
-use encantis_core::syntax::lexer::{lex, Kw, Tok, Token, P};
+use encantis_core::syntax::lexer::{Kw, Tok, Token, P};
 use encantis_core::syntax::parser::is_primitive;
 use encantis_core::syntax::walk::Part;
 use serde_json::{json, Value};
@@ -62,14 +62,33 @@ fn around(tokens: &[Token], at: u32) -> Option<(usize, usize)> {
     None
 }
 
+/// The token that each argument of a call starts with, by its parenthesis.
+fn arguments(tokens: &[Token], open: usize) -> Vec<usize> {
+    let (mut depth, mut starts) = (0, Vec::new());
+    for (i, token) in tokens.iter().enumerate().skip(open) {
+        match token.kind {
+            Tok::P(P::LParen | P::LBracket | P::LBrace) => depth += 1,
+            Tok::P(P::RParen | P::RBracket | P::RBrace) => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            break;
+        }
+        if i == open || depth == 1 && token.kind == Tok::P(P::Comma) {
+            starts.push(i + 1);
+        }
+    }
+    starts
+}
+
 pub fn signature_help(document: &Document, params: &Value) -> Value {
     help(document, params).unwrap_or_default()
 }
 
 fn help(document: &Document, params: &Value) -> Option<Value> {
     let (source, ast) = (document.source(), &document.reading().ast);
-    let tokens = lex(source);
-    let (called, before) = around(&tokens, document.place(params)?)?;
+    let tokens = document.tokens();
+    let (called, before) = around(tokens, document.place(params)?)?;
     let word = |i: usize| tokens[i].span.text(source);
     let name = word(called);
     let method = called > 0 && tokens[called - 1].kind == Tok::P(P::Dot);
@@ -77,9 +96,19 @@ fn help(document: &Document, params: &Value) -> Option<Value> {
     let seen = scope::seen(&scopes, name, tokens[called].span.start);
     let (params, receiver, result) = match seen.and_then(|seen| signatures(document).remove(&seen.name.span.start)) {
         Some(sig) => {
-            // The types a generic is given are written or left out
-            let first = tokens.get(called + 2).is_some_and(|token| token.kind == Tok::TypeIdent || is_primitive(token.span.text(source)));
-            let written = first && tokens.get(called + 3).is_some_and(|token| token.kind == Tok::P(P::Comma));
+            // The types a generic is given are written or left out. The count
+            // of the arguments says so, and while they are being written a
+            // type that stands where one goes
+            let given = arguments(tokens, called + 1);
+            let is_type = |i: usize| match scope::seen(&scopes, word(i), tokens[i].span.start) {
+                Some(seen) => tokens[i].kind == Tok::TypeIdent && seen.kind != Kind::Variant,
+                None => is_primitive(word(i)),
+            };
+            let alone = |i: usize| is_type(i) && tokens[i + 1].kind != Tok::P(P::LParen);
+            let (all, receiver) = taking(ast, sig, true);
+            let argument = |i: usize| given.get(i - usize::from(method && receiver < i));
+            let typed = (0..all.len()).any(|i| ast.left_out(sig, all[i]) && argument(i).is_some_and(|&i| alone(i)));
+            let written = typed || given.len() + usize::from(method) > taking(ast, sig, false).0.len();
             let outline = Outline { ast, source };
             let (params, receiver) = taking(ast, sig, written);
             (params.into_iter().map(|param| outline.param(param)).collect(), receiver, sig.result.map(|result| outline.ty(result)))
@@ -91,11 +120,12 @@ fn help(document: &Document, params: &Value) -> Option<Value> {
         }
     };
     let result = result.filter(|result| result != "()").map_or(String::new(), |result| format!(" -> {result}"));
+    // (in UTF-16, however the client counts its places)
     let mut at = name.len() + 1;
     let place = |param: &String| {
-        let from = at;
-        at += param.len() + 2;
-        json!({ "label": [from, from + param.len()] })
+        let (from, to) = (at, at + param.encode_utf16().count());
+        at = to + 2;
+        json!({ "label": [from, to] })
     };
     let places: Vec<Value> = params.iter().map(place).collect();
     // (the receiver of a method call is an argument of it)

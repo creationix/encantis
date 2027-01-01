@@ -137,6 +137,17 @@ fn a_read_of_a_global_that_is_not_set_fails_at_the_read() {
     assert!(!text.contains("__assert_fail"), "{text}");
 }
 
+/// A cast that is not true is told where its word is, whichever that is.
+#[test]
+fn a_cast_that_is_not_true_is_told_at_its_word() {
+    for (ty, value, word) in [("u32", "9", "as"), ("f32", "9.0", "to"), ("f32", "9.0", "asbits")] {
+        let test = format!("test \"it is more\" {{ assert f({value}) == 9 }}");
+        let source = format!("func f(x: {ty}) -> u32#4 => (x // as )\n  ) {word} u32#4\n{test}\n");
+        let said = format!("t.ents:2: the cast to u32#4 is not true: the value is 4 or more: ) {word} u32#4");
+        assert_eq!(run(&source), ["  FAIL: it is more".to_string(), format!("         {said}")]);
+    }
+}
+
 /// A cast to a range inside a literal that is laid out is checked as any
 /// cast is (issue 829 of the TypeScript compiler, which lays such a literal
 /// out unchecked): a constant is refused when the program is compiled, also
