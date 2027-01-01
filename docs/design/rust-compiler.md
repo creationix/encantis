@@ -537,7 +537,7 @@ What the types do not catch is `==` between two type ids, in some twenty places,
 
 The other 40 need a later milestone too: 27 an export that takes an address, the rest imports, `u128` or a mix. Step 4 may stop anywhere and be right: what is not worked out yet is `Some`, and an instance says the error.
 
-**The first pull request** is steps 1 to 3, 204 cases, with `comptime n: u32` still unsupported. Generics across modules (8.8) came with milestone 7, and what the editor shows of a generic for milestone 9.
+**The first pull request** is steps 1 to 3, 204 cases, with `comptime n: u32` still unsupported. Generics across modules (8.8) came with milestone 7, and what the editor shows of a generic waits for milestone 9.
 
 ### What is not supported yet
 
