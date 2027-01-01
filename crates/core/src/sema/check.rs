@@ -769,6 +769,8 @@ pub(super) struct Checker<'a> {
     pub data_decls: Vec<(&'a ast::DataDecl, Span)>,
     /// Whether data is looked at before its turn (`Checker::data_below`)
     pub looking_below: bool,
+    /// The data whose written length is being read (`Checker::length_below`)
+    pub measured_below: Vec<usize>,
     /// The bytes of each string laid out
     pub strings: HashMap<hir::DataId, Vec<u8>>,
     /// The literal of each address written with no type given, as it was
@@ -971,6 +973,7 @@ impl<'a> Checker<'a> {
             datas: Vec::new(),
             data_decls: Vec::new(),
             looking_below: false,
+            measured_below: Vec::new(),
             strings: HashMap::new(),
             open_literals: HashMap::new(),
             writing: Vec::new(),

@@ -11977,6 +11977,40 @@ data table: *R = [1; 3]
 array length must be a compile-time constant
 ```
 
+But the length of an array of them is written on the data, in its type or as the elements of its literal, and asks for no element.
+
+```ents
+type T = [a.len]u8
+type U = [b.len * 2]u16
+type Rows = [2]V
+type V = [c.*.len]u8
+type W = [e.len]u8
+data a: *[2]T = [[1, 2], [3, 4]]
+data b: *[2]*U = [&[1, 2, 3, 4], &[5, 6, 7, 8]]
+data c: *Rows = [[1, 2], [3, 4]]
+data d: *[2][d.len]u8 = [[1, 2], [3, 4]]
+data e = mut [[1, 2]:W, [3, 4]]
+func sizes() -> u32 => sizeof(T) + sizeof(U) * 10 + sizeof(V) * 100 + sizeof(W) * 1000
+test "each has it" {
+  e[1][1] = 9
+  assert sizes() == 2282
+  assert a[1][0] == 3 && b[1][3] == 8 && c[1][1] == 4 && d[1][1] == 4 && e[1][1] == 9
+}
+```
+
+```ents
+type T = [a.len]u8
+data first = 7:u8
+data a: *[2]*T = [&[1, 2], &[3, 4]]
+func f() -> u8 => a[1][1] + first.*
+```
+
+```ents same-wasm
+data first = 7:u8
+data a: *[2]*[2]u8 = [&[1, 2], &[3, 4]]
+func f() -> u8 => a[1][1] + first.*
+```
+
 ## Each part of a data that is computed is told
 
 ```ents

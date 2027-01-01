@@ -1922,6 +1922,9 @@ impl<'a> Checker<'a> {
     /// `value.name`.
     #[inline(never)]
     fn infer_field(&mut self, id: ExprId, expr: ExprId, name: &ast::Name, span: Span) -> Expr {
+        if let Some(len) = self.length_below(expr, name) {
+            return Expr { kind: ExprKind::Const(Const::from(len)), ty: is(TyId::U32), span };
+        }
         let value = self.infer(expr);
         // A fill of a constant number that is only measured has
         // nothing to run: it is not written, and its length is one

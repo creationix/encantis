@@ -10,7 +10,7 @@
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
 
-use super::check::{Checker, Named, Symbol};
+use super::check::{Checker, Named, Symbol, TypeSource, TypeState};
 use super::consts::Const;
 use super::count::Count;
 use super::expr::Taken;
@@ -4264,6 +4264,83 @@ impl<'a> Checker<'a> {
         Told { turns: self.turns.len(), fresh: self.fresh.len(), unplaced: self.unplaced.len(), said: self.diagnostics.len() }
     }
 
+    /// The length of data that a type measures before its turn, where it is
+    /// written: in the type on its name, or as the elements of its literal
+    /// where it has none. That asks for no value and for no element's type,
+    /// so the elements may be of the very type that is measured:
+    /// `type T = [a.len]u8` with `data a: *[2]T`.
+    pub(super) fn length_below(&mut self, of: ExprId, part: &ast::Name) -> Option<Count> {
+        // (`a.*.len` is the length of the same array)
+        let of = match self.ast.expr(self.ungrouped(of)).kind {
+            ast::ExprKind::Deref(address) => address,
+            _ => of,
+        };
+        let ast::ExprKind::Ident(name) = &self.ast.expr(self.ungrouped(of)).kind else { return None };
+        let local = self.lookup_local(&name.text, name.span.start).is_some() || self.signature_param(&name.text).is_some();
+        if part.text != "len" || local || self.lookup_nested(&name.text).is_some() {
+            return None;
+        }
+        let Some(Symbol::Data(id)) = self.visible_symbol(&name.text) else { return None };
+        // (a length that asks for itself is none, which the look says)
+        if !matches!(self.datas[id], DataState::Pending | DataState::Looked) || self.measured_below.contains(&id) {
+            return None;
+        }
+        let decl = self.data_decls[id].0;
+        let Some(ty) = decl.ty else {
+            let whole = self.ungrouped(decl.value);
+            let literal = match self.ast.expr(whole).kind {
+                ast::ExprKind::Unary { op: UnOp::Mut, operand } => self.ungrouped(operand),
+                _ => whole,
+            };
+            let ast::ExprKind::Array(elements) = &self.ast.expr(literal).kind else { return None };
+            return u32::try_from(elements.len()).ok().map(Count::from);
+        };
+        let TypeKind::Pointer { to, .. } = self.ast.ty(ty).kind else { return None };
+        self.measured_below.push(id);
+        let len = self.length_written(to);
+        self.measured_below.pop();
+        len
+    }
+
+    /// The length of an array type as it is written, also in one of the
+    /// module that is named there. None where it is no number yet, with
+    /// nothing said of it.
+    fn length_written(&mut self, ty: ast::TypeId) -> Option<Count> {
+        let (ast, mut ty) = (self.ast, ty);
+        // (types that name each other are no more than the module has)
+        for _ in 0..=self.type_decls.len() {
+            let written = match &ast.ty(ty).kind {
+                TypeKind::Array { len: ast::ArrayLen::Expr(len), .. } => *len,
+                TypeKind::Named(name) => {
+                    let Some(Symbol::Type(id)) = self.lookup_symbol(&name.text) else { return None };
+                    match &self.type_decls[id] {
+                        TypeState::Done(ty) => match self.types().kind(*ty) {
+                            TyKind::Array { len, .. } => return Some(len.clone()),
+                            _ => return None,
+                        },
+                        TypeState::Pending(TypeSource::Type(t), _) | TypeState::Busy(TypeSource::Type(t), _) if !t.brand => ty = t.ty,
+                        _ => return None,
+                    }
+                    continue;
+                }
+                _ => return None,
+            };
+            let (said, silent) = (self.diagnostics.len(), self.silent.len());
+            let was = (self.unsaid, self.sizeless);
+            let value = self.infer(written);
+            return match Self::number_of(&value) {
+                Some(Const::Int(n)) if self.diagnostics.len() == said => n.to_u32().map(Count::from),
+                _ => {
+                    self.diagnostics.truncate(said);
+                    self.silent.truncate(silent);
+                    (self.unsaid, self.sizeless) = was;
+                    None
+                }
+            };
+        }
+        None
+    }
+
     /// Data that a type measures before its turn (`[table.len]u8` above
     /// `data table`): its value is looked at for its type and how many
     /// elements it has. It is checked and laid out where it is declared,
@@ -4273,19 +4350,33 @@ impl<'a> Checker<'a> {
         let told = self.told();
         let was = (self.constant, self.below_seen, self.looking_below);
         (self.constant, self.below_seen, self.looking_below) = (true, true, true);
+        // (a value that is refused here is refused there, which says why)
+        let (apart, silent) = (self.refused_apart, self.silent.len());
         self.datas[id] = DataState::Looked;
         self.data(id, decl, at);
         let value = match self.datas[id] {
-            // (of a type whose own length this is: it has none to give)
-            DataState::Done(ty, _) if matches!(*self.types().kind(ty), TyKind::Pointer { to, .. } if self.types().open(to)) => {
+            // (of a type whose own length this is: it has none to give. An
+            // array of such a type has the length written in its own)
+            DataState::Done(ty, _) if matches!(*self.types().kind(ty), TyKind::Pointer { to, .. } if self.types().open(to) && !self.types().is_array(to)) =>
+            {
                 self.unsaid = true;
                 Expr::error(span)
             }
             DataState::Done(..) => self.data_name(id, span),
             _ => Expr::error(span),
         };
+        // (what stands for a value that is refused here takes no memory:
+        // where it is declared it may be right)
+        if let DataState::Done(_, data) = self.datas[id] {
+            let datum = &mut self.program.data[data.0 as usize];
+            if datum.span.start == datum.span.end {
+                datum.bytes = Lay::Zeros(0);
+            }
+        }
         self.datas[id] = DataState::Pending;
         (self.constant, self.below_seen, self.looking_below) = was;
+        self.refused_apart = apart;
+        self.silent.truncate(silent);
         self.turns.truncate(told.turns);
         self.fresh.truncate(told.fresh);
         self.unplaced.truncate(told.unplaced);
