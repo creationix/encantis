@@ -401,6 +401,15 @@ impl Answers<'_> {
             Part::Import(item) if matches!(item.kind, ImportKind::Name(_)) => drop(alone.insert(item.name.bytes.clone())),
             _ => {}
         });
+        // (that is an error, which neither server says where a file that is
+        // imported is not there)
+        let mut names = HashSet::new();
+        for decl in &ast.decls {
+            let twice = declared(decl).into_iter().filter(|name| !names.insert(name.clone())).count() > 0;
+            if twice && (decl.span.start as usize..decl.span.end as usize).contains(&at) {
+                why = why.or(Some("a name that is declared for the second time"));
+            }
+        }
         ast.every(&mut |part| {
             let (span, said) = match part {
                 Part::Import(item) => (item.span, "the names in what an import declares"),

@@ -11815,6 +11815,14 @@ func right(vs: [3]u32) -> u32 => vs[(4294967290:u32) % 3] + vs[7 % 3]
 5000000000 doesn't fit i32: write a type on the literals it is computed from
 ```
 
+Where each literal fits, the index is the number that they come to, and picks that element.
+
+```ents
+func held(a: u32, b: u32, c: u32) -> u32 { let vs = [a, b, c]  return vs[5 % 3] * 100 + vs[(7 - 6) << 1] * 10 + vs[8 / 2 - 4] }
+func parts(t: (u8, u8), x: u8) -> u8 { let vs = [t.0, t.1, x]  return vs[-3 + 4] }
+test "the element at that index" { assert held(1, 2, 3) == 331 && parts((4, 5), 6) == 5 }
+```
+
 ```ents
 global g2: i64 = 0
 global g3: i64 = 5
