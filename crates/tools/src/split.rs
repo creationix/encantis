@@ -634,6 +634,7 @@ impl Split {
         }
         Ok(match same {
             _ if same.worked + tested.worked > 0 => Held::Worked,
+            _ if same.close || tested.close => Held::Close,
             _ if same.far || tested.far => Held::Far,
             _ if emit(&plain) == emit(&plain_two) => Held::Bytes,
             Same { moved: 0, .. } => Held::Order,
@@ -654,6 +655,9 @@ pub enum Held {
     /// The same but for that, with the data of both moved on: where it lies
     /// the code has one or the other form by how long an address is
     Far,
+    /// The same but for that, and of an address at the end of a literal it is
+    /// not known whether it is the next one's
+    Close,
     /// The same but for that, and for numbers worked out from addresses
     Worked,
     /// The same errors
