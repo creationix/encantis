@@ -897,6 +897,16 @@ export memory 4
     all.push(("a data of rows", data(|length| format!("[{}]", numbers(length, |i| format!("[{}:u8, {}]", i % 200, i % 7))))));
     all.push(("a data of a string", data(|length| format!("\"{}\"", "abcdefghij".repeat(length / 10)))));
     all.push(("a data of a repeat", data(|length| format!("[0:u8; {length}]"))));
+    // (what a cast says of an address is found for each literal that is laid out)
+    all.push((
+        "a data of addresses that are cast",
+        Box::new(|length| {
+            let cells = numbers(length, |_| "&[(table as u32) as u32#1000000]".to_string());
+            format!(
+                "data table = [1:u8, 2, 3]\ndata d: *[{length}]*[1]u32#1000000 = [{cells}]\nexport func g(x: u32) -> u32 => d[1][0] + x\n"
+            )
+        }),
+    ));
     // (a function takes at most 1000 registers: a quarter of the length)
     all.push((
         "the arguments of a call",

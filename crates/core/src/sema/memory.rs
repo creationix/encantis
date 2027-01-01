@@ -2803,6 +2803,7 @@ impl<'a> Checker<'a> {
         if !self.laid_sized(ty, written.start) {
             return Expr::error(span);
         }
+        let promised = self.promised_in(&value);
         let mut stores = Vec::new();
         let Some(bytes) = self.lay_of(value, 0, true, &mut stores) else {
             self.unsupported(span, "this literal in memory");
@@ -2822,6 +2823,7 @@ impl<'a> Checker<'a> {
             span: written,
             order: 0,
         });
+        self.program.promised.extend(promised.into_iter().map(|id| (Some(data), id)));
         let pointer = self.program.types.pointer(mutable, ty);
         // (what is known only where the program runs is stored into the
         // cell here, each time: a write of memory as any store is)
@@ -3598,6 +3600,23 @@ impl<'a> Checker<'a> {
         c.bytes(self.types().laid(ty) as usize)
     }
 
+    /// The data that a cast in a value says something of, wherever in it
+    /// that is: what is said is looked at with the address, also where the
+    /// value comes to one of its parts and the cast is in another.
+    pub(super) fn promised_in(&self, value: &Expr) -> Vec<DataId> {
+        let mut named = Vec::new();
+        for &(_, promise) in self.promised_at.range((value.span.start, 0)..(value.span.end, 0)) {
+            self.program.promises[promise].number.named(&mut named);
+        }
+        // (one that was looked at and read again since is not in it)
+        let mut there = Vec::new();
+        if !named.is_empty() {
+            value.each(&mut |e| there.extend(if let ExprKind::Data(id) = e.kind { Some(id) } else { None }));
+        }
+        there.retain(|id| named.contains(id));
+        there
+    }
+
     /// A string: its bytes laid out, and their address, a `*[N]u8`.
     #[inline(never)]
     pub fn string(&mut self, bytes: &[u8], span: Span) -> Expr {
@@ -4169,6 +4188,7 @@ impl<'a> Checker<'a> {
             return;
         }
         let mut stores = Vec::new();
+        let promised = self.promised_in(&value);
         let Some(mut bytes) = self.lay_of(value, 0, true, &mut stores) else {
             self.unsupported(span, "this data");
             self.datas[id] = DataState::Refused;
@@ -4216,6 +4236,7 @@ impl<'a> Checker<'a> {
         if let Some(ranged) = ranged {
             self.placed_ranged.insert(Placed::Data(data), ranged);
         }
+        self.program.promised.extend(promised.into_iter().map(|id| (Some(data), id)));
         let pointer = named.unwrap_or_else(|| self.program.types.pointer(mutable, ty));
         self.datas[id] = DataState::Done(pointer, data);
         let element = match *self.types().kind(ty) {
@@ -5913,8 +5934,12 @@ impl<'a> Checker<'a> {
     /// checks: that a number made a plain pointer is not 0 (`below` is
     /// none), or that it is below a bound. A test build checks it where it
     /// runs, and its typed tree alone marks it; a constant is checked here.
+    /// The address of data, and a count on from it, is never 0: to come to
+    /// 0 it would go past the end of all memory.
     pub fn promised(&self, value: Expr, below: Option<u64>, at: u32) -> Expr {
-        if !self.tests || value.known().is_some() {
+        let on = |more: u32| i32::try_from(more).is_ok();
+        let in_data = || below.is_none() && matches!(self.static_address(&value), Some((Some(_), more)) if on(more));
+        if !self.tests || value.known().is_some() || in_data() {
             return value;
         }
         let (ty, span) = (value.ty.clone(), value.span);

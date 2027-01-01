@@ -3242,7 +3242,10 @@ impl<'a> Checker<'a> {
                             return Expr::error(span);
                         }
                     }
-                    _ => self.program.promises.push(promise),
+                    _ => {
+                        self.promised_at.insert((promise.span.start, self.program.promises.len()));
+                        self.program.promises.push(promise);
+                    }
                 }
             }
             // (nor is one right that no number of a generic makes so)

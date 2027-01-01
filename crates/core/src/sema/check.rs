@@ -813,6 +813,8 @@ pub(super) struct Checker<'a> {
     pub wasm_uses: [Vec<(u32, u64, Option<String>)>; 3],
     /// Whether data is looked at before its turn (`Checker::data_below`)
     pub looking_below: bool,
+    /// Each of `Program::promises` by where it is written
+    pub promised_at: std::collections::BTreeSet<(u32, usize)>,
     /// The data whose written length is being read (`Checker::length_below`)
     pub measured_below: Vec<usize>,
     /// The bytes of each string laid out
@@ -1039,6 +1041,7 @@ impl<'a> Checker<'a> {
             data_decls: Vec::new(),
             wasm_uses: Default::default(),
             looking_below: false,
+            promised_at: Default::default(),
             measured_below: Vec::new(),
             strings: HashMap::new(),
             open_literals: HashMap::new(),
@@ -2662,6 +2665,7 @@ impl<'a> Checker<'a> {
         let mut values = Vec::new();
         // (a cast of a struct, an array or an enum is no constant)
         if !cast_runs && self.initial_values(&expr, &mut values) {
+            self.program.promised.extend(self.promised_in(&expr).into_iter().map(|id| (None, id)));
             let ty = self.globals[id.0 as usize].ty;
             self.addressed |= self.program.types.holds_address(ty);
             self.program.globals.push(hir::Global {

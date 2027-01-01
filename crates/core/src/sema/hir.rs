@@ -34,6 +34,10 @@ pub struct Program {
     /// The casts to a range that are seen to be right or wrong once the
     /// data is laid out
     pub promises: Vec<Promise>,
+    /// Data whose address a promise is about, and which its literal does not
+    /// hold, as the part with the cast is left out of it (`field_alone`): it
+    /// is laid out where the data beside it is, or, for a global, always
+    pub promised: Vec<(Option<DataId>, DataId)>,
     /// Where an expression starts inside the parentheses that its span
     /// begins and ends with
     pub grouped: HashMap<Span, u32>,

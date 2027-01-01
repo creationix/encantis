@@ -12520,6 +12520,16 @@ global initializer must be a compile-time constant
 data 'fifth' is laid out at compile time: its values must be constants
 ```
 
+The address of data, and a count on from it, is not 0, so a cast of it to a plain pointer leaves it a constant in a test build too.
+
+```ents known-bug=#1030
+data table = [1:u8, 2, 3]
+global first: [*]u8 = ((ptr: table, len: ((table as u32) as *u8) as u32): []u8).ptr
+global second = (((table as u32) + 4) as *u8, 2:u8).1
+data third: *[1][*]u8 = [((len: ((4 + (table as u32)) as *u8) as u32, ptr: table): []u8).ptr]
+test "each is the part" { assert first[1] == 2 && second == 2 && third[0][2] == 3 }
+```
+
 In a function it runs, and traps.
 
 ```ents
@@ -13180,6 +13190,19 @@ global g: u32#4 = (8 as *u8) as u32#4
 
 ```errors
 cannot cast (8 as *u8) to u32#4: it is 8, not below 4
+```
+
+What is said of a string's address is looked at wherever it is written, also in a part that the value does not come to.
+
+```ents known-bug=#947
+data table = [1:u8, 2, 3]
+global g: [*]u8 = ((len: ("ab" as u32) as u32#8, ptr: table): []u8).ptr
+func f() -> *[1][*]u8 => &[((len: ("abc" as u32) as u32#4, ptr: table): []u8).ptr]
+```
+
+```errors
+cannot cast ("ab" as u32) to u32#8: it is 11, not below 8
+cannot cast ("abc" as u32) to u32#4: it is 20, not below 4
 ```
 
 ## A none in a literal in memory

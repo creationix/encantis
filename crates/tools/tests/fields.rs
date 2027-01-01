@@ -59,6 +59,8 @@ const CONSTANT: &[Values] = &[
             ("((len: (table as u32) * 2 + 1, ptr: table): []u8).ptr", "_[1] == 8"),
             ("((len: min(table as u32, 5), ptr: table): []u8).ptr", "_[1] == 8"),
             ("((ptr: table, len: ((table as u32) / 4) as u16): []u8).ptr", "_[1] == 8"),
+            // (a test build tests no cast of an address of data)
+            ("((ptr: table, len: ((table as u32) as *u8) as u32): []u8).ptr", "_[1] == 8"),
         ],
     ),
     ("?*[1]u8", &[("none", "_ == none"), ("&[7:u8]", "_ != none")]),

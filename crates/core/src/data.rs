@@ -999,6 +999,13 @@ pub fn lay_out(program: &Program, tests: bool) -> Result<Layout, Vec<Diagnostic>
             named.iter().for_each(|id| live[id.0 as usize] = true);
         }
     }
+    let mut beside: HashMap<usize, Vec<DataId>> = HashMap::new();
+    for &(of, id) in &program.promised {
+        match of {
+            Some(of) => beside.entry(of.0 as usize).or_default().push(id),
+            None => live[id.0 as usize] = true,
+        }
+    }
     // (and what any of those holds the address of, or the address of a
     // copy of: the copy is laid out, and what it names in turn)
     // (a cell that a repeat copies is laid out itself, for the first of
@@ -1009,6 +1016,7 @@ pub fn lay_out(program: &Program, tests: bool) -> Result<Layout, Vec<Diagnostic>
         let mut named = Vec::new();
         data[i].bytes.named(&mut named);
         data[i].bytes.copied(&mut named);
+        named.extend(beside.remove(&i).into_iter().flatten());
         for id in named {
             let id = id.0 as usize;
             if id >= data.len() {
