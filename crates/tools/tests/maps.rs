@@ -273,13 +273,19 @@ const PLACES: &str = "\
 3:8 local.get 1
 3:8 call $f
 
-14:6 local.get 0
-14:6 i32.const 1
-14:6 i32.gt_u
-14:6 if ;; label = @1
-15:5 local.get 0
-15:5 call $half
-15:5 drop";
+14:14 local.get 0
+14:14 i32.const 1
+14:14 i32.gt_u
+14:14 if (result i32) ;; label = @1
+15:5 i32.const 1
+15:5 return
+16:5 local.get 0
+16:5 call $half
+16:5 drop
+14:11 unreachable
+17:12 local.get 0
+14:3 local.set 1
+18:3 local.get 1";
 
 // The rules of a place, one by one
 #[test]
@@ -297,10 +303,12 @@ export func f(n: u32, p: *u32) -> u32 {
   return left
 }
 
-export func g(n: u32) {
-  if n > 1 {
+export func g(n: u32) -> u32 {
+  let v = if n > 1 {
+    return 1
     half(n)
-  }
+  } else { n }
+  return v
 }
 ";
     let (_, mapped) = built(&sources(&[("/app/a.ents", text)]), None, Options::default());
