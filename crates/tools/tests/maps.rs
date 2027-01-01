@@ -94,10 +94,10 @@ export func tested(p: u32, n: u32, i: u32) -> u32 {
   return 1
 }
 export func chosen(p: u32, n: u32, i: u32) -> u64 {
-  let xs = (p as [*](u64, u64))[0..n]
-  let (a, b) =
-    /*@chosen*/xs[i] ?? (1, 2)
-  return a + b
+  let xs = (p as [*][2]u64)[0..n]
+  let row =
+    /*@chosen*/xs[i] ?? [1, 2]
+  return row[0] + row[1]
 }
 "#;
 
