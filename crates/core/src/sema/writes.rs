@@ -44,6 +44,7 @@ use super::count::Count;
 use super::flow::{Facts, Held, Value};
 use super::hints::Cause;
 use super::hir::{Builtin, LocalId, Place, Target};
+use super::modules::Called;
 use super::sums::Sum;
 use super::types::{TyId, TyKind};
 use crate::syntax::ast::{self, BinOp, Body, Cond, DeclKind, ExprId, ExprKind, PatternElem, PatternKind, StmtId, StmtKind, UnOp};
@@ -416,13 +417,13 @@ impl<'a> Checker<'a> {
 
     /// What a nested function of the name writes, where there is one that
     /// has been checked.
-    fn named_writes(&self, name: &str, out: &mut Written) {
+    fn named_writes(&self, name: Called, out: &mut Written) {
         // (a function's own names say whether it declares one of the name)
         let own = match self.outer.last() {
             Some(outer) if self.cx.nested.is_some() => &outer.cx.own,
             _ => &self.cx.own,
         };
-        if !own.get(name).is_some_and(|names| names.iter().any(|own| own.func)) {
+        if !own.get(name.text).is_some_and(|names| names.iter().any(|own| own.func)) {
             return;
         }
         let Some((Named::Func(Some(id)), level, _)) = self.scoped(name) else { return };
@@ -464,7 +465,7 @@ impl<'a> Checker<'a> {
 
     /// The variable of this function that a name is, where it is one: its
     /// own, or its own for one of the function around it.
-    pub(super) fn variable_named(&self, name: &str) -> Option<LocalId> {
+    pub(super) fn variable_named<'n>(&self, name: impl Into<Called<'n>>) -> Option<LocalId> {
         match self.scoped(name)? {
             (Named::Local { local, .. }, 0, _) => Some(local),
             (Named::Local { local, .. }, 1, _) => self.cx.captures.iter().find(|c| c.outer == local).map(|c| c.local),
@@ -474,7 +475,7 @@ impl<'a> Checker<'a> {
 
     /// The type of the variable that a name is: its own, or one of the
     /// function around it, also where this function has not read it yet.
-    fn captured_type(&self, name: &str) -> Option<TyId> {
+    fn captured_type(&self, name: &ast::Name) -> Option<TyId> {
         match self.scoped(name)? {
             (Named::Local { local, .. }, 0, _) => Some(self.locals[local.0 as usize].ty),
             (Named::Local { local, .. }, 1, _) => {
@@ -821,7 +822,7 @@ impl<'c, 'a> Scan<'c, 'a> {
                 }
                 ExprKind::Ident(name) => {
                     let checker = self.checker;
-                    let held = checker.captured_type(&name.text);
+                    let held = checker.captured_type(name);
                     let (reached, part) = match held {
                         _ if steps.is_empty() => (Reached::Variable, None),
                         Some(ty) => checker.target_reaches(ty, steps.iter().rev().copied()),
@@ -979,11 +980,11 @@ impl<'c, 'a> Scan<'c, 'a> {
         if self.declared.contains_key(name.text.as_str())
             || declares(&checker.cx)
             || checker.outer.last().is_some_and(|outer| declares(&outer.cx))
-            || checker.scoped(&name.text).is_some()
+            || matches!(checker.scoped(name), Some((Named::Local { .. } | Named::Func(_), ..)))
         {
             return false;
         }
-        match checker.lookup_symbol(&name.text) {
+        match checker.lookup_symbol(name) {
             Some(Symbol::Type(_) | Symbol::TypeFunc(_) | Symbol::Given | Symbol::Variant(..)) => true,
             Some(_) => false,
             None => Builtin::named(&name.text).is_some(),
@@ -997,7 +998,7 @@ impl<'c, 'a> Scan<'c, 'a> {
             None => {
                 let checker = self.checker;
                 if let Some(out) = self.out_at(after) {
-                    checker.named_writes(name, out);
+                    checker.named_writes(checker.here(name), out);
                 }
             }
         }
@@ -1115,7 +1116,7 @@ impl<'a> Checker<'a> {
     fn runs_of(&self, written: &Written) -> Runs {
         let mut runs = Runs::default();
         for name in written.names.iter().chain(written.parts.keys()) {
-            let Some(local) = self.variable_named(name) else { continue };
+            let Some(local) = self.variable_named(self.here(name)) else { continue };
             let count = self.types().count(self.locals[local.0 as usize].ty) as u32;
             runs.0.insert(local, written.registers(name, count));
         }

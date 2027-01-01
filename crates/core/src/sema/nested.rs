@@ -15,6 +15,7 @@ use super::consts::LitSet;
 use super::flow::{Flow, Registers};
 use super::hints::{Cause, Hints};
 use super::hir::{self, FuncId, LocalId, Stmt};
+use super::modules::Called;
 use super::sums::Sums;
 use super::types::TyId;
 use super::writes::{BlockAt, Capturing, Frozen, Setting};
@@ -23,7 +24,6 @@ use crate::span::Span;
 use crate::syntax::ast::{
     self, Ast, Body, Cond, Decl, ExprId, ExprKind, LetPatternElem, LetPatternKind, ParamKind, PatternElem, PatternKind, StmtId, StmtKind,
 };
-use crate::syntax::parser::is_primitive;
 
 /// A name a function declares itself, wherever in its body: a parameter, a
 /// variable or a nested function, with the block it is declared in.
@@ -349,8 +349,10 @@ impl<'a> Checker<'a> {
 
     /// The variable a name is, at `at`. A variable of the function around a
     /// nested one is captured where it is first named.
-    pub fn lookup_local(&mut self, name: &str, at: u32) -> Option<Found> {
+    pub fn lookup_local<'n>(&mut self, name: impl Into<Called<'n>>) -> Option<Found> {
+        let name = name.into();
         let (Named::Local { local, loop_var, param }, level, _) = self.scoped(name)? else { return None };
+        let Called { text: name, at } = name;
         if level == 0 {
             return Some(Found { local, loop_var, param });
         }
@@ -381,15 +383,14 @@ impl<'a> Checker<'a> {
 
     /// The type of the variable or global a name is here, with nothing
     /// said of it and nothing captured: what a look ahead asks.
-    pub fn type_of_name(&self, name: &str) -> Option<TyId> {
-        match self.scoped(name) {
-            Some((Named::Local { local, .. }, 0, _)) => Some(self.locals[local.0 as usize].ty),
-            Some((Named::Local { local, .. }, level, _)) => Some(self.outer[self.outer.len() - level].locals[local.0 as usize].ty),
-            Some(_) => None,
-            None => match self.visible_symbol(name) {
-                Some(super::check::Symbol::Global(id)) => Some(self.globals[id.0 as usize].ty),
-                _ => None,
-            },
+    pub fn type_of_name(&self, name: &ast::Name) -> Option<TyId> {
+        if let Some((Named::Local { local, .. }, level, _)) = self.scoped(name) {
+            let locals = if level == 0 { &self.locals } else { &self.outer[self.outer.len() - level].locals };
+            return locals.get(local.0 as usize).map(|local| local.ty);
+        }
+        match self.symbol_named(name) {
+            Some(Symbol::Global(id)) => Some(self.globals[id.0 as usize].ty),
+            _ => None,
         }
     }
 
@@ -447,7 +448,7 @@ impl<'a> Checker<'a> {
 
     /// The nested function a name is, where it is seen: `Some(None)` for one
     /// that was refused and is known by its name alone.
-    pub fn lookup_nested(&self, name: &str) -> Option<Option<FuncId>> {
+    pub fn lookup_nested(&self, name: &ast::Name) -> Option<Option<FuncId>> {
         match self.scoped(name)? {
             (Named::Func(id), ..) => Some(id),
             _ => None,
@@ -456,7 +457,7 @@ impl<'a> Checker<'a> {
 
     /// Of a nested function in scope: whether a test declares it, and not a
     /// function.
-    pub fn nested_in_test(&self, name: &str) -> bool {
+    pub fn nested_in_test(&self, name: &ast::Name) -> bool {
         match self.scoped(name) {
             Some((_, level, _)) if level > 0 => self.outer[self.outer.len() - level].cx.test.is_some(),
             _ => self.cx.test.is_some(),
@@ -572,7 +573,8 @@ impl<'a> Checker<'a> {
 
     /// What already has a name where a nested function is declared, as a
     /// message names it, and where it is declared.
-    pub fn taken(&self, name: &str) -> Option<(&'static str, Option<u32>)> {
+    pub fn taken<'n>(&self, name: impl Into<Called<'n>>) -> Option<(&'static str, Option<u32>)> {
+        let name = name.into();
         match self.scoped(name) {
             // (one whose name was taken: what had it has it first)
             Some((Named::Func(_), _, at)) => {
@@ -584,7 +586,7 @@ impl<'a> Checker<'a> {
             Some((Named::Local { .. }, level, _)) if level > 0 && self.outer[self.outer.len() - level].cx.group => {}
             Some((Named::Local { loop_var, param, .. }, _, at)) => {
                 // (of a name declared again: what had it first)
-                if let Some(first) = self.first_named(name) {
+                if let Some(first) = self.first_named(name.text) {
                     return Some(first);
                 }
                 let kind = if param {
@@ -592,7 +594,7 @@ impl<'a> Checker<'a> {
                 } else if loop_var {
                     "a loop variable in scope"
                 } else {
-                    match self.bound_by(name) {
+                    match self.bound_by(name.text) {
                         Some("if let") => "an if let binding in scope",
                         Some(_) => "a while let binding in scope",
                         None => "a variable in scope",
@@ -603,9 +605,9 @@ impl<'a> Checker<'a> {
             None => {}
         }
         if self.given_func(name).is_some() {
-            return Some(("a parameter", self.given_at(name)));
+            return Some(("a parameter", self.given_at(name.text)));
         }
-        let at = self.by_name.get(name).map(|&i| self.symbols[i].2);
+        let at = self.module_at(name.at).declared(name.text).map(|declared| declared.at);
         declared_as(self.lookup_symbol(name)?).map(|kind| (kind, at))
     }
 
@@ -660,7 +662,7 @@ impl<'a> Checker<'a> {
         let mut bound = true;
         if !deeper {
             let what = if in_test { "a function declared in a test" } else { "a nested function" };
-            let taken = self.taken(&name.text);
+            let taken = self.taken(name);
             let own_first = self.cx.own.get(&name.text).into_iter().flatten().filter(|own| own.at < name_at).map(|own| own.at).min();
             if let Some((kind, first)) = taken {
                 let shown = self.kind_declared(kind, first);
@@ -673,8 +675,8 @@ impl<'a> Checker<'a> {
                 let message = self.own_name_error(&name.text, first);
                 self.error(name_at, message);
                 self.notes.body.refused_nested.insert(name_at, None);
-            } else if is_primitive(&name.text) {
-                self.error(name_at, format!("'{}' is a primitive type's name: a function cannot take it", name.text));
+            } else {
+                self.no_primitive(name, name_at);
             }
         }
         // Its signature
@@ -711,7 +713,7 @@ impl<'a> Checker<'a> {
         // A parameter takes no name of a variable it could use
         for param in &f.sig.params {
             let ParamKind::Value { name: Some(param_name), .. } = &param.kind else { continue };
-            if let Some((kind, first)) = self.taken(&param_name.text) {
+            if let Some((kind, first)) = self.taken(param_name) {
                 if kind == "a def" || kind == "a global" || kind == "a function of the module" {
                     continue;
                 }
@@ -732,7 +734,7 @@ impl<'a> Checker<'a> {
         };
         for field in results {
             let Some(result_name) = &field.name else { continue };
-            match self.taken(&result_name.text) {
+            match self.taken(result_name) {
                 Some((kind, first)) if !matches!(kind, "a def" | "a global" | "a function of the module") => {
                     let first = first.map_or(String::new(), |first| format!(" (first declared at {})", self.line_col(first)));
                     self.error(
@@ -836,7 +838,7 @@ impl<'a> Checker<'a> {
             id,
             inline: false,
             stmts: hir::in_source_order(cx.stmts),
-            name: path,
+            name: format!("{}{path}", self.names().prefix),
             params: count,
             locals,
             result,
@@ -876,12 +878,12 @@ impl<'a> Checker<'a> {
     /// parameter's name is one parameter's and no def's, and so is the name
     /// of a block body's result.
     pub fn signature_names(&mut self, f: &'a ast::FuncDecl) {
-        let def = |this: &Self, name: &str| match this.taken(name) {
+        let def = |this: &Self, name: &ast::Name| match this.taken(name) {
             Some(("a def", first)) => Some(first.map_or(String::new(), |first| format!(" (first declared at {})", this.line_col(first)))),
             _ => None,
         };
         self.param_names(&f.sig, |this, name| {
-            if let Some(first) = def(this, &name.text) {
+            if let Some(first) = def(this, name) {
                 this.error(
                     name.span.start,
                     format!("'{}' is already declared: a parameter cannot reuse the name of a def{first}", name.text),
@@ -897,7 +899,7 @@ impl<'a> Checker<'a> {
             if f.sig.params.iter().any(named) {
                 self.error(at, format!("result '{}' is already a parameter", name.text));
             }
-            if let Some(first) = def(self, &name.text) {
+            if let Some(first) = def(self, name) {
                 self.error(at, format!("'{}' is already declared: a named result cannot reuse the name of a def{first}", name.text));
             }
         }
@@ -907,7 +909,7 @@ impl<'a> Checker<'a> {
     /// is refused (`signature_names`), and the name stays the def's value
     /// wherever it is read; where it is assigned, it is the variable.
     fn bind_in_body(&mut self, binding: Binding) {
-        if matches!(self.taken(&binding.name), Some(("a def", _))) {
+        if matches!(self.taken((binding.name.as_str(), binding.at)), Some(("a def", _))) {
             self.scopes[0].behind.push(binding);
         } else {
             self.scopes[0].bind(binding);

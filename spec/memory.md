@@ -10872,6 +10872,43 @@ export func h() -> u32 => m([&("d", 3), &("ef", 4)])
 export func k(c: bool) -> u32 { let v = if c { &(("a", 1:u8), 3:u8) } else { &(("b", 2:u8), 4) }  return v.0.0.len }
 ```
 
+The address of a string, beside literals whose place gives them their type.
+
+```ents
+func rows(c: bool) -> []*[]u8 => if c { &[&[1]] } else { &[&"ef", &[3, 4]] }
+func typed(c: bool) -> []*[]u8 => if c { &[&"ef", &[3, 1:u8]] } else { &[&[1:u8]] }
+test "each row has its own length" {
+  let (a, b) = (rows(true), rows(false))
+  assert a.len == 1 && b.len == 2
+  if let row = b[0] { assert (row.*[1] ?? 0) == 'f' }
+  if let row = typed(true)[1] { assert (row.*[1] ?? 0) == 1 && row.*.len == 2 }
+}
+```
+
+```ents
+func total(rows: []*[]u8) -> u32 { let n = 0:u32  for row in rows { for byte in row.* { n += byte as u32 } }  return n }
+func both(p: [2]*[]*[]u8) -> u32 => total(p[0].*) * 1000 + total(p[1].*)
+func pairs(p: [2]*[2]*[2]u8) -> u32 => p[0][0][1] as u32 * 1000 + p[0][1][0] as u32
+func branches(c: bool, d: bool) -> u32 => total(if c { if d { &[&"ab"] } else { &[&"q"] } } else { &[&"c", &[1]] })
+func picked(b: u8) -> u32 => both(([&[&[9], &[b], &"d"], &[&[9, 7], &""]], [&[&[127], &"v"], &[&[1, 255]]]).1)
+func fixed(c: bool, b: u8) -> u32 => pairs(if c { [&[&[0, 255], &[9, 9]], &[&[b, 7], &[9, 1]]] } else { [&[&[b, 1], &"ld"], &[&[b, 255], &[1, 7]]] })
+test "a string among rows of numbers" {
+  assert branches(true, true) == 195 && branches(true, false) == 113 && branches(false, true) == 100
+  assert picked(5) == 245256 && fixed(true, 5) == 255009 && fixed(false, 5) == 1108
+}
+```
+
+```ents
+func len(x: u32) -> u32 => x
+func a() -> u32 => [&"ab", &"cde"][0].len()
+func b(c: bool) -> u32 => (if c { &"ab" } else { &"cde" }).len()
+```
+
+```errors
+cannot call non-function type: u32 ('len' is a field here, and a field wins over the function 'len': write len(...))
+branches have different types: *[2]u8 and *[3]u8
+```
+
 ## Literals that agree only on the type of their place
 
 The elements of an array written out agree by themselves, and where they do not, on the type that their place gives them (reference 3.3: a written struct type fixes the order of the fields). So it is for the literal after an `&` that is a method's receiver, and for an array of which an element is taken: the place says what the element is.
@@ -11888,6 +11925,48 @@ data s = mut (mut "abc")
 mut goes before a literal (an array, a string or a tuple), not before (mut "abc")
 ```
 
+A `&` before one makes nothing else of it: `mut` before a literal is its cell already (1.5). Said once, of the cell where only `data` declares it, and of the `&` in a `data`:
+
+```ents
+def three = 3
+func g(a: *mut u32) {}
+func f() {
+  let a = &mut 3
+  let b: *u8 = &mut three
+  let c: []mut u8 = &mut [1, 2]
+  g(&(mut three))
+}
+```
+
+```errors
+`mut 3` would be a writable cell, which only `data` declares: declare `data name = mut 3` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut three` would be a writable cell, which only `data` declares: declare `data name: *mut u8 = mut three` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut [1, 2]` would be a writable cell, which only `data` declares: declare `data name: []mut u8 = mut [1, 2]` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+`mut three` would be a writable cell, which only `data` declares: declare `data name: *mut u32 = mut three` and use its name, allocate the memory (lib/stack.ents), or drop `mut` where nothing writes it
+```
+
+```ents
+data a = &mut 3
+data b: []mut u8 = &mut [1, 2]
+data c = (&mut 3, 1)
+```
+
+```errors
+`mut 3` is a writable cell of its own where a *mut i32 is wanted: drop the & and give the value that type
+`mut [1, 2]` is a writable cell of its own already: drop the &
+`mut 3` is a writable cell of its own where a *mut i32 is wanted: drop the & and give the value that type
+```
+
+A string too, and nothing else is wrong with the `data`:
+
+```ents known-bug=#991
+data text = &mut "ab"
+```
+
+```errors
+`mut "ab"` is a writable cell of its own already: drop the &
+```
+
 ## A struct or an array where its address is wanted
 
 A struct written out where a pointer to one is wanted is told how to lay it out: `&` for one that is read, a cell for one that is written.
@@ -12283,6 +12362,48 @@ test "each slice is there" {
 ```
 
 <!-- spec:end -->
+
+## Elements that are none of their place
+
+Elements that are numbers of another type are told once, where the literal is, or the one element of a repeat, and numbers of two types that they don't agree. Of any other elements each is told by itself, also in a branch that is read before it meets its place.
+
+```ents
+enum C { Red, Blue }
+func a(c: bool, x: u32) -> []u8 => if c { &[x, x] } else { &[1] }
+func b(c: bool, x: u32) -> []u8 => if c { &[x; 2] } else { &[1] }
+func d(c: bool) -> []u8 => if c { &[c, c] } else { &[1] }
+func e(c: bool, x: C) -> []C => if c { &[x, 1] } else { &[Red] }
+func f(c: bool, x: *u8) -> []u8 => if c { &[x, x] } else { &[1] }
+func g(c: bool, x: u32) -> *[1]bool => if c { &[x] } else { &[c] }
+func h(c: bool, x: u32, y: i16) -> []u8 => if c { &[x, y] } else { &[1] }
+```
+
+```errors
+cannot assign u32 to u8
+cannot assign u32 to u8
+cannot assign bool to u8
+cannot assign bool to u8
+cannot assign int(1) to C
+cannot assign *u8 to u8
+cannot assign *u8 to u8
+cannot assign u32 to bool
+elements have different types: i16 and u32 (write a cast, as in x as T)
+```
+
+The type of a `data` says what each element is, a row of any length or a cell of its own. So where it is refused the elements don't have to agree, and each is checked by itself:
+
+```ents
+data a: *[1.0][]u8 = [[1, 2], [3]]
+data b: Nope = (1, [1, true], [nope])
+data c: *[2]Nope = [mut [1], mut [2, 3]]
+```
+
+```errors
+array length must be an integer: it is float(1)
+unknown type 'Nope'
+unknown identifier 'nope'
+unknown type 'Nope'
+```
 
 ## An array among other parts that does not fit
 

@@ -1,8 +1,9 @@
 //! What checks the Rust compiler: the spec's cases (`spec`), running them
 //! (`run`), with each proof tested too (`proofs`), the comparison with the
 //! TypeScript compiler (`diff`) and of the formatter with the released one
-//! (`format_diff`, on programs that `disturb` makes), and the fuzzer that compares the two on
-//! programs of its own (`fuzz`).
+//! (`format_diff`, on programs that `disturb` makes), a program of one file
+//! beside the same one of two (`split`), and the fuzzer that compares the
+//! two compilers on programs of its own (`fuzz`).
 
 pub mod diff;
 pub mod disturb;
@@ -15,4 +16,5 @@ pub mod made_generic;
 pub mod proofs;
 pub mod run;
 pub mod spec;
+pub mod split;
 pub mod syntax_diff;

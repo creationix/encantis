@@ -14572,6 +14572,70 @@ array length must be a compile-time constant
 array length must be a compile-time constant
 ```
 
+The bound of a range is a number that a type is written with, as a length is, and all of this holds for it too.
+
+```ents
+global g: u32#count = 3
+def most = 2:u32#(count - 1)
+data cells: *[2]u8#count = [1, 3]
+type Slot = u32#count
+def count = 4
+export func f(s: Slot) -> u32 => g + most + cells[1] + s
+test "a bound sees the defs below it" { assert f(1) == 3 + 2 + 3 + 1 }
+```
+
+```ents
+type A = u32#(f())
+type B = u32#f
+type C = u32#(4 / 0)
+type D = (a: u32#(sizeof(D)))
+global g: u32#n = 1
+def m = 1:u32#(n + 1)
+def k = 1:u32#k
+global n: u32 = 4
+func f() -> u32 => 1
+func h(p: u32, q: u32#p) -> u32 => q
+```
+
+```errors
+range bound must be a compile-time constant
+range bound must be a compile-time constant
+range bound divides by zero
+sizeof: cannot compute size of dynamically sized type
+range bound must be a compile-time constant
+range bound must be a compile-time constant
+unknown identifier 'k'
+range bound must be a compile-time constant: 'p' is a parameter; to give it at compile time, write comptime p: u32
+```
+
+Where a part of the number is refused nothing more is said of it, as of any other value.
+
+```ents
+def tenth = 0.1
+type Row = [(1.0:f32 * (tenth * 1.0) + 4.0:f32) to u32]u8
+type Slot = u32#((1.0:f32 * (tenth * 1.0) + 4.0:f32) to u32)
+```
+
+```errors
+cannot assign float(0.1) to f32: not exactly representable
+cannot assign float(0.1) to f32: not exactly representable
+```
+
+What a def is refused for is said where it is declared, however it is named: `(n:, m: 1)` names it as `(n: n, m: 1)` does.
+
+```ents
+def n = !true
+export func f() -> u8 {
+  let p = (n:, m: 1:u8)
+  let q = (n: n, m: 1:u8)
+  return p.m + q.m
+}
+```
+
+```errors
+def value must be a compile-time constant
+```
+
 ## The length of a global in a tuple of constants
 
 The length of a global is a constant in a function, so a part picked of a tuple written out with one is a number, and what is computed with it is too: it is folded, and does not wrap. The released compiler computes it where the program runs (#884).
@@ -15276,4 +15340,64 @@ func f(x: u32) -> u32 => h().len / ((1.0:f64 - 1.0:f64) to u32)
 func h() -> [40]u32 { return [1; 40] }
 func z() -> [0]u32 { return [1; 0] }
 func f(x: u32) -> u32 => ((50.0:f64 - 9.0:f64) to u32) / z().len
+```
+
+## A mistake beside one
+
+A literal one of whose parts is refused is held to its struct all the same, as a constructor is: how many parts it has, the name of each, and what each is given.
+
+```ents
+type P = (keep: u32, b: u32)
+type Q = (at: *u8, all: []u8, b: u32)
+func a(q: *mut P) { q.* = (a: 1, b: nope) }
+func b() -> P => (keep: nope)
+func c() -> P => (keep: nope, keep: 1)
+func d() -> P => (keep: true, c: nope)
+func e() -> (P, u32) => ((a: 1, b: nope), true)
+func f(p: *u16) -> Q => (p, &[300], nope)
+func g(p: P) {}
+func h() { g((a: 1, b: nope)) }
+func i() -> P => P(a: 1, b: nope)
+```
+
+```errors
+unknown identifier 'nope'
+field 'a' not found in P, whose fields are keep and b
+unknown identifier 'nope'
+P expects 2 fields, got 1: no value for b
+unknown identifier 'nope'
+P: field 'keep' is given twice
+unknown identifier 'nope'
+cannot assign bool to u32
+field 'c' not found in P, whose fields are keep and b
+unknown identifier 'nope'
+field 'a' not found in P, whose fields are keep and b
+cannot assign bool to u32
+unknown identifier 'nope'
+cannot assign *u16 to *u8
+cannot assign int(300) to u8
+unknown identifier 'nope'
+argument 1: field 'a' not found in P, whose fields are keep and b
+field 'a' not found in P, whose fields are keep and b
+unknown identifier 'nope'
+```
+
+What is no index is none of anything, so it is said also where what is indexed is unknown:
+
+```ents
+func a(n: bool) -> u32 => nope[n]
+func b(n: f32) { nope[n] = 1 }
+func c(n: bool) { nope[n] += 1 }
+func d(n: bool) -> u32 => nope[1..n].len
+```
+
+```errors
+unknown identifier 'nope'
+an index must be an integer of at most 32 bits, not bool
+unknown identifier 'nope'
+an index must be an integer of at most 32 bits, not f32
+unknown identifier 'nope'
+an index must be an integer of at most 32 bits, not bool
+unknown identifier 'nope'
+a range bound must be an integer of at most 32 bits, not bool
 ```
