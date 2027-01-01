@@ -2057,13 +2057,12 @@ impl<'a> Checker<'a> {
 
     /// The address of a string (`&"ab"`), given to a place that points to a
     /// slice or an address: a cell that holds the string as one.
-    fn string_cell(&mut self, value: Expr, string: DataId, holds: TyId, prefix: &str) -> Expr {
+    fn string_cell(&mut self, value: Expr, holds: TyId, prefix: &str) -> Expr {
         let span = value.span;
         let value = self.coerce(value, holds, prefix);
         if value.is_error() {
             return value;
         }
-        self.string_met(string);
         self.cell(value, false, span)
     }
 
@@ -2751,10 +2750,17 @@ impl<'a> Checker<'a> {
 
     /// The strings that are elements of an array, given to a place that has
     /// a type, meet it in the order written: also where a branch or a part
-    /// that is taken gives one, which had its type before the array.
-    pub(super) fn strings_met(&mut self, parts: &[Expr]) {
+    /// that is taken gives one, which had its type before the array. One that
+    /// a cell holds there meets its type with that cell.
+    pub(super) fn strings_met(&mut self, parts: &[Expr], elem: TyId) {
         let mut given = Vec::new();
         parts.iter().for_each(|part| self.strings_given(part, &mut given));
+        if matches!(*self.types().held(elem), TyKind::Pointer { to, .. } if self.types().takes_pointer(to)) {
+            for id in given {
+                self.met.remove(&id);
+            }
+            return;
+        }
         // (where none has met a type, they all do later)
         if self.placing == 0 && given.iter().any(|id| self.met.contains(id)) {
             self.met.extend(&given);
@@ -3493,7 +3499,7 @@ impl<'a> Checker<'a> {
                 value.span = span;
                 return Ok(match held {
                     true if mutable => Expr::error(span),
-                    true => self.string_cell(value, id, to, prefix),
+                    true => self.string_cell(value, to, prefix),
                     false => self.string_as_number(written, to, prefix).unwrap_or_else(|| self.coerce(value, to, prefix)),
                 });
             }

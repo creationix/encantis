@@ -1468,8 +1468,8 @@ impl<'a> Checker<'a> {
             }
             elem
         };
-        if layout.is_some() {
-            self.strings_met(&parts);
+        if let Some(layout) = layout {
+            self.strings_met(&parts, layout);
         }
         self.agreeing -= 1;
         let Some(mut elem) = elem else {

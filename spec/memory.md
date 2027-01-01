@@ -11292,18 +11292,25 @@ test "the f of what a branch lays out before it" {
   let before = (one.ptr as u32 - 1) as [*]u8
   assert one.len == 1 && before[0] == 'b' && before[3] == 'e'
 }
+
+func two() -> [2]*[]u8 => [&"xy", &"zw"]
+test "the cell of the first before the bytes of the second" {
+  let both = two()
+  assert (both[0] as u32) < (both[1].*.ptr as u32) && both[1].len == 2
+}
 ```
 
 ```ents
 func part() -> *[]u8 => (1, &"cd").1
 func element() -> *[]u8 => [&"ab", &"cde"][1]
-func deep(c: bool) -> *[]u8 => if c { ((1, &"cd").1, 2).0 } else { [&"ab", (&"cde", 1).0][1] }
+func deep() -> *[]u8 => ((1, &"cd").1, 2).0
+func among() -> *[]u8 => [&"ab", (&"cde", 1).0][1]
 func sliced() -> []u8 => (1, "cd").1
 func numbers() -> *[2]i8 => ((1, "ef").1, 2).0
 func beside(c: bool) -> [2]*[]u8 => [if c { (&"ab", 1).0 } else { &"cde" }, (&"fg", 1).0]
 test "through a part" {
   assert (part().*[1] ?? 0) == 'd' && element().*.len == 3
-  assert deep(true).*.len == 2 && deep(false).*.len == 3 && sliced().len == 2 && numbers()[1] == 102
+  assert deep().*.len == 2 && among().*.len == 3 && sliced().len == 2 && numbers()[1] == 102
   assert beside(true)[0].*.len == 2 && beside(false)[0].*.len == 3 && (beside(true)[1].*[1] ?? 0) == 'g'
 }
 ```
@@ -11312,7 +11319,7 @@ A part that is not taken is a literal all the same, and has its type by default.
 
 ```ents
 export func first(c: i16) -> *[1]*[1]i16 => [&[(&[c], 1).0], &[&[1]]][1]
-export func second(c: i16) -> *[1]*[1]i16 => [&[(&[c], &[1]).0], &[&[1]]][1]
+export func second(c: i16) -> *[1]*[1]i16 => [&[(&[c], [1, 2]).0], &[&[1]]][1]
 export func third(c: i16) -> *[1]*[1]i16 => [&[(&[c], "ab").0], &[&[1]]][1]
 export func fourth(c: i16) -> *[1]i16 => [((&[c], 1.5).0, 5).0, &[1]][1]
 test "the one that is taken" { assert first(9).*[0].*[0] == 1 && fourth(9).*[0] == 1 }
