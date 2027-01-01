@@ -6,7 +6,6 @@ use std::collections::HashSet;
 
 use encantis_core::sema::names::Kind;
 use encantis_core::sema::offered;
-use encantis_core::span::Span;
 use encantis_core::syntax::ast::{Decl, DeclKind, Stmt, StmtKind};
 use encantis_core::syntax::lexer::{Kw, Tok, Token, P};
 use encantis_core::syntax::parser::PRIMITIVES;
@@ -92,15 +91,7 @@ fn completed(document: &Document, params: &Value) -> Option<Items> {
 
 /// Whether what is written at a place reads.
 fn reads(document: &Document, at: u32) -> bool {
-    let ast = &document.reading().ast;
-    let holds = |broken: &[Span]| broken.iter().any(|span| span.start <= at && at < span.end);
-    let mut lost = holds(&ast.broken);
-    ast.every(&mut |part| match part {
-        Part::Block(block) => lost |= holds(&block.broken),
-        Part::Decl(Decl { kind: DeclKind::Test(test), .. }) => lost |= holds(&test.broken),
-        _ => {}
-    });
-    !lost
+    !document.broken().iter().any(|span| span.start <= at && at < span.end)
 }
 
 /// What is seen after the dot before the name that is written at a place.

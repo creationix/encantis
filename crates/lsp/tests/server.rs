@@ -460,8 +460,8 @@ fn formatting_writes_the_text_anew_where_it_changes() {
 fn asked(text: &str, method: &str, more: Value) -> Result<Value, String> {
     let at = text.find('$').expect("a place");
     let mut client = Client::with(&text.replacen('$', "", 1));
-    let (above, line) = text[..at].rsplit_once('\n').unwrap_or(("", &text[..at]));
-    let line = json!({ "line": above.lines().count(), "character": line.chars().count() });
+    let line = text[..at].rsplit('\n').next().unwrap();
+    let line = json!({ "line": text[..at].matches('\n').count(), "character": line.chars().count() });
     let mut params = json!({ "textDocument": { "uri": URI }, "position": line });
     params.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap_or_default());
     let mut said = client.request(&format!("textDocument/{method}"), params);
@@ -505,6 +505,7 @@ fn a_name_is_followed_where_the_text_does_not_parse() {
     let text = "func a(n: u32) -> u32 {\n  let m = $n + 1\n  let = n.\n  return m\n}\n";
     assert_eq!(asked(text, "references", json!({})), Ok(Value::Null));
     assert_eq!(renamed(text, "k"), Err("'n' is also written where the text does not parse yet, or is refused".to_string()));
+    assert_eq!(places(&asked(text, "references", json!({})).unwrap()), ["1:10-1:11"]);
     // (the word that starts a test is no name, and a pattern's field is none
     // that it declares)
     let text = "func pick($test: u32) -> u32 => test\ntest \"a\" { assert pick(1) == 1 }\n";
@@ -516,6 +517,15 @@ fn a_name_is_followed_where_the_text_does_not_parse() {
         let text = format!("func f($x: u32) -> u32 {{\n  let = {written}\n  return x\n}}\n");
         assert_eq!(renamed(&text, "k").is_ok(), reads, "{written}");
     }
+    // Nor are they behind a quote or a comment that is open, whose end is not
+    // written yet
+    for open in ["text: \"abc", "c: 'a", "/* c: bool", "c: u8 = \"a\"b\""] {
+        let text = format!("data $table = [1:u32, 2]\nfunc f(i: u32#2, {open}) -> u32 {{\n  return table[i]\n}}\n/* */\n");
+        let why = "'table' is also written where the text does not parse yet, or is refused";
+        assert_eq!(renamed(&text, "k"), Err(why.to_string()), "{open}");
+    }
+    let text = "func $add(a: u32) -> u32 => a\nfunc f() {\n  let s = \"half of it\n}\nfunc g(x: u32) -> u32 => add(x)\n";
+    assert_eq!(renamed(text, "k").unwrap(), ["0:5-0:8 \"k\"", "4:25-4:28 \"k\""]);
 }
 
 #[test]

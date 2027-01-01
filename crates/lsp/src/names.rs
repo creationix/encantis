@@ -10,7 +10,7 @@ use encantis_core::sema::hir::{Builtin, Imported};
 use encantis_core::sema::names::{Kind, Named, Thing};
 use encantis_core::span::Span;
 use encantis_core::syntax::ast::{Decl, DeclKind, ExprKind, ImportItem, ImportKind, Pattern, PatternElem, PatternKind, Stmt, StmtKind};
-use encantis_core::syntax::lexer::{lex, Tok, Token, P};
+use encantis_core::syntax::lexer::{is_ident_char, lex, Tok, Token, P};
 use encantis_core::syntax::parser::is_primitive;
 use encantis_core::syntax::walk::Part;
 use serde_json::{json, Value};
@@ -81,7 +81,13 @@ impl Known {
             here.peek().is_none() && !is_primitive(text) || (field || member) && here.any(|name| name.thing == Thing::Unknown)
         };
         let written = |(_, token): &(usize, &Token)| token.span.text(source) == text && !starts.contains(&token.span.start);
-        tokens.iter().enumerate().filter(written).any(unsure)
+        // (in what does not read, what stands in a string or a comment may be
+        // outside of it once its end is written)
+        let bytes = source.as_bytes();
+        let word = |at: usize| !is_ident_char(bytes[at - 1]) && !bytes.get(at + text.len()).copied().is_some_and(is_ident_char);
+        let hidden = |at: usize| word(at) && tokens.binary_search_by_key(&at, |token| token.span.start as usize).is_err();
+        let hides = |span: &Span| span.text(source).match_indices(text).any(|(at, _)| at > 0 && hidden(span.start as usize + at));
+        tokens.iter().enumerate().filter(written).any(unsure) || document.broken().iter().any(hides)
     }
 }
 

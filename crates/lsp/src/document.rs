@@ -10,8 +10,8 @@ use encantis_core::order::sort_by_key;
 use encantis_core::sema::hir::Builtin;
 use encantis_core::sema::names::{Declared, Kind, Named, Names, Thing};
 use encantis_core::span::Span;
-use encantis_core::syntax::ast::{Expr, ExprKind, Name, TypeExpr, TypeKind};
-use encantis_core::syntax::lexer::{lex, Token};
+use encantis_core::syntax::ast::*;
+use encantis_core::syntax::lexer::Token;
 use encantis_core::syntax::parser::is_primitive;
 use encantis_core::syntax::walk::Part;
 use encantis_core::syntax::{format::format, read, Reading};
@@ -26,7 +26,6 @@ pub struct Document {
     pub uri: String,
     pub text: Text,
     encoding: Encoding,
-    tokens: OnceCell<Vec<Token>>,
     reading: OnceCell<Reading>,
     compiled: OnceCell<Compiled>,
     names: OnceCell<Names>,
@@ -41,7 +40,6 @@ impl Document {
             uri: uri.to_string(),
             text,
             encoding,
-            tokens: OnceCell::new(),
             reading: OnceCell::new(),
             compiled: OnceCell::new(),
             names: OnceCell::new(),
@@ -59,10 +57,21 @@ impl Document {
         self.text.as_str()
     }
 
-    /// The words and signs of the text, without its comments: worked out once
-    /// for each text, when they are first asked for, as all that follows.
+    /// The words and signs of the text, without its comments.
     pub fn tokens(&self) -> &[Token] {
-        self.tokens.get_or_init(|| lex(self.source()))
+        &self.reading().tokens
+    }
+
+    /// The places of the text that do not read.
+    pub fn broken(&self) -> Vec<Span> {
+        let ast = &self.reading().ast;
+        let mut broken = ast.broken.clone();
+        ast.every(&mut |part| match part {
+            Part::Block(block) => broken.extend(&block.broken),
+            Part::Decl(Decl { kind: DeclKind::Test(test), .. }) => broken.extend(&test.broken),
+            _ => {}
+        });
+        broken
     }
 
     /// The token that ends before a place, or at it.
@@ -77,7 +86,8 @@ impl Document {
         self.tokens().get(before)
     }
 
-    /// What of the text reads.
+    /// What of the text reads: worked out once, when it is first asked for, as
+    /// all that follows.
     pub fn reading(&self) -> &Reading {
         self.reading.get_or_init(|| read(self.source()))
     }
