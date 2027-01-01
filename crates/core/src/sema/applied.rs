@@ -18,6 +18,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use super::check::{Checker, Symbol, TypeSource, TypeState};
 use super::generics::{joined_class, Given, GivenName};
 use super::hir::{Builtin, Expr, FuncId};
+use super::modules::Wrong;
 use super::types::{BrandArg, Class, Itself, TyId, TyKind, MAX_PARTS};
 use super::values::{need_between, Need};
 use crate::diag::{Diagnostic, Severity};
@@ -76,6 +77,8 @@ struct Application {
     asked: u32,
     /// The instance whose check first asked for it, where no application did
     instance: Option<usize>,
+    /// The call whose signature did
+    call: Option<u32>,
     /// How deep it is in the one that is written
     depth: u32,
     /// Those that it was seen to need, for more than an address of one
@@ -84,7 +87,10 @@ struct Application {
     rec: Option<TyId>,
     /// What is wrong in its body, which is said once, where it is first used
     said: Vec<Diagnostic>,
-    told: bool,
+    /// The first of it that is in the module of the generic type
+    wrong: Option<Wrong>,
+    /// The files whose modules were told
+    told: Vec<usize>,
     /// Its body asked for the size of a type parameter
     sized: bool,
 }
@@ -134,7 +140,9 @@ enum Asked {
 #[derive(Default)]
 pub(super) struct Applied<'a> {
     all: Vec<Application>,
-    known: HashMap<(usize, Vec<Given>), usize>,
+    /// Each by its generic type, the name that it is applied by, and what
+    /// it is given
+    known: HashMap<(usize, &'a str, Vec<Given>), usize>,
     attempt: Option<Attempt>,
     /// The applications whose errors were said, in the order they were
     told: Vec<usize>,
@@ -203,10 +211,10 @@ impl<'a> TypeFunc<'a> {
         (0..self.params.len()).any(|i| self.param_name(i) == name)
     }
 
-    /// How it is applied, for a message: `Pair(A, B)`
-    fn form(&self) -> String {
+    /// What it is applied to, for a message: `A, B`
+    fn params_written(&self) -> String {
         let params: Vec<&str> = (0..self.params.len()).map(|i| self.param_name(i)).collect();
-        format!("{}({})", self.name(), params.join(", "))
+        params.join(", ")
     }
 }
 
@@ -584,7 +592,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 TypeKind::Apply { name, args } => {
-                    let Some(Symbol::TypeFunc(id)) = self.module_symbol(name) else { return Lead::Nothing };
+                    let Some(Symbol::TypeFunc(id)) = self.lookup_symbol(name) else { return Lead::Nothing };
                     let generic = &self.type_funcs[id];
                     let given = args.iter().zip(&generic.f.params).filter_map(|(arg, param)| match (arg, &param.kind) {
                         (TypeArg::Type(ty), ParamKind::Type { name, .. }) => Some((name.text.as_str(), *ty)),
@@ -646,11 +654,11 @@ impl<'a> Checker<'a> {
 
     /// A generic type's name where a type or a value is written, without its
     /// arguments.
-    pub(super) fn type_func_alone(&mut self, id: usize, at: u32) {
+    pub(super) fn type_func_alone(&mut self, id: usize, name: &ast::Name) {
         let generic = &self.type_funcs[id];
-        if generic.valid && !self.module_at(generic.at).contested_types.contains(generic.name()) {
-            let message = format!("'{}' is a generic type: write {}", generic.name(), generic.form());
-            self.error(at, message);
+        if generic.valid && !self.module_at(name.span.start).contested.contains(&name.text) {
+            let message = format!("'{0}' is a generic type: write {0}({1})", name.text, generic.params_written());
+            self.error(name.span.start, message);
         }
     }
 
@@ -660,7 +668,7 @@ impl<'a> Checker<'a> {
             let written = self.type_text(span);
             self.error(span.start, format!("'{written}' is a type; a type can only be passed for a comptime parameter"));
         } else {
-            self.type_func_alone(id, span.start);
+            self.type_func_alone(id, name);
             self.arguments_alone(args);
         }
         Expr::error(span)
@@ -730,14 +738,15 @@ impl<'a> Checker<'a> {
             self.error(span.start, "a type parameter cannot be applied");
             return TyId::ERROR;
         }
-        let symbol = self.module_symbol(name);
+        // (a test may import one for itself)
+        let symbol = self.lookup_symbol(name);
         let generic = if let Some(Symbol::TypeFunc(id)) = symbol { Some(id) } else { None };
         if let Some(id) = generic {
             self.names_declared(id);
             self.say_declared();
         }
         let given = match generic.filter(|&id| self.type_funcs[id].valid) {
-            Some(id) if self.type_funcs[id].params.len() == args.len() => self.arguments_given(id, args),
+            Some(id) if self.type_funcs[id].params.len() == args.len() => self.arguments_given(id, name, args),
             // Which parameter each is meant for is not known: each is looked
             // at as what it is
             valid => {
@@ -760,8 +769,8 @@ impl<'a> Checker<'a> {
             }
             return TyId::ERROR;
         };
-        let Some(app) = self.application_of(id, given, span) else { return TyId::ERROR };
-        self.type_of_application(app)
+        let Some(app) = self.application_of(id, &name.text, given, span) else { return TyId::ERROR };
+        self.type_of_application(app, span.start)
     }
 
     /// Says what is wrong with the declarations that were come to, where it
@@ -810,7 +819,7 @@ impl<'a> Checker<'a> {
                 Some(format!("{name} expects {count} {kind}{}, got {got}", if count == 1 { "" } else { "s" }))
             }
             Some(Symbol::Other) => None,
-            _ if self.module_at(written.span.start).contested_types.contains(name.as_str()) => None,
+            _ if self.module_at(written.span.start).contested.contains(name.as_str()) => None,
             // (one that a body declares, and is refused there)
             None if self.lookup_nested(written).is_some() => None,
             Some(Symbol::Type(_)) => Some(format!("'{name}' is not a generic type")),
@@ -837,9 +846,9 @@ impl<'a> Checker<'a> {
 
     /// What the arguments are, each for its parameter: the types first, then
     /// the functions, whose types they say. None where one is refused.
-    fn arguments_given(&mut self, id: usize, args: &[Written]) -> Option<Vec<Given>> {
+    fn arguments_given(&mut self, id: usize, name: &ast::Name, args: &[Written]) -> Option<Vec<Given>> {
         let ast = self.ast;
-        let callee = self.type_funcs[id].name();
+        let callee = name.text.as_str();
         let params = self.type_funcs[id].params.clone();
         let mut types: Vec<Option<TyId>> = vec![None; args.len()];
         let mut wrong = false;
@@ -867,10 +876,7 @@ impl<'a> Checker<'a> {
             let (TypeParam::Func(ty), Written::Value(e)) = (param, arg) else { continue };
             let name = self.type_funcs[id].param_name(i);
             let func = self.function_written(callee, name, &format!("argument {}", i + 1), Some(e), ast.expr(e).span)?;
-            let named = self.params_named(id, &types);
-            let around = std::mem::replace(&mut self.given, named);
-            let want = self.in_module(None, |checker| checker.resolve_type(*ty));
-            self.given = around;
+            let want = self.in_type_func(id, &types, |checker| checker.resolve_type(*ty));
             if want == TyId::ERROR {
                 return None;
             }
@@ -885,6 +891,16 @@ impl<'a> Checker<'a> {
             self.asks(LateCheck::Class { callee: callee.to_string(), param, class: *class, ty }, at)?;
         }
         types.into_iter().zip(funcs).map(|(ty, func)| ty.map(Given::Type).or(func.map(Given::Func))).collect()
+    }
+
+    /// What `check` finds of the text of a generic type, in its module, with
+    /// its type parameters meaning what they are given.
+    fn in_type_func<T>(&mut self, id: usize, types: &[Option<TyId>], check: impl FnOnce(&mut Self) -> T) -> T {
+        let named = self.params_named(id, types);
+        let around = std::mem::replace(&mut self.given, named);
+        let found = self.in_file(self.type_funcs[id].at, |checker| checker.in_module(None, check));
+        self.given = around;
+        found
     }
 
     /// The type parameters of a generic type by what they are given.
@@ -985,18 +1001,19 @@ impl<'a> Checker<'a> {
     }
 
     /// The application of a generic type to what it is given: one for each
-    /// list of arguments. None where it is too large to be written.
-    fn application_of(&mut self, of: usize, args: Vec<Given>, span: Span) -> Option<usize> {
-        let key = (of, args);
+    /// list of arguments, and for each name that it has. None where it is too
+    /// large to be written.
+    fn application_of(&mut self, of: usize, name: &'a str, args: Vec<Given>, span: Span) -> Option<usize> {
+        let key = (of, name, args);
         if let Some(&known) = self.applied.known.get(&key) {
             return Some(known);
         }
-        let args = key.1.clone();
+        let args = key.2.clone();
         let shown = args.iter().map(|arg| match *arg {
             Given::Type(ty) => self.show(ty),
             Given::Func(id) => self.funcs[id.0 as usize].name.clone(),
         });
-        let shown = format!("{}({})", self.type_funcs[of].name(), shown.collect::<Vec<_>>().join(", "));
+        let shown = format!("{name}({})", shown.collect::<Vec<_>>().join(", "));
         if shown.len() > MAX_SHOWN {
             let written = self.type_text(span);
             self.error(span.start, too_large(&written));
@@ -1012,11 +1029,13 @@ impl<'a> Checker<'a> {
             from,
             asked: span.start,
             instance: self.instance_checked(),
+            call: self.call_resolved(),
             depth: 1,
             named: Vec::new(),
             rec: None,
             said: Vec::new(),
-            told: false,
+            wrong: None,
+            told: Vec::new(),
             sized: false,
         });
         self.applied.known.insert(key, number);
@@ -1025,16 +1044,17 @@ impl<'a> Checker<'a> {
 
     /// The type an application is. Inside the body of another, one that is not
     /// made yet is none for now: that body is resolved again (`make_application`).
-    fn type_of_application(&mut self, app: usize) -> TyId {
+    /// `at`: where it is written.
+    fn type_of_application(&mut self, app: usize, at: u32) -> TyId {
         if let State::Done(ty) = self.applied.all[app].state {
-            self.tell(app);
+            self.tell(app, at);
             if let (TyId::ERROR, Some(attempt)) = (ty, &mut self.applied.attempt) {
                 attempt.failed |= attempt.missing.is_empty();
             }
             return ty;
         }
         let Some(top) = self.applied.attempt.as_ref().map(|attempt| attempt.app) else {
-            return self.make_application(app);
+            return self.make_application(app, at);
         };
         if self.needs != Need::Behind && !self.applied.all[top].named.contains(&(app, self.needs)) {
             self.applied.all[top].named.push((app, self.needs));
@@ -1093,18 +1113,28 @@ impl<'a> Checker<'a> {
         self.applied.attempt.as_mut().expect("a body is being resolved").failed = true;
     }
 
-    /// Says what is wrong in an application, where it is first used.
-    fn tell(&mut self, app: usize) {
+    /// Says what is wrong in an application, where it is first used. Another
+    /// module than the one of the generic type is told too, at its own first
+    /// use, `at`.
+    fn tell(&mut self, app: usize, at: u32) {
         let application = &mut self.applied.all[app];
         if application.sized {
             self.size_unknown();
         }
+        let file = self.sources.file_at(at);
         let application = &mut self.applied.all[app];
-        if application.said.is_empty() || std::mem::replace(&mut application.told, true) {
+        if application.said.is_empty() || application.told.contains(&file) {
             return;
         }
-        self.diagnostics.extend(application.said.iter().cloned());
+        if application.told.is_empty() {
+            self.diagnostics.extend(application.said.iter().cloned());
+        }
+        application.told.push(file);
         self.applied.told.push(app);
+        let application = &self.applied.all[app];
+        let Some(wrong) = application.wrong.as_ref().filter(|wrong| self.sources.file_at(wrong.at) != file) else { return };
+        let (message, place) = self.said_elsewhere(wrong);
+        self.error(at, format!("{} cannot be applied: {message} {place}", self.applied.all[app].shown));
     }
 
     /// What `check` finds, with nothing said of what is wrong in it: that is
@@ -1127,9 +1157,16 @@ impl<'a> Checker<'a> {
                 self.applied.late.push(late);
             }
         }
-        for app in self.applied.told.split_off(told) {
-            self.applied.all[app].told = false;
+        self.untold(told);
+    }
+
+    /// Who was told since is told again. Gives the applications.
+    fn untold(&mut self, since: usize) -> Vec<usize> {
+        let told = self.applied.told.split_off(since);
+        for &app in &told {
+            self.applied.all[app].told.pop();
         }
+        told
     }
 
     /// What `check` finds where the module alone is seen, and nothing of the
@@ -1147,7 +1184,7 @@ impl<'a> Checker<'a> {
 
     /// Makes an application, and those that its body comes to, each once those
     /// it needs are made.
-    fn make_application(&mut self, first: usize) -> TyId {
+    fn make_application(&mut self, first: usize, at: u32) -> TyId {
         let attempt = self.applied.attempt.take();
         self.applied.quiet += 1;
         let made = self.applied.all.len();
@@ -1188,11 +1225,8 @@ impl<'a> Checker<'a> {
                     Given::Func(_) => None,
                 })
                 .collect();
-            let named = self.params_named(of, &types);
-            let around = std::mem::replace(&mut self.given, named);
             let body = self.type_funcs[of].f.body;
-            let ty = self.in_module(None, |checker| checker.type_part(body));
-            self.given = around;
+            let ty = self.in_type_func(of, &types, |checker| checker.type_part(body));
             let attempt = self.applied.attempt.take().expect("a body is being resolved");
             let asked = match &mut self.look {
                 Some(look) => std::mem::replace(&mut look.sized, sized).is_some(),
@@ -1219,8 +1253,11 @@ impl<'a> Checker<'a> {
             // (what it was told of others is its own to say now: they say it
             // again where they are asked for by themselves)
             let own = self.diagnostics.split_off(said);
-            for app in self.applied.told.split_off(told) {
-                self.applied.all[app].told = false;
+            let others = self.untold(told);
+            if self.applied.all[top].wrong.is_none() {
+                let file = |app: usize| self.sources.file_at(self.type_funcs[self.applied.all[app].of].at);
+                let first = others.into_iter().find(|&app| file(app) == file(top));
+                self.applied.all[top].wrong = first.and_then(|app| self.applied.all[app].wrong.clone());
             }
             let failed = attempt.failed || ty == TyId::ERROR || own.iter().any(|d| d.severity == Severity::Error);
             let ty = if failed { TyId::ERROR } else { self.application_type(top, ty) };
@@ -1270,7 +1307,7 @@ impl<'a> Checker<'a> {
             self.error(self.applied.all[first].asked, message);
             return TyId::ERROR;
         }
-        self.type_of_application(first)
+        self.type_of_application(first, at)
     }
 
     /// The type of an application by its body's: under its name, with the
@@ -1301,14 +1338,18 @@ impl<'a> Checker<'a> {
         }
         let of = &self.applied.all[app];
         let mut uses: Vec<u32> = Vec::new();
-        let mut instance = of.instance;
+        let (mut call, mut instance) = (of.call, of.instance);
         for use_of in std::iter::successors(Some(of), |of| of.from.map(|from| &self.applied.all[from])).take(SHOWN_USES) {
             uses.push(use_of.asked);
-            instance = use_of.instance;
+            (call, instance) = (use_of.call, use_of.instance);
         }
-        uses.extend(self.asked_for(instance).into_iter().take(SHOWN_USES - uses.len()));
+        uses.extend(call);
+        uses.extend(self.asked_for(instance));
+        uses.truncate(SHOWN_USES);
+        let of = &mut self.applied.all[app];
         for diagnostic in &mut self.diagnostics[from..] {
             if diagnostic.severity == Severity::Error && !diagnostic.whole {
+                of.wrong.get_or_insert_with(|| Wrong::of(diagnostic));
                 diagnostic.message.push_str(&format!(", in {}", of.shown));
                 diagnostic.required_from.clone_from(&uses);
                 diagnostic.whole = true;

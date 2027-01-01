@@ -1566,7 +1566,7 @@ impl<'a> Checker<'a> {
         match self.visible_symbol(name) {
             Some(Symbol::Type(_) | Symbol::Given) => return self.type_as_value(name, span),
             Some(Symbol::TypeFunc(id)) => {
-                self.type_func_alone(id, span.start);
+                self.type_func_alone(id, name);
                 return Expr::error(span);
             }
             Some(Symbol::Variant(of, index)) => return self.variant_value(of, index, span),
@@ -1987,15 +1987,15 @@ impl<'a> Checker<'a> {
                 self.error(span.start, format!("'{}' is {message}", name.text));
                 Expr::error(span)
             }
-            Some(Symbol::Generic(generic)) => {
-                if !self.generics[generic].contested {
+            Some(Symbol::Generic(_)) => {
+                if !self.module_at(name.span.start).contested.contains(&name.text) {
                     self.error(span.start, format!("generic function '{}' must be called", name.text));
                 }
                 Expr::error(span)
             }
             Some(Symbol::Type(_) | Symbol::Given) => self.type_as_value(name, span),
             Some(Symbol::TypeFunc(id)) => {
-                self.type_func_alone(id, span.start);
+                self.type_func_alone(id, name);
                 Expr::error(span)
             }
             Some(Symbol::Variant(of, index)) => self.variant_value(of, index, span),
@@ -3304,7 +3304,7 @@ impl<'a> Checker<'a> {
                 Expr::error(span)
             }
             Some(Symbol::Func(id)) => self.call_func(id, name, None, args, span),
-            Some(Symbol::Generic(generic)) => self.generic_call(generic, None, args, span),
+            Some(Symbol::Generic(generic)) => self.generic_call(generic, name, None, args, span),
             Some(Symbol::Type(_) | Symbol::Given) => {
                 let ty = self.named_type(name);
                 self.constructor(&name.text, name.span, ty, args, span)
@@ -3503,7 +3503,7 @@ impl<'a> Checker<'a> {
         // refused says no more)
         if let Some(Symbol::Generic(generic)) = symbol {
             if self.given_by_name(generic, receiver) {
-                let call = self.generic_call(generic, Some(Receiver::Name(receiver)), args, Span::new(at, span.end));
+                let call = self.generic_call(generic, name, Some(Receiver::Name(receiver)), args, Span::new(at, span.end));
                 return Expr { span, ..call };
             }
         }
@@ -3630,7 +3630,7 @@ impl<'a> Checker<'a> {
         let written = Span::new(at, span.end);
         let mut call = match (func, generic) {
             (Some(id), _) => self.call_func(id, name, Some((receiver, value)), args, written),
-            (_, Some(generic)) => self.generic_call(generic, Some(Receiver::Value(value)), args, written),
+            (_, Some(generic)) => self.generic_call(generic, name, Some(Receiver::Value(value)), args, written),
             _ => {
                 if !args.iter().all(|a| a.name.is_none() && a.value.is_some()) {
                     self.error(at, format!("'{}' takes positional arguments", name.text));

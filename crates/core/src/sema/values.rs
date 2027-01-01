@@ -548,7 +548,7 @@ impl<'a> Checker<'a> {
         if let Some(given) = self.given_type(name) {
             return given;
         }
-        match self.module_symbol(name) {
+        match self.lookup_symbol(name) {
             Some(Symbol::Type(id)) => match self.type_decls[id] {
                 TypeState::Done(ty) => ty,
                 TypeState::Pending(..) => self.type_decl(id),
@@ -572,7 +572,7 @@ impl<'a> Checker<'a> {
             },
             Some(Symbol::Other) => TyId::ERROR,
             Some(Symbol::TypeFunc(id)) => {
-                self.type_func_alone(id, name.span.start);
+                self.type_func_alone(id, name);
                 TyId::ERROR
             }
             Some(Symbol::Variant(of, _)) => {

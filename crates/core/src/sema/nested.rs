@@ -283,10 +283,16 @@ fn declared_as(symbol: Symbol) -> Option<&'static str> {
     match symbol {
         Symbol::Global(_) => Some("a global"),
         Symbol::Def(_) => Some("a def"),
-        Symbol::Func(_) | Symbol::Generic(_) => Some("a function of the module"),
+        Symbol::Func(_) => Some("a function of the module"),
+        Symbol::Generic(_) => Some("a generic function"),
         Symbol::Data(_) => Some("a data block"),
         Symbol::Type(_) | Symbol::TypeFunc(_) | Symbol::Given | Symbol::Variant(..) | Symbol::Other => None,
     }
+}
+
+/// Whether those are a function's words, whose name a variable may hide.
+pub(super) fn is_func(kind: &str) -> bool {
+    matches!(kind, "a function of the module" | "a generic function")
 }
 
 impl<'a> Checker<'a> {
@@ -670,7 +676,7 @@ impl<'a> Checker<'a> {
                 self.error(name_at, format!("'{}' is already declared: {what} cannot reuse the name of {shown}{first}", name.text));
                 self.notes.body.refused_nested.insert(name_at, taken);
                 // The name stays what had it, unless that is a function
-                bound = kind == "a function of the module";
+                bound = is_func(kind);
             } else if let Some(first) = own_first {
                 let message = self.own_name_error(&name.text, first);
                 self.error(name_at, message);
@@ -714,7 +720,7 @@ impl<'a> Checker<'a> {
         for param in &f.sig.params {
             let ParamKind::Value { name: Some(param_name), .. } = &param.kind else { continue };
             if let Some((kind, first)) = self.taken(param_name) {
-                if kind == "a def" || kind == "a global" || kind == "a function of the module" {
+                if kind == "a def" || kind == "a global" || is_func(kind) {
                     continue;
                 }
                 let first = first.map_or(String::new(), |first| format!(" (first declared at {})", self.line_col(first)));
@@ -735,7 +741,7 @@ impl<'a> Checker<'a> {
         for field in results {
             let Some(result_name) = &field.name else { continue };
             match self.taken(result_name) {
-                Some((kind, first)) if !matches!(kind, "a def" | "a global" | "a function of the module") => {
+                Some((kind, first)) if !matches!(kind, "a def" | "a global") && !is_func(kind) => {
                     let first = first.map_or(String::new(), |first| format!(" (first declared at {})", self.line_col(first)));
                     self.error(
                         result_name.span.start,

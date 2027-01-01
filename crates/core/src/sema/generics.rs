@@ -24,7 +24,7 @@ use super::check::{Assigned, Checker, FuncInfo, Symbol, Take, Use};
 use super::expr::Taken;
 use super::hir::{self, DataId, Expr, ExprKind, Func, FuncId, Ty};
 use super::memory::Open;
-use super::modules::Called;
+use super::modules::{Called, Wrong};
 use super::types::{Class, Fields, TyId, TyKind};
 use super::values::{type_names, Set};
 use crate::diag::{Diagnostic, Severity};
@@ -53,9 +53,11 @@ const SHOWN_CALLS: usize = 4;
 
 /// A generic function of the module.
 pub(super) struct Generic<'a> {
-    pub name: String,
+    /// Its name, and while a call of it is checked what the module that
+    /// calls calls it: an import may give it another
+    name: String,
     decl: &'a Decl,
-    f: &'a ast::FuncDecl,
+    pub f: &'a ast::FuncDecl,
     params: Vec<Param>,
     /// Its declaration is right: only of such a one are the calls looked at
     /// further than their arguments
@@ -65,16 +67,13 @@ pub(super) struct Generic<'a> {
     /// What is wrong in the types of its signature, which is said with what
     /// is wrong in its body
     said: Vec<Diagnostic>,
-    /// The check of its declaration refused something
-    refused: bool,
+    /// The first that the check of its declaration refused
+    refused: Option<Wrong>,
     /// The inline generics it calls by their names, and where. A function
     /// given for a comptime parameter is each instance's.
     calls: Vec<(usize, u32)>,
     /// They lead back to itself, which was said
     round: bool,
-    /// Another declaration has its name too, which is refused: a use of the
-    /// name that is no call may be of that one
-    pub contested: bool,
     /// How many turns among the data, and how many functions of the program,
     /// there were where it stands: its instances have their place there
     turn: u32,
@@ -105,6 +104,13 @@ enum Kind {
     Func(FuncId),
     /// A value: its type with the type parameters in it, and whether one is
     Value(TyId, bool),
+}
+
+impl Generic<'_> {
+    /// Its name where it is declared.
+    fn own_name(&self) -> &str {
+        self.f.name.as_ref().map_or("", |name| &name.text)
+    }
 }
 
 /// What a comptime parameter is given.
@@ -139,6 +145,8 @@ pub(super) struct Instance {
     funcs: Vec<hir::Func>,
     turns: Range<usize>,
     data: Range<usize>,
+    /// The first that is wrong in it
+    wrong: Option<Wrong>,
 }
 
 /// The instances that one call of the module's own code comes to.
@@ -161,7 +169,10 @@ struct Signature {
 pub(super) struct Instances {
     all: Vec<Instance>,
     chains: Vec<Chain>,
-    queue: VecDeque<usize>,
+    /// Those whose bodies wait, by the file of the generic
+    queue: Vec<VecDeque<usize>>,
+    /// What the module's own code asked for, and where
+    called: Vec<(usize, u32)>,
     /// The instance whose body is being checked
     current: Option<usize>,
     /// How much was said before the body of the generic being checked
@@ -171,6 +182,10 @@ pub(super) struct Instances {
     /// Which function asks for which instance
     asks: HashMap<u32, Vec<usize>>,
     signatures: HashMap<(usize, Vec<Given>), Rc<Signature>>,
+    /// Where the call is that is being checked, and the one whose signature
+    /// is being resolved
+    call: Option<u32>,
+    signature_of: Option<u32>,
     /// Whether the module has all the functions it may have, which is said
     full: bool,
 }
@@ -314,11 +329,8 @@ impl<'a> Checker<'a> {
         let mut taken = false;
         let name = f.name.as_ref().map_or(String::new(), |name| name.text.clone());
         if let Some(written) = &f.name {
-            if self.module_symbol(written).is_some() {
-                taken = true;
-                self.error(decl.span.start, format!("'{name}' is already declared: a generic function's name is unique in its module"));
-            } else {
-                self.declare(written, Symbol::Generic(number), decl.span.start);
+            taken = self.declare(written, Symbol::Generic(number), decl.span.start).is_some();
+            if !taken {
                 self.no_primitive(written, decl.span.start);
             }
         }
@@ -330,10 +342,9 @@ impl<'a> Checker<'a> {
             valid: !taken,
             result: TyId::ERROR,
             said: Vec::new(),
-            refused: false,
+            refused: None,
             calls: Vec::new(),
             round: false,
-            contested: false,
             turn: 0,
             place: 0,
             made: Vec::new(),
@@ -645,13 +656,13 @@ impl<'a> Checker<'a> {
         false
     }
 
-    /// What `check` finds with the names of a generic's comptime parameters
-    /// meaning what is given for them.
+    /// What `check` finds of the text of a generic, in its module, with the
+    /// names of its comptime parameters meaning what is given for them.
     fn with_given<T>(&mut self, g: usize, given: &[Given], check: impl FnOnce(&mut Self) -> T) -> T {
         let params = self.generics[g].params.iter().filter(|p| !matches!(p.kind, Kind::Value(..)));
         let names = params.zip(given).map(|(p, &given)| GivenName { name: p.name.clone(), at: p.at, given }).collect();
         let around = std::mem::replace(&mut self.given, names);
-        let found = check(self);
+        let found = self.in_file(self.generics[g].decl.span.start, check);
         self.given = around;
         found
     }
@@ -678,7 +689,9 @@ impl<'a> Checker<'a> {
             let result = checker.result_type(&f.sig, &params);
             Rc::new(Signature { params, funcs, result })
         };
+        let around = std::mem::replace(&mut self.instances.signature_of, self.instances.call);
         let signature = self.with_given(g, &key.1, |checker| checker.in_module(Some(&f.sig), of));
+        self.instances.signature_of = around;
         self.instances.signatures.insert(key, signature.clone());
         signature
     }
@@ -715,7 +728,7 @@ impl<'a> Checker<'a> {
         let look = self.look.take();
         self.said_of_look(look, f.name.as_ref().map_or(decl.span, |name| name.span));
         self.take_back(mark);
-        self.generics[g].refused = self.diagnostics[from..].iter().any(|d| d.severity == Severity::Error);
+        self.generics[g].refused = self.diagnostics[from..].iter().find(|d| d.severity == Severity::Error).map(Wrong::of);
     }
 
     /// What a look said after it asked for the size of a type parameter may
@@ -852,7 +865,23 @@ impl<'a> Checker<'a> {
 
     /// A call of a generic: `name(a, b)`, or `x.name(b)` with its receiver,
     /// which is the first argument that is no type.
-    pub(super) fn generic_call(&mut self, g: usize, receiver: Option<Receiver>, args: &'a [ast::Arg], span: Span) -> Expr {
+    pub(super) fn generic_call(
+        &mut self,
+        g: usize,
+        name: &ast::Name,
+        receiver: Option<Receiver>,
+        args: &'a [ast::Arg],
+        span: Span,
+    ) -> Expr {
+        let around = std::mem::replace(&mut self.generics[g].name, name.text.clone());
+        let outer = self.instances.call.replace(span.start);
+        let call = self.call_of_generic(g, receiver, args, span);
+        self.instances.call = outer;
+        self.generics[g].name = around;
+        call
+    }
+
+    fn call_of_generic(&mut self, g: usize, receiver: Option<Receiver>, args: &'a [ast::Arg], span: Span) -> Expr {
         let name = self.generics[g].name.clone();
         let values = |checker: &mut Self| {
             for value in args.iter().filter_map(|arg| arg.value) {
@@ -1688,6 +1717,7 @@ impl<'a> Checker<'a> {
             self.refused_there(ty);
         });
         self.functions_fit(g, &signature, funcs)?;
+        self.refused_elsewhere(g, at);
         // A look asks for no instance: the call is one of a function of these
         // types
         if self.look.is_some() {
@@ -1710,6 +1740,9 @@ impl<'a> Checker<'a> {
             return None;
         };
         self.instances.asks.entry(self.cx.id.0).or_default().push(i);
+        if self.instances.current.is_none() {
+            self.instances.called.push((i, at));
+        }
         let said = self.diagnostics.len();
         self.diagnostics.extend(own);
         self.said_in_instance(i, said);
@@ -1800,13 +1833,14 @@ impl<'a> Checker<'a> {
             }
             return None;
         }
+        let home = self.sources.file_at(self.generics[g].decl.span.start);
         let key = |given: &Given| match *given {
             Given::Type(ty) => self.types().key(ty, &|of| self.home(of).to_string()),
-            Given::Func(id) => self.name_given(id),
+            Given::Func(id) => self.name_given(id, home),
         };
         let keys: Vec<String> = given.iter().map(key).collect();
         let key = keys.join("|");
-        let name = &self.generics[g].name;
+        let name = self.generics[g].own_name();
         let from = self.instances.current;
         let depth = from.map_or(1, |from| self.instances.all[from].depth + 1);
         let chain = match from {
@@ -1842,7 +1876,7 @@ impl<'a> Checker<'a> {
         let params = self.generics[g].params.iter().filter(|p| !matches!(p.kind, Kind::Value(..)));
         let value = |given: Given| match given {
             Given::Type(ty) => shortened(self.show(ty), SHOWN_TYPE),
-            Given::Func(id) => shortened(self.shown_given(id), SHOWN_TYPE),
+            Given::Func(id) => shortened(self.shown_given(id, home), SHOWN_TYPE),
         };
         let shown: Vec<String> = params.zip(&given).map(|(p, &given)| format!("{} = {}", p.name, value(given))).collect();
         let label = format!("{name}({})", shown.join(", "));
@@ -1875,10 +1909,14 @@ impl<'a> Checker<'a> {
             funcs: Vec::new(),
             turns: 0..0,
             data: 0..0,
+            wrong: None,
         });
         self.generics[g].made.push(number);
         self.generics[g].known.insert(plain, number);
-        self.instances.queue.push_back(number);
+        if self.instances.queue.len() <= home {
+            self.instances.queue.resize_with(home + 1, VecDeque::new);
+        }
+        self.instances.queue[home].push_back(number);
         let said = self.diagnostics.len();
         let signature = self.signature_given(g, given);
         self.said_in_instance(number, said);
@@ -1892,6 +1930,11 @@ impl<'a> Checker<'a> {
     pub(super) fn asked_for(&self, instance: Option<usize>) -> Vec<u32> {
         let outward = std::iter::successors(instance, |&i| self.instances.all[i].from);
         outward.take(SHOWN_CALLS).map(|i| self.instances.all[i].asked).collect()
+    }
+
+    /// The call whose signature is being resolved.
+    pub(super) fn call_resolved(&self) -> Option<u32> {
+        self.instances.signature_of
     }
 
     /// Whether the body being checked is a generic's: of its declaration, or
@@ -1964,10 +2007,11 @@ impl<'a> Checker<'a> {
             return;
         }
         let instance = &self.instances.all[i];
-        let refused = self.generics[instance.generic].refused;
+        let refused = self.generics[instance.generic].refused.is_some();
         let label = &instance.label;
         let asked = self.asked_for(Some(i));
         let said = self.diagnostics.split_off(from);
+        let mut wrong = instance.wrong.clone();
         for mut diagnostic in said {
             match diagnostic.severity {
                 // (what the declaration's check warned of is said)
@@ -1976,6 +2020,7 @@ impl<'a> Checker<'a> {
                 // (that of a generic type says whose it is)
                 Severity::Error if diagnostic.whole => {}
                 Severity::Error => {
+                    wrong.get_or_insert_with(|| Wrong::of(&diagnostic));
                     diagnostic.message.push_str(&format!(", in {label}"));
                     diagnostic.required_from.clone_from(&asked);
                 }
@@ -1983,29 +2028,87 @@ impl<'a> Checker<'a> {
             }
             self.diagnostics.push(diagnostic);
         }
+        self.instances.all[i].wrong = wrong;
     }
 
     /// The bodies of the instances, in the order they were asked for: those
     /// that the module's bodies asked for, and then the ones those ask for.
+    /// Each is checked in the module of its generic: first those of this
+    /// one, and then those of each of the program so far, in the order that
+    /// they were checked, until none asks for another.
     pub(super) fn check_instances(&mut self) {
-        while let Some(i) = self.instances.queue.pop_front() {
-            let instance = &self.instances.all[i];
-            if self.instances.chains[instance.chain].stopped {
+        let mut files: VecDeque<usize> = self.begun.iter().map(|module| module.file).collect();
+        files.push_front(self.current);
+        while self.instances.queue.iter().any(|waiting| !waiting.is_empty()) {
+            for &file in &files {
+                while let Some(i) = self.instances.queue.get_mut(file).and_then(VecDeque::pop_front) {
+                    self.check_instance(i);
+                }
+            }
+        }
+        self.told_of_instances();
+    }
+
+    fn check_instance(&mut self, i: usize) {
+        let instance = &self.instances.all[i];
+        if self.instances.chains[instance.chain].stopped {
+            return;
+        }
+        let (g, id, given) = (instance.generic, instance.id, instance.args.clone());
+        let decl = self.generics[g].decl;
+        let (turns, data, said) = (self.turns.len(), self.program.data.len(), self.diagnostics.len());
+        (self.instances.current, self.instances.said) = (Some(i), said);
+        let func = self.with_given(g, &given, |checker| {
+            let func = checker.function(id, decl, None, decl.span);
+            checker.settle_data();
+            func
+        });
+        self.said_in_instance(i, said);
+        self.instances.current = None;
+        let mut funcs = vec![func];
+        funcs.append(&mut self.nested_done);
+        let (turns, data) = (turns..self.turns.len(), data..self.program.data.len());
+        let instance = &mut self.instances.all[i];
+        (instance.funcs, instance.turns, instance.data) = (funcs, turns, data);
+    }
+
+    // ----------------------------------------------- what another module is told
+
+    /// A generic that is refused where it is declared is an error of each
+    /// call of it in another module too, whose author may see that one alone.
+    fn refused_elsewhere(&mut self, g: usize, at: u32) {
+        let generic = &self.generics[g];
+        let Some(wrong) = generic.refused.as_ref().filter(|_| !self.is_here(generic.decl.span.start)) else { return };
+        let (message, place) = self.said_elsewhere(wrong);
+        self.error(at, format!("{} is refused where it is declared {place}: {message}", self.generics[g].own_name()));
+    }
+
+    /// What is wrong in an instance is said in the module of its generic.
+    /// Where the code of another one led there, that is told too, once, at its
+    /// call: the first that is wrong in the instance it asked for, or in one
+    /// that the body of that asks for, however deep.
+    fn told_of_instances(&mut self) {
+        let called = std::mem::take(&mut self.instances.called);
+        if self.instances.all.iter().all(|instance| instance.wrong.is_none()) {
+            return;
+        }
+        let mut met = HashSet::new();
+        for (asked, at) in called.into_iter().filter(|&(asked, _)| met.insert(asked)) {
+            let (mut seen, mut todo) = (HashSet::from([asked]), VecDeque::from([asked]));
+            let mut found = None;
+            while let (None, Some(i)) = (found, todo.pop_front()) {
+                let instance = &self.instances.all[i];
+                found = instance.wrong.is_some().then_some(i);
+                let asks = instance.funcs.iter().filter_map(|func| self.instances.asks.get(&func.id.0)).flatten();
+                todo.extend(asks.filter(|&&next| seen.insert(next)));
+            }
+            let Some((i, wrong)) = found.and_then(|i| Some((i, self.instances.all[i].wrong.as_ref()?))) else { continue };
+            if self.is_here(wrong.at) {
                 continue;
             }
-            let (g, id, given) = (instance.generic, instance.id, instance.args.clone());
-            let decl = self.generics[g].decl;
-            let (turns, data, said) = (self.turns.len(), self.program.data.len(), self.diagnostics.len());
-            (self.instances.current, self.instances.said) = (Some(i), said);
-            let func = self.with_given(g, &given, |checker| checker.function(id, decl, None, decl.span));
-            self.settle_data();
-            self.said_in_instance(i, said);
-            self.instances.current = None;
-            let mut funcs = vec![func];
-            funcs.append(&mut self.nested_done);
-            let (turns, data) = (turns..self.turns.len(), data..self.program.data.len());
-            let instance = &mut self.instances.all[i];
-            (instance.funcs, instance.turns, instance.data) = (funcs, turns, data);
+            let inner = if i == asked { String::new() } else { format!(", in {}", self.instances.all[i].label) };
+            let (message, place) = self.said_elsewhere(wrong);
+            self.error(at, format!("{} cannot be instantiated: {message}{inner} {place}", self.instances.all[asked].label));
         }
     }
 
@@ -2113,15 +2216,16 @@ impl<'a> Checker<'a> {
 
     /// The turns of the data of the program: those of a module together, the
     /// modules in the order of their `rank`, and in one the turns as they
-    /// were taken, but for those of the instances, which stand where
-    /// `place_instances` says.
+    /// were taken, but for those of the instances, which stand in the module
+    /// of their generic where `place_instances` says.
     pub(super) fn order_data(&mut self, rank: &[usize], instances: &[(u32, u32)]) {
         let of = |turn: usize| rank[self.last_begun(|module| module.turns <= turn)];
         let mut turns: Vec<(usize, u32, u32, u32)> =
             (0..self.turns.len()).map(|turn| (of(turn), turn as u32 + 1, 0, turn as u32)).collect();
         for (instance, &(after, which)) in self.instances.all.iter().zip(instances) {
+            let file = self.sources.file_at(self.generics[instance.generic].decl.span.start);
             for turn in instance.turns.clone() {
-                (turns[turn].1, turns[turn].2) = (after, which + 1);
+                (turns[turn].0, turns[turn].1, turns[turn].2) = (rank[file], after, which + 1);
             }
         }
         turns.sort_unstable();

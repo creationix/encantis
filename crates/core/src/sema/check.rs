@@ -3974,7 +3974,7 @@ impl<'a> Checker<'a> {
         // declares it again
         // (nor has it the name of a global or a def of the module; a
         // function's name it may have, which it hides)
-        let taken = self.taken(name).filter(|(kind, _)| *kind != "a function of the module");
+        let taken = self.taken(name).filter(|(kind, _)| !super::nested::is_func(kind));
         let mut redeclares = None;
         if let Some(nested) = self.nested_named_before(&name.text, name.span.start) {
             let message = self.own_name_error(&name.text, nested);

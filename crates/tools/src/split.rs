@@ -5,12 +5,14 @@
 //! module but for names and the order of what it holds. This needs no other
 //! compiler to say what is right.
 //!
-//! A generic is not imported yet, so one goes where all that names it does,
-//! or each file has one of its own, which are two of one name.
+//! A generic is given as anything else is, and the functions given to one are
+//! of either file. In some of the programs it is not, and goes where all that
+//! names it does, or each file has one of its own, which are two of one name.
 //!
 //! Where the program is right, it is written in other ways too (`others`):
-//! with one name for two things of the two files, with a third file, and
-//! with what only tests name imported by those tests.
+//! with one name for two things of the two files, with another name for what
+//! is imported, with a third file, and with what only tests name imported by
+//! those tests.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -41,9 +43,23 @@ pub struct Split {
     /// or is a def that the library gives: what is wrong with it may be said
     /// more than once
     twice: bool,
-    /// The program of several files written in other ways, each with what is
-    /// other in it
-    others: Vec<(&'static str, String)>,
+    /// The program of several files written in other ways
+    others: Vec<Other>,
+}
+
+/// A program written in another way.
+struct Other {
+    /// What is other in it
+    how: &'static str,
+    text: String,
+    /// What it is held to, where that is not the program of two files
+    like: Option<String>,
+}
+
+impl Other {
+    fn new(how: &'static str, text: String) -> Self {
+        Other { how, text, like: None }
+    }
 }
 
 /// A declaration of a program.
@@ -59,15 +75,21 @@ struct Part<'a> {
 }
 
 impl Part<'_> {
-    /// Whether a module can give another what it declares. (A generic it
-    /// cannot yet, and a function of a primitive type's name has none that
-    /// either may have.)
+    /// Whether a module can give another what it declares. (A function of a
+    /// primitive type's name has none that either may have.)
     fn is_given(&self) -> bool {
         match &self.inner.kind {
-            DeclKind::Func(func) => func.name.as_ref().is_some_and(|name| !is_primitive(&name.text)) && !is_generic(func),
+            DeclKind::Func(func) => func.name.as_ref().is_some_and(|name| !is_primitive(&name.text)),
             DeclKind::Global { pattern, .. } => matches!(pattern.kind, PatternKind::Name(_)),
-            DeclKind::Def { .. } | DeclKind::Type(_) | DeclKind::Enum(_) => true,
+            DeclKind::Def { .. } | DeclKind::Type(_) | DeclKind::Enum(_) | DeclKind::TypeFunc(_) => true,
             _ => false,
+        }
+    }
+
+    fn is_generic(&self) -> bool {
+        match &self.inner.kind {
+            DeclKind::Func(func) => is_generic(func),
+            kind => matches!(kind, DeclKind::TypeFunc(_)),
         }
     }
 
@@ -228,27 +250,29 @@ pub fn without_body(source: &str, ast: &Ast, func: &FuncDecl) -> Option<String> 
 pub fn split(source: &str, rng: &mut Rng) -> Option<Split> {
     let mut split = in_two(source, rng, None)?;
     if rng.chance(50) {
-        let text = one_name_for_two(&split, rng);
-        split.others.extend(text.map(|text| ("one name for two things", text)));
+        let other = one_name_for_two(&split, rng);
+        split.others.extend(other);
+    }
+    if rng.chance(50) {
+        let text = by_another_name(&split);
+        split.others.extend(text.map(|text| Other::new("another name for what is imported", text)));
     }
     if rng.chance(50) {
         // (what the library gives stays in it)
         if let Some(library) = in_two(&split.lib, rng, Some("mid")) {
             let (_, line) = AFTER[1];
             let text = format!("{}{BETWEEN}{}{line}{}", split.main, library.main, library.lib);
-            split.others.push((THIRD, text));
+            split.others.push(Other::new(THIRD, text));
         }
     }
     Some(split)
 }
 
 /// The program with the name that something of the rest has given to what
-/// the library has for itself: neither file names the other's.
-fn one_name_for_two(split: &Split, rng: &mut Rng) -> Option<String> {
-    // (the names of instances put them in order)
-    if split.lib.contains("(comptime ") {
-        return None;
-    }
+/// the library has for itself: neither file names the other's. It is held to
+/// the one with a name of its own there, which in the names of instances,
+/// that put them in order, stands where this one does.
+fn one_name_for_two(split: &Split, rng: &mut Rng) -> Option<Other> {
     let (main, lib) = (parse(&split.main).ok()?, parse(&split.lib).ok()?);
     let (here, there) = (names_in(&split.main), names_in(&split.lib));
     let own = lib.decls.iter().filter(|decl| !matches!(decl.kind, DeclKind::Import(_) | DeclKind::Export { .. }));
@@ -266,17 +290,51 @@ fn one_name_for_two(split: &Split, rng: &mut Rng) -> Option<String> {
     if is_type(from) != is_type(to) {
         return None;
     }
-    let mut named = String::new();
+    let own = format!("{to}0");
+    if here.contains(own.as_str()) || there.contains(own.as_str()) {
+        return None;
+    }
+    let text = |name: &str| format!("{}{BETWEEN}{}", split.main, renamed(&split.lib, from, name));
+    Some(Other { how: "one name for two things", text: text(to), like: Some(text(&own)) })
+}
+
+/// The program with other names for what it imports with a declaration, where
+/// that is all the name is in the library.
+fn by_another_name(split: &Split) -> Option<String> {
+    let main = parse(&split.main).ok()?;
+    let tokens = lex(&split.lib);
+    let mut text = split.main.clone();
+    for import in main.decls.iter().filter_map(|decl| if let DeclKind::Import(import) = &decl.kind { Some(import) } else { None }) {
+        for item in &import.items {
+            let (ImportKind::Func { name: Some(name), .. }
+            | ImportKind::TypeFunc { name, .. }
+            | ImportKind::Global { name, .. }
+            | ImportKind::Def { name }) = &item.kind
+            else {
+                continue;
+            };
+            let other = format!("{}_here", name.text);
+            if tokens.iter().filter(|token| token.span.text(&split.lib) == name.text).count() == 1 && !text.contains(&other) {
+                text = renamed(&text, &name.text, &other);
+            }
+        }
+    }
+    (text != split.main).then(|| format!("{text}{BETWEEN}{}", split.lib))
+}
+
+/// A text with another name wherever it has this one.
+fn renamed(text: &str, from: &str, to: &str) -> String {
+    let mut out = String::new();
     let mut at = 0;
-    for token in lex(&split.lib) {
-        if matches!(token.kind, Tok::Ident | Tok::TypeIdent) && token.span.text(&split.lib) == from {
-            named.push_str(&split.lib[at..token.span.start as usize]);
-            named.push_str(to);
+    for token in lex(text) {
+        if matches!(token.kind, Tok::Ident | Tok::TypeIdent) && token.span.text(text) == from {
+            out.push_str(&text[at..token.span.start as usize]);
+            out.push_str(to);
             at = token.span.end as usize;
         }
     }
-    named.push_str(&split.lib[at..]);
-    Some(format!("{}{BETWEEN}{named}", split.main))
+    out.push_str(&text[at..]);
+    out
 }
 
 /// The program in two files, and written in other ways. `library`: what is
@@ -303,8 +361,9 @@ fn in_two(source: &str, rng: &mut Rng, library: Option<&str>) -> Option<Split> {
     }
     // What stays: the tests, some of the others (more of the exports, which
     // the host sees of the entry alone), and then whatever names one that
-    // stays, or has its name too, or cannot be given to one. A generic that
-    // both files name is written in both, in some of the programs.
+    // stays, or has its name too, or cannot be given to one. In some of the
+    // programs no generic is given, and one that both files name is written
+    // in both, in some of those.
     let mut left = |part: &Part| {
         let is_exported = matches!(part.decl.kind, DeclKind::Export { .. });
         let stays = matches!(part.inner.kind, DeclKind::Test(_))
@@ -317,12 +376,14 @@ fn in_two(source: &str, rng: &mut Rng, library: Option<&str>) -> Option<Split> {
         }
     };
     let mut goes: Vec<Goes> = parts.iter().map(&mut left).collect();
+    let generics_given = rng.chance(70);
+    let is_given = |part: &Part| part.is_given() && (generics_given || !part.is_generic());
     let in_both = rng.chance(60);
     let mut todo: Vec<usize> = (0..parts.len()).filter(|&i| goes[i] == Goes::Main).collect();
     while let Some(i) = todo.pop() {
         for (j, part) in parts.iter().enumerate() {
             let names_it = parts[i].names.iter().any(|name| part.uses.contains(name.as_str()) || part.names.contains(name));
-            let named_by_it = !part.is_given() && part.names.iter().any(|name| parts[i].uses.contains(name.as_str()));
+            let named_by_it = !is_given(part) && part.names.iter().any(|name| parts[i].uses.contains(name.as_str()));
             let to = if goes[i] == Goes::Main && names_it {
                 Goes::Main
             } else if !named_by_it {
@@ -356,8 +417,11 @@ fn in_two(source: &str, rng: &mut Rng, library: Option<&str>) -> Option<Split> {
         // (of an enum of a name that is declared already, nothing is)
         let &i = declares[name.as_str()].iter().find(|&&i| goes[i] == Goes::Lib && declares[parts[i].names[0].as_str()][0] == i)?;
         let mut written = None;
-        if rng.chance(30) {
-            let given = |name: &String| !moved(name) || declares[name.as_str()].iter().all(|&i| parts[i].is_given());
+        // (of two of one name, where one is a generic, nothing more is said
+        // in their file, and an import that names one has no second)
+        let contested = parts[i].is_generic() && declares[name.as_str()].len() > 1;
+        if rng.chance(30) && !contested {
+            let given = |name: &String| !moved(name) || declares[name.as_str()].iter().all(|&i| is_given(&parts[i]));
             if let Some((more, text)) = declaration(source, &ast, parts[i].inner).filter(|(more, _)| more.iter().all(given)) {
                 // (a type is exported by its own name)
                 let by = match &parts[i].inner.kind {
@@ -376,7 +440,8 @@ fn in_two(source: &str, rng: &mut Rng, library: Option<&str>) -> Option<Split> {
         return None;
     }
     // What tests alone name, which they may import for themselves: no type
-    // and no variant, and nothing that another import writes out
+    // but a generic one and no variant, and nothing that another import
+    // writes out
     let in_an_import = |name: &str| {
         let others = wanted.iter().filter(|(of, _)| *of != name).filter_map(|(_, written)| written.as_ref());
         others.into_iter().any(|written| names_in(written).contains(name))
@@ -386,8 +451,8 @@ fn in_two(source: &str, rng: &mut Rng, library: Option<&str>) -> Option<Split> {
         let mut rest = parts.iter().zip(&goes).filter(|(_, goes)| **goes != Goes::Lib);
         rest.all(|(part, _)| is_test(part) || !part.uses.contains(name))
     };
-    let of_tests: BTreeSet<String> =
-        wanted.keys().filter(|name| !is_type(name) && !in_an_import(name) && by_tests(name)).cloned().collect();
+    let may = |name: &str| !is_type(name) || declares[name].iter().all(|&i| parts[i].is_generic());
+    let of_tests: BTreeSet<String> = wanted.keys().filter(|name| may(name) && !in_an_import(name) && by_tests(name)).cloned().collect();
 
     let mut lib = String::new();
     // (what a comment tells the fuzzer is of the whole program)
@@ -442,7 +507,7 @@ fn in_two(source: &str, rng: &mut Rng, library: Option<&str>) -> Option<Split> {
     let others = tests_import.map(|program| {
         // (and has nothing of the library's tests)
         let text = format!("{program}{BETWEEN}{lib}test \"the library's\" {{ assert is_not_there }}\n");
-        ("what tests name imported by them", text)
+        Other::new("what tests name imported by them", text)
     });
     Some(Split { one, main, lib, twice, others: others.into_iter().collect() })
 }
@@ -456,11 +521,16 @@ fn is_type(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_uppercase())
 }
 
-/// The declaration of an import written out, and the names that are in it:
-/// none for what has none that is written so.
+/// The declaration of an import written out, and the names that it needs:
+/// none for what has none that is written so. (Of a generic's nothing is
+/// looked up but its classes.)
 fn declaration(source: &str, ast: &Ast, decl: &Decl) -> Option<(Vec<String>, String)> {
     let text = match &decl.kind {
-        DeclKind::Func(func) if !is_generic(func) => without_body(source, ast, func)?,
+        DeclKind::Func(func) => without_body(source, ast, func)?,
+        DeclKind::TypeFunc(func) => {
+            let head = Span::new(func.name.span.start, ast.ty(func.body).span.start).text(source).trim_end();
+            format!("func {}", head.strip_suffix("brand").unwrap_or(head).trim_end().strip_suffix("=>")?.trim_end())
+        }
         DeclKind::Global { ty: Some(ty), pattern, .. } => {
             format!("global {}: {}", pattern.span.text(source), ast.ty(*ty).span.text(source))
         }
@@ -468,14 +538,18 @@ fn declaration(source: &str, ast: &Ast, decl: &Decl) -> Option<(Vec<String>, Str
         DeclKind::Type(_) => decl.span.text(source).to_string(),
         _ => return None,
     };
-    let names = names_in(&text).into_iter().map(str::to_string).collect();
+    let of_generic = match &decl.kind {
+        DeclKind::Func(func) => is_generic(func),
+        kind => matches!(kind, DeclKind::TypeFunc(_)),
+    };
+    let names = if of_generic { Vec::new() } else { names_in(&text).into_iter().map(str::to_string).collect() };
     Some((names, text))
 }
 
 impl Split {
     /// What is other in the ways that the program is written in besides.
     pub fn others(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.others.iter().map(|(how, _)| *how)
+        self.others.iter().map(|other| other.how)
     }
 
     /// The two files as one text (`files_in`).
@@ -502,11 +576,15 @@ impl Split {
         // What is wrong with the library is what is wrong with it alone: a
         // mistake of the rest is said of the rest. (Not so of its memory,
         // which is the program's: the rest may write it, or need more.)
-        let own = |d: &&Diagnostic| !d.message.contains("page of memory");
-        let lib = made(&self.lib, false)?;
-        let of_lib = said(lib.errors().chain(lib.unsupported()).filter(own));
+        let own = |d: &&Diagnostic| !d.message.contains("page of memory") && d.required_from.is_empty();
+        let sources = sources_in(&self.lib, false).map_err(|e| e.message)?;
+        let there = |d: &&Diagnostic| !in_a_generic_type(&sources, d.span.start);
+        let lib = built(&sources, false);
+        let of_lib = said(lib.errors().chain(lib.unsupported()).filter(own).filter(there));
+        // (Nor of what is asked of the library's generics, and a generic type
+        // is looked at where it is first applied.)
         let sources = sources_in(&self.text(), true).map_err(|e| e.message)?;
-        let there = |d: &&Diagnostic| sources.file_at(d.span.start) > 0;
+        let there = |d: &&Diagnostic| sources.file_at(d.span.start) > 0 && !in_a_generic_type(&sources, d.span.start);
         let in_both = said(double.errors().chain(double.unsupported()).filter(own).filter(there));
         if of_lib != in_both {
             return Err(format!("the library has other errors\n  alone:   {of_lib:?}\n  in both: {in_both:?}"));
@@ -532,7 +610,7 @@ impl Split {
         };
         let same = held(&self.one, &self.text(), false).map_err(|why| format!("the modules differ: {why}"))?;
         let tested = held(&self.one, &self.text(), true).map_err(|why| format!("the modules with their tests differ: {why}"))?;
-        for (how, text) in &self.others {
+        for Other { how, text, like } in &self.others {
             let (with, without) = (made(text, true)?, made(text, false)?);
             let (Some(with), Some(without)) = (&with.module, &without.module) else {
                 return Err(format!("with {how} it is refused: {:?}\n{text}", errors_of(&with)));
@@ -540,8 +618,9 @@ impl Split {
             if gives(with) != gave_two {
                 return Err(format!("with {how} the tests give something else\n{text}"));
             }
+            let like = like.as_ref().map(|like| made(like, false)).transpose()?.and_then(|like| like.module);
             // (the order of the declarations is another with a third file)
-            if emit(without) != emit(&plain_two) {
+            if emit(without) != emit(like.as_ref().unwrap_or(&plain_two)) {
                 let same = if *how == THIRD { held(text, &self.text(), false) } else { Err("other bytes".to_string()) };
                 same.map_err(|why| format!("with {how} it is another module: {why}\n{text}"))?;
             }
@@ -583,13 +662,25 @@ fn errors_of(compiled: &Compiled) -> Vec<String> {
     said(compiled.errors().chain(compiled.unsupported()))
 }
 
+/// Whether a place is in the declaration of a generic type.
+fn in_a_generic_type(sources: &Sources, at: u32) -> bool {
+    sources.decls(sources.file_at(at)).iter().any(|decl| {
+        let inner = if let DeclKind::Export { item, .. } = &decl.kind { item } else { decl };
+        matches!(inner.kind, DeclKind::TypeFunc(_)) && decl.span.start <= at && at < decl.span.end
+    })
+}
+
+/// What another module is told beside an error that is said where it is.
+const TOLD: [&str; 3] = [" cannot be instantiated: ", " cannot be applied: ", " is refused where it is declared ("];
+
 /// What is said, in no order: without the places in it and what a name is
 /// there, an import or what it imports, without the file of a function that
-/// a generic is given, and without a name that is proposed, as a file sees
-/// fewer.
+/// a generic is given, without a name that is proposed, as a file sees
+/// fewer, and without what another module is told.
 fn said<'d>(diagnostics: impl Iterator<Item = &'d Diagnostic>) -> Vec<String> {
     let plain = |message: &str| {
         let message = message.split(" — did you mean '").next().unwrap_or(message).replace("lib.ents:", "").replace(" (lib.ents)", "");
+        let message = message.replace(" (main.ents)", "");
         let message = message.replace(", in lib.ents", "").replace(", in main.ents", "");
         let mut out = String::new();
         let mut rest = message.as_str();
@@ -610,7 +701,8 @@ fn said<'d>(diagnostics: impl Iterator<Item = &'d Diagnostic>) -> Vec<String> {
             None => out,
         }
     };
-    let mut said: Vec<String> = diagnostics.map(|d| plain(&d.message)).collect();
+    let told = |d: &&Diagnostic| TOLD.iter().any(|told| d.message.contains(told));
+    let mut said: Vec<String> = diagnostics.filter(|d| !told(d)).map(|d| plain(&d.message)).collect();
     said.sort();
     said
 }
@@ -664,7 +756,7 @@ mod tests {
     }
 
     #[test]
-    fn a_generic_is_in_the_file_that_names_it() {
+    fn a_generic_is_given_or_in_the_file_that_names_it() {
         let source = "func pick(comptime T: type, a: T, b: T, c: bool) -> T => if c { a } else { b }\n\
                       func Set(comptime K: type, comptime h: (K) -> u32) -> type => (k: K, n: u32)\n\
                       type Id = brand u32\nfunc hash(k: Id) -> u32 => k as u32 * 31\n\
@@ -672,17 +764,21 @@ mod tests {
                       export func small(a: u8, b: u8) -> u8 => pick(a, b, a < b)\n\
                       export func go(a: u32, b: u32) -> u32 => pick(a, b, a < b) + add(Id, hash, a as Id).n\n\
                       test \"both\" { assert small(3, 2) == 2 && go(1, 2) == 32 && add(Id, hash, 2 as Id).n == 62 }\n";
-        let (mut moved, mut twice) = (0, 0);
-        for seed in 0..60 {
+        let (mut moved, mut twice, mut given) = (0, 0, BTreeSet::new());
+        for seed in 0..100 {
             let Some(split) = split(source, &mut Rng::of(seed, 0)) else { continue };
             let held = split.check();
             assert!(matches!(held, Ok(Held::Bytes | Held::Order)), "{held:?}\n{}\n// lib.ents\n{}", split.main, split.lib);
             for generic in ["func pick(", "func Set(", "func add("] {
                 moved += usize::from(split.lib.contains(generic));
-                twice += usize::from(split.lib.contains(generic) && split.main.contains(generic));
+                twice += usize::from(split.lib.contains(generic) && split.main.contains(&format!("\n{generic}")));
+                let exported = split.lib.contains(&format!("export {generic}")) || split.lib.contains(&format!("\" {generic}"));
+                given.extend(exported.then_some((generic, split.main.contains("\nfunc hash("))));
             }
         }
         assert!(twice > 5 && moved > twice, "{moved} in the library, {twice} in both");
+        // (each, and with a function of the file that imports it)
+        assert!(given.len() == 6, "{given:?}");
     }
 
     #[test]

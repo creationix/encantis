@@ -232,7 +232,7 @@ fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
 /// file, with no data. `moved`: the module with its data moved on.
 fn forms(module: &Module, moved: &Module) -> Result<Vec<Form>, String> {
     let text = |module: &Module| -> Vec<String> {
-        let mut text = wat::print(module).replace("~main.ents:", "~:");
+        let mut text = wat::print(module).replace("~main.ents:", "~:").replace("@main", "");
         for file in ["lib", "mid"] {
             text = text.replace(&format!("{file}$"), "").replace(&format!("@{file}"), "").replace(&format!("~{file}.ents:"), "~:");
         }

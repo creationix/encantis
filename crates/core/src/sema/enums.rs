@@ -659,7 +659,7 @@ impl<'a> Checker<'a> {
             return true;
         }
         // (a function of the module has no value, and the name hides it)
-        let Some((kind, first)) = self.taken(name).filter(|(kind, _)| *kind != "a function of the module") else { return false };
+        let Some((kind, first)) = self.taken(name).filter(|(kind, _)| !super::nested::is_func(kind)) else { return false };
         let first = first.map_or(String::new(), |first| format!(" (first declared at {})", self.line_col(first)));
         let article = if word == "if let" { "an" } else { "a" };
         self.error(at, format!("'{}' is already declared: {article} {word} binding cannot reuse the name of {kind}{first}", name.text));
@@ -671,7 +671,7 @@ impl<'a> Checker<'a> {
     fn bind_let(&mut self, name: &ast::Name, local: LocalId) {
         let variable = &mut self.locals[local.0 as usize];
         (variable.bound, variable.plain_if_one) = (true, true);
-        let first = self.taken(name).filter(|(kind, _)| *kind != "a function of the module");
+        let first = self.taken(name).filter(|(kind, _)| !super::nested::is_func(kind));
         let binding = Binding { name: name.text.clone(), local, at: name.span.start, loop_var: false, param: false, own: None, first };
         let scope = self.scopes.last_mut().expect("the scope of the branch");
         // (a def's name is its value wherever it is read)
