@@ -2053,6 +2053,7 @@ impl<'a> Checker<'a> {
                 value: GivenValue::Written(arg.value, arg.name.as_ref()),
             })
             .collect();
+        self.watched.typed.insert(span);
         let mut value = self.give_fields(given, span.start, ty, name, "", span);
         // (refused, it is still a value of its type)
         if value.is_error() {

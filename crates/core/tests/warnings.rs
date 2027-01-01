@@ -99,6 +99,24 @@ fn a_def_is_computed_in_another_place() {
     }
 }
 
+/// A part of a literal takes the type of its place, and is widened there. One
+/// that a type is written for has that, and there is nothing to widen.
+#[test]
+fn a_part_that_has_its_type_is_not_widened_too_late() {
+    let warnings = |body: &str| {
+        let source = format!("type P = (x: u8, y: u8)\nexport func f(a: u8, c: bool, t: (u8, i32)) -> u32 => {body}\n");
+        warned(&source, true).len()
+    };
+    for body in ["(a * a, 1).0", "[a * a, 1][0]", "[a * a; 2][1]", "(if c { (a * a, 1) } else { (2, a) }).0"] {
+        assert_eq!(warnings(body), 1, "{body}");
+    }
+    for body in
+        ["P(a * a, 0).x", "(P(a * a, 0), 1).0.x", "((a * a, 1): (u8, i32)).0", "[(a * a, 1), t][0].0", "(if c { (a * a, 1) } else { t }).0"]
+    {
+        assert_eq!(warnings(body), 0, "{body}");
+    }
+}
+
 /// What is in a comment or in a literal is no part of what is computed.
 #[test]
 fn a_parenthesis_in_a_comment_closes_nothing() {

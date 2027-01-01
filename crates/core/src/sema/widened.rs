@@ -22,34 +22,45 @@ fn within((least, most): Bounds, own: Bounds) -> Bounds {
     (least.max(own.0), most.min(own.1))
 }
 
-/// The expressions that give a value, through the branches of an `if` and
-/// the parts of a literal.
-fn producers<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
-    match &e.kind {
-        ExprKind::If { branches, otherwise, .. } => {
-            let blocks = branches.iter().map(|(_, block)| block).chain(otherwise);
-            blocks.filter_map(|block| block.value.as_ref()).for_each(|value| producers(value, out));
-        }
-        ExprKind::Held { then, .. } => producers(then, out),
-        ExprKind::Part { of, index } => {
-            let mut whole = Vec::new();
-            producers(of, &mut whole);
-            for of in whole {
-                match &of.kind {
-                    ExprKind::Tuple { parts, order, .. } => {
-                        let at = order.as_ref().map_or(*index, |order| order[*index as usize]);
-                        producers(&parts[at as usize], out);
+impl Checker<'_> {
+    /// The expressions that give a value, through the branches of an `if` and
+    /// the parts of a literal. (Where a type is written on the whole, or
+    /// anything else gives it, or a part beside this one in an array, the
+    /// part has that type.)
+    fn producers<'e>(&self, e: &'e Expr, out: &mut Vec<&'e Expr>) {
+        match &e.kind {
+            ExprKind::If { branches, otherwise, .. } => {
+                let blocks = branches.iter().map(|(_, block)| block).chain(otherwise);
+                blocks.filter_map(|block| block.value.as_ref()).for_each(|value| self.producers(value, out));
+            }
+            ExprKind::Held { then, .. } => self.producers(then, out),
+            // (a literal that no place converts any more: `closed`)
+            ExprKind::Convert(Conversion::Widen, of) if of.ty == e.ty && !self.type_written(e) => self.producers(of, out),
+            ExprKind::Part { of, index } => {
+                let mut whole = Vec::new();
+                self.producers(of, &mut whole);
+                let literal = |of: &&Expr| matches!(of.kind, ExprKind::Tuple { .. } | ExprKind::Repeat(..)) && !self.type_written(of);
+                if !whole.iter().all(literal) {
+                    return out.push(e);
+                }
+                for of in whole {
+                    match &of.kind {
+                        ExprKind::Tuple { parts, .. } if self.types().is_array(of.ty()) => {
+                            parts.iter().for_each(|part| self.producers(part, out));
+                        }
+                        ExprKind::Tuple { parts, order, .. } => {
+                            let at = order.as_ref().map_or(*index, |order| order[*index as usize]);
+                            self.producers(&parts[at as usize], out);
+                        }
+                        ExprKind::Repeat(value, ..) => self.producers(value, out),
+                        _ => unreachable!("it is a literal"),
                     }
-                    ExprKind::Repeat(value, ..) => producers(value, out),
-                    _ => out.push(e),
                 }
             }
+            _ => out.push(e),
         }
-        _ => out.push(e),
     }
-}
 
-impl Checker<'_> {
     /// Warns of each value of a body that may have wrapped before it is
     /// widened. A generic is asked where it is declared, and its instances
     /// say nothing more.
@@ -65,11 +76,11 @@ impl Checker<'_> {
             if self.conversion_word(value.span, e.span).is_some() {
                 return;
             }
-            let (from, to) = (self.types().base(from), self.types().base(to));
+            let from = self.types().base(from);
             let mut made = Vec::new();
-            producers(value, &mut made);
+            self.producers(value, &mut made);
             for value in made.into_iter().filter(|value| self.loses(value, from, to)) {
-                late.push(self.late(value, from, to));
+                late.push(self.late(value, from, self.types().base(to)));
             }
         });
         // (what is inside another comes first)
@@ -96,7 +107,9 @@ impl Checker<'_> {
             && !self.type_written(e)
     }
 
-    fn type_written(&self, e: &Expr) -> bool {
+    /// Whether a type is written on a value: by a cast, as in `(x: T)`, by
+    /// calling it or by a view.
+    pub(super) fn type_written(&self, e: &Expr) -> bool {
         self.watched.typed.contains(&ungrouped_span(self.source, e.span))
     }
 
@@ -107,7 +120,7 @@ impl Checker<'_> {
             return None;
         }
         let mut made = Vec::new();
-        producers(e, &mut made);
+        self.producers(e, &mut made);
         made.iter().any(|made| self.computed(made, from)).then_some(made)
     }
 
