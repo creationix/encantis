@@ -799,9 +799,16 @@ impl Expr {
                     Some(bound) => bound.number()?.count(),
                     None => unwritten,
                 };
-                let whole = || len.clone().or_else(|| of.known_length()?.0.count());
                 let start = bound(start, Some(Count::from(0u32)))?;
-                let end = if end.is_some() { bound(end, None)? } else { whole()? };
+                // (whether something runs for what it is a range of is asked
+                // once: its length, where that is asked, says it)
+                let (end, idle) = match (end, len) {
+                    (None, None) => {
+                        let (whole, idle) = of.known_length()?;
+                        (whole.count()?, Some(idle))
+                    }
+                    _ => (bound(end, len.clone())?, None),
+                };
                 let length = match (start.at_most(&end).may(), start.known(), end.known()) {
                     (true, ..) => end.less(start).into(),
                     // (only one of a many-pointer has no test: its length is
@@ -809,7 +816,7 @@ impl Expr {
                     (false, Some(start), Some(end)) => Const::Int((end as u32).wrapping_sub(start as u32).into()),
                     _ => return None,
                 };
-                Some((length, of.settled()))
+                Some((length, idle.unwrap_or_else(|| of.settled())))
             }
             // Data that is a slice: the address of the data with its
             // number of elements

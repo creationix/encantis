@@ -196,11 +196,12 @@ impl Expr {
             // (a `Conversion::Whole` with no number may trap)
             ExprKind::Neg(of) | ExprKind::Complement(of) | ExprKind::Convert(Conversion::Widen | Conversion::Convert, of) => of.settled(),
             ExprKind::Binary(op, a, b) => {
-                let by = match b.number() {
-                    Some(Const::Int(n)) => Some(n),
-                    _ => None,
-                };
-                Held::computed_in(&self.ty).takes(*op, by.as_ref()) && a.settled() && b.settled()
+                // (the right side is asked once: for its number, where the
+                // operator goes by that, and a number has nothing to run)
+                let held = Held::computed_in(&self.ty);
+                let right = held.takes(*op, None) && b.settled()
+                    || !held.takes(*op, None) && matches!(b.number(), Some(Const::Int(n)) if held.takes(*op, Some(&n)));
+                right && a.settled()
             }
             ExprKind::ShrExact(a, b) => a.settled() && b.settled(),
             ExprKind::Builtin(Builtin::Min | Builtin::Max | Builtin::Abs, operands) => operands.iter().all(Expr::settled),

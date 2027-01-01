@@ -882,6 +882,35 @@ fn a_nest_of_calls_costs_what_its_levels_do() {
     try_all(programs);
 }
 
+/// A length of something that holds such a length itself, `$`: of an array
+/// written out, by each operator that goes by its right side and by one that
+/// does not, and of a range whose end it is.
+const NESTS_OF_LENGTHS: [&str; 6] = [
+    "[(\"x\" as u32) + $].len",
+    "[(\"x\" as u32) >> $].len",
+    "[(\"x\" as u32) / $].len",
+    "[min(\"x\" as u32, $)].len",
+    "\"abcdef\"[..$][0..].len",
+    "((ptr: \"x\", len: $): []u8)[0..][0..].len",
+];
+
+/// Whether anything runs for such a length is asked of each level once.
+#[test]
+fn a_nest_of_lengths_costs_what_its_levels_do() {
+    let mut programs = Vec::new();
+    for nest in NESTS_OF_LENGTHS {
+        for (of, place) in [("a body", "func g() -> u32 => $"), ("a def", "def d = $\nfunc g() -> u32 => d"), ("a global", "global g = $")]
+        {
+            let chain = move |levels: usize| {
+                let value = (0..levels).fold("1:u32".to_string(), |inside, _| nest.replace('$', &inside));
+                format!("{}\n", place.replace('$', &value))
+            };
+            programs.push(Program { name: format!("{nest} in {of}"), chain: Box::new(chain), becomes: Becomes::Accepted });
+        }
+    }
+    try_all(programs);
+}
+
 // ------------------------------------------------------------------ the length
 
 /// So many numbers, none of them large.
