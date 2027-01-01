@@ -3503,10 +3503,10 @@ impl<'a> Checker<'a> {
         let float_literal = literals.iter().find(|set| !set.is_int());
         let integer = members.iter().find(|&&(ty, _)| types.is_int(ty));
         if let (Some(&(int_ty, Some(site))), true) = (integer, float.is_some() || float_literal.is_some()) {
-            let written = self.cast_operand(site.span);
+            let cast = self.as_float(int_ty, site.span, &float.map_or("f64".to_string(), |float| types.show(float)));
             let message = match (float, float_literal) {
-                (Some(float), _) => format!("an integer never becomes a float implicitly: write {written} to {}", types.show(float)),
-                (None, Some(set)) => format!("float literal {} meets {}: write {written} to f64", set.show_written(), types.show(int_ty)),
+                (Some(_), _) => format!("an integer never becomes a float implicitly: {cast}"),
+                (None, Some(set)) => format!("float literal {} meets {}: {cast}", set.show_written(), types.show(int_ty)),
                 (None, None) => unreachable!(),
             };
             self.error(site.span.start, message);

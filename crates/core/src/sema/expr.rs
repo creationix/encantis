@@ -538,8 +538,8 @@ impl<'a> Checker<'a> {
                 let (from, to) = self.told_apart(have, want, self.shown_by_itself(&value, have), self.show(want));
                 let types = self.types();
                 if types.is_int(have) && types.is_float(want) {
-                    let written = self.cast_operand(span);
-                    self.error(span.start, format!("{prefix}an integer never becomes a float implicitly: write {written} to {to}"));
+                    let cast = self.as_float(have, span, &to);
+                    self.error(span.start, format!("{prefix}an integer never becomes a float implicitly: {cast}"));
                 } else {
                     // What to write instead, where the source nearly says it
                     let written = self.coerced.filter(|&written| self.ast.expr(written).span == span);
@@ -658,6 +658,15 @@ impl<'a> Checker<'a> {
             local.name,
             types.show(wanted)
         ))
+    }
+
+    /// How an integer is written as the float a message wants: with a cast,
+    /// which one wider than 64 bits does not have.
+    pub(super) fn as_float(&self, int: TyId, span: Span, float: &str) -> String {
+        match self.types().limbs(int) {
+            Some(_) => "cast through u64 if the value fits".to_string(),
+            None => format!("write {} to {float}", self.cast_operand(span)),
+        }
     }
 
     /// An operand as a message writes it before ` to f64`: in parentheses
@@ -2568,12 +2577,8 @@ impl<'a> Checker<'a> {
                     let types = self.types();
                     if types.is_int(ba) != types.is_int(bb) {
                         let (int, float) = if types.is_int(ba) { (&a, bb) } else { (&b, ba) };
-                        let message = format!(
-                            "an integer never becomes a float implicitly: write {} to {}",
-                            self.cast_operand(int.span),
-                            types.show(float)
-                        );
-                        self.error(int.span.start, message);
+                        let cast = self.as_float(int.ty(), int.span, &types.show(float));
+                        self.error(int.span.start, format!("an integer never becomes a float implicitly: {cast}"));
                         // The float's type is what the operator computes in
                         // all the same: the next operand is held to it
                         return if comparison { Expr::error(span) } else { Expr { kind: ExprKind::AtFloat, ty: is(float), span } };
@@ -2595,13 +2600,8 @@ impl<'a> Checker<'a> {
                 let (mut literal, other) = if literal_first { (a, b) } else { (b, a) };
                 let ty = self.program.types.base(concrete);
                 if self.types().is_int(ty) && !set.is_int() {
-                    let message = format!(
-                        "float literal {} meets {}: write {} to {}",
-                        set.show_written(),
-                        self.show(ty),
-                        self.cast_operand(other.span),
-                        self.float_shown()
-                    );
+                    let cast = self.as_float(ty, other.span, &self.float_shown());
+                    let message = format!("float literal {} meets {}: {cast}", set.show_written(), self.show(ty));
                     // (said at the integer, whichever side it is written on)
                     self.error(other.span.start, message);
                     return Expr::error(span);
@@ -3849,10 +3849,9 @@ impl<'a> Checker<'a> {
         let Some(common) = common else {
             let types = self.types();
             if let Some(float) = bases.iter().copied().find(|&ty| types.is_float(ty)) {
-                if let Some(&(_, int)) = concrete.iter().find(|&&(ty, _)| types.is_int(ty)) {
-                    let message =
-                        format!("an integer never becomes a float implicitly: write {} to {}", self.cast_operand(int), types.show(float));
-                    self.error(int.start, message);
+                if let Some(&(ty, int)) = concrete.iter().find(|&&(ty, _)| types.is_int(ty)) {
+                    let cast = self.as_float(ty, int, &types.show(float));
+                    self.error(int.start, format!("an integer never becomes a float implicitly: {cast}"));
                     return Expr::error(span);
                 }
             }
@@ -3868,13 +3867,8 @@ impl<'a> Checker<'a> {
                 _ => None,
             }) {
                 let (ty, at) = concrete[0];
-                let message = format!(
-                    "float literal {} meets {}: write {} to {}",
-                    float.show_written(),
-                    self.show(ty),
-                    self.cast_operand(at),
-                    self.float_shown()
-                );
+                let cast = self.as_float(ty, at, &self.float_shown());
+                let message = format!("float literal {} meets {}: {cast}", float.show_written(), self.show(ty));
                 self.error(at.start, message);
                 return Expr::error(span);
             }
@@ -4375,12 +4369,12 @@ impl<'a> Checker<'a> {
             // (the operand as it is written is looked for only where it is said)
             let message = match (float, literal) {
                 (Some(float), _) => {
-                    let operand = self.cast_operand(integer.span);
-                    Some(format!("an integer never becomes a float implicitly: write {operand} to {}", types.show(float)))
+                    let cast = self.as_float(integer.ty(), integer.span, &types.show(float));
+                    Some(format!("an integer never becomes a float implicitly: {cast}"))
                 }
                 (None, Some(set)) => {
-                    let (operand, to) = (self.cast_operand(integer.span), self.float_shown());
-                    Some(format!("float literal {} meets {}: write {operand} to {to}", set.show_written(), types.show(integer.ty())))
+                    let cast = self.as_float(integer.ty(), integer.span, &self.float_shown());
+                    Some(format!("float literal {} meets {}: {cast}", set.show_written(), types.show(integer.ty())))
                 }
                 (None, None) => None,
             };
