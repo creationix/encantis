@@ -234,9 +234,9 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// What `check` finds in the module that a place is in. One that was
-    /// checked before this one is seen whole: none of it is below the code
-    /// that is checked.
+    /// What `check` finds in the module that a place is in: the body or the
+    /// types of a generic, which see all of it, as no constant is looked at
+    /// there that sees only what is above it.
     pub fn in_file<T>(&mut self, at: u32, check: impl FnOnce(&mut Self) -> T) -> T {
         use std::mem::replace;
         if self.is_here(at) {
@@ -244,13 +244,7 @@ impl<'a> Checker<'a> {
         }
         let file = self.sources.file_at(at);
         let around = (replace(&mut self.current, file), replace(&mut self.declaring, false));
-        let above = (replace(&mut self.defs_above, usize::MAX), replace(&mut self.globals_above, u32::MAX));
-        let others = (replace(&mut self.funcs_above, u32::MAX), replace(&mut self.generics_above, usize::MAX));
-        let before = replace(&mut self.data_before, u32::MAX);
         let found = check(self);
-        self.data_before = before;
-        (self.funcs_above, self.generics_above) = others;
-        (self.defs_above, self.globals_above) = above;
         (self.current, self.declaring) = around;
         found
     }

@@ -1945,7 +1945,7 @@ impl<'a> Checker<'a> {
             // function is: the type that reads it says so. (In a body a
             // global has its type, and the length of an array it holds is
             // a constant: `[g.len]u8`.)
-            Some(Symbol::Global(_)) if self.length_at.is_some() && (self.declaring || self.constant) => {
+            Some(Symbol::Global(_)) if self.length_at.is_some() && (self.of_declaration || self.constant) => {
                 self.unsaid = true;
                 Expr::error(span)
             }
@@ -2097,7 +2097,7 @@ impl<'a> Checker<'a> {
     /// has ended, or the nearest name there is.
     pub fn unknown_identifier(&self, name: &str, at: u32) -> String {
         // (a length of a declaration is read before anything has a name to offer)
-        if self.declaring && self.length_at.is_some() {
+        if self.declaring && (self.length_at.is_some() || self.applied.typing) {
             return format!("unknown identifier '{name}'");
         }
         if let Some(unseen) = self.unseen_name(name, at) {

@@ -3510,6 +3510,32 @@ func f(a: B(u16)) -> u32 => size(a)
 test "a struct is known by its fields" { assert f((3, none)) == 5 }
 ```
 
+A `def`, `data` or function that the body of a generic type names is what it is anywhere else, also where the body is the first to ask for it: it may use a generic type itself.
+
+```ents
+func Two(comptime T: type) -> type => [2]T
+def size = sizeof(Two(u8))
+data wide = mut [sizeof(Two(u16)), 5:u32, 6]
+def most = size * 2
+func Ring(comptime T: type) -> type => (last: Two(T), at: u32#most, v: [most]T, w: [wide.len]T)
+func push(comptime T: type, r: *mut Ring(T), x: T) { r.v[r.at] = x }
+data ring: *mut Ring(u8) = mut ([1, 2], 3, [0; most], [7, 8, 9])
+test "a ring" {
+  ring.push(4)
+  assert ring.v[3] == 4 && ring.w[2] == 9 && wide[0] == 4
+}
+```
+
+```ents
+func Two(comptime T: type) -> type => [2]T
+func sum(p: *Two(u8)) -> u32 => (p[0] as u32) + p[1]
+func Box(comptime K: type, comptime f: (*Two(K)) -> u32) -> type => (key: K, two: Two(K))
+func Arr(comptime T: type) -> type => (box: Box(T, sum), more: Two(T))
+func f(p: *Arr(u8)) -> u32 => p.more[1]
+data arr: *Arr(u8) = ((1, [2, 3]), [4, 5])
+test "a function" { assert f(arr) == 5 }
+```
+
 ### Rejected where it is declared
 
 Each of these is one mistake and one error.
@@ -3841,6 +3867,93 @@ func f(w: Whole(u32)) -> u32 => w.v
 
 ```errors
 sizeof: cannot compute size of dynamically sized type, in Head(u32)
+```
+
+A length that the declaration writes names no global, wherever the type is applied. In the body of a function the length of a global is a constant ([values](values.md)), and it is one in an argument written there.
+
+```ents
+global g = [1:u32, 2]
+func Row(comptime T: type) -> type => [g.len]T
+type R = Row(u8)
+func a(p: *Row(u16)) -> u32 => 1
+func b() -> u32 => sizeof(Row(u32))
+def size = sizeof(Row(u64))
+```
+
+```errors
+array length must be a compile-time constant, in Row(u8)
+array length must be a compile-time constant, in Row(u16)
+array length must be a compile-time constant, in Row(u64)
+array length must be a compile-time constant, in Row(u32)
+```
+
+What a terminated array is of is looked at once the types are known, and what is wrong is of the application all the same.
+
+```ents
+func End(comptime T: type) -> type => (at: *[!]T)
+type Bad = End(Later)
+type Later = (x: u32)
+func a(p: *End(f32)) -> u32 => 1
+```
+
+```errors
+*[!]Later: the elements of a terminated array are integers or pointers, which end it where they are zero, in End(Later)
+*[!]f32: the elements of a terminated array are integers or pointers, which end it where they are zero, in End(f32)
+```
+
+What is wrong in a `def` is the `def`'s, also where a type's length is the first to read it.
+
+```ents
+def small = 300:u8
+func Row(comptime T: type) -> type => [small]T
+func use(comptime h: (*[small]u8) -> u8) -> u32 => 1
+func a() -> u32 => sizeof(Row(u8))
+```
+
+```errors
+cannot assign int(300) to u8
+```
+
+It says so once, whatever else the type waits for.
+
+```ents
+func Two(comptime T: type) -> type => [2]T
+func Arr(comptime T: type) -> type => (a: Two(T), b: [size]T, c: [table.len]T)
+def small = nope + 1
+def size = small * 2
+data table = [small, 2]
+func f(p: *Arr(u8)) -> u32 => 1
+```
+
+```errors
+unknown identifier 'nope'
+```
+
+It sees what its module declares, and nothing of the type or of the signature that asks for it.
+
+```ents
+func Arr(comptime T: type) -> type => [size]T
+def size = sizeof(T)
+def count = n + 1
+func f(n: u32, p: *Arr(u8), q: *[count]u8) -> u32 => n
+```
+
+```errors
+unknown type 'T'
+unknown identifier 'n'
+```
+
+A type whose size it asks for, and that has it as a length, has none.
+
+```ents
+func Two(comptime T: type) -> type => [2]T
+func Arr(comptime T: type) -> type => (a: Two(T), b: [size]T)
+def size = sizeof(Arr(u8))
+func f(p: *Arr(u16)) -> u32 => 1
+```
+
+```errors
+unknown identifier 'size', in Arr(u8)
 ```
 
 An application that is refused is said once, and nothing more of what else uses it:

@@ -10,6 +10,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
+use super::applied::Journal;
 use super::expr::Taken;
 use super::flow::{Facts, Flow, Moments, Registers, Value, When, FIRST_MADE};
 use super::generics::{Generic, GivenName, Instances, Look};
@@ -535,6 +536,11 @@ pub(super) struct Checker<'a> {
     /// resolved: no function has its signature yet, so a call in a length
     /// is only said to be no constant
     pub declaring: bool,
+    /// While a type that a declaration of a module writes is resolved, then
+    /// or where something asks for it: one of its own, the body of a generic
+    /// type, a signature. A length there names no global, as one in the body
+    /// of a function may (`[g.len]u8`)
+    pub of_declaration: bool,
     /// What takes the literals of a compound literal that get their
     /// default type
     pub taking: super::expr::Taken,
@@ -666,10 +672,10 @@ pub(super) struct Checker<'a> {
     /// While the types are declared: the sequences in memory to look at
     /// once they all are (where, as written, of what, whether a zero
     /// ends it)
-    pub sequence_checks: Option<Vec<(u32, String, TyId, bool)>>,
+    pub sequence_checks: Option<Journal<super::memory::Sequence>>,
     /// The types that hold one being resolved, whose size is looked at
-    /// once it is known
-    pub sized_checks: Vec<(TyId, Span)>,
+    /// once it is known, each with the application in whose body it is
+    pub sized_checks: Journal<(Option<usize>, TyId, Span)>,
     /// The fields of extern structs, each with its name and its place, which
     /// are looked at after them
     pub extern_fields: Option<Vec<(String, TyId, u32)>>,
@@ -919,6 +925,7 @@ impl<'a> Checker<'a> {
             sizeless: false,
             unsaid: false,
             declaring: false,
+            of_declaration: false,
             taking: super::expr::Taken::Nothing,
             bind_at: None,
             given_as: String::new(),
@@ -961,8 +968,8 @@ impl<'a> Checker<'a> {
             heard: (Span::new(0, 0), 0),
             refused_apart: None,
             writing_part: false,
-            sequence_checks: Some(Vec::new()),
-            sized_checks: Vec::new(),
+            sequence_checks: Some(Journal::default()),
+            sized_checks: Journal::default(),
             extern_fields: Some(Vec::new()),
             locals: Vec::new(),
             scopes: Vec::new(),
@@ -1156,7 +1163,7 @@ impl<'a> Checker<'a> {
         self.notes.constants_begin();
         let first_type = self.type_decls.len();
         (self.defs_above, self.globals_above, self.funcs_above) = (0, 0, u32::MAX);
-        self.sequence_checks = Some(Vec::new());
+        self.sequence_checks = Some(Journal::default());
         self.extern_fields = Some(Vec::new());
         let first_type_func = self.type_funcs.len();
         // 1. The names of the module
@@ -1445,7 +1452,7 @@ impl<'a> Checker<'a> {
         self.type_funcs_declared(first_type_func);
         // The types, in the order written: what is wrong with one is said
         // once, before the other declarations have their turn
-        self.declaring = true;
+        (self.declaring, self.of_declaration) = (true, true);
         self.applied.typing = true;
         for (id, decl, _) in &funcs {
             if let DeclKind::Func(f) = &decl.kind {
@@ -1470,14 +1477,13 @@ impl<'a> Checker<'a> {
         }
         // (the size of what holds one of them, and what a sequence in
         // memory is of, are looked at now that each is known)
-        let mut sized = std::mem::take(&mut self.sized_checks);
-        sized.sort_by_key(|(_, span)| span.start);
-        for (ty, span) in sized {
-            self.sized(ty, span);
+        let mut sized = self.sized_checks.taken(0);
+        sized.sort_by_key(|(.., span)| span.start);
+        for (within, ty, span) in sized {
+            self.said_late(within, |checker| _ = checker.sized(ty, span));
         }
-        for (at, written, elem, terminated) in self.sequence_checks.take().unwrap_or_default() {
-            self.sequence_check(at, &written, elem, terminated);
-        }
+        let sequences = self.sequence_checks.take().unwrap_or_default().taken(0);
+        sequences.into_iter().for_each(|sequence| self.sequence_late(sequence));
         self.applied.typing = false;
         self.late_type_checks(0);
 
@@ -1518,7 +1524,7 @@ impl<'a> Checker<'a> {
         let mut imports_said: Vec<Vec<Diagnostic>> = imports.iter().map(|items| self.import_types(items)).collect();
         let mut imports = imports.into_iter();
         imports_said.reverse();
-        self.declaring = false;
+        (self.declaring, self.of_declaration) = (false, false);
         // (each declaration is looked up by itself, not among all of them)
         let func_of: HashMap<*const Decl, FuncId> = funcs.iter().map(|(id, of, _)| (*of as *const Decl, *id)).collect();
         let generic_of: HashMap<*const Decl, usize> = generics.iter().map(|&(number, of)| (of as *const Decl, number)).collect();
@@ -2350,6 +2356,14 @@ impl<'a> Checker<'a> {
             DefState::Busy => return None,
             DefState::Pending(..) => {}
         }
+        let said = self.diagnostics.len();
+        let value = self.declared_alone(|checker| checker.in_module(None, |checker| checker.value_of_def(id)));
+        self.said_of_declaration(said);
+        value
+    }
+
+    /// The same where the def stands, with what it sees there.
+    fn value_of_def(&mut self, id: usize) -> Option<hir::Expr> {
         let DefState::Pending(value, at) = std::mem::replace(&mut self.defs[id].state, DefState::Busy) else { unreachable!() };
         // A def is one number or bool: a tuple is none, also one given a type
         let mut written = value;
@@ -3316,7 +3330,7 @@ impl<'a> Checker<'a> {
                     });
                     self.def_exprs.push(*value);
                     self.defs_above = id;
-                    self.def_value(id);
+                    self.value_of_def(id);
                     self.defs_above = self.defs.len();
                     self.bind_own(name, Symbol::Def(id));
                 }

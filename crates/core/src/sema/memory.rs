@@ -104,13 +104,23 @@ pub enum Indexed {
     Unproven { of: Box<Expr>, index: Box<Expr>, len: Option<Count>, of_len: Option<Side>, elem: TyId },
 }
 
-/// How much of what is told was told at some point: the turns that data took, what still waits for one,
-/// and the errors.
+/// A sequence in memory that is looked at once the types are known: where and
+/// how it is written, what it is of, whether a zero ends it, and the
+/// application in whose body it is.
+pub(super) struct Sequence {
+    at: u32,
+    written: String,
+    elem: TyId,
+    terminated: bool,
+    within: Option<usize>,
+}
+
+/// How much of what is laid out was told at some point: the turns that data
+/// took, and what still waits for one.
 struct Told {
     turns: usize,
     fresh: usize,
     unplaced: usize,
-    said: usize,
 }
 
 /// The length of an array as an expression of its elements has it.
@@ -181,11 +191,33 @@ impl<'a> Checker<'a> {
         if elem == TyId::ERROR {
             return;
         }
-        let written = format!("{before}{}", type_text(span.text(self.source)));
+        let (at, written, within) = (span.start, format!("{before}{}", self.type_text_given(span)), self.within());
         match &mut self.sequence_checks {
-            Some(checks) if terminated || self.program.types.open(elem) => checks.push((span.start, written, elem, terminated)),
-            _ => self.sequence_check(span.start, &written, elem, terminated),
+            Some(checks) if terminated || self.program.types.open(elem) => {
+                checks.push(Sequence { at, written, elem, terminated, within });
+            }
+            _ => self.sequence_check(at, &written, elem, terminated),
         }
+    }
+
+    pub(super) fn sequence_late(&mut self, Sequence { at, written, elem, terminated, within }: Sequence) {
+        self.said_late(within, |checker| checker.sequence_check(at, &written, elem, terminated));
+    }
+
+    /// A type as it is written, in a generic type with what each of its
+    /// parameters is given there.
+    fn type_text_given(&self, span: Span) -> String {
+        let mut written = String::new();
+        let mut at = span.start;
+        for word in span.text(self.source).split_inclusive(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+            let name = word.trim_end_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+            match self.given_type((name, at)) {
+                Some(given) => written.extend([&self.show(given), &word[name.len()..]]),
+                None => written.push_str(word),
+            }
+            at += word.len() as u32;
+        }
+        type_text(&written)
     }
 
     /// A type as it is written, for a message: with a space after `mut`, a
@@ -4116,10 +4148,9 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// How much has been told so far of what is laid out and of what is
-    /// wrong.
+    /// How much has been told so far of what is laid out.
     fn told(&self) -> Told {
-        Told { turns: self.turns.len(), fresh: self.fresh.len(), unplaced: self.unplaced.len(), said: self.diagnostics.len() }
+        Told { turns: self.turns.len(), fresh: self.fresh.len(), unplaced: self.unplaced.len() }
     }
 
     /// Data that a type measures before its turn (`[table.len]u8` above
@@ -4129,10 +4160,17 @@ impl<'a> Checker<'a> {
     fn data_below(&mut self, id: usize, span: Span) -> Expr {
         let (decl, at) = self.data_decls[id];
         let told = self.told();
-        let was = (self.constant, self.below_seen, self.looking_below);
-        (self.constant, self.below_seen, self.looking_below) = (true, true, true);
+        let was = (self.below_seen, self.looking_below);
+        (self.below_seen, self.looking_below) = (true, true);
         self.datas[id] = DataState::Looked;
-        self.data(id, decl, at);
+        self.declared_alone(|checker| {
+            checker.silently(|checker| {
+                checker.in_module(None, |checker| {
+                    checker.constant = true;
+                    checker.data(id, decl, at);
+                });
+            });
+        });
         let value = match self.datas[id] {
             // (of a type whose own length this is: it has none to give)
             DataState::Done(ty, _) if matches!(*self.types().kind(ty), TyKind::Pointer { to, .. } if self.types().open(to)) => {
@@ -4143,11 +4181,10 @@ impl<'a> Checker<'a> {
             _ => Expr::error(span),
         };
         self.datas[id] = DataState::Pending;
-        (self.constant, self.below_seen, self.looking_below) = was;
+        (self.below_seen, self.looking_below) = was;
         self.turns.truncate(told.turns);
         self.fresh.truncate(told.fresh);
         self.unplaced.truncate(told.unplaced);
-        self.diagnostics.truncate(told.said);
         value
     }
 
