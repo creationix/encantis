@@ -13304,6 +13304,27 @@ cannot cast ("e" as u32) to u32#8: it is 13, not below 8
 cannot cast ("f" as u32) to u32#8: it is 10, not below 8
 ```
 
+Nor does it matter how the value comes to that number: as a field of a tuple, also where the cast is in another field, as the least of two, as the length of an array that holds it, or of one in memory that is only measured.
+
+```ents known-bug=#947
+def field = ([("a" as u32) as u32#8].len, 0:u32).0
+def beside = (0:u32, [("b" as u32) as u32#8].len).0
+def least = min([("c" as u32) as u32#8].len, 5)
+def holder = [[("d" as u32) as u32#8].len, 4].len
+def cell = (&[[("e" as u32) as u32#8].len]).len
+func f(x: u32) -> u32 => x + ([("f" as u32) as u32#8].len, x).0 + abs([("g" as u32) as u32#8].len as i32) as u32
+```
+
+```errors
+cannot cast ("a" as u32) to u32#8: it is 8, not below 8
+cannot cast ("b" as u32) to u32#8: it is 9, not below 8
+cannot cast ("c" as u32) to u32#8: it is 10, not below 8
+cannot cast ("d" as u32) to u32#8: it is 11, not below 8
+cannot cast ("e" as u32) to u32#8: it is 12, not below 8
+cannot cast ("f" as u32) to u32#8: it is 13, not below 8
+cannot cast ("g" as u32) to u32#8: it is 14, not below 8
+```
+
 What a generic says of an address is looked at in its instances, as no data is laid out for its declaration.
 
 ```ents

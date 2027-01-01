@@ -970,7 +970,7 @@ impl<'a> Checker<'a> {
         // where the program runs
         if let (LitSet::Floats(_), Some(single)) = (&set, set.single()) {
             if !matches!(value.kind, ExprKind::Const(_)) && literals_alone(value) {
-                value.kind = ExprKind::Const(single);
+                self.comes_to(value, single);
                 return true;
             }
         }
@@ -1141,6 +1141,7 @@ impl<'a> Checker<'a> {
         let converted = number.and_then(|(number, idle)| Some((self.convert_const(how, &number, value.ty(), ty)?, idle)));
         match converted {
             Some((number, idle)) if matches!(value.kind, ExprKind::Const(_)) || any && idle => {
+                self.number_alone(&value);
                 Expr { kind: ExprKind::Const(number), ty: is(ty), span }
             }
             Some((number, idle)) if !any => {
@@ -1360,7 +1361,7 @@ impl<'a> Checker<'a> {
             // computed from constants is that constant)
             if let ExprKind::Builtin(..) = &value.kind {
                 if let Some(picked) = self.constant_value(value) {
-                    value.kind = ExprKind::Const(picked);
+                    self.comes_to(value, picked);
                 }
             }
             return true;
@@ -1465,7 +1466,7 @@ impl<'a> Checker<'a> {
                     }
                 };
                 if plain || (picks && idle && (any || !placed)) {
-                    value.kind = ExprKind::Const(c);
+                    self.comes_to(value, c);
                 } else {
                     let span = value.span;
                     let of = std::mem::replace(value, Expr::error(span));

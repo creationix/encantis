@@ -3617,8 +3617,18 @@ impl<'a> Checker<'a> {
     /// type, and nothing of the program holds the rest: what a cast in it
     /// says is looked at all the same.
     pub(super) fn number_alone(&mut self, value: &Expr) {
+        if self.promised_at.is_empty() {
+            return;
+        }
         let promised = self.promised_in(value);
         self.program.promised.extend(promised.into_iter().map(|id| (None, id)));
+    }
+
+    /// A value is put down as the number it comes to, and the rest of it is
+    /// gone (`number_alone`).
+    pub(super) fn comes_to(&mut self, value: &mut Expr, number: Const) {
+        self.number_alone(value);
+        value.kind = ExprKind::Const(number);
     }
 
     /// The data that a cast in a value says something of, wherever in it
@@ -3632,7 +3642,15 @@ impl<'a> Checker<'a> {
         // (one that was looked at and read again since is not in it)
         let mut there = Vec::new();
         if !named.is_empty() {
-            value.each(&mut |e| there.extend(if let ExprKind::Data(id) = e.kind { Some(id) } else { None }));
+            value.each(&mut |e| match e.kind {
+                ExprKind::Data(id) | ExprKind::Cell { data: id, .. } => there.push(id),
+                _ => {}
+            });
+        }
+        // (what is said in a literal that lies in memory is kept with it)
+        if named.iter().any(|id| !there.contains(id)) {
+            let within = self.program.promised.iter().filter(|(of, _)| of.is_some_and(|of| there.contains(&of)));
+            there.extend(within.map(|(_, id)| *id).collect::<Vec<_>>());
         }
         there.retain(|id| named.contains(id));
         there

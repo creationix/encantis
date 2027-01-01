@@ -1788,6 +1788,7 @@ impl<'a> Checker<'a> {
             let at = part_of(order, index);
             let others = || parts.iter().enumerate().filter(|&(i, _)| i != at).map(|(_, part)| part);
             if others().all(|part| !matches!(part.ty, Ty::Is(ty) if self.types().literal(ty))) {
+                self.number_alone(&of);
                 let mut others: Vec<Expr> = others().cloned().collect();
                 let mut picked = parts[at].clone();
                 picked.span = span;
@@ -1979,6 +1980,9 @@ impl<'a> Checker<'a> {
         // out as it stands where none is (the bytes of the TypeScript
         // compiler, which takes it for no constant there: issues 875, 884)
         let (number, measured) = (Const::from(len.clone()), len.clone());
+        // (and what a cast in it says of an address is looked at, whether or
+        // not the value is kept to be computed)
+        self.number_alone(&value);
         let len = Expr { kind: ExprKind::Size(len), ty: is(TyId::U32), span };
         if in_variable(&value) {
             return len;
