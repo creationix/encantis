@@ -1371,8 +1371,16 @@ impl<'a> Checker<'a> {
             given[func.param] = Some(Given::Func(func.id));
         }
         let mut right = funcs.is_some();
+        // (the first that is written for each)
+        let mut written: Vec<Option<&Arg>> = vec![None; given.len()];
+        for arg in pairs {
+            written[arg.param].get_or_insert(arg);
+        }
         for param in self.generics[g].order.clone() {
-            let Some(arg) = pairs.iter().find(|arg| arg.param == param).filter(|_| right) else { continue };
+            if !right {
+                break;
+            }
+            let Some(arg) = written[param] else { continue };
             given[param] = match self.generics[g].params[param].kind {
                 Kind::Type(..) => self.type_argument(g, arg).map(Given::Type),
                 Kind::Number(..) => {

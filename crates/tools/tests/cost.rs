@@ -983,7 +983,10 @@ fn what_is_long_costs_what_its_length_does() {
 /// with the names it names.
 #[test]
 fn parameters_that_name_each_other_cost_what_their_number_does() {
-    let chains: [(&str, &str, &str); 5] = [
+    let chains: [(&str, &str, &str); 7] = [
+        // (and that name none: each is resolved with nothing)
+        ("comptime a$: u32", "func", "u32 => a0"),
+        ("comptime a$: u32", "type", "type => (v: [a0]u8)"),
         ("comptime a$: u32#a%", "func", "u32 => a0"),
         ("comptime a$: u32#(a% + 1)", "func", "u32 => a0"),
         ("comptime a$: u32#(sizeof([a%]u8) + 1)", "func", "u32 => a0"),

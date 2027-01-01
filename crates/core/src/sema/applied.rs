@@ -1227,12 +1227,15 @@ impl<'a> Checker<'a> {
     /// which is what that type is resolved with.
     fn params_named(&self, id: usize, given: &[Option<Given>], of: Option<usize>) -> Vec<GivenName> {
         let generic = &self.type_funcs[id];
-        let named = given.iter().enumerate().filter_map(|(i, given)| {
-            let given = given.clone().filter(|given| !matches!(given, Given::Func(_)))?;
-            of.is_none_or(|of| generic.names[of].contains(&i)).then_some(())?;
+        let named = |i: usize| {
+            let given = given[i].as_ref().filter(|given| !matches!(given, Given::Func(_)))?.clone();
             Some(GivenName { name: generic.param_name(i).to_string(), at: generic.f.params[i].span.start, given })
-        });
-        named.collect()
+        };
+        // (those that one names are listed with it: no other is looked at)
+        match of {
+            Some(of) => generic.names[of].iter().copied().filter_map(named).collect(),
+            None => (0..given.len()).filter_map(named).collect(),
+        }
     }
 
     /// A number that a generic type is given in the check of a declaration. A
