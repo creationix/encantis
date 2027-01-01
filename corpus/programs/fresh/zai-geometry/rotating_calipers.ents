@@ -1,0 +1,168 @@
+// The rotating calipers: the two measures of a convex polygon that its edges
+// and corners give in one turn round it, the longest diagonal and the
+// narrowest width.
+//
+//   let (d2, a, b) = hull.diameter2()         // the farthest corners, and the square of their distance
+//   let (area, len2) = hull.width2()          // the square of the narrowest width, a fraction
+//   hull.width()                              // the width, an f64
+//
+// A caliper is a pair of parallel lines that hug the polygon. Turned round
+// it, one line rests on an edge a-b and the other on the corner farthest from
+// that edge; that corner is the antipode of the edge, and as the caliper
+// turns from one edge to the next the antipode only ever moves on round the
+// polygon, so one pointer q finds them all in a single turn. The longest
+// diagonal joins antipodal corners, so each edge's antipode, tried against
+// both of its ends, is every candidate there is. The distance across the
+// caliper is the antipode's distance from the edge, and the least of those
+// is the polygon's width.
+//
+// The polygon is convex, strictly so, with its corners counterclockwise: the
+// hull of convex_hull.ents gives one. Every decision is a cross product, so
+// the diameter is exact. The width is a fraction, compared by products in
+// u128 and reduced in i64 at the end, which holds the square of an area of
+// corners within about a million; it is a float only in `width`.
+
+type Point = (x: i32, y: i32)
+
+// A fraction in lowest terms, its denominator above 0.
+type Part = (num: i64, den: i64)
+
+// Twice the signed area of the triangle o-a-b: positive when o, a, b turn left.
+func cross(o: Point, a: Point, b: Point) -> i64 =>
+  (a.x as i64 - o.x) * (b.y as i64 - o.y) - (a.y as i64 - o.y) * (b.x as i64 - o.x)
+
+// The square of the distance from p to q.
+func dist2(p: Point, q: Point) -> i64 =>
+  ((p.x as i64) - q.x) * ((p.x as i64) - q.x) + ((p.y as i64) - q.y) * ((p.y as i64) - q.y)
+
+func gcd(a: u64, b: u64) -> u64 {
+  while b != 0 {
+    (a, b) = (b, a % b)
+  }
+  return a
+}
+
+func frac(num: i64, den: i64) -> Part {
+  assert den != 0
+  let n = if den < 0 { -num } else { num }
+  let d = if den < 0 { -den } else { den }
+  let g = gcd(abs(n) as u64, d as u64)
+  return Part(n / g as i64, d / g as i64)
+}
+
+func same_part(a: Part, b: Part) -> bool => a.num == b.num && a.den == b.den
+
+// The farthest corner from the edge a-b, starting the search at q and moving
+// on while the next corner is farther: the antipode of the edge.
+func antipode(pts: [*]Point, n: u32, a: Point, b: Point, q: u32) -> u32 {
+  let at = q
+  while a.cross(b, pts[(at + 1) % n]) > a.cross(b, pts[at]) {
+    at = (at + 1) % n
+  }
+  return at
+}
+
+// The square of the longest distance between two corners, and the two
+// corners: a polygon of fewer than two corners has none, and gives 0.
+func diameter2(poly: []Point) -> (best: i64, a: Point, b: Point) {
+  best = 0
+  a = Point(0, 0)
+  b = Point(0, 0)
+  let n = poly.len
+  return when n < 2
+  let pts = poly.ptr
+  let q: u32 = 1
+  for p in n {
+    let u = pts[p]
+    let v = pts[(p + 1) % n]
+    q = antipode(pts, n, u, v, q)
+    let far = pts[q]
+    if u.dist2(far) > best {
+      (best, a, b) = (u.dist2(far), u, far)
+    }
+    if v.dist2(far) > best {
+      (best, a, b) = (v.dist2(far), v, far)
+    }
+  }
+}
+
+// The square of the narrowest width: for each edge, the distance of its
+// antipode from it, which is its triangle's area over its length; the least
+// of these, as that area squared over the length squared.
+func width2(poly: []Point) -> Part {
+  let n = poly.len
+  return Part(0, 1) when n < 2
+  let pts = poly.ptr
+  let q: u32 = 1
+  let best_area: i64 = 0
+  let best_len2: i64 = 1
+  let have_one = false
+  for p in n {
+    let a = pts[p]
+    let b = pts[(p + 1) % n]
+    q = antipode(pts, n, a, b, q)
+    let area = a.cross(b, pts[q])
+    let len2 = a.dist2(b)
+    // Narrower than the best so far: area² / len2 is the smaller when its
+    // cross-multiplied product is, with the squares in u128.
+    let narrower = (area as u128) * (area as u128) * (best_len2 as u128) < (best_area as u128) * (best_area as u128) * (len2 as u128)
+    if !have_one || narrower {
+      best_area = area
+      best_len2 = len2
+      have_one = true
+    }
+  }
+  return frac(best_area * best_area, best_len2)
+}
+
+// The narrowest width.
+func width(poly: []Point) -> f64 {
+  let w = width2(poly)
+  return ((w.num to f64) / (w.den to f64)).sqrt()
+}
+
+data square = [Point(0, 0), Point(4, 0), Point(4, 4), Point(0, 4)]
+data rectangle = [Point(0, 0), Point(6, 0), Point(6, 2), Point(0, 2)]
+data tent = [Point(0, 0), Point(6, 0), Point(0, 3)]
+data house = [Point(0, 0), Point(10, 0), Point(12, 4), Point(6, 10), Point(-2, 4)]
+
+test "the diameter joins the farthest corners" {
+  let (sd, sa, sb) = square.diameter2()
+  assert sd == 32
+  assert sa.dist2(sb) == 32
+  assert sa.x != sb.x && sa.y != sb.y
+  let (rd, ra, rb) = rectangle.diameter2()
+  assert rd == 40
+  assert ra.dist2(rb) == 40
+  let (td, ta, tb) = tent.diameter2()
+  assert td == 45
+  assert ta.dist2(tb) == 45
+  // The eaves of the house, fourteen apart, are farther than any corner
+  // pair the roof makes.
+  let (hd, ha, hb) = house.diameter2()
+  assert hd == 196
+  assert ha.y == 4 && hb.y == 4
+  assert ha.x + hb.x == 10
+  // Too few corners to span anything.
+  let (zero, _, _) = (&[Point(3, 3)]).diameter2()
+  assert zero == 0
+  let (two, ua, ub) = (&[Point(0, 0), Point(1, 7)]).diameter2()
+  assert two == 50 && ua.x == 0 && ub.y == 7
+}
+
+test "the width is the narrowest distance across" {
+  assert square.width() == 4.0
+  assert square.width2().same_part(Part(16, 1))
+  assert rectangle.width() == 2.0
+  assert rectangle.width2().same_part(Part(4, 1))
+  // The tent is narrowest across its hypotenuse: 18 over the root of 45.
+  let tw = tent.width2()
+  assert tw.same_part(Part(36, 5))
+  assert tent.width() > 2.6832815 && tent.width() < 2.6832816
+  // The house is 14 wide along the floor and 10 tall: the narrowest way
+  // across is its height, measured from the floor to the peak.
+  assert house.width() == 10.0
+  assert house.width2().same_part(Part(100, 1))
+  assert (&[Point(3, 3)]).width() == 0.0
+  assert (&[Point(0, 0), Point(9, 9)]).width2().same_part(Part(0, 1))
+}

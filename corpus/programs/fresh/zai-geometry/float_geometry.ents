@@ -1,0 +1,234 @@
+// Points, vectors, matrices and polygons in floats, written once for both
+// float widths: every function is generic over `comptime T: float`, and the
+// type of one argument picks the copy, so the same lines serve an f32 for a
+// machine with single-precision hardware and an f64 for a desktop.
+//
+//   let v = Vec2(f32)(3.0, 4.0)                      // a point: two registers
+//   let d = v.length()                               // 5.0, as an f32
+//   let q = v.turn(dir).add(offset).scale(2.0)       // chained, each step a call
+//   let m = rotation(f64, dir).then(scaling(f64, 2.0))
+//   let w = m.apply(Vec2(f64)(1.0, 0.0))
+//
+// Unlike the integer modules, nothing here is exact: a float rounds, and the
+// tests allow for it. A segment's ends must differ, as its length divides;
+// a polygon's corners may run either way round, and its signed area says
+// which. There is no sine here, as the language has no float sine: a turn is
+// given by a unit vector, the point it carries the x axis to, which is all a
+// rotation matrix needs, and multiplies like a complex number.
+
+func Vec2(comptime T: float) -> type => (x: T, y: T)
+
+func add(comptime T: float, a: Vec2(T), b: Vec2(T)) -> Vec2(T) => Vec2(T)(a.x + b.x, a.y + b.y)
+
+func sub(comptime T: float, a: Vec2(T), b: Vec2(T)) -> Vec2(T) => Vec2(T)(a.x - b.x, a.y - b.y)
+
+func scale(comptime T: float, a: Vec2(T), k: T) -> Vec2(T) => Vec2(T)(a.x * k, a.y * k)
+
+func dot(comptime T: float, a: Vec2(T), b: Vec2(T)) -> T => a.x * b.x + a.y * b.y
+
+// Twice the signed area of the triangle o-a-b, here with o the origin: a
+// vector more than an area, the one a turn and a parallelogram are read from.
+func cross(comptime T: float, a: Vec2(T), b: Vec2(T)) -> T => a.x * b.y - a.y * b.x
+
+// The distance from the origin.
+func length(comptime T: float, a: Vec2(T)) -> T => a.dot(a).sqrt()
+
+func dist2(comptime T: float, a: Vec2(T), b: Vec2(T)) -> T => a.sub(b).dot(a.sub(b))
+
+func dist(comptime T: float, a: Vec2(T), b: Vec2(T)) -> T => a.dist2(b).sqrt()
+
+func same(comptime T: float, a: Vec2(T), b: Vec2(T)) -> bool => a.x == b.x && a.y == b.y
+
+// The point t of the way from a to b: past either end when t is outside 0 to 1.
+func lerp(comptime T: float, a: Vec2(T), b: Vec2(T), t: T) -> Vec2(T) => a.add(b.sub(a).scale(t))
+
+// a turned by the angle the unit vector dir makes with the x axis, which is
+// the product of the two as complex numbers: the turn of b is the turn of a
+// and the turn of b added.
+func turn(comptime T: float, a: Vec2(T), dir: Vec2(T)) -> Vec2(T) =>
+  Vec2(T)(a.x * dir.x - a.y * dir.y, a.x * dir.y + a.y * dir.x)
+
+// A quarter turn counterclockwise, and one clockwise: exact, as nothing is
+// multiplied but by a sign.
+func left(comptime T: float, a: Vec2(T)) -> Vec2(T) => Vec2(T)(-a.y, a.x)
+
+func right(comptime T: float, a: Vec2(T)) -> Vec2(T) => Vec2(T)(a.y, -a.x)
+
+// The square of the distance from p to the segment a-b, whose ends must
+// differ: the foot of the perpendicular, held to the segment.
+func segment_dist2(comptime T: float, a: Vec2(T), b: Vec2(T), p: Vec2(T)) -> T {
+  let ab = b.sub(a)
+  let t = p.sub(a).dot(ab) / ab.dot(ab)
+  let held = min(max(t, 0.0), 1.0)
+  return p.dist2(a.add(ab.scale(held)))
+}
+
+func segment_dist(comptime T: float, a: Vec2(T), b: Vec2(T), p: Vec2(T)) -> T => segment_dist2(T, a, b, p).sqrt()
+
+// A 2 by 2 matrix, row by row: where it takes the x axis and the y axis.
+func Mat2(comptime T: float) -> type => (a: T, b: T, c: T, d: T)
+
+// The matrix that takes the x axis to dir and the y axis to dir turned a
+// quarter: a rotation when dir is a unit vector.
+func rotation(comptime T: float, dir: Vec2(T)) -> Mat2(T) => Mat2(T)(dir.x, -dir.y, dir.y, dir.x)
+
+func scaling(comptime T: float, k: T) -> Mat2(T) => Mat2(T)(k, 0.0, 0.0, k)
+
+func identity(comptime T: float) -> Mat2(T) => Mat2(T)(1.0, 0.0, 0.0, 1.0)
+
+// Where the matrix takes v.
+func apply(comptime T: float, m: Mat2(T), v: Vec2(T)) -> Vec2(T) =>
+  Vec2(T)(m.a * v.x + m.b * v.y, m.c * v.x + m.d * v.y)
+
+// The matrix that does what m does, then n.
+func then(comptime T: float, m: Mat2(T), n: Mat2(T)) -> Mat2(T) =>
+  Mat2(T)(m.a * n.a + m.b * n.c, m.a * n.b + m.b * n.d, m.c * n.a + m.d * n.c, m.c * n.b + m.d * n.d)
+
+// The area a matrix scales by, signed by whether it keeps the turns.
+func determinant(comptime T: float, m: Mat2(T)) -> T => m.a * m.d - m.b * m.c
+
+// The corner after corner i of a polygon: the first again after the last.
+func next(comptime T: float, poly: []Vec2(T), i: u32) -> Vec2(T) =>
+  if i + 1 < poly.len { poly[i + 1] } else { poly.ptr[0] }
+
+// Twice the signed area of a polygon: positive when its corners run counterclockwise.
+func area2(comptime T: float, poly: []Vec2(T)) -> (twice: T) {
+  twice = 0.0
+  for i, p in poly {
+    twice += p.cross(next(T, poly, i))
+  }
+}
+
+func perimeter(comptime T: float, poly: []Vec2(T)) -> (total: T) {
+  total = 0.0
+  for i, p in poly {
+    total += p.dist(next(T, poly, i))
+  }
+}
+
+// The area-weighted centre of a polygon of nonzero area, which traps here
+// otherwise: each edge's cross product weighs the sum of its two corners.
+func centroid(comptime T: float, poly: []Vec2(T)) -> Vec2(T) {
+  let twice = area2(T, poly)
+  assert twice != 0.0
+  let x: T = 0.0
+  let y: T = 0.0
+  for i, p in poly {
+    let q = next(T, poly, i)
+    let w = p.cross(q)
+    x += (p.x + q.x) * w
+    y += (p.y + q.y) * w
+  }
+  return Vec2(T)(x / (3.0 * twice), y / (3.0 * twice))
+}
+
+// How many times the corners go round p counterclockwise: a polygon that
+// does not cross itself has p inside when this is not 0.
+func winding(comptime T: float, poly: []Vec2(T), p: Vec2(T)) -> (turns: i32) {
+  turns = 0
+  for i, a in poly {
+    let b = next(T, poly, i)
+    if a.y <= p.y {
+      if b.y > p.y && a.sub(p).cross(b.sub(p)) > 0.0 {
+        turns += 1
+      }
+    } elif b.y <= p.y && a.sub(p).cross(b.sub(p)) < 0.0 {
+      turns -= 1
+    }
+  }
+}
+
+func near(comptime T: float, a: Vec2(T), b: Vec2(T)) -> bool => a.dist(b) < 0.00001
+
+test "vectors in either float width" {
+  let a = Vec2(f32)(3.0, 4.0)
+  let b = Vec2(f64)(3.0, 4.0)
+  assert a.length() == 5.0 && b.length() == 5.0
+  assert a.add(Vec2(f32)(1.0, -2.0)).same(Vec2(f32)(4.0, 2.0))
+  assert b.sub(Vec2(f64)(3.0, 4.0)).same(Vec2(f64)(0.0, 0.0))
+  assert a.scale(2.0).same(Vec2(f32)(6.0, 8.0))
+  assert a.dot(Vec2(f32)(1.0, 0.0)) == 3.0
+  assert a.cross(Vec2(f32)(4.0, -3.0)) == -25.0
+  assert a.dist(Vec2(f32)(0.0, 8.0)) == 5.0
+  assert b.dist2(Vec2(f64)(6.0, 8.0)) == 25.0
+  // A chain: the quarter turn, a step, and a scaling, in both widths.
+  assert a.left().same(Vec2(f32)(-4.0, 3.0))
+  assert b.right().same(Vec2(f64)(4.0, -3.0))
+  let moved = a.left().add(Vec2(f32)(4.0, -3.0)).scale(0.5)
+  assert moved.same(Vec2(f32)(0.0, 0.0))
+  // Halfway, and beyond the end.
+  let p = Vec2(f64)(0.0, 0.0)
+  let q = Vec2(f64)(10.0, 4.0)
+  assert p.lerp(q, 0.5).same(Vec2(f64)(5.0, 2.0))
+  assert p.lerp(q, 1.5).same(Vec2(f64)(15.0, 6.0))
+  assert p.lerp(q, -0.5).same(Vec2(f64)(-5.0, -2.0))
+}
+
+test "a turn is given by a unit vector, and a matrix is a turn and a scaling" {
+  // Three quarters of the way round: the unit vector at 90 degrees, and one
+  // at an angle whose cosine and sine are 3/5 and 4/5.
+  let up = Vec2(f64)(0.0, 1.0)
+  let tilted = Vec2(f64)(0.6, 0.8)
+  let v = Vec2(f64)(1.0, 0.0)
+  assert v.turn(up).near(Vec2(f64)(0.0, 1.0))
+  assert v.turn(tilted).near(tilted)
+  assert Vec2(f64)(0.0, 1.0).turn(tilted).near(Vec2(f64)(-0.8, 0.6))
+  // The same by matrices, which chain: a turn then a scaling is one matrix.
+  let m = rotation(f64, tilted)
+  assert m.apply(v).near(tilted)
+  assert m.then(m).apply(v).near(v.turn(tilted).turn(tilted))
+  assert m.then(scaling(f64, 2.0)).apply(v).near(tilted.scale(2.0))
+  assert scaling(f64, 2.0).then(m).apply(v).near(tilted.scale(2.0))
+  assert m.then(identity(f64)).apply(v).near(tilted)
+  // A rotation keeps areas and turns; a reflection keeps areas and turns
+  // them over, which its determinant, -1, says.
+  assert abs(determinant(f64, m) - 1.0) < 0.000001
+  assert determinant(f64, scaling(f64, 3.0)) == 9.0
+  let mirror = Mat2(f64)(1.0, 0.0, 0.0, -1.0)
+  assert mirror.apply(v.turn(tilted)).near(Vec2(f64)(0.6, -0.8))
+  assert determinant(f64, mirror) == -1.0
+  // In single precision too, from the one argument that is an f32.
+  let small = rotation(f32, Vec2(f32)(0.6, 0.8)).apply(Vec2(f32)(3.0, 4.0))
+  assert small.near(Vec2(f32)(-1.4, 4.8))
+}
+
+test "the distance from a segment" {
+  let a = Vec2(f64)(0.0, 0.0)
+  let b = Vec2(f64)(10.0, 0.0)
+  assert a.segment_dist(b, Vec2(f64)(3.0, 4.0)) == 4.0
+  assert a.segment_dist(b, Vec2(f64)(-3.0, 4.0)) == 5.0
+  assert a.segment_dist(b, Vec2(f64)(13.0, 4.0)) == 5.0
+  assert a.segment_dist(b, Vec2(f64)(5.0, 0.0)) == 0.0
+  assert a.segment_dist2(b, Vec2(f64)(3.0, -4.0)) == 16.0
+  let diagonal = Vec2(f32)(0.0, 0.0).segment_dist(Vec2(f32)(4.0, 4.0), Vec2(f32)(3.0, 1.0))
+  assert abs(diagonal - 1.4142135) < 0.00001
+  // The segment's own ends and a point beyond the far one.
+  assert Vec2(f32)(4.0, 4.0).segment_dist2(Vec2(f32)(0.0, 0.0), Vec2(f32)(5.0, 1.0)) == 8.0
+}
+
+test "polygons in floats" {
+  let square = &[Vec2(f64)(0.0, 0.0), Vec2(f64)(4.0, 0.0), Vec2(f64)(4.0, 4.0), Vec2(f64)(0.0, 4.0)]
+  assert square.area2() == 32.0
+  assert square.perimeter() == 16.0
+  assert square.centroid().near(Vec2(f64)(2.0, 2.0))
+  assert square.winding(Vec2(f64)(2.0, 2.0)) == 1
+  assert square.winding(Vec2(f64)(5.0, 2.0)) == 0
+  // The other way round: the area negative, the centre the same.
+  data back = [Vec2(f64)(0.0, 0.0), Vec2(f64)(0.0, 4.0), Vec2(f64)(4.0, 4.0), Vec2(f64)(4.0, 0.0)]
+  assert back.area2() == -32.0
+  assert back.centroid().near(Vec2(f64)(2.0, 2.0))
+  assert back.winding(Vec2(f64)(2.0, 2.0)) == -1
+  // An L in single precision: its centre pulled toward the heavier arm.
+  let ell = &[
+    Vec2(f32)(0.0, 0.0), Vec2(f32)(4.0, 0.0), Vec2(f32)(4.0, 2.0),
+    Vec2(f32)(2.0, 2.0), Vec2(f32)(2.0, 4.0), Vec2(f32)(0.0, 4.0),
+  ]
+  assert ell.area2() == 24.0
+  assert ell.perimeter() == 16.0
+  assert ell.centroid().near(Vec2(f32)(5.0:f32 / 3.0, 5.0:f32 / 3.0))
+  assert ell.winding(Vec2(f32)(3.0, 1.0)) == 1
+  assert ell.winding(Vec2(f32)(3.0, 3.0)) == 0
+  let tri = &[Vec2(f32)(0.0, 0.0), Vec2(f32)(4.0, 0.0), Vec2(f32)(0.0, 3.0)]
+  assert tri.centroid().near(Vec2(f32)(4.0:f32 / 3.0, 1.0))
+  assert tri.perimeter() == 12.0
+}

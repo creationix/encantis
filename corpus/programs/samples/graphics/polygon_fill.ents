@@ -1,0 +1,189 @@
+// Filling polygons, a scanline at a time, by either fill rule.
+//
+// Each row is sampled through its pixel centres, at y + 0.5. Every edge that
+// crosses that line gives a crossing: where, and whether the edge runs down
+// or up. Sorted left to right, the crossings split the row into runs, and the
+// fill rule says which runs are inside:
+//
+//   EvenOdd  inside after an odd number of crossings: a star has a hole
+//   NonZero  inside while the edges' directions don't cancel: it has none
+//
+// Edges are taken as half-open, a pixel centre on the top end of an edge in
+// and on the bottom end out, and runs too, a centre on the left end in and
+// on the right end out. So polygons that share an edge share no pixel and
+// leave no gap between them, which the tests check by adding ink.
+//
+// How the ink meets the canvas is a comptime function, so `replace` and
+// `add` each compile to a fill with the operation written in.
+
+type Point = (x: f32, y: f32)
+type Crossing = (x: f32, dir: i32)
+
+enum Rule {
+  EvenOdd
+  NonZero
+}
+
+func inside(rule: Rule, winding: i32) -> bool => if let EvenOdd = rule {
+  winding & 1 != 0
+} elif let NonZero = rule {
+  winding != 0
+}
+
+// The crossings of one row. A row of a polygon that crosses it more than 64
+// times loses the crossings past the 64th, and fills wrongly there.
+def max_crossings = 64
+data crossings: *mut [max_crossings]Crossing = mut [(0.0, 0); max_crossings]
+
+// Insertion sort, by x: rows have few crossings, nearly in order already.
+func sort(row: []mut Crossing) {
+  let p = row.ptr
+  for i, c in row {
+    let j = i
+    while j > 0 && c.x < p[j - 1].x {
+      p[j] = p[j - 1]
+      j -= 1
+    }
+    p[j] = c
+  }
+}
+
+// The crossings of the line y = yc, in crossings, and how many there are.
+func cross(poly: []Point, yc: f32) -> (n: u32#(max_crossings + 1)) {
+  n = 0
+  if let first = poly[0] {
+    // each vertex with the next, and the last with the first
+    for i, a in poly {
+      let b = poly[i + 1] ?? first
+      continue when (a.y <= yc) == (b.y <= yc)
+      let x = a.x + (yc - a.y) * (b.x - a.x) / (b.y - a.y)
+      if n < max_crossings {
+        crossings[n] = Crossing(x, if b.y > a.y { 1 } else { -1 })
+        n += 1
+      }
+    }
+  }
+}
+
+func replace(old: u8, ink: u8) -> u8 => ink
+func add(old: u8, ink: u8) -> u8 => min(old as u32 + ink, 255) as u8
+
+// The pixels of a row whose centres lie from x0 up to x1.
+func run(comptime w: u32, comptime op: (u8, u8) -> u8, row: *mut [w]u8, x0: f32, x1: f32, ink: u8) {
+  let first = max(ceil(x0 - 0.5), 0.0) within u32
+  let end = min(ceil(x1 - 0.5) within u32, w)
+  return when first >= end
+  if let pixels = row[first..end] {
+    for &p in pixels { p.* = op(p.*, ink) }
+  }
+}
+
+export func fill(comptime w: u32, comptime h: u32, comptime op: (u8, u8) -> u8, img: *mut [h][w]u8, poly: []Point, rule: Rule, ink: u8) {
+  for y, &row in img {
+    let n = cross(poly, y to f32 + 0.5)
+    let found = crossings[..n]
+    sort(found)
+    let winding = 0
+    let start: f32 = 0.0
+    for c in found {
+      let was = inside(rule, winding)
+      winding += c.dir
+      let now = inside(rule, winding)
+      if now && !was {
+        start = c.x
+      } elif was && !now {
+        run(op, row, start, c.x, ink)
+      }
+    }
+  }
+}
+
+test "polygons" {
+  data img = mut [[0:u8; 32]; 24]
+
+  func clear() { img[..] = [0; 32] }
+  func count(v: u8) -> (n: u32) {
+    n = 0
+    for &row in img {
+      for p in row {
+        if p == v { n += 1 }
+      }
+    }
+  }
+
+  test "a rectangle on pixel edges fills exactly its pixels" {
+    clear()
+    fill(replace, img, &[Point(2.0, 3.0), Point(12.0, 3.0), Point(12.0, 8.0), Point(2.0, 8.0)], EvenOdd, 1)
+    assert count(1) == 50
+    assert img[3][2] == 1 && img[7][11] == 1
+    assert img[2][2] == 0 && img[8][2] == 0 && img[3][12] == 0 && img[3][1] == 0
+  }
+
+  test "winding order doesn't matter" {
+    clear()
+    fill(replace, img, &[Point(2.0, 8.0), Point(12.0, 8.0), Point(12.0, 3.0), Point(2.0, 3.0)], NonZero, 1)
+    assert count(1) == 50
+  }
+
+  test "a triangle's pixels are close to its area" {
+    clear()
+    fill(replace, img, &[Point(1.0, 1.0), Point(31.0, 1.0), Point(1.0, 23.0)], NonZero, 2)
+    let n = count(2) as i32
+    assert abs(n - 330) <= 15
+  }
+
+  test "a star has a hole by even-odd and none by non-zero" {
+    // a pentagram: its five points joined two apart
+    let star: []Point = &[
+      Point(16.0, 1.0), Point(22.5, 21.0), Point(5.5, 8.5), Point(26.5, 8.5), Point(9.5, 21.0),
+    ]
+    clear()
+    fill(replace, img, star, EvenOdd, 3)
+    assert img[13][16] == 0     // the centre pentagon
+    assert img[4][16] == 3      // a point
+    let even_odd = count(3)
+    clear()
+    fill(replace, img, star, NonZero, 3)
+    assert img[13][16] == 3
+    assert count(3) > even_odd + 40
+  }
+
+  test "two halves of a square cover it exactly once" {
+    clear()
+    let a: []Point = &[Point(4.0, 2.0), Point(20.3, 2.0), Point(4.0, 19.7)]
+    let b: []Point = &[Point(20.3, 2.0), Point(20.3, 19.7), Point(4.0, 19.7)]
+    fill(add, img, a, EvenOdd, 1)
+    fill(add, img, b, EvenOdd, 1)
+    assert count(2) == 0
+    assert count(1) == 16 * 18      // x from 4 to 19, y from 2 to 19
+  }
+
+  test "a fan of triangles round a point covers it once" {
+    clear()
+    let c = Point(15.2, 11.6)
+    data rim = [
+      Point(3.0, 2.0), Point(28.0, 3.0), Point(30.0, 20.0), Point(12.0, 23.0), Point(1.0, 14.0),
+    ]
+    for i, p in rim {
+      let q = rim[i + 1] ?? rim[0]
+      fill(add, img, &[c, p, q], NonZero, 1)
+    }
+    assert count(2) == 0
+    let fan = count(1)
+    clear()
+    fill(replace, img, rim, NonZero, 1)
+    assert count(1) == fan
+  }
+
+  test "off the canvas, degenerate and empty polygons" {
+    clear()
+    fill(replace, img, &[Point(-10.0, -10.0), Point(50.0, -10.0), Point(50.0, 50.0), Point(-10.0, 50.0)], EvenOdd, 4)
+    assert count(4) == 32 * 24
+    clear()
+    fill(replace, img, &[Point(5.0, 5.0), Point(10.0, 5.0)], EvenOdd, 4)
+    fill(replace, img, &[Point(5.0, 5.0)], EvenOdd, 4)
+    fill(replace, img, &[], EvenOdd, 4)
+    fill(replace, img, &[Point(5.0, 2.0), Point(5.0, 20.0), Point(5.0, 9.0)], NonZero, 4)
+    assert count(4) == 0
+  }
+}

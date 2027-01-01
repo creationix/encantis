@@ -1,0 +1,232 @@
+// A register machine in the style of a small RISC processor: sixteen i32
+// registers, a word-addressed data memory, and instructions of one 32-bit
+// word each, so the decoder is a few shifts and masks and never reads past
+// an instruction.
+//
+//   bits 31..24  23..20  19..16  15..12  11..0
+//        op      d       s       t       (unused)      register form
+//        op      d       s       imm16 (bits 15..0, signed)   immediate form
+//
+// Register 0 always reads 0, and writes to it are dropped, as on MIPS and
+// RISC-V: a constant zero saves an instruction for moves and compares. A
+// register number is four bits, so it indexes the register file with no
+// check. Branches are relative to the next instruction.
+
+def op_halt = 0:u8
+def op_add = 1:u8      // d = s + t
+def op_sub = 2:u8      // d = s - t
+def op_mul = 3:u8      // d = s * t
+def op_and = 4:u8      // d = s & t
+def op_or = 5:u8       // d = s | t
+def op_xor = 6:u8      // d = s ^ t
+def op_slt = 7:u8      // d = 1 when s < t, else 0
+def op_addi = 8:u8     // d = s + imm
+def op_load = 9:u8     // d = mem[s + imm]
+def op_store = 10:u8   // mem[s + imm] = d
+def op_beq = 11:u8     // when d == s, skip imm instructions (back when < 0)
+def op_bne = 12:u8     // when d != s, the same
+def op_jal = 13:u8     // d = the next pc; then pc = s + imm
+def op_shl = 14:u8     // d = s << t
+def op_shr = 15:u8     // d = s >> t, keeping the sign
+
+def mem_words = 1024
+
+enum Stop {
+  Halted(steps: u32)
+  BadOpcode(pc: u32)
+  BadAddress(pc: u32)    // a load or store outside data memory
+  PcOutOfRange(pc: u32)
+  OutOfFuel
+}
+
+type Cpu = (regs: [16]i32, mem: [mem_words]i32)
+
+data cpu: *mut Cpu = mut ([0; 16], [0; mem_words])
+
+// An instruction taken apart: each register number is below 16.
+type Decoded = (op: u8, d: u32#16, s: u32#16, t: u32#16, imm: i32)
+
+func decode(w: u32) -> Decoded => Decoded(
+  (w >> 24) as u8,
+  (w >> 20) & 15,
+  (w >> 16) & 15,
+  (w >> 12) & 15,
+  (w as i16) as i32
+)
+
+// The assembler's side: an instruction in the register form, and one in
+// the immediate form.
+export func rrr(op: u8, d: u32#16, s: u32#16, t: u32#16) -> u32 => op as u32 << 24 | d << 20 | s << 16 | t << 12
+
+export func rri(op: u8, d: u32#16, s: u32#16, imm: i16) -> u32 => op as u32 << 24 | d << 20 | s << 16 | imm as u16
+
+func reg(r: u32#16) -> i32 => if r == 0 { 0 } else { cpu.regs[r] }
+
+func put(r: u32#16, v: i32) {
+  if r != 0 { cpu.regs[r] = v }
+}
+
+// The data word at a computed address, or none outside data memory.
+func word(addr: i32) -> ?*mut i32 => &cpu.mem[addr as u32]
+
+// Runs program from its first word, for at most fuel instructions. The
+// registers and the memory keep what the program left, for the caller.
+export func run(program: []u32, fuel: u32) -> Stop {
+  let pc: u32 = 0
+  for step in fuel {
+    return PcOutOfRange(pc) when pc >= program.len
+    let (op:, d:, s:, t:, imm:) = decode(program[pc])
+    let next = pc + 1
+    if op == op_halt {
+      return Halted(step)
+    } elif op >= op_add && op <= op_slt || op == op_shl || op == op_shr {
+      let a = reg(s)
+      let b = reg(t)
+      put(d, if op == op_add {
+          a + b
+        } elif op == op_sub {
+          a - b
+        } elif op == op_mul {
+          a * b
+        } elif op == op_and {
+          a & b
+        } elif op == op_or {
+          a | b
+        } elif op == op_xor {
+          a ^ b
+        } elif op == op_slt {
+          if a < b { 1 } else { 0 }
+        } elif op == op_shl {
+          a << b
+        } else {
+          a >> b
+      })
+    } elif op == op_addi {
+      put(d, reg(s) + imm)
+    } elif op == op_load || op == op_store {
+      if let cell = word(reg(s) + imm) {
+        if op == op_load { put(d, cell.*) } else { cell.* = reg(d) }
+      } else {
+        return BadAddress(pc)
+      }
+    } elif op == op_beq || op == op_bne {
+      let equal = reg(d) == reg(s)
+      if equal == (op == op_beq) {
+        next = (next as i32 + imm) as u32
+      }
+    } elif op == op_jal {
+      put(d, next as i32)
+      next = (reg(s) + imm) as u32
+    } else {
+      return BadOpcode(pc)
+    }
+    pc = next
+  }
+  return OutOfFuel
+}
+
+func steps(s: Stop) -> u32 => if let Halted(n) = s { n } else { 0xffffffff }
+
+test "register 0 reads 0 and ignores writes" {
+  let p = &[
+    rri(op_addi, 0, 0, 99),
+    rri(op_addi, 1, 0, 5),
+    rrr(op_add, 2, 1, 0),
+    op_halt as u32 << 24
+  ]
+  assert steps(run(p, 10)) == 3
+  assert reg(0) == 0
+  assert cpu.regs[1] == 5 && cpu.regs[2] == 5
+}
+
+test "a decoded word gives back what was encoded" {
+  let x = decode(rri(op_load, 15, 7, -3))
+  assert x.op == op_load && x.d == 15 && x.s == 7 && x.imm == -3
+  let y = decode(rrr(op_xor, 1, 2, 3))
+  assert y.op == op_xor && y.d == 1 && y.s == 2 && y.t == 3
+}
+
+test "a loop: the sum of 1 to 10" {
+  //   r1 = 10, r2 = 0
+  // loop: r2 += r1; r1 -= 1; if r1 != 0 go back 3
+  let p = &[
+    rri(op_addi, 1, 0, 10),
+    rri(op_addi, 2, 0, 0),
+    rrr(op_add, 2, 2, 1),
+    rri(op_addi, 1, 1, -1),
+    rri(op_bne, 1, 0, -3),
+    0
+  ]
+  assert steps(run(p, 1000)) == 32
+  assert cpu.regs[2] == 55 && cpu.regs[1] == 0
+}
+
+test "memory: reverse an array in place" {
+  // mem[100..105] holds 1..5; r1 walks up from 100, r2 down from 104
+  for i in 5 { cpu.mem[100 + i] = i as i32 + 1 }
+  let p = &[
+    rri(op_addi, 1, 0, 100),
+    rri(op_addi, 2, 0, 104),
+    // loop: stop when r2 < r1 + 1, that is when they have met
+    rrr(op_slt, 3, 1, 2),
+    rri(op_beq, 3, 0, 6),
+    rri(op_load, 4, 1, 0),
+    rri(op_load, 5, 2, 0),
+    rri(op_store, 5, 1, 0),
+    rri(op_store, 4, 2, 0),
+    rri(op_addi, 1, 1, 1),
+    rri(op_addi, 2, 2, -1),
+    rri(op_beq, 0, 0, -9),
+    0
+  ]
+  assert steps(run(p, 1000)) > 0
+  for i in 5 { assert cpu.mem[100 + i] == 5 - i as i32 }
+}
+
+test "a subroutine: jal to call, jal through the link register to return" {
+  // square(r1) -> r2, called twice; r15 is the link register
+  let p = &[
+    rri(op_addi, 1, 0, 7),
+    rri(op_jal, 15, 0, 6),      // call square
+    rrr(op_add, 3, 2, 0),       // r3 = 49
+    rri(op_addi, 1, 0, -12),
+    rri(op_jal, 15, 0, 6),
+    0,                          // halt with r2 = 144
+    rrr(op_mul, 2, 1, 1),       // square: r2 = r1 * r1
+    rri(op_jal, 0, 15, 0)       // return, dropping the link in r0
+  ]
+  assert steps(run(p, 100)) > 0
+  assert cpu.regs[3] == 49 && cpu.regs[2] == 144
+}
+
+test "shifts and logic" {
+  let p = &[
+    rri(op_addi, 1, 0, -16),
+    rri(op_addi, 2, 0, 2),
+    rrr(op_shr, 3, 1, 2),       // -4: the sign is kept
+    rrr(op_shl, 4, 2, 2),       // 8
+    rrr(op_and, 5, 1, 4),       // -16 & 8 = 0
+    rrr(op_or, 6, 1, 2),        // -14
+    rrr(op_xor, 7, 6, 6),       // 0
+    rrr(op_slt, 8, 1, 2),       // 1
+    0
+  ]
+  assert steps(run(p, 100)) == 8
+  assert cpu.regs[3] == -4 && cpu.regs[4] == 8 && cpu.regs[5] == 0
+  assert cpu.regs[6] == -14 && cpu.regs[7] == 0 && cpu.regs[8] == 1
+}
+
+test "what stops a run" {
+  data bad_op = [0xff000000:u32]
+  if let BadOpcode(pc) = run(bad_op, 10) { assert pc == 0 } else { assert false }
+  let bad_addr = &[rri(op_addi, 1, 0, 0), rri(op_load, 2, 1, -1)]
+  if let BadAddress(pc) = run(bad_addr, 10) { assert pc == 1 } else { assert false }
+  let past_end = &[rri(op_store, 0, 0, mem_words)]
+  if let BadAddress(pc) = run(past_end, 10) { assert pc == 0 } else { assert false }
+  let off_end = &[rri(op_addi, 1, 0, 1)]
+  if let PcOutOfRange(pc) = run(off_end, 10) { assert pc == 1 } else { assert false }
+  let jump_back = &[rri(op_beq, 0, 0, -5)]
+  if let PcOutOfRange(_) = run(jump_back, 10) {} else { assert false }
+  let spin = &[rri(op_beq, 0, 0, -1)]
+  if let OutOfFuel = run(spin, 100) {} else { assert false }
+}

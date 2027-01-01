@@ -1,0 +1,118 @@
+// Converting between currencies whose smallest units differ.
+//
+// A dollar has 100 cents, a yen has no smaller unit, and a Kuwaiti dinar has
+// 1000 fils. An amount is kept in its currency's smallest unit, and a rate
+// says what one whole unit of one currency costs in another, in millionths.
+// Converting scales by both currencies' digits at once, so there is one
+// rounding, at the end, not one per step. Where the rate is only quoted the
+// other way, it is used inverted, exactly, rather than rounded to a new rate.
+
+enum Currency {
+  Usd
+  Eur
+  Gbp
+  Jpy
+  Kwd
+}
+
+type Money = (minor: u64, currency: Currency)
+
+// One whole base costs micros / 1000000 of a whole quote.
+type Rate = (base: Currency, quote: Currency, micros: u64)
+
+enum Converted {
+  Amount(Money)
+  NoRate
+  Overflow
+}
+
+def per_unit = 1000000:u64
+
+// The smallest units in a whole one, as a power of ten.
+func minor_per_major(c: Currency) -> u64 => if c == Jpy { 1 } elif c == Kwd { 1000 } else { 100 }
+
+data rates = [
+  Rate(Usd, Eur, 921500),
+  Rate(Usd, Gbp, 789120),
+  Rate(Usd, Jpy, 151234567),
+  Rate(Usd, Kwd, 307650),
+  Rate(Eur, Gbp, 856300),
+]
+
+// The rate quoted from base to quote, or none.
+export func find_rate(base: Currency, quote: Currency) -> ?*Rate {
+  for &r in rates {
+    return r when r.base == base && r.quote == quote
+  }
+  return none
+}
+
+// n * num / den in the currency, rounded half to even, or Overflow where
+// n * num doesn't fit 64 bits: mul_hi gives the high half of the product,
+// which must be zero.
+func scale(n: u64, num: u64, den: u64, currency: Currency) -> Converted {
+  return Overflow when mul_hi(n, num) != 0
+  let p = n * num
+  let (q, r) = (p / den, p % den)
+  let rest = den - r
+  let up = r > rest || (r == rest && q % 2 == 1)
+  return Amount(Money(if up { q + 1 } else { q }, currency))
+}
+
+// Converts an amount into another currency, by the rate quoted either way.
+export func convert(m: Money, into: Currency) -> Converted {
+  return Amount(m) when m.currency == into
+  let (from_minor, into_minor) = (minor_per_major(m.currency), minor_per_major(into))
+  if let r = find_rate(m.currency, into) {
+    // minor * micros / 10^6 wholes of the other, scaled by both minor units.
+    return scale(m.minor, r.micros * into_minor, from_minor * per_unit, into)
+  }
+  if let r = find_rate(into, m.currency) {
+    // Quoted the other way: divide by the rate.
+    return scale(m.minor, per_unit * into_minor, r.micros * from_minor, into)
+  }
+  return NoRate
+}
+
+// What came out, in its smallest units, or the fallback.
+func minor_or(c: Converted, fallback: u64) -> u64 => if let Amount(x) = c { x.minor } else { fallback }
+
+export func convert_or(m: Money, into: Currency, fallback: u64) -> u64 => minor_or(convert(m, into), fallback)
+
+test "the same currency is the same amount" {
+  assert convert_or(Money(12345, Gbp), Gbp, 0) == 12345
+}
+
+test "a quoted rate, between currencies of two digits" {
+  assert convert_or(Money(10000, Usd), Eur, 0) == 9215 // $100.00 -> 92.15
+  assert convert_or(Money(1, Usd), Eur, 7) == 1        // 0.9215 cent -> 1
+  assert convert_or(Money(0, Usd), Gbp, 7) == 0
+  assert convert_or(Money(50, Eur), Gbp, 0) == 43      // 42.815 -> 43
+}
+
+test "currencies with no cents, and with fils" {
+  assert convert_or(Money(10000, Usd), Jpy, 0) == 15123 // 15123.4567 yen
+  assert convert_or(Money(10000, Usd), Kwd, 0) == 30765 // 30.765 dinars
+  assert convert_or(Money(1, Jpy), Usd, 0) == 1         // 0.66 cent
+  assert convert_or(Money(1000000, Jpy), Usd, 0) == 661224 // $6,612.2449...
+}
+
+test "the inverse of a quoted rate" {
+  // 15123 yen back to dollars is 99.9969...: it rounds to $100.00.
+  assert convert_or(Money(15123, Jpy), Usd, 0) == 10000
+  assert convert_or(Money(9215, Eur), Usd, 0) == 10000
+  assert convert_or(Money(30765, Kwd), Usd, 0) == 10000
+}
+
+test "an exact half goes to the even amount" {
+  assert minor_or(scale(25, 1, 2, Usd), 0) == 12 // 12.5
+  assert minor_or(scale(27, 1, 2, Usd), 0) == 14 // 13.5
+  assert minor_or(scale(26, 1, 2, Usd), 0) == 13
+}
+
+test "what can't be converted" {
+  assert if let NoRate = convert(Money(100, Jpy), Kwd) { true } else { false }
+  assert if let Overflow = convert(Money(18446744073709551615, Usd), Jpy) { true } else { false }
+  assert find_rate(Gbp, Eur) == none
+  assert find_rate(Eur, Gbp) != none
+}

@@ -1,0 +1,187 @@
+// Letter case, for ASCII: changing it in place, comparing without it, and
+// converting identifiers between snake_case, camelCase, PascalCase and
+// kebab-case.
+//
+// Bytes past ASCII are left as they are, so UTF-8 text passes through whole:
+// no byte of a multi-byte sequence is below 0x80, and none is ever taken for
+// a letter here.
+
+export func is_upper(c: u8) -> bool => c >= 'A' && c <= 'Z'
+export func is_lower(c: u8) -> bool => c >= 'a' && c <= 'z'
+export func is_alpha(c: u8) -> bool => is_upper(c) || is_lower(c)
+export func is_digit(c: u8) -> bool => c >= '0' && c <= '9'
+
+// The two cases differ in the one bit 0x20.
+export func upper(c: u8) -> u8 => if is_lower(c) { c - 0x20 } else { c }
+export func lower(c: u8) -> u8 => if is_upper(c) { c | 0x20 } else { c }
+
+// Each byte of s, changed by f, in place. One copy for each f, each a plain
+// loop with f's body called directly.
+func map_in_place(s: []mut u8, comptime f: (u8) -> u8) {
+  let p = s.ptr
+  for i in s.len { p[i] = f(p[i]) }
+}
+
+export func to_upper(s: []mut u8) { s.map_in_place(upper) }
+export func to_lower(s: []mut u8) { s.map_in_place(lower) }
+
+// Whether a and b are the same but for case.
+export func eq_fold(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  let other = b[..a.len]
+  for i, c in a {
+    return false when lower(c) != lower(other[i])
+  }
+  return true
+}
+
+// The order of a and b by bytes but for case: below 0 when a comes first,
+// 0 when they're equal, above 0 when b does. A prefix comes first.
+export func compare_fold(a: []u8, b: []u8) -> i32 {
+  for i, c in a {
+    let d = if let d = b[i] { d } else { return 1 }
+    let x = lower(c)
+    let y = lower(d)
+    return x as i32 - y as i32 when x != y
+  }
+  return if a.len < b.len { -1 } else { 0 }
+}
+
+// The first letter of each word upper case and the rest lower, in place: a
+// word begins after anything that is not a letter or a digit, or an
+// apostrophe, so "don't" stays one word.
+export func to_title(s: []mut u8) {
+  let p = s.ptr
+  let at_start = true
+  for i in s.len {
+    let c = p[i]
+    p[i] = if at_start { upper(c) } else { lower(c) }
+    at_start = !(is_alpha(c) || is_digit(c) || c == '\'')
+  }
+}
+
+// How an identifier's words are joined
+enum Style {
+  Snake    // words_like_this
+  Kebab    // words-like-this
+  Camel    // wordsLikeThis
+  Pascal   // WordsLikeThis
+}
+
+// Whether an upper-case letter at s[i] begins a new word: it does after a
+// lower-case letter or a digit, and where it begins a word after an acronym
+// ("HTTPServer" is HTTP and Server). The _ and - between words are found by
+// convert itself.
+func starts_word(s: []u8, i: u32) -> bool {
+  let c = s[i] ?? 0
+  return false when !is_upper(c) || i == 0
+  let before = s[i - 1] ?? 0
+  return true when is_lower(before) || is_digit(before)
+  return is_upper(before) && is_lower(s[i + 1] ?? 0)
+}
+
+// The identifier s in style, written into out: the bytes written, or 0 when
+// out is too short. Underscores and hyphens in s only separate words.
+export func convert(s: []u8, style: Style, out: []mut u8) -> (n: u32) {
+  n = 0
+  let words: u32 = 0      // the words written so far
+  let fresh = true        // the next letter begins a word
+  for i, c in s {
+    if c == '_' || c == '-' {
+      fresh = true
+      continue
+    }
+    if starts_word(s, i) { fresh = true }
+    // Pascal raises every word's first letter, Camel every one but the first
+    // word's, and the others lower everything and join words with a byte
+    let raise = false
+    if fresh {
+      fresh = false
+      words += 1
+      raise = if let Pascal = style { true } elif let Camel = style { words > 1 } else { false }
+      let joint: u8 = if let Snake = style { '_' } elif let Kebab = style { '-' } else { 0 }
+      if words > 1 && joint != 0 {
+        let p = if let p = &out[n] { p } else { return 0 }
+        p.* = joint
+        n += 1
+      }
+    }
+    let p = if let p = &out[n] { p } else { return 0 }
+    p.* = if raise { upper(c) } else { lower(c) }
+    n += 1
+  }
+}
+
+test "case" {
+  data buf = mut [0:u8; 64]
+
+  // s copied into buf, for changing in place
+  func copy(s: []u8) -> []mut u8 {
+    let room = buf[..s.len] ?? []
+    room[..] = s
+    return room
+  }
+
+  func as_style(s: []u8, style: Style) -> []u8 => buf[..convert(s, style, buf)] ?? ""
+
+  // Whether a and b are the same bytes, case and all
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  test "one byte" {
+    assert upper('a') == 'A' && upper('z') == 'Z' && upper('A') == 'A'
+    assert lower('Q') == 'q' && lower('1') == '1' && lower('@') == '@'
+    assert upper('{') == '{' && lower('[') == '['
+    assert upper(0xE9) == 0xE9
+  }
+
+  test "in place" {
+    let s = copy("Hello, Wörld 42")
+    to_upper(s)
+    assert same(s, "HELLO, WöRLD 42")
+    to_lower(s)
+    assert same(s, "hello, wörld 42")
+  }
+
+  test "comparing without case" {
+    assert eq_fold("Content-Type", "content-type")
+    assert !eq_fold("abc", "abd")
+    assert !eq_fold("abc", "ab")
+    assert eq_fold("", "")
+    assert !eq_fold("@", "`")        // 0x40 and 0x60 differ in 0x20 too, but are no letters
+    assert compare_fold("apple", "Banana") < 0
+    assert compare_fold("APPLE", "apple") == 0
+    assert compare_fold("apples", "apple") > 0
+    assert compare_fold("app", "apple") < 0
+    assert compare_fold("", "") == 0
+  }
+
+  test "title case" {
+    let s = copy("the QUICK brown-fox don't 2nd")
+    to_title(s)
+    // the apostrophe keeps don't one word, and 2nd is begun by its digit
+    assert same(s, "The Quick Brown-Fox Don't 2nd")
+  }
+
+  test "identifier styles" {
+    assert same(as_style("parse_http_request", Camel), "parseHttpRequest")
+    assert same(as_style("parse_http_request", Pascal), "ParseHttpRequest")
+    assert same(as_style("parseHTTPRequest", Snake), "parse_http_request")
+    assert same(as_style("HTTPServer", Kebab), "http-server")
+    assert same(as_style("my-var-name", Pascal), "MyVarName")
+    assert same(as_style("utf8Decoder", Snake), "utf8_decoder")
+    assert same(as_style("__private__", Camel), "private")
+    assert same(as_style("a__b", Kebab), "a-b")
+    assert same(as_style("", Snake), "")
+  }
+
+  test "a style that doesn't fit" {
+    assert convert("some_long_name", Camel, buf[..5]) == 0
+    assert convert("abc", Snake, buf[..3]) == 3
+  }
+}

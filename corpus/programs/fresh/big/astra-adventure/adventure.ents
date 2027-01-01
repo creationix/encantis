@@ -1,0 +1,1083 @@
+// The Last Crossing
+//
+// Call start() or load() to begin. A turn is a line of text in and a passage of text out.
+// The host can keep the eleven bytes returned by save() and pass them back to load() later.
+// No host services, allocator or clock are needed.
+
+export memory
+
+// The order of each table is part of the save format.
+type Room = brand u32#6
+type Item = brand u32#5
+type Door = brand u32#2
+type Direction = brand u32#6
+
+def jetty = 0 as Room
+def yard = 1 as Room
+def shed = 2 as Room
+def slip = 3 as Room
+def tower = 4 as Room
+def lantern = 5 as Room
+
+def brass = 0 as Item
+def iron = 1 as Item
+def lens = 2 as Item
+def oil = 3 as Item
+def note = 4 as Item
+
+def gate = 0 as Door
+def hatch = 1 as Door
+
+def north = 0 as Direction
+def south = 1 as Direction
+def east = 2 as Direction
+def west = 3 as Direction
+def up = 4 as Direction
+def down = 5 as Direction
+
+type Scene = (title: []u8, detail: []u8)
+data rooms: *[Room]Scene = [
+  Scene("Gull Rock", "Two short blasts. The last ferry is feeling its way through the fog. The lighthouse is dark."),
+  Scene("Keeper's yard", "The tower stands north. A rope walk runs west to a shed and east to the slip."),
+  Scene("Net shed", "The nets drip steadily into a row of enamel cups."),
+  Scene("Boat slip", "A single live coal glows in the boatman's pipe. The ferry sounds again."),
+  Scene("Clock room", "A little iron stair winds up around the stopped clock."),
+  Scene("Lantern room", "The pilot still burns. A plate reads FIT LENS AND ADD OIL BEFORE LIGHTING."),
+]
+
+type Object = (name: []u8, home: Room, detail: []u8)
+data objects: *[Item]Object = [
+  Object("brass key", shed, "A brass key stamped GATE. Green salt fills the letters."),
+  Object("iron key", tower, "An iron key on a tag shaped like the hatch."),
+  Object("lens", jetty, "The spare lens. Each ring holds a tiny upside-down ferry."),
+  Object("oil", slip, "A sealed tin of lamp oil."),
+  Object("note", jetty, "Keeper's note — Brass in the shed. Oil by the boats. Take the spare lens up with you."),
+]
+
+type Lock = (name: []u8, key: Item, hint: []u8, opening: []u8)
+data doors: *[Door]Lock = [
+  Lock("gate", brass, "The gate needs the brass key.", "The key turns. The gate swings out."),
+  Lock("hatch", iron, "The hatch needs the iron key.", "The key turns. The hatch lifts on a counterweight."),
+]
+
+// Each passage appears once. Both approaches see the same lock.
+enum Barrier { Free, Bolted(Door) }
+type Passage = (start: Room, way: Direction, end: Room, barrier: Barrier)
+data paths = [
+  Passage(jetty, north, yard, Free),
+  Passage(yard, west, shed, Free),
+  Passage(yard, east, slip, Free),
+  Passage(yard, north, tower, Bolted(gate)),
+  Passage(tower, up, lantern, Bolted(hatch)),
+]
+
+data bearings: *[Direction][]u8 = ["north", "south", "east", "west", "up", "down"]
+data opposite: *[Direction]Direction = [south, north, west, east, down, up]
+
+type Exit = (way: Direction, dest: Room, barrier: Barrier)
+enum Route { Wall, Through(Exit) }
+
+func from_room(p: *Passage, here: Room) -> Route {
+  return Through(Exit(p.way, p.end, p.barrier)) when here == p.start
+  return Through(Exit(opposite[p.way], p.start, p.barrier)) when here == p.end
+  return Wall
+}
+
+func route(here: Room, way: Direction) -> Route {
+  for &p in paths {
+    if let Through(exit) = p.from_room(here) {
+      return Through(exit) when exit.way == way
+    }
+  }
+  return Wall
+}
+
+func nearby(here: Room, door: Door) -> bool {
+  for &p in paths {
+    if let Bolted(id) = p.barrier {
+      return true when id == door && (here == p.start || here == p.end)
+    }
+  }
+  return false
+}
+
+// A portable object is in just one place. Two more codes after the room
+// numbers stand for the player's hands and the inside of the beacon.
+type Place = u8#8
+def hands = 6
+def fitted = 7
+def capacity = 2
+
+func floor_of(room: Room) -> Place => room as u32#6
+
+type State = (here: Room, place: [Item]Place, opened: [Door]bool, lit: bool)
+data game: *mut State = mut (jetty, [0; 5], [false; 2], false)
+data previous: *mut State = mut (jetty, [0; 5], [false; 2], false)
+global can_undo = false
+
+func carrying(g: *State) -> (count: u32) {
+  count = 0
+  for place in g.place {
+    if place == hands { count += 1 }
+  }
+}
+
+func visible(g: *State, id: Item) -> bool {
+  let place = g.place[id]
+  return place == hands || place == g.here.floor_of() || (place == fitted && g.here == lantern)
+}
+
+// Vocabulary. A word borrows its bytes from the command. Only the comparison
+// folds case, so a failed parse leaves even the spelling of the input intact.
+def max_line = 96
+
+func exact(c: u8) -> u8 => c
+func lower(c: u8) -> u8 => if c >= 'A' && c <= 'Z' { c + ('a' - 'A') } else { c }
+
+func same(comptime T: eq, a: []T, b: []T, comptime fold: (T) -> T) -> bool {
+  return false when a.len != b.len
+  let other = b[..a.len]
+  for i, x in a {
+    return false when fold(x) != fold(other[i])
+  }
+  return true
+}
+
+func blank(c: u8) -> bool => c == ' ' || c == '\t' || c == '\r' || c == '\n'
+
+func word(line: []u8) -> (text: []u8, rest: []u8) {
+  while line.len > 0 && blank(line[0]) {
+    line = line[1..]
+  }
+  for i, c in line {
+    return (line[..i], line[i..]) when blank(c)
+  }
+  return (line, "")
+}
+
+func Word(comptime T: type) -> type => (name: []u8, alias: []u8, meaning: T)
+
+func lookup(comptime n: u32, comptime T: type, table: *[n]Word(T), text: []u8) -> ?*Word(T) {
+  for &entry in table {
+    if same(text, entry.name, lower) || same(text, entry.alias, lower) {
+      return entry
+    }
+  }
+  return none
+}
+
+enum Noun { Thing(Item), Key, Doorway(Door), Beacon }
+enum Action { Take, Drop, Study, Open, Use, Light }
+enum Command {
+  Look, Inventory, Help, Undo
+  Travel(Direction)
+  Act(Action, Noun)
+  Mistake([]u8)
+}
+enum Verb { Alone(Command), Walk, Transitive(Action) }
+
+type Compass = Word(Direction)
+data directions = [
+  Compass("north", "n", north), Compass("south", "s", south),
+  Compass("east", "e", east), Compass("west", "w", west),
+  Compass("up", "u", up), Compass("down", "d", down),
+]
+
+type Name = Word(Noun)
+data nouns = [
+  Name("brass", "gold", Thing(brass)), Name("iron", "black", Thing(iron)),
+  Name("key", "keys", Key), Name("lens", "glass", Thing(lens)),
+  Name("oil", "fuel", Thing(oil)), Name("note", "letter", Thing(note)),
+  Name("gate", "grille", Doorway(gate)), Name("hatch", "trapdoor", Doorway(hatch)),
+  Name("beacon", "lamp", Beacon),
+]
+
+type Keyword = Word(Verb)
+data verbs = [
+  Keyword("look", "l", Alone(Look)), Keyword("inventory", "i", Alone(Inventory)),
+  Keyword("help", "?", Alone(Help)), Keyword("undo", "back", Alone(Undo)),
+  Keyword("go", "walk", Walk),
+  Keyword("take", "get", Transitive(Take)), Keyword("drop", "leave", Transitive(Drop)),
+  Keyword("examine", "x", Transitive(Study)), Keyword("read", "inspect", Transitive(Study)),
+  Keyword("open", "unlock", Transitive(Open)), Keyword("use", "fit", Transitive(Use)),
+  Keyword("add", "pour", Transitive(Use)), Keyword("light", "ignite", Transitive(Light)),
+]
+
+func parse(line: []u8) -> Command {
+  return Mistake("That line is too long.") when line.len > max_line
+  let (first, tail) = word(line)
+  return Mistake("Try HELP for commands.") when first.len == 0
+  let (second, end) = word(tail)
+  return Mistake("Use at most two words.") when word(end).text.len != 0
+  if let way = directions.lookup(first) {
+    return Mistake("Give just one direction.") when second.len != 0
+    return Travel(way.meaning)
+  }
+  let found = verbs.lookup(first)
+  return Mistake("Unknown verb.") when found == none
+  let verb = found.meaning
+  if let Alone(cmd) = verb {
+    return Mistake("That verb takes no object.") when second.len != 0
+    return cmd
+  } elif let Walk = verb {
+    if let way = directions.lookup(second) { return Travel(way.meaning) }
+    return Mistake("Which direction?")
+  } elif let Transitive(action) = verb {
+    return Mistake("Name an object.") when second.len == 0
+    if let what = nouns.lookup(second) { return Act(action, what.meaning) }
+    return Mistake("Unknown object.")
+  }
+}
+
+// Only an arrival or a successful action spends the player's one undo.
+// Asking for help, examining the scenery and making mistakes are free.
+enum Effect { Reply([]u8), Changed([]u8), Arrived }
+
+func travel(g: *mut State, way: Direction) -> Effect {
+  if let Through(exit) = g.here.route(way) {
+    if let Bolted(id) = exit.barrier {
+      return Reply(doors[id].hint) when !g.opened[id]
+    }
+    g.here = exit.dest
+    return Arrived
+  }
+  return Reply("There is no way through.")
+}
+
+func unlock(g: *mut State, id: Door) -> Effect {
+  return Reply("It is already open.") when g.opened[id]
+  let lock = &doors[id]
+  return Reply(lock.hint) when g.place[lock.key] != hands
+  g.opened[id] = true
+  return Changed(lock.opening)
+}
+
+func at_door(g: *mut State, action: Action, id: Door) -> Effect {
+  return Reply("No such door here.") when !g.here.nearby(id)
+  if let Open = action { return g.unlock(id) }
+  if let Study = action {
+    return Reply("It stands open.") when g.opened[id]
+    return Reply(doors[id].hint)
+  }
+  return Reply("Try OPEN or EXAMINE.")
+}
+
+func missing(g: *State) -> ?[]u8 {
+  return "The lens mount is empty." when g.place[lens] != fitted
+  return "The reservoir is dry." when g.place[oil] != fitted
+  return none
+}
+
+func beacon_status(g: *State) -> []u8 {
+  return "The beam is sweeping the channel." when g.lit
+  return g.missing() ?? "The beacon is ready. LIGHT BEACON."
+}
+
+func ignite(g: *mut State) -> Effect {
+  if let reason = g.missing() { return Reply(reason) }
+  g.lit = true
+  return Changed("The light catches. A white arc finds the bow of the ferry. One long blast in reply. Safe home!")
+}
+
+func at_beacon(g: *mut State, action: Action) -> Effect {
+  return Reply("The beacon is at the top of the tower.") when g.here != lantern
+  if let Study = action { return Reply(g.beacon_status()) }
+  if let Light = action { return g.ignite() }
+  if let Use = action { return g.ignite() }
+  return Reply("The beacon is bolted to the floor.")
+}
+
+func use_item(g: *mut State, id: Item) -> Effect {
+  return Reply("Take it first.") when g.place[id] != hands
+  for door, &lock in doors {
+    if lock.key == id {
+      return Reply("That key fits nothing here.") when !g.here.nearby(door)
+      return g.unlock(door)
+    }
+  }
+  return Reply(objects[note].detail) when id == note
+  return Reply("Use that in the lantern room.") when g.here != lantern
+  g.place[id] = fitted
+  return Changed("The lens clicks into its cradle.") when id == lens
+  return Changed("Oil glugs into the reservoir.")
+}
+
+func handle(g: *mut State, action: Action, id: Item) -> Effect {
+  return Reply("You cannot see that here.") when !g.visible(id)
+  if let Study = action { return Reply(objects[id].detail) }
+  return Reply("It is part of the beacon now.") when g.place[id] == fitted
+  if let Take = action {
+    return Reply("You have it already.") when g.place[id] == hands
+    return Reply("Both hands are full.") when g.carrying() == capacity
+    g.place[id] = hands
+    return Changed("Taken.")
+  } elif let Drop = action {
+    return Reply("You are not carrying it.") when g.place[id] != hands
+    g.place[id] = g.here.floor_of()
+    return Changed("Dropped.")
+  } elif let Use = action {
+    return g.use_item(id)
+  }
+  return Reply("Try USE instead.")
+}
+
+// Two keys in sight can still have an unambiguous reading. If one is
+// carried, TAKE means the other one, DROP and USE mean the one in hand.
+func key_action(g: *mut State, action: Action) -> Effect {
+  let see_brass = g.visible(brass)
+  let see_iron = g.visible(iron)
+  return Reply("There is no key here.") when !see_brass && !see_iron
+  return g.handle(action, brass) when !see_iron
+  return g.handle(action, iron) when !see_brass
+  let have_brass = g.place[brass] == hands
+  if have_brass != (g.place[iron] == hands) {
+    let held = if have_brass { brass } else { iron }
+    let loose = if have_brass { iron } else { brass }
+    if let Take = action { return g.handle(action, loose) }
+    if let Drop = action { return g.handle(action, held) }
+    if let Use = action { return g.handle(action, held) }
+  }
+  return Reply("Which key? Say BRASS or IRON.")
+}
+
+func act(g: *mut State, action: Action, noun: Noun) -> Effect {
+  if let Thing(id) = noun {
+    return g.handle(action, id)
+  } elif let Key = noun {
+    return g.key_action(action)
+  } elif let Doorway(id) = noun {
+    return g.at_door(action, id)
+  } elif let Beacon = noun {
+    return g.at_beacon(action)
+  }
+}
+
+// A response is assembled in a single buffer. Its size depends on the
+// authored text alone. Even a room with every object and exit fits.
+def page_size = 512
+data page = mut [0:u8; page_size]
+global used: u32#(page_size + 1) = 0
+
+func write(text: []u8) {
+  let at = used
+  let end = at + text.len
+  assert end >= at && end <= page_size
+  page[at..end] = text
+  used = end
+}
+
+func line(text: []u8) {
+  write(text)
+  write("\n")
+}
+
+func list_items(g: *State, place: Place, heading: []u8) {
+  write(heading)
+  let empty = true
+  for id, &obj in objects {
+    continue when g.place[id] != place
+    if !empty { write(", ") }
+    write(obj.name)
+    empty = false
+  }
+  if empty { write("nothing") }
+  line(".")
+}
+
+func show_exit(g: *State, exit: Exit) {
+  write("  ")
+  write(bearings[exit.way])
+  if let Bolted(id) = exit.barrier {
+    write(" (")
+    defer write(")")
+    write(doors[id].name)
+    if g.opened[id] { write(" open") } else { write(" locked") }
+  }
+}
+
+func describe(g: *State) {
+  let scene = &rooms[g.here]
+  line(scene.title)
+  line(scene.detail)
+  if g.here == lantern { line(g.beacon_status()) }
+  g.list_items(g.here.floor_of(), "Here you see ")
+  write("Exits")
+  for &p in paths {
+    if let Through(exit) = p.from_room(g.here) { g.show_exit(exit) }
+  }
+  write("\n")
+}
+
+func remember(before: State, effect: Effect) {
+  if let Reply(text) = effect {
+    line(text)
+    return
+  }
+  previous.* = before
+  can_undo = true
+  if let Changed(text) = effect { line(text) } else { game.describe() }
+}
+
+func undo() {
+  if !can_undo {
+    line("Nothing to undo.")
+    return
+  }
+  game.* = previous.*
+  can_undo = false
+  line("Undone.")
+  game.describe()
+}
+
+func execute(cmd: Command) {
+  if let Mistake(reason) = cmd {
+    line(reason)
+  } elif let Look = cmd {
+    game.describe()
+  } elif let Inventory = cmd {
+    game.list_items(hands, "You carry ")
+  } elif let Help = cmd {
+    line("LOOK, INVENTORY, UNDO. Walk N S E W U D or GO NORTH.")
+    line("TAKE, DROP, EXAMINE, OPEN, USE or LIGHT and one word.")
+    line("Call the keys BRASS and IRON. USE LENS and USE OIL upstairs, then LIGHT BEACON.")
+  } elif let Undo = cmd {
+    undo()
+  } elif game.lit {
+    line("The ferry is safe. Your watch is over.")
+  } elif let Travel(way) = cmd {
+    let before = game.*
+    remember(before, game.travel(way))
+  } elif let Act(action, noun) = cmd {
+    let before = game.*
+    remember(before, game.act(action, noun))
+  }
+}
+
+// The host writes a line (or a saved game) into buffer(). Copy out the
+// returned text before the next play() or start().
+data input = mut [0:u8; max_line]
+export func buffer() -> []mut u8 => input
+
+export func play(text: []u8) -> []u8 {
+  used = 0
+  execute(parse(text))
+  return page[..used]
+}
+
+export func start() -> []u8 {
+  game.here = jetty
+  for id, &obj in objects { game.place[id] = obj.home.floor_of() }
+  game.opened[..] = false
+  game.lit = false
+  can_undo = false
+  return play("look")
+}
+
+export func won() -> bool => game.lit
+
+// Save version 1, one byte per field
+//   G L version room flags brass iron lens oil note CRC
+// Flags 0 and 1 mean gate and hatch open. Bit 2 means the beacon is lit.
+// Undo belongs to the session, so a successful load starts a new history.
+def save_size = 11
+data record = mut [0:u8; save_size]
+
+// CRC-8/SMBUS, most significant bit first, initial remainder zero.
+func crc8(bytes: []u8) -> (crc: u8) {
+  crc = 0
+  for b in bytes {
+    crc ^= b
+    for _ in 8 {
+      crc = if crc & 0x80 != 0 { (crc << 1) ^ 0x07 } else { crc << 1 }
+    }
+  }
+}
+
+export func save() -> []u8 {
+  record[..3] = x"47 4c 01"
+  record[3] = game.here as u32#6
+  record[4] = game.opened[gate] as u8 | (game.opened[hatch] as u8 << 1) | (game.lit as u8 << 2)
+  for id, place in game.place {
+    record[5 + (id as u32#5)] = place
+  }
+  record[10] = crc8(record[..10])
+  return record
+}
+
+// Until the gate opens nothing can have crossed it, even a dropped
+// object. The iron key starts on the far side. Nothing starts upstairs.
+func possible(g: *State) -> bool {
+  return false when g.carrying() > capacity
+  if !g.opened[gate] {
+    return false when g.opened[hatch] || g.here == tower || g.place[iron] != tower.floor_of()
+    for id, place in g.place {
+      return false when id != iron && place == tower.floor_of()
+    }
+  }
+  if !g.opened[hatch] {
+    return false when g.here == lantern
+    for place in g.place {
+      return false when place == lantern.floor_of() || place == fitted
+    }
+  }
+  for id, place in g.place {
+    return false when place == fitted && id != lens && id != oil
+  }
+  if g.lit {
+    return g.here == lantern && g.missing() == none
+  }
+  return true
+}
+
+data candidate: *mut State = mut (jetty, [0; 5], [false; 2], false)
+
+export func load(bytes: []u8) -> bool {
+  return false when bytes.len != save_size
+  return false when !same(bytes[..2], "GL", exact) || bytes[2] != 1
+  return false when bytes[10] != crc8(bytes[..10])
+  let room = bytes[3]
+  let flags = bytes[4]
+  return false when room >= rooms.len || flags >= 8
+  candidate.here = room as Room
+  candidate.opened[gate] = flags & 1 != 0
+  candidate.opened[hatch] = flags & 2 != 0
+  candidate.lit = flags & 4 != 0
+  for id, _ in candidate.place {
+    let place = bytes[5 + (id as u32#5)]
+    return false when place > fitted
+    candidate.place[id] = place
+  }
+  return false when !candidate.possible()
+  game.* = candidate.*
+  can_undo = false
+  return true
+}
+
+test "The Last Crossing" {
+  func equals(a: []u8, b: []u8) -> bool => same(a, b, exact)
+  func answers(command: []u8, expected: []u8) -> bool => equals(play(command), expected)
+
+  // Check each move by the first line the player sees.
+  func arrives(command: []u8, title: []u8) -> bool {
+    let response = play(command)
+    for i, c in response {
+      return equals(response[..i], title) when c == '\n'
+    }
+    return false
+  }
+
+  data ending = "The light catches. A white arc finds the bow of the ferry. One long blast in reply. Safe home!\n"
+  data fresh = x"47 4c 01 00 00 02 04 00 03 00 d1"
+  data halfway = x"47 4c 01 05 03 01 04 07 03 00 b0"
+  data finished = x"47 4c 01 05 07 01 04 07 07 00 40"
+
+  test "a whole watch, interrupted and resumed" {
+    assert equals(start(), "Gull Rock\nTwo short blasts. The last ferry is feeling its way through the fog. The lighthouse is dark.\nHere you see lens, note.\nExits  north\n")
+    assert !won()
+    assert answers("read note", "Keeper's note — Brass in the shed. Oil by the boats. Take the spare lens up with you.\n")
+    assert answers("get glass", "Taken.\n")
+    assert answers("go north", "Keeper's yard\nThe tower stands north. A rope walk runs west to a shed and east to the slip.\nHere you see nothing.\nExits  south  west  east  north (gate locked)\n")
+    assert answers("n", "The gate needs the brass key.\n")
+    assert arrives("walk w", "Net shed")
+    assert answers("take key", "Taken.\n")
+    assert answers("i", "You carry brass key, lens.\n")
+    assert arrives("east", "Keeper's yard")
+    assert answers("unlock grille", "The key turns. The gate swings out.\n")
+    assert answers("leave gold", "Dropped.\n")
+    assert answers("n", "Clock room\nA little iron stair winds up around the stopped clock.\nHere you see iron key.\nExits  south (gate open)  up (hatch locked)\n")
+    assert answers("u", "The hatch needs the iron key.\n")
+    assert answers("get key", "Taken.\n")
+    assert answers("use iron", "The key turns. The hatch lifts on a counterweight.\n")
+    assert answers("drop key", "Dropped.\n")
+    assert arrives("up", "Lantern room")
+    assert answers("light lamp", "The lens mount is empty.\n")
+    assert answers("fit lens", "The lens clicks into its cradle.\n")
+    assert answers("light beacon", "The reservoir is dry.\n")
+    assert !won()
+
+    data checkpoint = mut [0:u8; save_size]
+    checkpoint[..] = save()
+    assert equals(checkpoint, halfway)
+    start()
+    assert equals(save(), fresh)
+    assert load(checkpoint)
+    assert answers("undo", "Nothing to undo.\n")
+    assert answers("look", "Lantern room\nThe pilot still burns. A plate reads FIT LENS AND ADD OIL BEFORE LIGHTING.\nThe reservoir is dry.\nHere you see nothing.\nExits  down (hatch open)\n")
+    assert answers("take lens", "It is part of the beacon now.\n")
+    assert arrives("down", "Clock room")
+    assert answers("x glass", "You cannot see that here.\n")
+    assert arrives("s", "Keeper's yard")
+    assert arrives("e", "Boat slip")
+    assert answers("get fuel", "Taken.\n")
+    assert arrives("w", "Keeper's yard")
+    assert arrives("north", "Clock room")
+    assert arrives("u", "Lantern room")
+    assert answers("use oil", "Oil glugs into the reservoir.\n")
+    assert answers("inspect lamp", "The beacon is ready. LIGHT BEACON.\n")
+    assert !won()
+    assert answers("light beacon", ending)
+    assert won()
+    assert equals(save(), finished)
+    assert answers("d", "The ferry is safe. Your watch is over.\n")
+    assert answers("drop lens", "The ferry is safe. Your watch is over.\n")
+    assert answers("i", "You carry nothing.\n")
+    assert answers("l", "Lantern room\nThe pilot still burns. A plate reads FIT LENS AND ADD OIL BEFORE LIGHTING.\nThe beam is sweeping the channel.\nHere you see nothing.\nExits  down (hatch open)\n")
+    assert arrives("back", "Undone.")
+    assert !won()
+    assert answers("use lamp", ending)
+    assert won()
+    start()
+    assert !won()
+    assert load(finished)
+    assert won()
+    assert equals(save(), finished)
+  }
+
+  test "words and command limits" {
+    start()
+    assert answers("", "Try HELP for commands.\n")
+    assert answers(" \t\r\n ", "Try HELP for commands.\n")
+    assert answers("float", "Unknown verb.\n")
+    assert answers("loo", "Unknown verb.\n")
+    assert answers("take", "Name an object.\n")
+    assert answers("drop \t", "Name an object.\n")
+    assert answers("take lens!", "Unknown object.\n")
+    assert answers(x"67 65 74 20 6f 69 6c 00", "Unknown object.\n")
+    assert answers(x"ff 00 0a", "Unknown verb.\n")
+    assert answers("walk", "Which direction?\n")
+    assert answers("go note", "Which direction?\n")
+    assert answers("look up", "That verb takes no object.\n")
+    assert answers("n s", "Give just one direction.\n")
+    assert answers("  get  the lens ", "Use at most two words.\n")
+    assert answers("take lens\ndrop", "Use at most two words.\n")
+    assert answers("?", "LOOK, INVENTORY, UNDO. Walk N S E W U D or GO NORTH.\nTAKE, DROP, EXAMINE, OPEN, USE or LIGHT and one word.\nCall the keys BRASS and IRON. USE LENS and USE OIL upstairs, then LIGHT BEACON.\n")
+    assert equals(save(), fresh)
+
+    data long = mut [32:u8; max_line + 1]
+    long[..9] = "take lens"
+    assert answers(long, "That line is too long.\n")
+    assert equals(save(), fresh)
+    let buf = buffer()
+    assert buf.len == max_line
+    buf[..] = ' '
+    buf[..4] = "TaKe"
+    buf[92..96] = "LeNs"
+    assert answers(buf, "Taken.\n")
+    assert equals(buf[92..96], "LeNs")
+    assert answers("  LEaVe\t\r GlASs  \n", "Dropped.\n")
+    assert equals(save(), fresh)
+    assert arrives("\tWaLK\nN\r", "Keeper's yard")
+  }
+
+  test "objects, visibility and full hands" {
+    start()
+    assert answers("inventory", "You carry nothing.\n")
+    assert answers("take oil", "You cannot see that here.\n")
+    assert answers("get key", "There is no key here.\n")
+    assert answers("drop lens", "You are not carrying it.\n")
+    assert answers("use lens", "Take it first.\n")
+    assert answers("light oil", "You cannot see that here.\n")
+    assert answers("open letter", "Try USE instead.\n")
+    assert answers("x beacon", "The beacon is at the top of the tower.\n")
+    assert answers("get letter", "Taken.\n")
+    assert answers("use note", "Keeper's note — Brass in the shed. Oil by the boats. Take the spare lens up with you.\n")
+    assert answers("take lens", "Taken.\n")
+    assert answers("take lens", "You have it already.\n")
+    assert answers("use glass", "Use that in the lantern room.\n")
+    assert answers("i", "You carry lens, note.\n")
+    assert arrives("n", "Keeper's yard")
+    assert arrives("e", "Boat slip")
+    assert answers("get oil", "Both hands are full.\n")
+    assert answers("x oil", "A sealed tin of lamp oil.\n")
+    assert answers("drop note", "Dropped.\n")
+    assert answers("take oil", "Taken.\n")
+    assert answers("i", "You carry lens, oil.\n")
+    assert arrives("w", "Keeper's yard")
+    assert answers("take letter", "You cannot see that here.\n")
+    assert arrives("e", "Boat slip")
+    assert answers("drop oil", "Dropped.\n")
+    assert answers("get note", "Taken.\n")
+  }
+
+  test "doors share a bolt and require the right key in hand" {
+    start()
+    assert answers("w", "There is no way through.\n")
+    assert answers("open gate", "No such door here.\n")
+    assert arrives("n", "Keeper's yard")
+    assert answers("take gate", "Try OPEN or EXAMINE.\n")
+    assert answers("examine gate", "The gate needs the brass key.\n")
+    assert answers("open gate", "The gate needs the brass key.\n")
+    assert arrives("west", "Net shed")
+    assert answers("get brass", "Taken.\n")
+    assert answers("x key", "A brass key stamped GATE. Green salt fills the letters.\n")
+    assert answers("use brass", "That key fits nothing here.\n")
+    assert arrives("east", "Keeper's yard")
+    assert answers("drop brass", "Dropped.\n")
+    assert answers("open gate", "The gate needs the brass key.\n")
+    assert answers("take keys", "Taken.\n")
+    assert answers("use key", "The key turns. The gate swings out.\n")
+    assert answers("open gate", "It is already open.\n")
+    assert arrives("north", "Clock room")
+    assert answers("x gate", "It stands open.\n")
+    assert answers("open trapdoor", "The hatch needs the iron key.\n")
+    assert answers("use brass", "It is already open.\n")
+    assert answers("inspect black", "An iron key on a tag shaped like the hatch.\n")
+    assert answers("x key", "Which key? Say BRASS or IRON.\n")
+    assert answers("use key", "It is already open.\n")
+    assert answers("take key", "Taken.\n")
+    assert answers("drop key", "Which key? Say BRASS or IRON.\n")
+    assert answers("leave brass", "Dropped.\n")
+    assert answers("use key", "The key turns. The hatch lifts on a counterweight.\n")
+    assert answers("drop key", "Dropped.\n")
+    assert answers("take key", "Which key? Say BRASS or IRON.\n")
+    assert answers("get iron", "Taken.\n")
+    assert answers("get key", "Taken.\n")
+    assert answers("i", "You carry brass key, iron key.\n")
+    assert arrives("up", "Lantern room")
+    assert answers("open hatch", "It is already open.\n")
+    assert answers("open gate", "No such door here.\n")
+    assert answers("take lamp", "The beacon is bolted to the floor.\n")
+    assert arrives("d", "Clock room")
+    assert arrives("south", "Keeper's yard")
+  }
+
+  test "undo remembers a change across questions and mistakes" {
+    start()
+    assert answers("undo", "Nothing to undo.\n")
+    assert answers("take lens", "Taken.\n")
+    assert answers("i", "You carry lens.\n")
+    assert answers("take glass", "You have it already.\n")
+    assert answers("xyzzy", "Unknown verb.\n")
+    assert arrives("undo", "Undone.")
+    assert equals(save(), fresh)
+    assert answers("undo", "Nothing to undo.\n")
+    assert arrives("n", "Keeper's yard")
+    assert arrives("undo", "Undone.")
+    assert equals(save(), fresh)
+    assert arrives("n", "Keeper's yard")
+    assert arrives("w", "Net shed")
+    assert answers("take key", "Taken.\n")
+    assert arrives("e", "Keeper's yard")
+    assert answers("open gate", "The key turns. The gate swings out.\n")
+    assert arrives("undo", "Undone.")
+    assert answers("n", "The gate needs the brass key.\n")
+    assert answers("i", "You carry brass key.\n")
+    assert answers("drop key", "Dropped.\n")
+    assert arrives("undo", "Undone.")
+    assert answers("i", "You carry brass key.\n")
+    assert answers("drop key", "Dropped.\n")
+    start()
+    assert answers("undo", "Nothing to undo.\n")
+    assert equals(save(), fresh)
+  }
+
+  test "either order works upstairs" {
+    // Both parts in hand, both keys left in their original rooms.
+    assert load(x"47 4c 01 05 03 02 04 06 06 00 3c")
+    assert answers("x lamp", "The lens mount is empty.\n")
+    assert answers("add oil", "Oil glugs into the reservoir.\n")
+    assert arrives("undo", "Undone.")
+    assert answers("pour fuel", "Oil glugs into the reservoir.\n")
+    assert arrives("undo", "Undone.")
+    assert answers("fit fuel", "Oil glugs into the reservoir.\n")
+    assert answers("use lamp", "The lens mount is empty.\n")
+    assert answers("use oil", "It is part of the beacon now.\n")
+    assert answers("use glass", "The lens clicks into its cradle.\n")
+    assert answers("x lens", "The spare lens. Each ring holds a tiny upside-down ferry.\n")
+    assert arrives("undo", "Undone.")
+    assert answers("i", "You carry lens.\n")
+    assert answers("use lens", "The lens clicks into its cradle.\n")
+    assert answers("ignite lamp", ending)
+    assert won()
+  }
+
+  test "a full floor and four exits" {
+    assert load(x"47 4c 01 01 03 01 01 01 01 01 db")
+    assert answers("look", "Keeper's yard\nThe tower stands north. A rope walk runs west to a shed and east to the slip.\nHere you see brass key, iron key, lens, oil, note.\nExits  south  west  east  north (gate open)\n")
+    assert answers("i", "You carry nothing.\n")
+  }
+
+  test "the map has one way back for every way out" {
+    for room, scene in rooms {
+      assert scene.title.len > 0 && scene.detail.len > 0
+      for dir, name in bearings {
+        let reverse = opposite[dir]
+        assert opposite[reverse] == dir
+        assert if let Travel(way) = parse(name) { way == dir } else { false }
+        let count = 0
+        for &passage in paths {
+          if let Through(exit) = passage.from_room(room) {
+            if exit.way == dir { count += 1 }
+          }
+        }
+        let path = room.route(dir)
+        if let Through(exit) = path {
+          assert count == 1
+          let back = exit.dest.route(reverse)
+          assert if let Through(other) = back { other.dest == room } else { false }
+          if let Bolted(id) = exit.barrier {
+            assert room.nearby(id) && exit.dest.nearby(id)
+          }
+        } elif let Wall = path {
+          assert count == 0
+        }
+      }
+    }
+  }
+
+  test "CRC check value and fixed save bytes" {
+    assert crc8("") == 0
+    assert crc8("123456789") == 0xf4
+    start()
+    assert equals(save(), fresh)
+    assert answers("take lens", "Taken.\n")
+    let buf = buffer()
+    assert buf.len >= save_size
+    buf[..save_size] = halfway
+    assert load(buf[..save_size])
+    assert answers("undo", "Nothing to undo.\n")
+    assert equals(save(), halfway)
+    assert load(save())
+    assert equals(save(), halfway)
+    // A zero checksum is a valid last byte, even at the host boundary.
+    data zero_crc = x"47 4c 01 05 03 02 04 00 03 00 00"
+    assert load(zero_crc)
+    assert equals(save(), zero_crc)
+  }
+
+  test "all short saves, trailing data and every single bit change" {
+    start()
+    play("get note")
+    data baseline = mut [0:u8; save_size]
+    baseline[..] = save()
+    for n in save_size { assert !load(halfway[..n]) }
+    data extra = mut [0:u8; save_size + 1]
+    extra[..save_size] = halfway
+    assert !load(extra)
+    data broken = mut [0:u8; save_size]
+    for i in save_size {
+      for bit in 8 {
+        broken[..] = halfway
+        broken[i] ^= 1:u8 << bit
+        assert !load(broken)
+        assert equals(save(), baseline)
+      }
+    }
+    assert arrives("undo", "Undone.")
+    assert equals(save(), fresh)
+  }
+
+  // Recompute the checksum so that these cases reach the format and
+  // story checks. The last column of the body is the note's location.
+  test "impossible saves leave the game and undo intact" {
+    data bad: *[19][10]u8 = [
+      x"67 4c 01 00 00 02 04 00 03 00",  // magic is case sensitive
+      x"47 00 01 00 00 02 04 00 03 00",
+      x"47 4c 02 00 00 02 04 00 03 00",  // version
+      x"47 4c 01 06 00 02 04 00 03 00",  // bad room
+      x"47 4c 01 00 08 02 04 00 03 00",  // unknown flag
+      x"47 4c 01 00 00 08 04 00 03 00",  // bad first place
+      x"47 4c 01 00 00 02 04 00 03 ff",  // bad last place
+      x"47 4c 01 00 00 06 04 06 03 06",  // three hands
+      x"47 4c 01 00 02 02 04 00 03 00",  // hatch without gate
+      x"47 4c 01 04 00 02 04 00 03 00",  // player behind gate
+      x"47 4c 01 00 00 02 06 00 03 00",  // iron key escaped
+      x"47 4c 01 00 00 02 04 04 03 00",  // lens behind gate
+      x"47 4c 01 05 01 02 04 00 03 00",  // player above closed hatch
+      x"47 4c 01 04 01 02 04 00 05 00",  // oil above closed hatch
+      x"47 4c 01 04 01 02 04 07 03 00",  // installed through hatch
+      x"47 4c 01 05 03 07 04 00 03 00",  // key installed
+      x"47 4c 01 04 07 02 04 07 07 00",  // walked away after winning
+      x"47 4c 01 05 07 02 04 00 07 00",  // lit without lens
+      x"47 4c 01 05 07 02 04 07 03 00",  // lit without oil
+    ]
+    assert load(halfway)
+    assert arrives("d", "Clock room")
+    data prior = mut [0:u8; save_size]
+    prior[..] = save()
+    data trial = mut [0:u8; save_size]
+    for &body in bad {
+      trial[..10] = body
+      trial[10] = crc8(body)
+      assert !load(trial)
+      assert equals(save(), prior)
+    }
+    assert arrives("undo", "Undone.")
+    assert equals(save(), halfway)
+  }
+
+  // Count the legal states two ways. With r accessible rooms and m
+  // portable objects, pick 0, 1 or 2 to carry and distribute the rest.
+  // Above the hatch, either, both or neither of the two parts can be fitted.
+  func arrangements(r: u32, m: u32) -> u32 {
+    let rest: u32 = 1
+    for _ in m - 2 { rest *= r }
+    return rest * (r * r + m * r + m * (m - 1) / 2)
+  }
+
+  test "count all legal positions by lock and beacon flags" {
+    data counts = mut [0:u32; 8]
+    counts[..] = 0
+    for flags in 8 {
+      candidate.opened[gate] = flags & 1 != 0
+      candidate.opened[hatch] = flags & 2 != 0
+      candidate.lit = flags & 4 != 0
+      for room, _ in rooms {
+        candidate.here = room
+        for code in 32768 {
+          let places = code
+          for &slot in candidate.place {
+            slot.* = places & 7
+            places >>= 3
+          }
+          continue when !candidate.possible()
+          counts[flags] += 1
+
+          // Every position the validator accepts must also survive the
+          // public codec, including obscure arrangements of dropped keys.
+          game.* = candidate.*
+          let bytes = save()
+          game.here = jetty
+          game.place[..] = 0
+          game.opened[..] = false
+          game.lit = false
+          assert load(bytes)
+          assert game.here == room
+          assert game.opened[gate] == (flags & 1 != 0)
+          assert game.opened[hatch] == (flags & 2 != 0)
+          assert won() == (flags & 4 != 0)
+          let packed: u32 = 0
+          for id, place in game.place { packed |= (place as u32) << (3 * (id as u32)) }
+          assert packed == code
+        }
+      }
+    }
+    // One object (the iron key) is fixed until the gate opens.
+    assert counts[0] == 4 * arrangements(4, 4)
+    assert counts[1] == 5 * arrangements(5, 5)
+    assert counts[2] == 0
+    assert counts[3] == 6 * (arrangements(6, 5) + 2 * arrangements(6, 4) + arrangements(6, 3))
+    assert counts[4] == 0 && counts[5] == 0 && counts[6] == 0
+    // Once lit, the player is in the lantern room and both parts are fixed.
+    assert counts[7] == arrangements(6, 3)
+  }
+
+  func random(seed: *mut u32) -> u32 {
+    let x = seed.*
+    x ^= x << 13
+    x ^= x >> 17
+    x ^= x << 5
+    seed.* = x
+    return x
+  }
+
+  test "slicing words agrees with copying them" {
+    data seed = mut 0x12a57:u32
+    data alphabet = x"20 09 0a 0d 61 5a 00 ff 3f 20 77 30 80 09 41 72"
+    data source = mut [0:u8; max_line]
+    data copy = mut [0:u8; max_line]
+    for trial in 4096 {
+      let n = trial % (max_line + 1)
+      for i in n { source[i] = alphabet[random(seed) & 15] }
+      let rest: []u8 = source[..n]
+      let size: u32 = 0
+      for i in n {
+        let c = source[i]
+        if c == 32 || c == 9 || c == 10 || c == 13 {
+          if size > 0 {
+            let (token, after) = word(rest)
+            assert size <= max_line
+            assert equals(token, copy[..size])
+            rest = after
+            size = 0
+          }
+        } else {
+          assert size < max_line
+          copy[size] = c
+          size += 1
+        }
+      }
+      let (last, end) = word(rest)
+      assert size <= max_line
+      assert equals(last, copy[..size])
+      assert end.len == 0
+    }
+  }
+
+  // A second game small enough to run on paper. A room number in a
+  // compass grid, a list of five numbers, and a stage (neither door,
+  // gate, both, won). No vocabulary, passage records or object methods.
+  test "random walks agree with a compass grid and five counters" {
+    // Columns N S E W U D. A 6 means walk into a wall.
+    data grid: *[6][6]u8#7 = [
+      [1, 6, 6, 6, 6, 6],
+      [4, 0, 3, 2, 6, 6],
+      [6, 6, 1, 6, 6, 6],
+      [6, 6, 6, 1, 6, 6],
+      [6, 1, 6, 6, 5, 6],
+      [6, 6, 6, 6, 6, 4],
+    ]
+    data commands: *[24][]u8 = [
+      "n", "go south", "walk east", "W", "up", "D",
+      "get brass", "take iron", "get lens", "get fuel", "take note",
+      "drop brass", "leave iron", "drop glass", "drop oil", "leave letter",
+      "use brass", "use iron", "fit glass", "use fuel", "use note",
+      "open gate", "unlock hatch", "light lamp",
+    ]
+    data bits = [0:u8, 1, 3, 7]
+    data rng = mut 0xf09ba11:u32
+    data pos = mut [0:u8; 5]
+    data visits = mut [0:u32; 4]
+    visits[..] = 0
+    for run in 64 {
+      start()
+      let room: u8#6 = 0
+      let stage: u32#4 = 0
+      pos[..] = [2, 4, 0, 3, 0]
+      let steps = if run < 32 { 1024 } else { 4096 }
+      for step in steps {
+        let cmd = random(rng) % commands.len
+        let response = play(commands[cmd])
+        assert response.len > 0 && response.len <= page_size
+        if stage < 3 {
+          if cmd < 6 {
+            let dest = grid[room][cmd]
+            let blocked = (dest == 4 && stage == 0) || (dest == 5 && stage == 1)
+            if dest < 6 && !blocked { room = dest }
+          } elif cmd < 11 {
+            let id = cmd - 6
+            let full = 0
+            for p in pos {
+              if p == 6 { full += 1 }
+            }
+            if pos[id] == room && full < 2 { pos[id] = 6 }
+          } elif cmd < 16 {
+            let id = cmd - 11
+            if pos[id] == 6 { pos[id] = room }
+          } elif (cmd == 16 || cmd == 21) && room == 1 && pos[0] == 6 && stage == 0 {
+            stage = 1
+          } elif (cmd == 17 || cmd == 22) && room == 4 && pos[1] == 6 && stage == 1 {
+            stage = 2
+          } elif room == 5 {
+            if cmd == 18 && pos[2] == 6 { pos[2] = 7 }
+            if cmd == 19 && pos[3] == 6 { pos[3] = 7 }
+            if cmd == 23 && pos[2] == 7 && pos[3] == 7 { stage = 3 }
+          }
+        }
+        visits[stage] += 1
+        let bytes = save()
+        assert bytes.len == 11
+        assert bytes[3] == room && bytes[4] == bits[stage]
+        for i, place in pos { assert bytes[5 + i] == place }
+        assert won() == (stage == 3)
+        if step % 17 == 0 {
+          // Clobber the live game before reloading. The serialized bytes
+          // have their own storage and must survive a new game.
+          start()
+          assert load(bytes)
+        }
+      }
+    }
+    for count in visits { assert count > 0 }
+  }
+}

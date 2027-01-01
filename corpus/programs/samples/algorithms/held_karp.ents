@@ -1,0 +1,144 @@
+// The shortest round trip through every city: Held and Karp's dynamic program
+// over subsets.
+//
+// Trying every order of n cities takes (n - 1)! tours. Instead, best[s][c]
+// is the shortest path that starts at city 0, visits exactly the cities of
+// the set s (a bitmask), and ends at c. It extends from the paths one city
+// shorter: best[s][c] is the least, over the cities k of s other than c, of
+// best[s without c][k] plus the step from k to c. Sets only grow, so going
+// through them in increasing order of the mask has every smaller set done
+// first. That is 2^n n^2 steps, which for 12 cities is about half a million
+// instead of 40 million.
+//
+// The tour is read back from the table without a second one: the city before
+// c is whichever k gives best[s][c] exactly.
+
+def far = 0xffffffff:u32
+
+func Tours(comptime n: u32) -> type => (best: [1 << n][n]u32, order: [n]u32#n)
+
+// The length of the shortest round trip through all n cities, starting and
+// ending at city 0, with t.order the cities in the order visited.
+func shortest_tour(comptime n: u32, t: *mut Tours(n), dist: *[n][n]u32) -> u32 {
+  // The set of every city. A set grown by a city is masked with this, written
+  // out as a constant: & keeps a set a u32#(1 << n), which indexes the
+  // table, only when its other side is a constant.
+  let all: u32#(1 << n) = (1:u32 << n) - 1
+  for s in 1 << n {
+    t.best[s][..] = far
+  }
+  t.best[1][0] = 0
+  for s in 1 << n {
+    continue when s & 1 == 0         // every path starts at city 0
+    for c in n {
+      let here = t.best[s][c]
+      continue when here == far
+      // Step from c to each city not yet in s.
+      for next in n {
+        let bit = 1:u32 << next
+        continue when s & bit != 0
+        let grown = (s | bit) & ((1:u32 << n) - 1)
+        let len = here + dist[c][next]
+        if len < t.best[grown][next] {
+          t.best[grown][next] = len
+        }
+      }
+    }
+  }
+  // Close the loop back to city 0 from the best last city.
+  let total = far
+  let last: u32#n = 0
+  for c in n {
+    let len = t.best[all][c]
+    continue when len == far || c == 0 && n > 1
+    if len + dist[c][0] < total {
+      total = len + dist[c][0]
+      last = c
+    }
+  }
+  // Walk back: the city before c in set s is the k that accounts for
+  // best[s][c] exactly.
+  let s: u32#(1 << n) = all
+  let c: u32#n = last
+  for step in n {
+    t.order[n - 1 - step] = c
+    let before = s & ~(1:u32 << c) & ((1:u32 << n) - 1)
+    for k in n {
+      let back = t.best[before][k]
+      if back != far && back + dist[k][c] == t.best[s][c] {
+        c = k
+        break
+      }
+    }
+    s = before
+  }
+  return total
+}
+
+data four: *[4][4]u32 = [
+  [0, 10, 15, 20],
+  [10, 0, 35, 25],
+  [15, 35, 0, 30],
+  [20, 25, 30, 0],
+]
+
+data t4 = mut Tours(4)([[0; 4]; 16], [0; 4])
+
+// The length of the tour t.order describes.
+func tour_length(comptime n: u32, t: *Tours(n), dist: *[n][n]u32) -> (total: u32) {
+  total = 0
+  for i in n {
+    let a = t.order[i]
+    let b = t.order[(i + 1) % n]
+    total += dist[a][b]
+  }
+}
+
+test "four cities" {
+  assert t4.shortest_tour(four) == 80
+  assert t4.order[0] == 0
+  assert t4.tour_length(four) == 80
+}
+
+test "every city once" {
+  t4.shortest_tour(four)
+  let seen: u32 = 0
+  for c in &t4.order {
+    seen |= 1:u32 << c
+  }
+  assert seen == 0b1111
+}
+
+test "cities on a line: out to the end and back" {
+  data line = mut [[0:u32; 5]; 5]
+  data t5 = mut Tours(5)([[0; 5]; 32], [0; 5])
+  for i in 5 {
+    for j in 5 {
+      line[i][j] = if i > j { i - j } else { j - i }
+    }
+  }
+  assert t5.shortest_tour(line) == 8
+  assert t5.tour_length(line) == 8
+}
+
+test "one city" {
+  data alone: *[1][1]u32 = [[0]]
+  data t1 = mut Tours(1)([[0]; 2], [0])
+  assert t1.shortest_tour(alone) == 0
+  assert t1.order[0] == 0
+}
+
+test "twelve cities on a circle" {
+  // Cities at the hours of a clock, a step apart by the shorter way round:
+  // the best tour goes round the clock, 12 steps.
+  data clock = mut [[0:u32; 12]; 12]
+  data t12 = mut Tours(12)([[0; 12]; 4096], [0; 12])
+  for i in 12 {
+    for j in 12 {
+      let d = if i > j { i - j } else { j - i }
+      clock[i][j] = min(d, 12 - d)
+    }
+  }
+  assert t12.shortest_tour(clock) == 12
+  assert t12.tour_length(clock) == 12
+}

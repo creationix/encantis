@@ -1,0 +1,269 @@
+// Semantic versions (semver.org, 2.0.0): parsing, ordering, bumping and the
+// ranges a package manager accepts. A tool that checks it is new enough for a
+// file, or a loader that picks a compatible plugin, needs no more than this.
+//
+//   1.4.2            major.minor.patch, no leading zeros
+//   2.0.0-rc.1       a pre-release, lower than 2.0.0
+//   1.0.0+build.7    build metadata, which ordering ignores
+//
+// A version is a value in registers; its pre-release is a slice of the text
+// it was parsed from.
+
+export type Version = (major: u32, minor: u32, patch: u32, pre: []u8)
+
+export enum Part { Major, Minor, Patch }
+
+// A number with no leading zero, at the start of s: its value, its length
+// in bytes, and whether there was one that fits a u32.
+func number(s: []u8) -> (value: u32, len: u32, ok: bool) {
+  value = 0
+  len = 0
+  for c in s {
+    break when c < '0' || c > '9'
+    let digit: u32 = c - '0'
+    return (0, 0, false) when value > (0xFFFFFFFF - digit) / 10
+    value = value * 10 + digit
+    len += 1
+  }
+  ok = len > 0 && !(len > 1 && (s[0] ?? 0) == '0')
+}
+
+// Whether each dot-separated part of a pre-release or build is nonempty and
+// made of letters, digits and hyphens.
+func valid_ids(s: []u8) -> bool {
+  let run: u32 = 0
+  for c in s {
+    if c == '.' {
+      return false when run == 0
+      run = 0
+    } elif c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '-' {
+      run += 1
+    } else {
+      return false
+    }
+  }
+  return run > 0
+}
+
+// Parses all of s as a version.
+export func parse(s: []u8) -> (v: Version, ok: bool) {
+  let bad = (Version(0, 0, 0, ""), false)
+  let rest = s
+  // The three numbers, each but the last followed by a dot.
+  let (value: major, len: l1, ok: o1) = number(rest)
+  return bad when !o1 || (rest[l1] ?? 0) != '.'
+  rest = rest[l1 + 1..] ?? ""
+  let (value: minor, len: l2, ok: o2) = number(rest)
+  return bad when !o2 || (rest[l2] ?? 0) != '.'
+  rest = rest[l2 + 1..] ?? ""
+  let (value: patch, len: l3, ok: o3) = number(rest)
+  return bad when !o3
+  rest = rest[l3..] ?? ""
+  // What follows: -pre, then +build, either or both.
+  let pre: []u8 = ""
+  if (rest[0] ?? 0) == '-' {
+    let end: u32 = 1
+    while end < rest.len && (rest[end] ?? 0) != '+' { end += 1 }
+    pre = rest[1..end] ?? ""
+    return bad when !valid_ids(pre)
+    // A numeric identifier has no leading zero.
+    let ids = pre
+    while ids.len > 0 {
+      let (id:, rest: more) = next_id(ids)
+      return bad when id.len > 1 && all_digits(id) && (id[0] ?? 0) == '0'
+      ids = more
+    }
+    rest = rest[end..] ?? ""
+  }
+  if (rest[0] ?? 0) == '+' {
+    return bad when !valid_ids(rest[1..] ?? "")
+    rest = ""
+  }
+  return bad when rest.len > 0
+  return (Version(major, minor, patch, pre), true)
+}
+
+func sign(a: u32, b: u32) -> i32 => if a < b { -1 } elif a > b { 1 } else { 0 }
+
+// The identifier at the start of s, up to a dot, and what is after the dot.
+func next_id(s: []u8) -> (id: []u8, rest: []u8) {
+  for i, c in s {
+    return (s[..i], s[i + 1..] ?? "") when c == '.'
+  }
+  return (s, "")
+}
+
+func all_digits(s: []u8) -> bool {
+  for c in s {
+    return false when c < '0' || c > '9'
+  }
+  return true
+}
+
+// Two identifiers of a pre-release: numbers by value, below any word, and
+// words byte by byte, a prefix first.
+func compare_id(a: []u8, b: []u8) -> i32 {
+  let (na, nb) = (all_digits(a), all_digits(b))
+  if na && nb {
+    let c = sign(a.len, b.len)       // no leading zeros: longer is larger
+    return c when c != 0
+  } elif na != nb {
+    return if na { -1 } else { 1 }
+  }
+  for i, x in a {
+    if let y = b[i] {
+      return sign(x, y) when x != y
+    } else {
+      return 1
+    }
+  }
+  return sign(a.len, b.len)
+}
+
+// -1, 0 or 1, as a is before, the same as or after b.
+export func compare(a: Version, b: Version) -> i32 {
+  let c = sign(a.major, b.major)
+  if c == 0 { c = sign(a.minor, b.minor) }
+  if c == 0 { c = sign(a.patch, b.patch) }
+  return c when c != 0
+  // A pre-release comes before the release it leads to.
+  return sign(b.pre.len, a.pre.len) when a.pre.len == 0 || b.pre.len == 0
+  let (x, y) = (a.pre, b.pre)
+  while x.len > 0 && y.len > 0 {
+    let (id: ia, rest: ra) = next_id(x)
+    let (id: ib, rest: rb) = next_id(y)
+    let d = compare_id(ia, ib)
+    return d when d != 0
+    (x, y) = (ra, rb)
+  }
+  return sign(x.len, y.len)
+}
+
+// The next version of a part: the parts after it go to 0, and a pre-release
+// goes.
+export func bump(v: Version, part: Part) -> Version {
+  if let Major = part {
+    return Version(v.major + 1, 0, 0, "")
+  } elif let Minor = part {
+    return Version(v.major, v.minor + 1, 0, "")
+  } elif let Patch = part {
+    return Version(v.major, v.minor, v.patch + 1, "")
+  }
+}
+
+// Whether v is in a range: "*", an exact version, ">=" one, "<" one, "^" one
+// (the same major, or while the major is 0 the same minor) or "~" one (the
+// same minor). A pre-release is never in a range unless the range names one
+// of the same major.minor.patch, as npm does. ok is false for a range that
+// does not parse.
+export func satisfies(v: Version, range: []u8) -> (yes: bool, ok: bool) {
+  let op = range[0] ?? 0
+  return (v.pre.len == 0, true) when range.len == 1 && op == '*'
+  let skip: u32 = if op == '^' || op == '~' || op == '<' { 1 } elif op == '>' { 2 } elif op == '=' { 1 } else { 0 }
+  return (false, false) when op == '>' && (range[1] ?? 0) != '='
+  let (v: base, ok: parsed) = parse(range[skip..] ?? "")
+  return (false, false) when !parsed
+  if v.pre.len > 0 {
+    let same_release = v.major == base.major && v.minor == base.minor && v.patch == base.patch
+    return (false, true) when !same_release || base.pre.len == 0
+  }
+  let c = compare(v, base)
+  if op == '^' {
+    let top = if base.major > 0 { bump(base, Major) } elif base.minor > 0 { bump(base, Minor) } else { bump(base, Patch) }
+    return (c >= 0 && compare(v, top) < 0, true)
+  } elif op == '~' {
+    return (c >= 0 && compare(v, bump(base, Minor)) < 0, true)
+  } elif op == '>' {
+    return (c >= 0, true)
+  } elif op == '<' {
+    return (c < 0, true)
+  }
+  return (c == 0, true)
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+func v(s: []u8) -> Version {
+  let (v:, ok:) = parse(s)
+  assert ok
+  return v
+}
+
+func in_range(version: []u8, range: []u8) -> bool {
+  let (yes:, ok:) = satisfies(v(version), range)
+  assert ok
+  return yes
+}
+
+test "parsing" {
+  let (v: a, ok:) = parse("1.4.2")
+  assert ok && a.major == 1 && a.minor == 4 && a.patch == 2 && a.pre.len == 0
+  let b = v("2.0.0-rc.1+build.7")
+  assert b.major == 2 && same(b.pre, "rc.1")
+  assert same(v("0.0.0-alpha-beta").pre, "alpha-beta")
+  assert v("4294967295.0.0").major == 4294967295
+  assert v("1.0.0+only.build").pre.len == 0
+}
+
+test "what is no version" {
+  for bad in &["", "1", "1.2", "1.2.3.4", "01.2.3", "1.02.3", "1.2.03", "a.b.c", "1.2.3-", "1.2.3+", "1.2.3-a..b", "1.2.3-01", "1.2.3-a_b", "4294967296.0.0", " 1.2.3", "1.2.3 ", "-1.2.3"] {
+    assert !parse(bad).ok
+  }
+  assert parse("1.2.3-0").ok
+  assert parse("1.2.3-0a").ok      // not numeric, so a leading zero is fine
+}
+
+test "ordering, as semver.org lists it" {
+  let chain = &["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0", "1.0.1", "1.1.0", "2.0.0", "10.0.0"]
+  for i, s in chain {
+    if let next = chain[i + 1] {
+      assert compare(v(s), v(next)) == -1
+      assert compare(v(next), v(s)) == 1
+    }
+    assert compare(v(s), v(s)) == 0
+  }
+  assert compare(v("1.0.0+a"), v("1.0.0+b")) == 0
+  assert compare(v("1.0.0-2"), v("1.0.0-10")) == -1
+}
+
+test "bumping" {
+  let b = v("1.4.2-rc.1")
+  let major = bump(b, Major)
+  assert major.major == 2 && major.minor == 0 && major.patch == 0 && major.pre.len == 0
+  assert compare(bump(b, Minor), v("1.5.0")) == 0
+  assert compare(bump(b, Patch), v("1.4.3")) == 0
+}
+
+test "ranges" {
+  assert in_range("1.2.3", "1.2.3") && in_range("1.2.3", "=1.2.3")
+  assert !in_range("1.2.4", "1.2.3")
+  assert in_range("1.9.0", "^1.2.3") && in_range("1.2.3", "^1.2.3")
+  assert !in_range("2.0.0", "^1.2.3") && !in_range("1.2.2", "^1.2.3")
+  assert in_range("0.2.9", "^0.2.3") && !in_range("0.3.0", "^0.2.3")
+  assert in_range("0.0.3", "^0.0.3") && !in_range("0.0.4", "^0.0.3")
+  assert in_range("1.2.9", "~1.2.3") && !in_range("1.3.0", "~1.2.3")
+  assert in_range("5.0.0", ">=1.2.3") && !in_range("1.2.2", ">=1.2.3")
+  assert in_range("1.2.2", "<1.2.3") && !in_range("1.2.3", "<1.2.3")
+  assert in_range("7.7.7", "*")
+}
+
+test "pre-releases in ranges" {
+  assert !in_range("2.0.0-rc.1", "*")
+  assert !in_range("1.3.0-beta", "^1.2.0")
+  assert in_range("1.2.3-beta.2", ">=1.2.3-beta.1")
+  assert !in_range("1.2.4-beta.2", ">=1.2.3-beta.1")
+  assert in_range("1.2.3", ">=1.2.3-beta.1")
+}
+
+test "ranges that do not parse" {
+  assert !satisfies(v("1.0.0"), ">1.0.0").ok
+  assert !satisfies(v("1.0.0"), "^x").ok
+  assert !satisfies(v("1.0.0"), "").ok
+  assert !satisfies(v("1.0.0"), "**").ok
+}

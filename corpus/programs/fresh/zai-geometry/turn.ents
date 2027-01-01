@@ -1,0 +1,140 @@
+// Which way three points turn, and where a point falls beside a segment: the
+// two predicates the rest of a geometry library stands on.
+//
+// A turn is the sign of a cross product and a place along a segment is the
+// sign of a dot product, each in i64 so that 32-bit coordinates cannot
+// overflow. Nothing is divided and no float is compared, so a point exactly
+// on a line is reported as on it, never as "very nearly" off it.
+
+type Point = (x: i32, y: i32)
+
+// The vector from a to b.
+func sub(a: Point, b: Point) -> Point => Point(a.x - b.x, a.y - b.y)
+
+// Twice the signed area of the triangle o-a-b: positive when o, a, b turn left.
+func cross(o: Point, a: Point, b: Point) -> i64 =>
+  (a.x as i64 - o.x) * (b.y as i64 - o.y) - (a.y as i64 - o.y) * (b.x as i64 - o.x)
+
+// The dot product of two vectors.
+func dot(a: Point, b: Point) -> i64 => a.x as i64 * b.x as i64 + a.y as i64 * b.y as i64
+
+enum Turn { Left, Right, Straight }
+
+// The way a signed area turns: positive is counterclockwise.
+func sign(area2: i64) -> Turn => if area2 > 0 { Left } elif area2 < 0 { Right } else { Straight }
+
+// The way o, a, b turn: Left is counterclockwise.
+func turn(o: Point, a: Point, b: Point) -> Turn => cross(o, a, b).sign()
+
+// Where a point falls along a segment, ignoring how far it is from the line.
+enum Along { Before, Within, After }
+
+// p is Before a when it lies behind the perpendicular through a, After when
+// past the one through b, and Within between them.
+func along(a: Point, b: Point, p: Point) -> Along =>
+  if dot(sub(p, a), sub(b, a)) < 0 {
+    Before
+  } elif dot(sub(p, b), sub(b, a)) > 0 {
+    After
+  } else {
+    Within
+  }
+
+// Where p is beside the segment a-b: Off it, on the side the segment turns to
+// to reach p, or On it, at the place along it. a and b must differ: the cross
+// product with a zero vector is 0, which would read as Straight.
+enum Place { Off(Turn), On(Along) }
+
+func place(a: Point, b: Point, p: Point) -> Place {
+  let t = a.turn(b, p)
+  return if t == Straight { On(along(a, b, p)) } else { Off(t) }
+}
+
+// The letter a turn is named by, for a trace or a test.
+func mark(t: Turn) -> u8 => if let Left = t {
+  'L'
+} elif let Right = t {
+  'R'
+} elif let Straight = t {
+  'S'
+}
+
+// How many corners of a polyline turn each way. A corner is o, the point
+// before it, and the point after it; a polyline of fewer than three points
+// has none.
+func turns(line: []Point) -> (left: u32, right: u32, straight: u32) {
+  left = 0
+  right = 0
+  straight = 0
+  for i, o in line {
+    continue when i + 2 >= line.len
+    let t = o.turn(line.ptr[i + 1], line.ptr[i + 2])
+    if let Left = t {
+      left += 1
+    } elif let Right = t {
+      right += 1
+    } elif let Straight = t {
+      straight += 1
+    }
+  }
+}
+
+func off(p: Place, t: Turn) -> bool => if let Off(side) = p { side == t } else { false }
+
+func on(p: Place, a: Along) -> bool => if let On(at) = p { at == a } else { false }
+
+test "turns read from a square and its mirror" {
+  let a = Point(0, 0)
+  let b = Point(4, 0)
+  let c = Point(4, 3)
+  assert turn(a, b, c) == Left
+  assert turn(a, c, b) == Right
+  assert turn(b, a, c) == Right
+  assert mark(turn(a, b, Point(2, 0))) == 'S'
+  assert mark(turn(a, a, c)) == 'S'
+}
+
+test "the predicate is exact where a float would round" {
+  // Three points of one line, on a slope of 1 in 2, with coordinates near a
+  // billion: the cross product is the difference of two products near 1e18.
+  let o = Point(-1000000000, -1000000000)
+  let a = Point(0, -500000000)
+  assert turn(o, a, Point(1000000000, 0)) == Straight
+  assert turn(o, a, Point(1000000000, 1)) == Left
+  assert turn(o, a, Point(1000000000, -1)) == Right
+  // A step of one in 2000000000 along the line, and one off it.
+  assert turn(Point(0, 0), Point(1000000000, 1), Point(2000000000, 2)) == Straight
+  assert turn(Point(0, 0), Point(1000000000, 1), Point(2000000000, 3)) == Left
+}
+
+test "where a point falls beside a segment" {
+  let a = Point(0, 0)
+  let b = Point(10, 0)
+  assert place(a, b, Point(4, 2)).off(Left)
+  assert place(a, b, Point(4, -2)).off(Right)
+  assert place(a, b, Point(4, 0)).on(Within)
+  assert place(a, b, Point(-1, 0)).on(Before)
+  assert place(a, b, Point(10, 0)).on(Within)
+  assert place(a, b, Point(11, 0)).on(After)
+  // A point past an end is off the segment's side too: the turn says which.
+  assert place(a, b, Point(13, 1)).off(Left)
+  assert along(Point(0, 0), Point(4, 4), Point(-2, -2)) == Before
+  assert along(Point(0, 0), Point(4, 4), Point(3, 3)) == Within
+  assert along(Point(0, 0), Point(4, 4), Point(5, 5)) == After
+}
+
+test "the corners of a polyline are counted each way" {
+  // Three corners of the closed square: the one that closes it would need
+  // the first point again after the last, which a polyline does not repeat.
+  let square = &[Point(0, 0), Point(5, 0), Point(5, 5), Point(0, 5), Point(0, 0)]
+  let (l, r, s) = turns(square)
+  assert l == 3 && r == 0 && s == 0
+  let zigzag = &[Point(0, 0), Point(2, 1), Point(4, 0), Point(6, 1), Point(8, 0)]
+  let (zl, zr, zs) = turns(zigzag)
+  assert zl == 1 && zr == 2 && zs == 0
+  let flat = &[Point(0, 0), Point(3, 3), Point(6, 6), Point(9, 6), Point(12, 3)]
+  let (fl, fr, fs) = turns(flat)
+  assert fl == 0 && fr == 2 && fs == 1
+  let (nl, nr, ns) = turns(&[Point(1, 1), Point(2, 2)])
+  assert nl == 0 && nr == 0 && ns == 0
+}

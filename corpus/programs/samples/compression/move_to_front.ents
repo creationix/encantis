@@ -1,0 +1,104 @@
+// Move-to-front coding, the stage between the Burrows-Wheeler transform and
+// the entropy coder in bzip2. Each byte is replaced by its position in a
+// list of all 256 byte values, and then moved to the front of the list. A
+// byte seen recently is near the front, so text where the same bytes come
+// in runs (as BWT output does) turns into mostly zeros and small numbers.
+
+// The list, in the order most recently used first. It holds every byte
+// value once, so a u8 indexes it with no check.
+type Order = [256]u8
+
+func reset(order: *mut Order) {
+  for i in 256 {
+    order[i] = i as u8
+  }
+}
+
+// Moves the value at position at to the front, shifting those before it
+// back by one, and gives the value.
+func bring_to_front(order: *mut Order, at: u8) -> (value: u8) {
+  value = order[at]
+  // at is widened first: as a u8, at + 1 would wrap to 0 for the last place.
+  order[1..at as u32 + 1] = order[..at]
+  order[0] = value
+}
+
+// Replaces each of bytes with its rank in the list at that moment.
+export func mtf_encode(order: *mut Order, bytes: []mut u8) {
+  order.reset()
+  for i, byte in bytes {
+    let rank: u8 = 0
+    while order[rank] != byte {
+      rank += 1
+    }
+    order.bring_to_front(rank)
+    bytes[i] = rank
+  }
+}
+
+// Undoes mtf_encode: each rank names a byte in the same list.
+export func mtf_decode(order: *mut Order, ranks: []mut u8) {
+  order.reset()
+  for i, rank in ranks {
+    ranks[i] = order.bring_to_front(rank)
+  }
+}
+
+// How many bytes are zero: after move-to-front, the measure of how well it
+// did.
+export func zeros(bytes: []u8) -> (count: u32) {
+  count = 0
+  for b in bytes {
+    if b == 0 { count += 1 }
+  }
+}
+
+test "move to front" {
+  data order = mut [0:u8; 256]
+  data buf = mut [0:u8; 64]
+
+  // Whether mtf_encode turns text into ranks, and mtf_decode back.
+  func round_trip(text: []u8, ranks: []u8) -> bool {
+    let work = buf[..text.len] ?? []
+    work[..] = text
+    order.mtf_encode(work)
+    for i, r in ranks {
+      return false when (work[i] ?? 0) != r
+    }
+    order.mtf_decode(work)
+    for i, c in text {
+      return false when (work[i] ?? 0) != c
+    }
+    return true
+  }
+
+  test "the classic example" {
+    // b is 98, then a (97) has moved back one place behind b, and so on.
+    assert round_trip("bananaaa", &[98, 98, 110, 1, 1, 1, 0, 0])
+  }
+
+  test "a run becomes zeros after its first byte" {
+    assert round_trip("zzzzzz", &[122, 0, 0, 0, 0, 0])
+    let work = buf[..6] ?? []
+    work[..] = "zzzzzz"
+    order.mtf_encode(work)
+    assert zeros(work) == 5
+  }
+
+  test "the last byte value and the empty input" {
+    assert round_trip(x"ff00ff", &[255, 1, 1])
+    assert round_trip("", &[])
+  }
+
+  test "every byte value round trips" {
+    data all = mut [0:u8; 256]
+    for i in 256 {
+      all[i] = (i * 7 + 3) as u8
+    }
+    order.mtf_encode(all)
+    order.mtf_decode(all)
+    for i in 256 {
+      assert all[i] == (i * 7 + 3) as u8
+    }
+  }
+}

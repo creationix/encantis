@@ -1,0 +1,118 @@
+// CSS hex colors, #rgb, #rgba, #rrggbb and #rrggbbaa, read into their four
+// channels and written back in the shortest form that says the same color.
+
+type Rgba = (r: u8, g: u8, b: u8, a: u8)
+
+// The value of a hex digit; past any channel for another byte, so that a
+// channel with one in it shows it
+func digit(c: u8) -> u32 {
+  let d: u32 = c
+  return if d >= '0' && d <= '9' { d - '0' }
+  elif d >= 'a' && d <= 'f' { d - 'a' + 10 }
+  elif d >= 'A' && d <= 'F' { d - 'A' + 10 }
+  else { 0x100 }
+}
+
+// Channel k of the digits after the '#': two digits each in the long
+// forms, and one that stands for two equal ones in the short forms (#f80 is
+// #ff8800). Above 255 where a digit is no hex digit.
+func channel(digits: []u8, k: u32, long: bool) -> u32 {
+  let (hi, lo) = if long { (2 * k, 2 * k + 1) } else { (k, k) }
+  return digit(digits[hi] ?? 0) << 4 | digit(digits[lo] ?? 0)
+}
+
+// A color, or ok false for anything that isn't one
+export func parse(s: []u8) -> (color: Rgba, ok: bool) {
+  color = Rgba(0, 0, 0, 0)
+  ok = false
+  return when (s[0] ?? 0) != '#'
+  let digits = s[1..] ?? ""
+  let n = digits.len
+  return when n != 3 && n != 4 && n != 6 && n != 8
+  let long = n > 4
+  let r = channel(digits, 0, long)
+  let g = channel(digits, 1, long)
+  let b = channel(digits, 2, long)
+  let a = if n == 4 || n == 8 { channel(digits, 3, long) } else { 255 }
+  return when (r | g | b | a) > 255
+  return (Rgba(r as u8, g as u8, b as u8, a as u8), true)
+}
+
+data hex = "0123456789abcdef"
+
+// Whether a channel's two hex digits are the same
+func doubled(x: u8) -> bool => x >> 4 == x & 15
+
+// Writes c in out as the shortest of the four forms, lower case, and gives
+// the part of out it filled. The alpha is left out where it is opaque.
+export func format(c: Rgba, out: *mut [9]u8) -> []u8 {
+  let opaque = c.a == 255
+  out[0] = '#'
+  if doubled(c.r) && doubled(c.g) && doubled(c.b) && doubled(c.a) {
+    out[1] = hex[c.r & 15]
+    out[2] = hex[c.g & 15]
+    out[3] = hex[c.b & 15]
+    out[4] = hex[c.a & 15]
+    return if opaque { out[..4] } else { out[..5] }
+  }
+  out.put_pair(1, c.r)
+  out.put_pair(3, c.g)
+  out.put_pair(5, c.b)
+  out.put_pair(7, c.a)
+  return if opaque { out[..7] } else { out[..] }
+}
+
+// The two hex digits of x at out[at] and out[at + 1]. at is a comptime
+// number, so each call is its own copy with both indexes constant, and
+// checked against the 9 bytes of out when it compiles.
+func put_pair(out: *mut [9]u8, comptime at: u32, x: u8) {
+  out[at] = hex[x >> 4]
+  out[at + 1] = hex[x & 15]
+}
+
+test "hex colors" {
+  data text = mut [0:u8; 9]
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  func rgba(s: []u8) -> Rgba {
+    let (color, ok) = parse(s)
+    assert ok
+    return color
+  }
+
+  func shortest(s: []u8) -> []u8 => format(rgba(s), text)
+
+  test "each form" {
+    let c = rgba("#ff8800")
+    assert c.r == 255 && c.g == 136 && c.b == 0 && c.a == 255
+    let short = rgba("#F80")
+    assert short.r == 255 && short.g == 136 && short.b == 0 && short.a == 255
+    let clear = rgba("#0000ff80")
+    assert clear.b == 255 && clear.a == 128
+    let four = rgba("#abc8")
+    assert four.r == 0xaa && four.b == 0xcc && four.a == 0x88
+  }
+
+  test "what isn't a color" {
+    for s in &["", "#", "ff8800", "#ff", "#ff880", "#ff88001", "#ggg", "#12345z", "#ff8800ff00"] {
+      assert !parse(s).ok
+    }
+  }
+
+  test "the shortest form" {
+    assert same(shortest("#FF8800"), "#f80")
+    assert same(shortest("#ff8801"), "#ff8801")
+    assert same(shortest("#ff8800ff"), "#f80")
+    assert same(shortest("#ff880080"), "#ff880080")
+    assert same(shortest("#ff880088"), "#f808")
+    assert same(shortest("#000"), "#000")
+    assert same(shortest("#123456"), "#123456")
+  }
+}

@@ -1,0 +1,191 @@
+// A register machine whose programs are enum values, not bytes. Each
+// instruction is a variant with its operands as fields, so a program is
+// written as a table in `data` and there is nothing to decode: `if let`
+// takes an instruction apart. A register number is a u8#8, so a program
+// that names register 9 is refused when it is compiled, and every access to
+// the register file is proven in range.
+//
+// The machine has eight i64 registers and a memory of i64 words that the
+// caller lends it. Loads and stores are checked against that memory; the
+// rest can't go wrong but by running off the program or for too long.
+
+type Reg = u8#8
+
+enum Instr {
+  Set(dst: Reg, value: i64)
+  Copy(dst: Reg, src: Reg)
+  Add(dst: Reg, a: Reg, b: Reg)
+  Sub(dst: Reg, a: Reg, b: Reg)
+  Mul(dst: Reg, a: Reg, b: Reg)
+  AddImm(dst: Reg, a: Reg, k: i64)
+  Load(dst: Reg, addr: Reg)          // dst = mem[addr]
+  Store(src: Reg, addr: Reg)         // mem[addr] = src
+  Jump(target: u32)
+  JumpIfZero(r: Reg, target: u32)
+  JumpIfLess(a: Reg, b: Reg, target: u32)
+  Halt
+}
+
+enum Stop {
+  Done(steps: u32)
+  BadLoad(pc: u32)
+  BadStore(pc: u32)
+  RanOff(pc: u32)                    // jumped or fell past the last instruction
+  TooLong
+}
+
+data regs = mut [0:i64; 8]
+
+// The word of mem at a register's value, when there is one: a negative
+// address misses as surely as one past the end.
+func cell(mem: []mut i64, at: i64) -> ?*mut i64 {
+  return none when at < 0 || at >= mem.len
+  return &mem[at to u32]
+}
+
+// Runs a program on mem, for at most `limit` instructions. The registers
+// start as args, then zeros.
+export func run(program: []Instr, args: []i64, mem: []mut i64, limit: u32) -> Stop {
+  regs[..] = 0
+  for i, &r in regs {
+    r.* = args[i] ?? 0
+  }
+  let pc: u32 = 0
+  let steps: u32 = 0
+  while let instr = program[pc] {
+    return TooLong when steps == limit
+    steps += 1
+    let next = pc + 1
+    if let Set(dst, value) = instr {
+      regs[dst] = value
+    } elif let Copy(dst, src) = instr {
+      regs[dst] = regs[src]
+    } elif let Add(dst, a, b) = instr {
+      regs[dst] = regs[a] + regs[b]
+    } elif let Sub(dst, a, b) = instr {
+      regs[dst] = regs[a] - regs[b]
+    } elif let Mul(dst, a, b) = instr {
+      regs[dst] = regs[a] * regs[b]
+    } elif let AddImm(dst, a, k) = instr {
+      regs[dst] = regs[a] + k
+    } elif let Load(dst, addr) = instr {
+      if let c = cell(mem, regs[addr]) { regs[dst] = c.* } else { return BadLoad(pc) }
+    } elif let Store(src, addr) = instr {
+      if let c = cell(mem, regs[addr]) { c.* = regs[src] } else { return BadStore(pc) }
+    } elif let Jump(target) = instr {
+      next = target
+    } elif let JumpIfZero(r, target) = instr {
+      if regs[r] == 0 { next = target }
+    } elif let JumpIfLess(a, b, target) = instr {
+      if regs[a] < regs[b] { next = target }
+    } elif let Halt = instr {
+      return Done(steps)
+    }
+    pc = next
+  }
+  return RanOff(pc)
+}
+
+// The value a register holds after a run.
+export func reg(r: Reg) -> i64 => regs[r]
+
+// r0 = gcd(r0, r1), by subtraction. r2 is scratch for the swap.
+data gcd = [
+  JumpIfZero(1, 8),                  // 0: done when b is 0
+  JumpIfLess(0, 1, 4),               // 1: a < b: swap them
+  Sub(0, 0, 1),                      // 2: a -= b
+  Jump(0),                           // 3
+  Copy(2, 0), Copy(0, 1), Copy(1, 2), // 4: swap
+  Jump(0),                           // 7
+  Halt,                              // 8
+]
+
+// r0 = the sum of mem[0..r1]. r2 is the index, r4 the word loaded.
+data sum = [
+  JumpIfLess(2, 1, 2),               // 0: while i < n
+  Halt,                              // 1
+  Load(4, 2),                        // 2
+  Add(0, 0, 4),                      // 3
+  AddImm(2, 2, 1),                   // 4
+  Jump(0),                           // 5
+]
+
+// Sorts mem[0..r1] ascending, by insertion. r2 is i, r3 j, r4 the key,
+// r5 mem[j - 1], r6 j - 1.
+data insertion_sort = [
+  Set(2, 1),                         // 0: i = 1
+  JumpIfLess(2, 1, 3),               // 1: while i < n
+  Halt,                              // 2
+  Load(4, 2), Copy(3, 2),            // 3: key = mem[i]; j = i
+  JumpIfZero(3, 13),                 // 5: while j > 0
+  AddImm(6, 3, -1), Load(5, 6),      // 6: and mem[j - 1] > key
+  JumpIfLess(4, 5, 10),              // 8
+  Jump(13),                          // 9
+  Store(5, 3), Copy(3, 6),           // 10: mem[j] = mem[j - 1]; j -= 1
+  Jump(5),                           // 12
+  Store(4, 3),                       // 13: mem[j] = key
+  AddImm(2, 2, 1), Jump(1),          // 14: i += 1
+]
+
+// r0 = r0 factorial, by repeated multiplication.
+data factorial = [
+  Copy(1, 0), Set(0, 1),             // 0: n, and the product
+  JumpIfZero(1, 6),                  // 2
+  Mul(0, 0, 1),                      // 3
+  AddImm(1, 1, -1),                  // 4
+  Jump(2),                           // 5
+  Halt,                              // 6
+]
+
+test "register machine" {
+  data unused = mut [0:i64; 1]
+
+  func done(s: Stop) -> bool => if let Done(_) = s { true } else { false }
+
+  test "gcd by subtraction" {
+    assert done(run(gcd, &[1071, 462], unused, 1000))
+    assert reg(0) == 21
+    assert done(run(gcd, &[462, 1071], unused, 1000))
+    assert reg(0) == 21
+    assert done(run(gcd, &[0, 9], unused, 1000)) && reg(0) == 9
+    assert done(run(gcd, &[9, 0], unused, 1000)) && reg(0) == 9
+    assert done(run(gcd, &[], unused, 1000)) && reg(0) == 0
+  }
+
+  test "the sum of memory" {
+    data words = mut [3:i64, -1, 4, 1, 5, 9]
+    assert done(run(sum, &[0, 6], words, 1000)) && reg(0) == 21
+    assert done(run(sum, &[0, 2], words, 1000)) && reg(0) == 2
+    assert done(run(sum, &[0, 0], words, 1000)) && reg(0) == 0
+    // One word too many: the load at address 2 of the program misses
+    assert if let BadLoad(pc) = run(sum, &[0, 7], words, 1000) { pc == 2 } else { false }
+  }
+
+  test "insertion sort, in the machine's memory" {
+    data words = mut [5:i64, -2, 9, 0, 5, 3, -7]
+    assert done(run(insertion_sort, &[0, 7], words, 10000))
+    for i in words.len - 1 {
+      assert words[i] <= words[i + 1]
+    }
+    assert words[0] == -7 && words[6] == 9
+    data one = mut [42:i64]
+    assert done(run(insertion_sort, &[0, 1], one, 100)) && one[0] == 42
+  }
+
+  test "factorial, and how many steps it took" {
+    assert if let Done(steps) = run(factorial, &[5], unused, 1000) { steps == 2 + 5 * 4 + 2 } else { false }
+    assert reg(0) == 120
+    assert done(run(factorial, &[0], unused, 1000)) && reg(0) == 1
+    assert done(run(factorial, &[20], unused, 1000)) && reg(0) == 2432902008176640000
+  }
+
+  test "faults" {
+    data words = mut [0:i64; 4]
+    assert if let BadStore(pc) = run(&[Set(1, -1), Store(0, 1), Halt], &[], words, 10) { pc == 1 } else { false }
+    assert if let BadLoad(pc) = run(&[Load(0, 1), Halt], &[0, 4], words, 10) { pc == 0 } else { false }
+    assert if let RanOff(pc) = run(&[Set(0, 1)], &[], words, 10) { pc == 1 } else { false }
+    assert if let RanOff(pc) = run(&[Jump(99)], &[], words, 10) { pc == 99 } else { false }
+    assert if let TooLong = run(&[Jump(0)], &[], words, 50) { true } else { false }
+    assert if let RanOff(pc) = run(&[], &[], words, 10) { pc == 0 } else { false }
+  }
+}

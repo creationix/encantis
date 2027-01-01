@@ -1,0 +1,475 @@
+// A regular expression engine in the manner of Ken Thompson: the pattern is
+// compiled to a small program for a nondeterministic machine, and the matcher
+// runs every thread of that machine in step, one byte of the text at a time.
+// No thread ever backtracks, so a match takes O(text * program) time whatever
+// the pattern: (a*)*b on a long run of a's costs what it looks like it costs.
+//
+// The syntax is the everyday subset:
+//
+//   abc  literal bytes          .    any byte
+//   [a-z_] [^0-9]  a class      \d \w \s  digits, word bytes, spaces
+//   \D \W \S  their opposites   \n \t \. \\  escaped bytes
+//   ^  the start of the text    $    its end
+//   x*  x+  x?  repetition      (x)  a group      x|y  either
+//
+// The program and its classes are held in fixed buffers: one compiled
+// expression at a time, of at most `most_code` instructions and `most_sets`
+// classes.
+
+def most_code = 256
+def most_sets = 16
+
+enum Inst {
+  Byte(u8)
+  Any
+  Class(u32#most_sets)     // a byte of sets[i]
+  Split(u32, u32)          // go on at both; the first is preferred
+  Jump(u32)
+  Begin                    // only at the start of the text
+  End                      // only at its end
+  Match
+}
+
+export enum Problem {
+  Fine
+  Unbalanced               // a ( with no ), or a ) with no (
+  NothingToRepeat          // a *, + or ? with nothing before it
+  UnclosedClass            // a [ with no ]
+  TooLong                  // more than most_code instructions
+  TooManyClasses           // more than most_sets classes
+}
+
+data code = mut [Match; most_code]
+global size: u32 = 0
+
+// Each class is a 256-bit set, one bit for each byte.
+data sets = mut [[0:u32; 8]; most_sets]
+global set_count: u32 = 0
+data scratch = mut [0:u32; 8]
+
+global problem: Problem = Fine
+
+// Records the first problem; the parse winds down once there is one.
+func fail(p: Problem) {
+  if let Fine = problem { problem = p }
+}
+
+func failed() -> bool => if let Fine = problem { false } else { true }
+
+// --- The byte sets of classes ---
+
+func add_byte(s: *mut [8]u32, b: u8) {
+  s[b >> 5] |= 1:u32 << (b & 31)
+}
+
+func has_byte(s: *[8]u32, b: u8) -> bool => (s[b >> 5] >> (b & 31)) & 1 != 0
+
+func add_range(s: *mut [8]u32, lo: u8, hi: u8) {
+  let c: u32 = lo
+  while c <= hi {
+    add_byte(s, c as u8)
+    c += 1
+  }
+}
+
+func is_named(e: u8) -> bool => e == 'd' || e == 'w' || e == 's' || e == 'D' || e == 'W' || e == 'S'
+
+// Adds the class \e names (d, w, s, or D, W, S for their complements) to s.
+func add_named(s: *mut [8]u32, e: u8) {
+  scratch[..] = 0
+  let lower = e | 0x20
+  if lower == 'd' || lower == 'w' {
+    add_range(scratch, '0', '9')
+  }
+  if lower == 'w' {
+    add_range(scratch, 'a', 'z')
+    add_range(scratch, 'A', 'Z')
+    add_byte(scratch, '_')
+  }
+  if lower == 's' {
+    add_byte(scratch, ' ')
+    add_range(scratch, '\t', '\r')     // \t \n \v \f \r
+  }
+  let negate = e != lower
+  for w in 8 {
+    s[w] |= if negate { ~scratch[w] } else { scratch[w] }
+  }
+}
+
+// A fresh, empty class, and its index.
+func new_set() -> u32#most_sets {
+  let i = set_count
+  if i >= most_sets {
+    fail(TooManyClasses)
+    return 0
+  }
+  sets[i][..] = 0
+  set_count += 1
+  return i
+}
+
+// The byte an escape stands for, where it isn't a class.
+func escaped(e: u8) -> u8 => if e == 'n' { '\n' } elif e == 't' { '\t' } elif e == 'r' { '\r' } else { e }
+
+// --- Emitting the program ---
+
+// Adds inst at the end of the program, and gives its address.
+func emit(inst: Inst) -> u32 {
+  let at = size
+  if at >= most_code {
+    fail(TooLong)
+    return at
+  }
+  code[at] = inst
+  size += 1
+  return at
+}
+
+func patch(at: u32, inst: Inst) {
+  if let p = &code[at] { p.* = inst }
+}
+
+// inst with every target at or after `from` moved one on.
+func moved(inst: Inst, from: u32) -> Inst {
+  func bump(t: u32) -> u32 => if t >= from { t + 1 } else { t }
+  if let Jump(t) = inst { return Jump(bump(t)) }
+  if let Split(x, y) = inst { return Split(bump(x), bump(y)) }
+  return inst
+}
+
+// Puts inst at `at`, moving what is there on by one. A quantifier does this,
+// as its Split goes before the code of what it repeats, which is already
+// emitted. Targets into the moved code move with it; a target of `at` from
+// before it is where inst now is, and stays.
+func insert(at: u32, inst: Inst) {
+  let n = size
+  if n >= most_code {
+    fail(TooLong)
+    return
+  }
+  assert at <= n
+  code[at + 1..n + 1] = code[at..n]
+  for k in n + 1 {
+    if k < at {
+      code[k] = moved(code[k], at + 1)
+    } elif k > at {
+      code[k] = moved(code[k], at)
+    }
+  }
+  code[at] = inst
+  size += 1
+}
+
+// --- Parsing: each function takes the pattern and gives back what it left ---
+
+// alternation := sequence ('|' sequence)*
+func alternation(p: []u8) -> []u8 {
+  let start = size
+  let rest = sequence(p)
+  while (rest[0] ?? 0) == '|' && !failed() {
+    insert(start, Split(start + 1, 0))
+    let jump = emit(Jump(0))
+    patch(start, Split(start + 1, size))
+    rest = sequence(rest[1..] ?? "")
+    patch(jump, Jump(size))
+  }
+  return rest
+}
+
+// sequence := (atom ('*' | '+' | '?')*)*
+func sequence(p: []u8) -> []u8 {
+  let rest = p
+  loop {
+    let c = if let c = rest[0] { c } else { return rest }
+    return rest when c == '|' || c == ')' || failed()
+    let start = size
+    rest = atom(rest)
+    loop {
+      let q = rest[0] ?? 0
+      if q == '*' {
+        insert(start, Split(start + 1, 0))
+        emit(Jump(start))
+        patch(start, Split(start + 1, size))
+      } elif q == '+' {
+        emit(Split(start, size + 1))
+      } elif q == '?' {
+        insert(start, Split(start + 1, 0))
+        patch(start, Split(start + 1, size))
+      } else {
+        break
+      }
+      rest = rest[1..] ?? ""
+    }
+  }
+}
+
+// atom := byte | '.' | '^' | '$' | class | escape | '(' alternation ')'
+func atom(p: []u8) -> []u8 {
+  let c = p[0] ?? 0
+  let rest = p[1..] ?? ""
+  if c == '(' {
+    let after = alternation(rest)
+    if (after[0] ?? 0) != ')' {
+      fail(Unbalanced)
+      return after
+    }
+    return after[1..] ?? ""
+  } elif c == '*' || c == '+' || c == '?' {
+    fail(NothingToRepeat)
+  } elif c == '.' {
+    emit(Any)
+  } elif c == '^' {
+    emit(Begin)
+  } elif c == '$' {
+    emit(End)
+  } elif c == '[' {
+    return class(rest)
+  } elif c == '\\' {
+    if let e = rest[0] {
+      if is_named(e) {
+        let i = new_set()
+        add_named(&sets[i], e)
+        emit(Class(i))
+      } else {
+        emit(Byte(escaped(e)))
+      }
+      return rest[1..] ?? ""
+    }
+    emit(Byte('\\'))
+  } else {
+    emit(Byte(c))
+  }
+  return rest
+}
+
+// The inside of [...], after the [. A ] first in it is one of its bytes.
+func class(p: []u8) -> []u8 {
+  let i = new_set()
+  return p when failed()
+  let s = &sets[i]
+  let rest = p
+  let negated = (rest[0] ?? 0) == '^'
+  if negated { rest = rest[1..] ?? "" }
+  let first = true
+  loop {
+    let c = if let c = rest[0] { c } else {
+      fail(UnclosedClass)
+      return rest
+    }
+    rest = rest[1..] ?? ""
+    break when c == ']' && !first
+    first = false
+    let lo = c
+    if c == '\\' {
+      let e = if let e = rest[0] { e } else {
+        fail(UnclosedClass)
+        return rest
+      }
+      rest = rest[1..] ?? ""
+      if is_named(e) {
+        add_named(s, e)
+        continue
+      }
+      lo = escaped(e)
+    }
+    let hi = rest[1] ?? ']'
+    if (rest[0] ?? 0) == '-' && hi != ']' {
+      add_range(s, lo, hi)
+      rest = rest[2..] ?? ""
+    } else {
+      add_byte(s, lo)
+    }
+  }
+  if negated {
+    for w in 8 { s[w] = ~s[w] }
+  }
+  emit(Class(i))
+  return rest
+}
+
+// Compiles re, to be run by search and full_match.
+export func compile(re: []u8) -> Problem {
+  size = 0
+  set_count = 0
+  problem = Fine
+  let rest = alternation(re)
+  if rest.len > 0 { fail(Unbalanced) }    // a ) that opened nothing
+  emit(Match)
+  return problem
+}
+
+// --- Running the program ---
+
+// The threads of the machine at one position, and at the next: addresses in
+// the program, each at most once, which `seen` tracks by generation.
+// An address is below most_code, and a count of threads at most most_code:
+// the types say so, so every index with them is proven.
+type Pc = u32#most_code
+type Count = u32#(most_code + 1)
+type Threads = *mut [most_code]Pc
+
+data threads_a: Threads = mut [0; most_code]
+data threads_b: Threads = mut [0; most_code]
+data seen = mut [0:u32; most_code]
+global generation: u32 = 0
+
+// Adds the thread at pc to list, which holds n, following jumps, splits
+// and anchors at once: a list holds only threads that wait for a byte, or
+// that matched. Gives the new count.
+func add(list: Threads, n: Count, pc: u32, at: u32, end: u32) -> Count {
+  return n when pc >= most_code || seen[pc] == generation
+  seen[pc] = generation
+  let inst = code[pc]
+  if let Jump(target) = inst {
+    return add(list, n, target, at, end)
+  } elif let Split(x, y) = inst {
+    return add(list, add(list, n, x, at, end), y, at, end)
+  } elif let Begin = inst {
+    return if at == 0 { add(list, n, pc + 1, at, end) } else { n }
+  } elif let End = inst {
+    return if at == end { add(list, n, pc + 1, at, end) } else { n }
+  }
+  assert n < most_code                    // each pc is added once
+  list[n] = pc
+  return n + 1
+}
+
+// Whether the instruction takes the byte b.
+func takes(inst: Inst, b: u8) -> bool => if let Byte(c) = inst {
+  b == c
+} elif let Any = inst {
+  true
+} elif let Class(i) = inst {
+  has_byte(&sets[i], b)
+} else {
+  false
+}
+
+// Runs the program over text. Unanchored, a new thread starts at every
+// position and any Match is enough; anchored, one starts at 0 and a Match
+// counts only at the end.
+func run(text: []u8, anchored: bool) -> bool {
+  assert !failed()
+  let (now, next) = (threads_a, threads_b)
+  generation += 1
+  let count: Count = add(now, 0, 0, 0, text.len)
+  let at: u32 = 0
+  loop {
+    for k in count {
+      if let Match = code[now[k]] {
+        return true when !anchored || at == text.len
+      }
+    }
+    let b = if let b = text[at] { b } else { return false }
+    generation += 1
+    let live: Count = 0
+    for k in count {
+      let pc = now[k]
+      if takes(code[pc], b) {
+        live = add(next, live, pc + 1, at + 1, text.len)
+      }
+    }
+    at += 1
+    if !anchored {
+      live = add(next, live, 0, at, text.len)
+    }
+    return false when live == 0
+    (now, next) = (next, now)
+    count = live
+  }
+}
+
+// Whether the compiled expression matches somewhere in text.
+export func search(text: []u8) -> bool => run(text, false)
+
+// Whether it matches the whole of text.
+export func full_match(text: []u8) -> bool => run(text, true)
+
+// Compiles re and searches text with it; re must be well formed.
+export func matches(re: []u8, text: []u8) -> bool {
+  assert if let Fine = compile(re) { true } else { false }
+  return search(text)
+}
+
+export func whole(re: []u8, text: []u8) -> bool {
+  assert if let Fine = compile(re) { true } else { false }
+  return full_match(text)
+}
+
+test "the program of a*b" {
+  compile("a*b")
+  assert size == 5
+  assert if let Split(x, y) = code[0] { x == 1 && y == 3 } else { false }
+  assert if let Byte(c) = code[1] { c == 'a' } else { false }
+  assert if let Jump(t) = code[2] { t == 0 } else { false }
+  assert if let Byte(c) = code[3] { c == 'b' } else { false }
+  assert if let Match = code[4] { true } else { false }
+}
+
+test "literals, dots and anchors" {
+  assert matches("abc", "xxabcxx")
+  assert !matches("abd", "xxabcxx")
+  assert matches("a.c", "a-c")
+  assert !matches("a.c", "ac")
+  assert matches("^ab", "abc") && !matches("^bc", "abc")
+  assert matches("bc$", "abc") && !matches("ab$", "abc")
+  assert matches("", "") && matches("", "x")
+  assert whole("abc", "abc") && !whole("abc", "abcd") && !whole("bcd", "abcd")
+}
+
+test "repetition" {
+  assert whole("ab*c", "ac") && whole("ab*c", "abbbc")
+  assert !whole("ab+c", "ac") && whole("ab+c", "abbc")
+  assert whole("ab?c", "ac") && whole("ab?c", "abc") && !whole("ab?c", "abbc")
+  assert whole("a*a*a*a*b", "aaaaaaaaaaaaaaaaaaaaab")
+  assert !whole("(a*)*b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+  assert whole("(ab)+", "ababab") && !whole("(ab)+", "ababa")
+  assert whole("x**", "xxx")
+}
+
+test "alternation and groups" {
+  assert whole("cat|dog", "cat") && whole("cat|dog", "dog")
+  assert !whole("cat|dog", "cow")
+  assert whole("a|b|c", "c")
+  assert whole("gr(a|e)y", "grey") && whole("gr(a|e)y", "gray")
+  assert !whole("gr(a|e)y", "gry")
+  assert whole("(foo|bar)*baz", "foobarfoobaz")
+  assert whole("(a|)b", "b")
+  assert matches("^(cat|dog)s?$", "dogs") && !matches("^(cat|dog)s?$", "dogsled")
+}
+
+test "classes" {
+  assert !whole("[abc]+", "")
+  assert whole("[abc]+", "abcba")
+  assert !whole("[abc]+", "abcd")
+  assert whole("[a-z_][a-z0-9_]*", "snake_case2")
+  assert !whole("[a-z_][a-z0-9_]*", "2fast")
+  assert whole("[^0-9]+", "abc") && !whole("[^0-9]+", "ab1")
+  assert whole("[]x]", "]")
+  assert whole("[a-]", "-")
+  assert whole("\\d+", "2026") && !whole("\\d+", "20x6")
+  assert whole("\\w+\\s\\w+", "hello world")
+  assert whole("\\D\\S\\W", "ab ")
+  assert !whole("\\D\\S\\W", "1b ") && !whole("\\D\\S\\W", "a b") && !whole("\\D\\S\\W", "abc")
+  assert whole("[\\d.]+", "3.14")
+  assert whole("a\\.b", "a.b") && !whole("a\\.b", "axb")
+  assert whole("a\\nb", "a\nb")
+}
+
+test "a real pattern: a date" {
+  compile("^\\d\\d\\d\\d-(0[1-9]|1[0-2])-\\d\\d$")
+  assert search("2026-12-31")
+  assert !search("2026-13-01")
+  assert !search("2026-1-01")
+  assert !search("x2026-01-01")
+}
+
+test "problems" {
+  assert if let Unbalanced = compile("(ab") { true } else { false }
+  assert if let Unbalanced = compile("ab)") { true } else { false }
+  assert if let NothingToRepeat = compile("*a") { true } else { false }
+  assert if let NothingToRepeat = compile("a|+") { true } else { false }
+  assert if let UnclosedClass = compile("[abc") { true } else { false }
+  assert if let TooManyClasses = compile("\\d\\d\\d\\d\\d\\d\\d\\d\\d\\d\\d\\d\\d\\d\\d\\d\\d") { true } else { false }
+  assert if let Fine = compile("(a|b)*c") { true } else { false }
+}

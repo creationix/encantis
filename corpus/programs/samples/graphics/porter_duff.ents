@@ -1,0 +1,174 @@
+// Porter-Duff compositing on premultiplied pixels.
+//
+// A premultiplied pixel stores each colour channel already multiplied by its
+// alpha, so 50% red is 0x80800000, not 0x80ff0000. Compositing is then the
+// same sum for every channel, alpha included:
+//
+//   result = source · Fa + destination · Fb
+//
+// and each of Porter and Duff's twelve operators is just its two factors,
+// made of 1, 0, the other pixel's alpha and one minus it. A channel never
+// exceeds its alpha in a premultiplied pixel, and every operator keeps that.
+//
+// Pixels are 0xAARRGGBB, premultiplied, and factors are bytes, 255 for 1.
+
+enum Op {
+  Clear
+  Src
+  Dst
+  SrcOver
+  DstOver
+  SrcIn
+  DstIn
+  SrcOut
+  DstOut
+  SrcAtop
+  DstAtop
+  Xor
+}
+
+// round(a * b / 255): see mul255 in blend_modes.ents for why this is exact.
+func mul255(a: u8, b: u8) -> u8 {
+  let t = a as u32 * b + 128
+  return ((t + (t >> 8)) >> 8) as u8
+}
+
+// The factors of source and destination for op, given their alphas.
+func factors(op: Op, sa: u8, da: u8) -> (fa: u8, fb: u8) => if let Clear = op {
+  (0, 0)
+} elif let Src = op {
+  (255, 0)
+} elif let Dst = op {
+  (0, 255)
+} elif let SrcOver = op {
+  (255, 255 - sa)
+} elif let DstOver = op {
+  (255 - da, 255)
+} elif let SrcIn = op {
+  (da, 0)
+} elif let DstIn = op {
+  (0, sa)
+} elif let SrcOut = op {
+  (255 - da, 0)
+} elif let DstOut = op {
+  (0, 255 - sa)
+} elif let SrcAtop = op {
+  (da, 255 - sa)
+} elif let DstAtop = op {
+  (255 - da, sa)
+} elif let Xor = op {
+  (255 - da, 255 - sa)
+}
+
+export func composite(op: Op, src: u32, dst: u32) -> (out: u32) {
+  let (fa, fb) = factors(op, (src >> 24) as u8, (dst >> 24) as u8)
+  out = 0
+  for k in 4 {
+    let shift = k * 8
+    let sum = mul255((src >> shift) as u8, fa) as u32 + mul255((dst >> shift) as u8, fb)
+    // The exact sum fits a byte for every operator, but each product is
+    // rounded on its own, and two rounded up can make 256: hold it at 255.
+    out |= min(sum, 255) << shift
+  }
+}
+
+// From straight alpha to premultiplied.
+export func premultiply(x: u32) -> u32 {
+  let a = (x >> 24) as u8
+  let r = mul255((x >> 16) as u8, a) as u32
+  let g = mul255((x >> 8) as u8, a) as u32
+  let b = mul255(x as u8, a) as u32
+  return x & 0xff000000 | r << 16 | g << 8 | b
+}
+
+// Back to straight alpha, rounded. A transparent pixel has no colour left to
+// recover, and becomes transparent black.
+export func unpremultiply(x: u32) -> u32 {
+  let a = x >> 24
+  return 0 when a == 0
+  func up(c: u32) -> u32 => min((c * 255 + a / 2) / a, 255)
+  return x & 0xff000000 | up((x >> 16) & 0xff) << 16 | up((x >> 8) & 0xff) << 8 | up(x & 0xff)
+}
+
+// Whether no channel of a premultiplied pixel is above its alpha.
+export func valid(x: u32) -> bool {
+  let a = x >> 24
+  return (x >> 16) & 0xff <= a && (x >> 8) & 0xff <= a && x & 0xff <= a
+}
+
+// A scanline at a time: what a compositor does with each layer.
+export func composite_row(op: Op, src: []u32, dst: []mut u32) {
+  for i, &d in dst {
+    if let s = src[i] { d.* = composite(op, s, d.*) }
+  }
+}
+
+def red = 0xffff0000
+def blue = 0xff0000ff
+def half_green = 0x80008000    // premultiplied: green at 50%
+
+test "the simple operators" {
+  assert composite(Clear, red, blue) == 0
+  assert composite(Src, red, blue) == red
+  assert composite(Dst, red, blue) == blue
+  assert composite(SrcOver, red, blue) == red
+  assert composite(DstOver, red, blue) == blue
+  assert composite(SrcOver, 0, blue) == blue
+  assert composite(Xor, red, blue) == 0       // both opaque: nothing is outside the other
+}
+
+test "half transparent over opaque" {
+  assert composite(SrcOver, half_green, blue) == 0xff00807f
+  assert composite(DstOver, blue, half_green) == 0xff00807f
+  assert composite(SrcIn, half_green, blue) == half_green
+  assert composite(SrcIn, blue, half_green) == 0x80000080
+  assert composite(SrcOut, blue, half_green) == 0x7f00007f
+  assert composite(SrcAtop, half_green, blue) == 0xff00807f
+  assert composite(DstOut, half_green, blue) == 0x7f00007f
+}
+
+test "in and out split the source by the destination's alpha" {
+  for k in 32 {
+    let d = (k * 8) << 24
+    let s = premultiply(0xc0336699)
+    let inside = composite(SrcIn, s, d) >> 24
+    let outside = composite(SrcOut, s, d) >> 24
+    assert abs((inside + outside) as i32 - (s >> 24) as i32) <= 1
+  }
+}
+
+test "every operator keeps channels within alpha" {
+  data samples = [0:u32, 0xffffffff, 0x80808080, 0x40102030, 0xff123456, 0x01010000, 0xfe00fe00, 0x7f7f007f]
+  for s in samples {
+    for d in samples {
+      for op in &[Clear, Src, Dst, SrcOver, DstOver, SrcIn, DstIn, SrcOut, DstOut, SrcAtop, DstAtop, Xor] {
+        assert valid(composite(op, s, d))
+      }
+    }
+  }
+}
+
+test "premultiplying and back" {
+  assert premultiply(0x80ff0000) == 0x80800000
+  assert premultiply(0xffabcdef) == 0xffabcdef
+  assert premultiply(0x00ffffff) == 0
+  assert unpremultiply(0x80800000) == 0x80ff0000
+  assert unpremultiply(0) == 0
+  // opaque pixels come back exactly; translucent ones lose precision, but
+  // never more than the step of one premultiplied level
+  for c in 256 {
+    let x = 0xff000000 | c * 0x010101
+    assert unpremultiply(premultiply(x)) == x
+    let y = 0x40000000 | c
+    let back = unpremultiply(premultiply(y)) & 0xff
+    assert abs(back as i32 - c as i32) <= 2
+  }
+}
+
+test "a row over a row" {
+  data row: *mut [3]u32 = mut [blue, blue, blue]
+  composite_row(SrcOver, &[half_green, 0, red, red], row)
+  assert row[0] == 0xff00807f
+  assert row[1] == blue
+  assert row[2] == red
+}

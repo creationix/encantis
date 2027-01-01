@@ -1,0 +1,276 @@
+// A cache of at most n values by u32 key that, when full, forgets the one
+// used longest ago. get and put are constant time: the entries are linked in
+// order of use, newest to oldest, by their indexes, and a hash index of twice
+// n slots finds an entry by its key.
+//
+// The list is a circle: the newest entry's `newer` is the oldest entry. So
+// the oldest is one step from the newest, and when the cache is full a put
+// reuses the oldest entry and makes it the newest by moving `newest` one step
+// along, with no unlinking at all.
+//
+// The hash index is linear probing. A slot holds an entry's index plus one,
+// 0 for an empty slot, so that fresh memory is an empty index. A removal
+// shifts the entries after it back into the hole rather than leaving a
+// marker, so that a search still stops at the first empty slot.
+//
+//   data cache: *mut Lru(64, f64) = mut (0, 0, [(0, 0.0, 0, 0); 64], [0; 128])
+
+export func Entry(comptime n: u32, comptime V: type) -> type => (key: u32, value: V, newer: u32#n, older: u32#n)
+
+export func Lru(comptime n: u32, comptime V: type) -> type => (count: u32#(n + 1), newest: u32#n, entries: [n]Entry(n, V), index: [2 * n]u32#(n + 1))
+
+// Where a key's search in the index starts.
+func home(comptime n: u32, key: u32) -> u32#(2 * n) => ((key * 0x9E3779B1) >> 8) % (2 * n)
+
+// The index slot of key: the one that holds it, or the empty one where a
+// search for it stops. found is the entry's index plus one, or 0.
+func lookup(comptime n: u32, comptime V: type, c: *Lru(n, V), key: u32) -> (pos: u32#(2 * n), found: u32#(n + 1)) {
+  pos = home(n, key)
+  loop {
+    found = c.index[pos]
+    return when found == 0
+    return when c.entries[found - 1].key == key
+    pos = (pos + 1) % (2 * n)
+  }
+}
+
+// Empties the index slot at pos. The entries after it in the same run of
+// slots move back into the hole when their search starts at or before it.
+func unindex(comptime n: u32, comptime V: type, c: *mut Lru(n, V), pos: u32#(2 * n)) {
+  let hole: u32#(2 * n) = pos
+  let j: u32#(2 * n) = pos
+  loop {
+    j = (j + 1) % (2 * n)
+    let e = c.index[j]
+    break when e == 0
+    // How far j is past the key's home, and past the hole, around the circle.
+    let from_home = (j + 2 * n - home(n, c.entries[e - 1].key)) % (2 * n)
+    let from_hole = (j + 2 * n - hole) % (2 * n)
+    if from_home >= from_hole {
+      c.index[hole] = e
+      hole = j
+    }
+  }
+  c.index[hole] = 0
+}
+
+// Takes entry i out of the circle, and puts it back as the newest.
+func touch(comptime n: u32, comptime V: type, c: *mut Lru(n, V), i: u32#n) {
+  let newest = c.newest
+  return when i == newest
+  let e = &c.entries[i]
+  c.entries[e.older].newer = e.newer
+  c.entries[e.newer].older = e.older
+  let oldest = c.entries[newest].newer
+  e.older = newest
+  e.newer = oldest
+  c.entries[newest].newer = i
+  c.entries[oldest].older = i
+  c.newest = i
+}
+
+// The value of key, now the newest, to read or change; or none.
+export func get(comptime n: u32, comptime V: type, c: *mut Lru(n, V), key: u32) -> ?*mut V {
+  let (_, found) = c.lookup(key)
+  return none when found == 0
+  let i = found - 1
+  c.touch(i)
+  return &c.entries[i].value
+}
+
+// The value of key, left where it is in the order of use; or none.
+export func peek(comptime n: u32, comptime V: type, c: *Lru(n, V), key: u32) -> ?*V {
+  let (_, found) = c.lookup(key)
+  return none when found == 0
+  return &c.entries[found - 1].value
+}
+
+// Sets key's value and makes it the newest. Where a new key finds the cache
+// full, the oldest entry gives up its place: evicted says so, and which key
+// it was.
+export func put(comptime n: u32, comptime V: type, c: *mut Lru(n, V), key: u32, value: V) -> (evicted: bool, old: u32) {
+  evicted = false
+  old = 0
+  let (pos, found) = c.lookup(key)
+  if found != 0 {
+    let i = found - 1
+    c.entries[i].value = value
+    c.touch(i)
+    return
+  }
+  let count = c.count
+  if count < n {
+    // A fresh entry joins the circle as the newest, or makes one of its own.
+    let i = count
+    let newest = c.newest
+    if count == 0 {
+      c.entries[i] = (key, value, i, i)
+    } else {
+      let oldest = c.entries[newest].newer
+      c.entries[i] = (key, value, oldest, newest)
+      c.entries[newest].newer = i
+      c.entries[oldest].older = i
+    }
+    c.newest = i
+    c.count = count + 1
+    c.index[pos] = i + 1
+    return
+  }
+  // Full: the oldest entry is the newest one's newer. It takes the new key,
+  // and one step around the circle makes it the newest.
+  let i = c.entries[c.newest].newer
+  old = c.entries[i].key
+  evicted = true
+  let (old_pos, _) = c.lookup(old)
+  c.unindex(old_pos)
+  c.entries[i].key = key
+  c.entries[i].value = value
+  c.newest = i
+  // The removal may have shifted key's empty slot: search for it again.
+  let (new_pos, _) = c.lookup(key)
+  c.index[new_pos] = i + 1
+}
+
+// The keys from the newest to the oldest, as many as out holds.
+export func keys(comptime n: u32, comptime V: type, c: *Lru(n, V), out: []mut u32) -> (written: u32) {
+  written = 0
+  let i: u32#n = c.newest
+  for &slot in out[..min(out.len, c.count)] ?? out[..0] {
+    slot.* = c.entries[i].key
+    written += 1
+    i = c.entries[i].older
+  }
+}
+
+func same(got: []u32, want: []u32) -> bool {
+  return false when got.len != want.len
+  for i, w in want {
+    return false when (got[i] ?? w + 1) != w
+  }
+  return true
+}
+
+test "the oldest is forgotten" {
+  data c: *mut Lru(3, u32) = mut (0, 0, [(0, 0, 0, 0); 3], [0; 6])
+  data out = mut [0:u32; 4]
+  assert !c.put(1, 100).evicted
+  assert !c.put(2, 200).evicted
+  assert !c.put(3, 300).evicted
+  assert same(out[..c.keys(out)] ?? out, &[3, 2, 1])
+  let (evicted, old) = c.put(4, 400)
+  assert evicted && old == 1
+  assert c.get(1) == none
+  assert same(out[..c.keys(out)] ?? out, &[4, 3, 2])
+}
+
+test "a get makes an entry the newest, and a peek does not" {
+  data c: *mut Lru(3, u32) = mut (0, 0, [(0, 0, 0, 0); 3], [0; 6])
+  data out = mut [0:u32; 3]
+  c.put(1, 10)
+  c.put(2, 20)
+  c.put(3, 30)
+  assert (c.peek(1) ?? &0).* == 10
+  assert same(out[..c.keys(out)] ?? out, &[3, 2, 1])
+  if let v = c.get(1) {
+    v.* += 1
+  }
+  assert same(out[..c.keys(out)] ?? out, &[1, 3, 2])
+  assert c.put(4, 40).old == 2
+  assert (c.peek(1) ?? &0).* == 11
+  assert c.peek(2) == none
+  // A put of a key that is there changes it, and evicts nothing.
+  assert !c.put(3, 33).evicted
+  assert same(out[..c.keys(out)] ?? out, &[3, 4, 1])
+  assert (c.peek(3) ?? &0).* == 33
+}
+
+test "a cache of one" {
+  data c: *mut Lru(1, i64) = mut (0, 0, [(0, 0, 0, 0)], [0; 2])
+  assert !c.put(5, -5).evicted
+  assert (c.peek(5) ?? &0).* == -5
+  let (evicted, old) = c.put(6, -6)
+  assert evicted && old == 5
+  assert c.get(5) == none
+  assert (c.peek(6) ?? &0).* == -6
+}
+
+// A slow function and a cache in front of it: calls counts the slow ones.
+global calls: u32 = 0
+
+func collatz_steps(x: u32) -> (steps: u32) {
+  calls += 1
+  steps = 0
+  while x > 1 {
+    x = if x % 2 == 0 { x / 2 } else { 3 * x + 1 }
+    steps += 1
+  }
+}
+
+data memo: *mut Lru(4, u32) = mut (0, 0, [(0, 0, 0, 0); 4], [0; 8])
+
+func cached_steps(x: u32) -> u32 {
+  if let v = memo.get(x) {
+    return v.*
+  }
+  let steps = collatz_steps(x)
+  memo.put(x, steps)
+  return steps
+}
+
+test "a cache in front of a slow function" {
+  assert cached_steps(27) == 111
+  assert cached_steps(27) == 111
+  assert calls == 1
+  for x in 4 {
+    cached_steps(x + 1)
+  }
+  assert calls == 5
+  // 27 was the oldest of five keys, and is gone.
+  assert cached_steps(27) == 111
+  assert calls == 6
+  assert cached_steps(4) == 2
+  assert calls == 6
+}
+
+test "against a list kept in order of use" {
+  // order[0..len] is what the cache should hold, newest first.
+  data c: *mut Lru(8, u32) = mut (0, 0, [(0, 0, 0, 0); 8], [0; 16])
+  data order = mut [0:u32; 8]
+  data out = mut [0:u32; 8]
+  let len: u32 = 0
+  let r: u32 = 1
+  for _ in 400 {
+    r = r * 1103515245 + 12345
+    // Keys that collide in the index often: multiples of 16.
+    let key = ((r >> 16) % 20) * 16
+    // Where key is in order, or len.
+    let at = len
+    for i, k in order[..len] ?? order {
+      if k == key {
+        at = i
+        break
+      }
+    }
+    if (r >> 8) & 1 == 0 {
+      assert (c.get(key) != none) == (at < len)
+      if at < len {
+        order[1..at + 1] = order[..at]
+        order[0] = key
+      }
+    } else {
+      let (evicted, old) = c.put(key, r)
+      if at < len {
+        order[1..at + 1] = order[..at]
+      } elif len < 8 {
+        order[1..len + 1] = order[..len]
+        len += 1
+        assert !evicted
+      } else {
+        assert evicted && old == order[7]
+        order[1..8] = order[..7]
+      }
+      order[0] = key
+    }
+    assert same(out[..c.keys(out)] ?? out, order[..len] ?? order)
+  }
+}

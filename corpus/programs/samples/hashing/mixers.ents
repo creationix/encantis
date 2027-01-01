@@ -1,0 +1,155 @@
+// Integer mixers: the finalizers of MurmurHash3 and SplitMix64, and their
+// inverses.
+//
+// A mixer takes an integer to another of the same width so that every input
+// bit affects every output bit. Each one is built from two steps that can be
+// undone, `x ^= x >> s` and `x *= c` with c odd, so each is a bijection: no
+// two keys mix to the same value. That makes a mixer a hash for integer keys
+// with no collisions at its own width, and its inverse turns a mixed value
+// back into its key, which a table of mixed keys can use to store none.
+
+export memory
+
+// MurmurHash3's finalizers, 32 and 64 bits
+export func fmix32(h: u32) -> u32 {
+  h ^= h >> 16
+  h *= 0x85ebca6b
+  h ^= h >> 13
+  h *= 0xc2b2ae35
+  h ^= h >> 16
+  return h
+}
+
+export func fmix64(k: u64) -> u64 {
+  k ^= k >> 33
+  k *= 0xff51afd7ed558ccd
+  k ^= k >> 33
+  k *= 0xc4ceb9fe1a85ec53
+  k ^= k >> 33
+  return k
+}
+
+// SplitMix64's output function, the mix of Stafford's "variant 13"
+export func mix13(z: u64) -> u64 {
+  z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+  z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+  return z ^ (z >> 31)
+}
+
+// The golden-ratio step SplitMix64 adds to its state each time
+def gamma = 0x9e3779b97f4a7c15:u64
+
+// One step of the SplitMix64 generator: the next state and its output. The
+// state is a counter, so the outputs are the mixes of a counter: every value
+// once in 2^64 steps.
+export func splitmix64(state: u64) -> (next: u64, value: u64) {
+  next = state + gamma
+  value = mix13(next)
+}
+
+// The inverse of x ^= x >> s, for an unsigned T: each pass recovers s more of
+// the high bits, which the xor left as they were
+func unshift_xor(comptime T: int, x: T, s: u32) -> (y: T) {
+  y = x
+  for _ in (sizeof(T) * 8 - 1) / s {
+    y = x ^ (y >> s)
+  }
+}
+
+// The inverse of the odd c, modulo 2^bits of T: c is its own inverse to 3
+// bits, and each Newton step doubles the bits that are right, so five steps
+// give 96, enough for 64
+func inverse(comptime T: int, c: T) -> (inv: T) {
+  assert c & 1 == 1
+  inv = c
+  for _ in 5 {
+    inv *= 2 - c * inv
+  }
+}
+
+export func unfmix32(h: u32) -> u32 {
+  h = unshift_xor(h, 16)
+  h *= inverse(0xc2b2ae35:u32)
+  h = unshift_xor(h, 13)
+  h *= inverse(0x85ebca6b:u32)
+  return unshift_xor(h, 16)
+}
+
+export func unfmix64(k: u64) -> u64 {
+  k = unshift_xor(k, 33)
+  k *= inverse(0xc4ceb9fe1a85ec53:u64)
+  k = unshift_xor(k, 33)
+  k *= inverse(0xff51afd7ed558ccd:u64)
+  return unshift_xor(k, 33)
+}
+
+export func unmix13(z: u64) -> u64 {
+  z = unshift_xor(z, 31)
+  z *= inverse(0x94d049bb133111eb:u64)
+  z = unshift_xor(z, 27)
+  z *= inverse(0xbf58476d1ce4e5b9:u64)
+  return unshift_xor(z, 30)
+}
+
+test "mixers" {
+  test "SplitMix64 from the seed 0 gives its known outputs" {
+    let (s1, a) = splitmix64(0)
+    let (s2, b) = splitmix64(s1)
+    let (_, c) = splitmix64(s2)
+    assert a == 0xe220a8397b1dcdaf
+    assert b == 0x6e789e6aa1b965f4
+    assert c == 0x06c45d188009454f
+  }
+
+  test "zero mixes to zero" {
+    assert fmix32(0) == 0
+    assert fmix64(0) == 0
+    assert mix13(0) == 0
+  }
+
+  test "the inverse of an odd number multiplies it to 1" {
+    assert 0x85ebca6b:u32 * inverse(0x85ebca6b:u32) == 1
+    assert 3:u32 * inverse(3:u32) == 1
+    assert 0xff51afd7ed558ccd:u64 * inverse(0xff51afd7ed558ccd:u64) == 1
+    assert inverse(1:u64) == 1
+    assert inverse(0xffffffff:u32) == 0xffffffff    // -1 is its own inverse
+  }
+
+  test "a shift and xor comes undone" {
+    for k in 1000 {
+      let x = k * 0x9e3779b9
+      assert unshift_xor(x ^ (x >> 1), 1) == x
+      assert unshift_xor(x ^ (x >> 7), 7) == x
+      assert unshift_xor(x ^ (x >> 16), 16) == x
+      assert unshift_xor(x ^ (x >> 31), 31) == x
+    }
+  }
+
+  test "every mixer comes undone" {
+    let state: u64 = 0
+    for _ in 1000 {
+      let (next, x) = splitmix64(state)
+      state = next
+      let small = x to u32
+      assert unfmix32(fmix32(small)) == small
+      assert unfmix64(fmix64(x)) == x
+      assert unmix13(mix13(x)) == x
+      assert fmix64(unfmix64(x)) == x
+    }
+  }
+
+  test "one bit in flips about half the bits out" {
+    // Over many keys and every bit of them, the flips average near 32 of 64
+    let flips: u64 = 0
+    let trials: u64 = 0
+    for k in 64 {
+      let key = k as u64 * gamma
+      for bit in 64 {
+        flips += popcnt(fmix64(key) ^ fmix64(key ^ (1:u64 << bit)))
+        trials += 1
+      }
+    }
+    let mean = flips * 100 / trials    // in hundredths of a bit
+    assert mean > 3100 && mean < 3300
+  }
+}

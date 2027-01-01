@@ -1,0 +1,246 @@
+// A tiny bitmap font and text drawing: scores, labels and debug readouts
+// on a pixel canvas, with no font file and no rasterizer.
+//
+// Each glyph is 3 pixels wide and 5 high, stored as five rows of three bits,
+// 4 for the left pixel, 2 the middle, 1 the right, so the table reads as
+// the shapes it holds: '7' is [7, 1, 1, 1, 1], a bar and a stem. Letters
+// are upper case only, and lower case draws as upper. A character with no
+// glyph takes its space and draws nothing.
+//
+// Glyphs advance 4 pixels, leaving one between them, and lines 6. A scale
+// draws each font pixel as a scale × scale block.
+
+def glyph_w = 3
+def glyph_h = 5
+def advance = 4
+def line_h = 6
+
+data digits: *[10][5]u8 = [
+  [7, 5, 5, 5, 7], [2, 6, 2, 2, 7], [7, 1, 7, 4, 7], [7, 1, 7, 1, 7], [5, 5, 7, 1, 1],
+  [7, 4, 7, 1, 7], [7, 4, 7, 5, 7], [7, 1, 1, 1, 1], [7, 5, 7, 5, 7], [7, 5, 7, 1, 7],
+]
+
+data letters: *[26][5]u8 = [
+  [2, 5, 7, 5, 5], [6, 5, 6, 5, 6], [3, 4, 4, 4, 3], [6, 5, 5, 5, 6], [7, 4, 6, 4, 7], // A-E
+  [7, 4, 6, 4, 4], [3, 4, 5, 5, 3], [5, 5, 7, 5, 5], [7, 2, 2, 2, 7], [1, 1, 1, 5, 2], // F-J
+  [5, 5, 6, 5, 5], [4, 4, 4, 4, 7], [5, 7, 7, 5, 5], [6, 5, 5, 5, 5], [2, 5, 5, 5, 2], // K-O
+  [6, 5, 6, 4, 4], [2, 5, 5, 6, 3], [6, 5, 6, 5, 5], [3, 4, 2, 1, 6], [7, 2, 2, 2, 2], // P-T
+  [5, 5, 5, 5, 7], [5, 5, 5, 5, 2], [5, 5, 7, 7, 5], [5, 5, 2, 5, 5], [5, 5, 2, 2, 2], // U-Y
+  [7, 1, 2, 4, 7],                                                                     // Z
+]
+
+type Symbol = (c: u8, rows: [5]u8)
+
+data symbols = [
+  Symbol('.', [0, 0, 0, 0, 2]),
+  Symbol(',', [0, 0, 0, 2, 4]),
+  Symbol(':', [0, 2, 0, 2, 0]),
+  Symbol('-', [0, 0, 7, 0, 0]),
+  Symbol('+', [0, 2, 7, 2, 0]),
+  Symbol('!', [2, 2, 2, 0, 2]),
+  Symbol('?', [6, 1, 2, 0, 2]),
+  Symbol('/', [1, 1, 2, 4, 4]),
+  Symbol('%', [5, 1, 2, 4, 5]),
+]
+
+// The rows of c's glyph, or none for a character the font lacks (a space
+// among them: it has nothing to draw).
+export func glyph(c: u8) -> ?*[5]u8 {
+  if c >= '0' && c <= '9' { return &digits[c - '0'] }
+  if c >= 'A' && c <= 'Z' { return &letters[c - 'A'] }
+  if c >= 'a' && c <= 'z' { return &letters[c - 'a'] }
+  for &s in symbols {
+    return &s.rows when s.c == c
+  }
+  return none
+}
+
+// One font pixel as a scale × scale block, clipped to the canvas.
+func block(comptime w: u32, comptime h: u32, img: *mut [h][w]u32, x: i32, y: i32, scale: u32, color: u32) {
+  for dy in scale {
+    let uy = (y + dy as i32) as u32
+    continue when uy >= h
+    for dx in scale {
+      let ux = (x + dx as i32) as u32
+      if ux < w { img[uy][ux] = color }
+    }
+  }
+}
+
+// Draws text with its top left at (x, y). A newline starts the next line
+// back at x. Gives the pen's position after the last character, where more
+// text would go.
+export func draw_text(comptime w: u32, comptime h: u32, img: *mut [h][w]u32, x: i32, y: i32, text: []u8, color: u32, scale: u32) -> (pen_x: i32, pen_y: i32) {
+  let s = scale as i32
+  (pen_x, pen_y) = (x, y)
+  for c in text {
+    if c == '\n' {
+      pen_x = x
+      pen_y += line_h * s
+      continue
+    }
+    if let rows = glyph(c) {
+      for row, bits in rows {
+        for col in glyph_w {
+          if (bits >> (glyph_w - 1 - col)) & 1 != 0 {
+            block(img, pen_x + col as i32 * s, pen_y + row as i32 * s, scale, color)
+          }
+        }
+      }
+    }
+    pen_x += advance * s
+  }
+}
+
+// The size of the pixels text covers at scale 1: the widest line, less the
+// gap after its last glyph, by the lines it takes. Empty text is 0 by 0.
+export func measure(text: []u8) -> (w: u32, h: u32) {
+  return (0, 0) when text.len == 0
+  let widest: u32 = 0
+  let line: u32 = 0
+  let lines: u32 = 1
+  for c in text {
+    if c == '\n' {
+      lines += 1
+      line = 0
+    } else {
+      line += 1
+      widest = max(widest, line)
+    }
+  }
+  w = if widest == 0 { 0 } else { widest * advance - 1 }
+  h = (lines - 1) * line_h + glyph_h
+}
+
+// The digits draw_number writes, from the right: a u32 has ten at most.
+data digits_buf = mut [0:u8; 10]
+
+// A number in decimal, right-aligned so that its last digit's last column
+// is `right`: a score in a corner that doesn't move as it grows.
+export func draw_number(comptime w: u32, comptime h: u32, img: *mut [h][w]u32, right: i32, y: i32, n: u32, color: u32, scale: u32) {
+  let i: u32#11 = digits_buf.len
+  while i > 0 {
+    let d = i - 1          // below 10, as i was above 0
+    digits_buf[d] = '0' + (n % 10) as u8
+    i = d
+    n /= 10
+    break when n == 0
+  }
+  let text = digits_buf[i..]
+  let width = (text.len * advance - 1) * scale
+  draw_text(img, right + 1 - width as i32, y, text, color, scale)
+}
+
+test "text" {
+  data img = mut [[0:u32; 40]; 20]
+
+  func clear() { img[..] = [0; 40] }
+  func count() -> (n: u32) {
+    n = 0
+    for &row in img {
+      for p in row {
+        if p != 0 { n += 1 }
+      }
+    }
+  }
+  // The leftmost and rightmost lit columns, and the top and bottom rows.
+  func bounds() -> (x0: u32, y0: u32, x1: u32, y1: u32) {
+    (x0, y0, x1, y1) = (40, 20, 0, 0)
+    for y, &row in img {
+      for x, p in row {
+        if p != 0 {
+          (x0, y0) = (min(x0, x), min(y0, y))
+          (x1, y1) = (max(x1, x), max(y1, y))
+        }
+      }
+    }
+  }
+
+  test "glyphs" {
+    assert glyph('7') != none
+    if let seven = glyph('7') { assert seven[0] == 7 && seven[4] == 1 }
+    if let a = glyph('a') { assert a[0] == 2 }
+    if let q = glyph('?') { assert q[0] == 6 }
+    assert glyph(' ') == none && glyph('~') == none && glyph(0) == none
+  }
+
+  test "one glyph, pixel for pixel" {
+    clear()
+    draw_text(img, 2, 1, "8", 0xffffffff, 1)
+    assert count() == 13
+    // '8' is 7, 5, 7, 5, 7: full rows, then the two sides
+    assert img[1][2] == 0xffffffff && img[1][4] == 0xffffffff
+    assert img[2][3] == 0 && img[2][2] != 0
+    let (x0, y0, x1, y1) = bounds()
+    assert x0 == 2 && x1 == 4 && y0 == 1 && y1 == 5
+  }
+
+  test "scale makes blocks" {
+    clear()
+    draw_text(img, 0, 0, "1", 9, 3)
+    let (x0, y0, x1, y1) = bounds()
+    assert x0 == 0 && x1 == 8 && y0 == 0 && y1 == 14
+    // '1' is 2, 6, 2, 2, 7: eight font pixels, nine canvas pixels each
+    assert count() == 8 * 9
+  }
+
+  test "the pen moves, spaces advance, and newlines go back" {
+    clear()
+    let (px, py) = draw_text(img, 1, 1, "A B", 5, 1)
+    assert px == 1 + 3 * 4 && py == 1
+    assert img[1][2] == 5 && img[1][10] == 5    // the tops of A and B
+    let (qx, qy) = draw_text(img, 1, 1, "HI\nOK", 5, 1)
+    assert qx == 1 + 2 * 4 && qy == 7
+    assert img[7][2] == 5                       // the top of O
+  }
+
+  test "lower case draws as upper" {
+    clear()
+    draw_text(img, 0, 0, "hello", 1, 1)
+    let lower = count()
+    clear()
+    draw_text(img, 0, 0, "HELLO", 1, 1)
+    assert count() == lower
+  }
+
+  test "measuring" {
+    assert measure("HELLO").w == 19 && measure("HELLO").h == 5
+    let m = measure("HI\nTHERE\n")
+    assert m.w == 19 && m.h == 17
+    assert measure("").w == 0 && measure("").h == 0
+    assert measure("\n").w == 0 && measure("\n").h == 11
+    clear()
+    draw_text(img, 3, 4, "WIDE", 1, 1)
+    let (x0, y0, x1, y1) = bounds()
+    let size = measure("WIDE")
+    assert x1 - x0 + 1 == size.w && y1 - y0 + 1 == size.h
+  }
+
+  test "text past the edges is clipped" {
+    clear()
+    draw_text(img, -5, -2, "ABC", 1, 1)
+    draw_text(img, 37, 18, "XYZ", 1, 2)
+    draw_text(img, 100, 100, "LOST", 1, 1)
+    let n = count()
+    assert n > 0 && n < 40
+  }
+
+  test "numbers line up on the right" {
+    clear()
+    draw_number(img, 39, 0, 7, 1, 1)
+    let (x0, y0, x1, y1) = bounds()
+    assert x1 == 39 && x0 == 37
+    clear()
+    draw_number(img, 39, 0, 4096, 1, 1)
+    assert bounds().x1 == 39 && bounds().x0 == 39 - 15 + 1
+    clear()
+    draw_number(img, 39, 0, 0, 1, 1)
+    assert bounds().x0 == 37
+    clear()
+    draw_number(img, 39, 0, 4294967295, 1, 1)    // ten digits, 39 pixels: just fits
+    assert bounds().x1 == 39 && bounds().x0 == 1
+    clear()
+    draw_number(img, 30, 0, 4294967295, 1, 1)    // and clipped at the left edge
+    assert bounds().x1 == 30 && bounds().x0 == 0
+  }
+}

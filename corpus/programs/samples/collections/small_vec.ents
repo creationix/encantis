@@ -1,0 +1,173 @@
+// A vector that holds its first n elements inside its own header and moves
+// to allocated memory only when it outgrows them. Most lists in a program are
+// short (the divisors of a number, the children of a node, the tokens of a
+// line): those cost no allocation at all, and the rare long one still works.
+//
+// heap is none while the elements are inline. Once they spill, they live on
+// the arena below and double as they grow, and the inline room goes unused.
+// The arena frees by mark and reset, so a vector that spilled inside a scope
+// is gone with it.
+//
+//   data divs: *mut SmallVec(4, u32) = mut (0, 4, none, [0; 4])
+
+data arena = mut [0:u8; 8192]
+global top: u32 = 0
+
+// n bytes of the arena, at a multiple of 8. Traps when they do not fit.
+func alloc(n: u32) -> u32 {
+  let at = (top + 7) & ~7:u32
+  assert n <= arena.len - at
+  top = at + n
+  return (arena as u32) + at
+}
+
+func mark() -> u32 => top
+func reset(m: u32) {
+  top = m
+}
+
+export func SmallVec(comptime n: u32, comptime T: type) -> type => (len: u32, cap: u32, heap: ?[*]mut T, local: [n]T)
+
+// The elements, to read or change: valid until the next push.
+export func items(comptime n: u32, comptime T: type, v: *mut SmallVec(n, T)) -> []mut T {
+  if let h = v.heap {
+    return h[..v.len]
+  }
+  // Inline, len is at most n: the min says so, and proves the range.
+  return v.local[..min(v.len, n)]
+}
+
+// Whether the elements have left the header.
+export func spilled(comptime n: u32, comptime T: type, v: *SmallVec(n, T)) -> bool => v.heap != none
+
+export func push(comptime n: u32, comptime T: type, v: *mut SmallVec(n, T), x: T) {
+  let len = v.len
+  if len == v.cap {
+    // Full: twice the room, on the arena, with what it held copied over.
+    let cap = v.cap * 2
+    assert cap <= arena.len / sizeof(T)
+    let moved = alloc(cap * sizeof(T)) as [*]mut T
+    moved[..len] = v.items()
+    v.heap = moved
+    v.cap = cap
+  }
+  if let h = v.heap {
+    h[len] = x
+  } elif let slot = &v.local[len] {
+    slot.* = x
+  }
+  v.len = len + 1
+}
+
+// Takes the last element off: its place, valid until the next push, or none.
+export func pop(comptime n: u32, comptime T: type, v: *mut SmallVec(n, T)) -> ?*T {
+  let xs = v.items()
+  return none when xs.len == 0
+  v.len = xs.len - 1
+  return &xs[xs.len - 1]
+}
+
+// Empties it. Spilled elements stay on the arena until it is reset.
+export func clear(comptime n: u32, comptime T: type, v: *mut SmallVec(n, T)) {
+  v.len = 0
+}
+
+// The divisors of x, ascending, into v: a pair at a time, d and x / d, the
+// small ones pushed now and the large ones after, from the end.
+func divisors(v: *mut SmallVec(8, u32), x: u32) {
+  v.clear()
+  let d: u32 = 1
+  while d * d <= x {
+    if x % d == 0 {
+      v.push(d)
+    }
+    d += 1
+  }
+  // The small divisors are all in; each has a partner above it but the root.
+  let small = v.len
+  for k in small {
+    let below = v.items()[small - 1 - k] ?? 1
+    let partner = x / below
+    if partner != below {
+      v.push(partner)
+    }
+  }
+}
+
+data scratch: *mut SmallVec(8, u32) = mut (0, 8, none, [0; 8])
+
+export func count_divisors(x: u32) -> u32 {
+  let scope = mark()
+  defer reset(scope)
+  scratch.* = (0, 8, none, [0; 8])
+  divisors(scratch, x)
+  return scratch.len
+}
+
+test "short vectors stay inline" {
+  data v: *mut SmallVec(4, u16) = mut (0, 4, none, [0; 4])
+  let before = mark()
+  for i in 4 {
+    v.push((i * 100) as u16)
+  }
+  assert !v.spilled()
+  assert mark() == before
+  let xs = v.items()
+  assert xs.len == 4
+  assert (xs[3] ?? 0) == 300
+  assert ((v.pop() ?? &0).*) == 300
+  assert v.items().len == 3
+}
+
+test "a long vector spills, and keeps what it held" {
+  let scope = mark()
+  defer reset(scope)
+  data v: *mut SmallVec(2, i64) = mut (0, 2, none, [0; 2])
+  for i in 20 {
+    v.push(-(i as i64))
+  }
+  assert v.spilled()
+  assert v.cap == 32
+  assert v.len == 20
+  for i, x in v.items() {
+    assert x == -(i as i64)
+  }
+  // The elements change in place.
+  for &x in v.items() {
+    x.* *= 2
+  }
+  assert (v.items()[19] ?? 0) == -38
+  while v.pop() != none {}
+  assert v.len == 0
+  assert v.pop() == none
+}
+
+test "divisors, inline and spilled" {
+  data v: *mut SmallVec(8, u32) = mut (0, 8, none, [0; 8])
+  let scope = mark()
+  defer reset(scope)
+  divisors(v, 12)
+  let xs = v.items()
+  assert !v.spilled()
+  assert xs.len == 6
+  assert (xs[0] ?? 0) == 1 && (xs[2] ?? 0) == 3 && (xs[3] ?? 0) == 4 && (xs[5] ?? 0) == 12
+  divisors(v, 36)
+  assert v.len == 9
+  assert (v.items()[4] ?? 0) == 6
+  divisors(v, 720720)
+  assert v.spilled()
+  assert v.len == 240
+  let ys = v.items()
+  for i, next in ys[1..] ?? ys {
+    assert ys.ptr[i] < next
+  }
+  assert (ys[239] ?? 0) == 720720
+}
+
+test "a scope gives back what spilled" {
+  let before = mark()
+  assert count_divisors(1) == 1
+  assert count_divisors(97) == 2
+  assert count_divisors(5040) == 60
+  assert mark() == before
+}

@@ -1,0 +1,163 @@
+// Amounts of money as they are written in different places:
+//
+//   $1,234.56   -$1,234.56 or ($1,234.56)   1.234,56 €   CHF 1'234.56   ¥1,235
+//
+// An amount is an i64 count of the currency's smallest unit (cents, rappen,
+// yen), never a float, so nothing is ever rounded: the places of a currency
+// say where the point goes in the digits of the count.
+
+// How a negative amount is shown: with a minus sign, or in parentheses as
+// accountants write it.
+enum Negative { Minus, Parens }
+
+type Currency = (
+  symbol: []u8,
+  symbol_after: bool,  // 1,00 € rather than €1.00
+  spaced: bool,        // a space between the symbol and the number
+  group: []u8,         // between groups of three digits: "," "." "'" or ""
+  point: u8,           // before the places: '.' or ','
+  places: u32#4,       // digits of the smallest unit: 2 for cents, 0 for yen
+  negative: Negative
+)
+
+global usd: Currency = Currency("$", false, false, ",", '.', 2, Minus)
+global usd_accounting: Currency = Currency("$", false, false, ",", '.', 2, Parens)
+global eur_de: Currency = Currency("€", true, true, ".", ',', 2, Minus)
+global chf: Currency = Currency("CHF", false, true, "'", '.', 2, Minus)
+global jpy: Currency = Currency("¥", false, false, ",", '.', 0, Minus)
+global kwd: Currency = Currency("KWD", false, true, ",", '.', 3, Minus)
+
+// A writer over a caller's buffer. What doesn't fit is counted but not
+// written, and text() is then none.
+type Out = (buf: []mut u8, len: u32)
+
+func put(o: *mut Out, b: u8) {
+  if let slot = &o.buf[o.len] { slot.* = b }
+  o.len += 1
+}
+
+func put_all(o: *mut Out, s: []u8) {
+  for b in s { o.put(b) }
+}
+
+func text(o: *Out) -> ?[]u8 => o.buf[..o.len]
+
+// Room for the 20 digits of the largest u64.
+data digits = mut [0:u8; 20]
+
+// The digits of m, zero-padded to at least `least` of them, as a slice of
+// `digits`. money asks for one more than the places, so that an amount below
+// one unit still has its leading 0.
+func decimal(m: u64, least: u32) -> []u8 {
+  let i: u32#21 = 20
+  while i > 0 {
+    let at = i - 1
+    digits[at] = '0' + (m % 10) as u8
+    i = at
+    m /= 10
+    break when m == 0 && 20 - i >= least
+  }
+  return digits[i..]
+}
+
+func put_symbol(o: *mut Out, c: Currency, after: bool) {
+  if after {
+    if c.spaced { o.put(' ') }
+    o.put_all(c.symbol)
+  } else {
+    o.put_all(c.symbol)
+    if c.spaced { o.put(' ') }
+  }
+}
+
+// Writes amount, in the smallest units of c, as c writes it.
+export func money(o: *mut Out, amount: i64, c: Currency) {
+  let negative = amount < 0
+  // Negated as a u64, so the most negative i64 keeps its magnitude.
+  let m = if negative { 0 - amount as u64 } else { amount as u64 }
+  let all = decimal(m, c.places + 1)
+  let whole = all.len - c.places
+
+  if negative {
+    if let Parens = c.negative { o.put('(') } else { o.put('-') }
+  }
+  if !c.symbol_after { o.put_symbol(c, false) }
+  for i, d in all {
+    if i == whole { o.put(c.point) }
+    // A separator before each group of three whole digits but the first.
+    if i > 0 && i < whole && (whole - i) % 3 == 0 { o.put_all(c.group) }
+    o.put(d)
+  }
+  if c.symbol_after { o.put_symbol(c, true) }
+  if negative {
+    if let Parens = c.negative { o.put(')') }
+  }
+}
+
+test "money" {
+  data space = mut [0:u8; 64]
+  data out = mut Out(space, 0)
+
+  func same(a: ?[]u8, b: []u8) -> bool {
+    let s = a ?? "<too long>"
+    return false when s.len != b.len
+    for i, c in s {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  func show(amount: i64, c: Currency) -> ?[]u8 {
+    out.len = 0
+    out.money(amount, c)
+    return out.text()
+  }
+
+  test "dollars" {
+    assert same(show(0, usd), "$0.00")
+    assert same(show(5, usd), "$0.05")
+    assert same(show(99, usd), "$0.99")
+    assert same(show(100, usd), "$1.00")
+    assert same(show(123456, usd), "$1,234.56")
+    assert same(show(100000000, usd), "$1,000,000.00")
+    assert same(show(-123456, usd), "-$1,234.56")
+  }
+
+  test "accounting negatives" {
+    assert same(show(-123456, usd_accounting), "($1,234.56)")
+    assert same(show(-1, usd_accounting), "($0.01)")
+    assert same(show(123456, usd_accounting), "$1,234.56")
+  }
+
+  test "other currencies" {
+    assert same(show(123456, eur_de), "1.234,56 €")
+    assert same(show(-50, eur_de), "-0,50 €")
+    assert same(show(123456, chf), "CHF 1'234.56")
+    assert same(show(1235, jpy), "¥1,235")
+    assert same(show(0, jpy), "¥0")
+    assert same(show(1234567, kwd), "KWD 1,234.567")
+    assert same(show(7, kwd), "KWD 0.007")
+  }
+
+  test "grouping at every length" {
+    assert same(show(99999, usd), "$999.99")
+    assert same(show(999999, usd), "$9,999.99")
+    assert same(show(9999999, usd), "$99,999.99")
+    assert same(show(99999999, usd), "$999,999.99")
+    assert same(show(999999999, usd), "$9,999,999.99")
+  }
+
+  test "the extremes of an i64" {
+    assert same(show(9223372036854775807, usd), "$92,233,720,368,547,758.07")
+    assert same(show(-9223372036854775808, usd_accounting), "($92,233,720,368,547,758.08)")
+    assert same(show(-9223372036854775808, jpy), "-¥9,223,372,036,854,775,808")
+  }
+
+  test "a buffer too short still counts" {
+    data small = mut [0:u8; 4]
+    data tight = mut Out(small, 0)
+    tight.money(123456, usd)
+    assert tight.len == 9
+    assert tight.text() == none
+  }
+}

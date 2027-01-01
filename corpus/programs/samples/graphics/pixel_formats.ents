@@ -1,0 +1,124 @@
+// Pixel formats: packing and unpacking the colour layouts that framebuffers,
+// textures and image files use.
+//
+// A colour being worked on is an Rgba held in registers, four bytes. In
+// memory it is whichever packed word the destination wants:
+//
+//   argb    0xAARRGGBB, the usual "hex colour" with alpha on top
+//   abgr    0xAABBGGRR, which is RGBA byte order read as a little-endian
+//           u32: the layout of a browser canvas's ImageData
+//   rgb565  16 bits, 5 red, 6 green, 5 blue: small LCDs and old consoles
+//   rgba4444  16 bits, four bits a channel
+//
+// Narrowing a channel rounds to the nearest level, and widening repeats the
+// top bits into the bottom ones, so that full intensity stays full (31 of 5
+// bits becomes 255, not 248) and a round trip changes nothing.
+
+export type Rgba = (r: u8, g: u8, b: u8, a: u8)
+
+export func argb(c: Rgba) -> u32 => (c.a as u32) << 24 | (c.r as u32) << 16 | (c.g as u32) << 8 | c.b
+
+export func from_argb(x: u32) -> Rgba => Rgba((x >> 16) as u8, (x >> 8) as u8, x as u8, (x >> 24) as u8)
+
+export func abgr(c: Rgba) -> u32 => (c.a as u32) << 24 | (c.b as u32) << 16 | (c.g as u32) << 8 | c.r
+
+export func from_abgr(x: u32) -> Rgba => Rgba(x as u8, (x >> 8) as u8, (x >> 16) as u8, (x >> 24) as u8)
+
+// Swaps red and blue: argb to abgr and back are the same operation.
+export func swap_rb(x: u32) -> u32 => x & 0xff00ff00 | (x >> 16) & 0xff | (x & 0xff) << 16
+
+// An 8-bit channel to `bits` bits, rounded to the nearest level.
+func narrow(comptime bits: u32, v: u8) -> u32 {
+  let levels = (1:u32 << bits) - 1
+  return (v * levels + 127) / 255
+}
+
+// A `bits`-bit channel back to 8 bits, filling the low bits with the high
+// ones: exactly v * 255 / levels for 4, 5 and 6 bits.
+func widen(comptime bits: u32, v: u32) -> u8 {
+  let top = v << (8 - bits)
+  return (top | top >> bits) as u8
+}
+
+export func rgb565(c: Rgba) -> u16 => (narrow(5, c.r) << 11 | narrow(6, c.g) << 5 | narrow(5, c.b)) as u16
+
+export func from_rgb565(x: u16) -> Rgba => Rgba(widen(5, x >> 11), widen(6, (x >> 5) & 63), widen(5, x & 31), 255)
+
+export func rgba4444(c: Rgba) -> u16 =>
+  (narrow(4, c.r) << 12 | narrow(4, c.g) << 8 | narrow(4, c.b) << 4 | narrow(4, c.a)) as u16
+
+export func from_rgba4444(x: u16) -> Rgba =>
+  Rgba(widen(4, x >> 12), widen(4, (x >> 8) & 15), widen(4, (x >> 4) & 15), widen(4, x & 15))
+
+// Luma by BT.601's weights, 0.299, 0.587 and 0.114, scaled to sum to 255 so
+// that white stays 255 and each primary rounds as the exact weights do. (A
+// sum of 256 and a shift is cheaper, but darkens: green would give 149.)
+export func luma(c: Rgba) -> u8 => ((76 * c.r as u32 + 150 * c.g as u32 + 29 * c.b as u32 + 127) / 255) as u8
+
+// Converts a run of canvas pixels (abgr) to rgb565 in place of another
+// buffer: what a host does before sending a frame to a small display.
+export func to_rgb565(src: []u32, dst: []mut u16) {
+  for i, x in src {
+    if let p = &dst[i] { p.* = rgb565(from_abgr(x)) }
+  }
+}
+
+test "argb and abgr" {
+  let c = Rgba(0x12, 0x34, 0x56, 0x78)
+  assert argb(c) == 0x78123456
+  assert abgr(c) == 0x78563412
+  assert argb(from_argb(0x78123456)) == argb(c)
+  assert argb(from_abgr(0x78563412)) == argb(c)
+  assert swap_rb(argb(c)) == abgr(c)
+  assert swap_rb(swap_rb(0xdeadbeef)) == 0xdeadbeef
+}
+
+test "rgb565 keeps the extremes" {
+  assert rgb565(Rgba(255, 255, 255, 255)) == 0xffff
+  assert rgb565(Rgba(0, 0, 0, 255)) == 0
+  assert rgb565(Rgba(255, 0, 0, 255)) == 0xf800
+  assert rgb565(Rgba(0, 255, 0, 255)) == 0x07e0
+  assert rgb565(Rgba(0, 0, 255, 255)) == 0x001f
+  assert argb(from_rgb565(0xffff)) == 0xffffffff
+  assert argb(from_rgb565(0xf800)) == 0xffff0000
+}
+
+test "rgb565 rounds to the nearest level" {
+  // 128 of 255 is 15.56 of 31 and 31.37 of 63
+  let mid = rgb565(Rgba(128, 128, 128, 255))
+  assert mid >> 11 == 16
+  assert (mid >> 5) & 63 == 32
+  // and every 16-bit colour survives the round trip through 8 bits
+  for x in 65536 {
+    let v = x as u16
+    assert rgb565(from_rgb565(v)) == v
+  }
+}
+
+test "rgba4444 round trips and widens 15 to 255" {
+  assert argb(from_rgba4444(0xf00f)) == 0xffff0000
+  assert from_rgba4444(0x8421).r == 0x88
+  for x in 65536 {
+    let v = x as u16
+    assert rgba4444(from_rgba4444(v)) == v
+  }
+}
+
+test "luma" {
+  assert luma(Rgba(255, 255, 255, 255)) == 255
+  assert luma(Rgba(0, 0, 0, 0)) == 0
+  assert luma(Rgba(0, 255, 0, 255)) == 150     // green is the brightest primary
+  assert luma(Rgba(0, 0, 255, 255)) == 29
+  assert luma(Rgba(100, 100, 100, 255)) == 100
+}
+
+test "a run of canvas pixels to rgb565" {
+  data src = [0xff0000ff:u32, 0xff00ff00, 0xffff0000]
+  data dst = mut [0:u16; 3]
+  to_rgb565(src, dst)
+  assert dst[0] == 0xf800     // red: abgr keeps red in the low byte
+  assert dst[1] == 0x07e0
+  assert dst[2] == 0x001f
+  to_rgb565(src, dst[0..2])   // a short destination takes what fits
+  assert dst[2] == 0x001f
+}

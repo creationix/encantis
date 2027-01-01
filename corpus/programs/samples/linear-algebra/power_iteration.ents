@@ -1,0 +1,123 @@
+// The dominant eigenvalue and eigenvector of a square matrix, by power
+// iteration: multiply a vector by the matrix again and again, rescaling it
+// each time, and it turns towards the eigenvector whose eigenvalue is largest
+// in magnitude. It needs only products of the matrix with a vector, which is
+// why PageRank and the principal component of a large data set are found
+// this way. Each step shrinks the other directions by |l2 / l1|, so it
+// converges quickly when the largest eigenvalue stands well apart.
+
+enum Estimate {
+  // The vector stopped turning: the eigenvalue, and the steps it took.
+  Converged(value: f64, steps: u32)
+  // It still moved after the last step allowed: two eigenvalues of the same
+  // size (a rotation, or +l and -l) keep it swinging, or too few steps.
+  Unsettled(value: f64)
+  // The vector became zero: the start lay in the matrix's null space.
+  Vanished
+}
+
+func dot(comptime n: u32, a: *[n]f64, b: *[n]f64) -> (sum: f64) {
+  sum = 0.0
+  for i in n { sum += a[i] * b[i] }
+}
+
+func multiply(comptime n: u32, m: *[n][n]f64, v: *[n]f64, out: *mut [n]f64) {
+  for i in n { out[i] = dot(&m[i], v) }
+}
+
+// Iterates from the starting vector in v, which ends as the unit eigenvector.
+// w is room for one more vector. The estimate of the eigenvalue is the
+// Rayleigh quotient v . M v, which for a symmetric matrix is accurate to the
+// square of the vector's error.
+func dominant(comptime n: u32, m: *[n][n]f64, v: *mut [n]f64, w: *mut [n]f64, tolerance: f64, steps: u32) -> Estimate {
+  let len = dot(v, v).sqrt()
+  return Vanished when len == 0.0
+  for i in n { v[i] /= len }
+  let value = 0.0
+  for step in steps {
+    multiply(m, v, w)
+    value = dot(v, w)
+    let wlen = dot(w, w).sqrt()
+    return Vanished when wlen == 0.0
+    // How far the normalized vector moved. A negative eigenvalue flips its
+    // sign each step, so it is compared with the sign of value taken out.
+    let flip = if value < 0.0 { -1.0 } else { 1.0 }
+    let moved = 0.0
+    for i in n {
+      let next = w[i] / wlen * flip
+      moved = max(moved, abs(next - v[i]))
+      v[i] = next
+    }
+    return Converged(value, step + 1) when moved < tolerance
+  }
+  return Unsettled(value)
+}
+
+func close(a: f64, b: f64, eps: f64) -> bool => abs(a - b) < eps
+
+func vanished(e: Estimate) -> bool {
+  if let Vanished = e { return true }
+  return false
+}
+
+test "a diagonal matrix" {
+  data m: *[3][3]f64 = [[1.0, 0.0, 0.0], [0.0, -5.0, 0.0], [0.0, 0.0, 2.0]]
+  data v = mut [1.0:f64, 1.0, 1.0]
+  data w = mut [0.0:f64; 3]
+  if let Converged(value, steps) = dominant(m, v, w, 1.0e-10, 200) {
+    assert close(value, -5.0, 1.0e-9)
+    assert close(abs(v[1]), 1.0, 1.0e-9)
+    assert steps > 1
+  } else {
+    assert false
+  }
+}
+
+test "a symmetric matrix" {
+  // Eigenvalues 3 and 1, with eigenvectors (1, 1) and (1, -1).
+  data m: *[2][2]f64 = [[2.0, 1.0], [1.0, 2.0]]
+  data v = mut [1.0:f64, 0.0]
+  data w = mut [0.0:f64; 2]
+  if let Converged(value, steps) = dominant(m, v, w, 1.0e-12, 500) {
+    assert close(value, 3.0, 1.0e-12)
+    let h = 0.5.sqrt()
+    assert close(v[0], h, 1.0e-11) && close(v[1], h, 1.0e-11)
+    // Each step shrinks the error by a third, so 1e-12 takes some twenty.
+    assert steps < 40
+  } else {
+    assert false
+  }
+}
+
+test "a start already on the eigenvector converges at once" {
+  data m: *[2][2]f64 = [[4.0, 1.0], [0.0, 2.0]]
+  data v = mut [3.0:f64, 0.0]
+  data w = mut [0.0:f64; 2]
+  if let Converged(value, steps) = dominant(m, v, w, 1.0e-12, 10) {
+    assert value == 4.0 && steps == 1
+    assert v[0] == 1.0 && v[1] == 0.0
+  } else {
+    assert false
+  }
+}
+
+test "a rotation never settles" {
+  // A quarter turn: eigenvalues i and -i, the same size, so no direction wins.
+  data m: *[2][2]f64 = [[0.0, -1.0], [1.0, 0.0]]
+  data v = mut [1.0:f64, 0.0]
+  data w = mut [0.0:f64; 2]
+  if let Unsettled(value) = dominant(m, v, w, 1.0e-12, 50) {
+    assert value == 0.0
+  } else {
+    assert false
+  }
+}
+
+test "a start in the null space vanishes" {
+  data m: *[2][2]f64 = [[1.0, 1.0], [1.0, 1.0]]
+  data v = mut [1.0:f64, -1.0]
+  data w = mut [0.0:f64; 2]
+  assert vanished(dominant(m, v, w, 1.0e-12, 50))
+  data zero = mut [0.0:f64, 0.0]
+  assert vanished(dominant(m, zero, w, 1.0e-12, 50))
+}

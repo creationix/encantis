@@ -1,0 +1,269 @@
+// Allocate runs in a 64-tile upload buffer. The hardware requires each
+// run to start on a multiple of its size in tiles. Round requests up to
+// a power of two, then split and join aligned buddies.
+//
+// Each order has one bit per possible starting tile. Keeping even the
+// unused bits makes the bit number independent of the order. A client
+// holds the first tile until release and must then discard that handle.
+
+export def tiles = 64
+export def tile_bytes = 16
+export def top = 6
+export type Tile = brand u32#tiles
+export type Order = u32#(top + 1)
+type Index = u32#tiles
+
+export type Pool = (
+  storage: *mut [tiles * tile_bytes]u8,
+  free: *mut [top + 1]u64,
+  sizes: *mut [Tile]u8
+)
+
+export enum Grant {
+  Run(first: Tile)
+  Unavailable
+}
+
+export func reset(pool: *mut Pool) {
+  pool.free[..] = 0
+  pool.free[top] = 1
+  for &size in pool.sizes { size.* = 0 }
+}
+
+inline func bit(i: Index) -> u64 => 1:u64 << i
+inline func width(order: Order) -> u32 => 1:u32 << order
+
+// Return the lowest order that can satisfy a nonempty request.
+func order_of(n: u32) -> Order {
+  assert n > 0 && n <= tiles
+  let order: Order = 0
+  while width(order) < n {
+    assert order < top
+    order += 1
+  }
+  return order
+}
+
+func sibling(i: Index, order: Order) -> Index {
+  assert order < top
+  return (i ^ width(order)) & (tiles - 1)
+}
+
+// Descend the left branch. At every split the right half becomes a
+// free block one order smaller. Shrinking a live run uses the same walk.
+func split(pool: *mut Pool, first: Index, order: Order, want: Order) {
+  while order > want {
+    order -= 1
+    pool.free[order] |= bit(sibling(first, order))
+  }
+  pool.sizes[first as Tile] = width(want) as u8
+}
+
+export func reserve(pool: *mut Pool, n: u32) -> Grant {
+  return Unavailable when n == 0 || n > tiles
+  let want = order_of(n)
+  let order: Order = want
+  while pool.free[order] == 0 {
+    return Unavailable when order >= top
+    order += 1
+  }
+  let first = ctz(pool.free[order])
+  assert first < tiles
+  pool.free[order] ^= bit(first)
+  pool.split(first, order, want)
+  return Run(first as Tile)
+}
+
+// A borrow lasts until the run is released or resized. Interior tiles
+// have size zero, even when the block covers the whole pool.
+export func buffer(pool: *mut Pool, first: Tile) -> ?[]mut u8 {
+  let size = pool.sizes[first]
+  return none when size == 0
+  let begin = first as u32#tiles * tile_bytes
+  return pool.storage[begin..begin + size as u32 * tile_bytes]
+}
+
+export func release(pool: *mut Pool, first: Tile) -> bool {
+  let size = pool.sizes[first]
+  return false when size == 0
+  pool.sizes[first] = 0
+  let order: Order = order_of(size)
+  let i: Index = first as Index
+  while order < top {
+    let other = sibling(i, order)
+    break when (pool.free[order] & bit(other)) == 0
+    pool.free[order] ^= bit(other)
+    i = min(i, other)
+    order += 1
+  }
+  pool.free[order] |= bit(i)
+  return true
+}
+
+// Grow in place only if the run is a left child at every step.
+// Check the entire route before removing any buddies from their lists.
+export func resize(pool: *mut Pool, first: Tile, n: u32) -> bool {
+  let size = pool.sizes[first]
+  return false when size == 0 || n == 0 || n > tiles
+  let i = first as Index
+  let order: Order = order_of(size)
+  let want = order_of(n)
+  if want <= order {
+    pool.split(i, order, want)
+    return true
+  }
+  let test_order: Order = order
+  while test_order < want {
+    let other = sibling(i, test_order)
+    return false when other < i || (pool.free[test_order] & bit(other)) == 0
+    test_order += 1
+  }
+  while order < want {
+    pool.free[order] ^= bit(sibling(i, order))
+    order += 1
+  }
+  pool.sizes[first] = width(want) as u8
+  return true
+}
+
+export func available(pool: *Pool) -> (total: u32, largest: u32) {
+  total = 0
+  largest = 0
+  for order, mask in pool.free {
+    continue when mask == 0
+    largest = width(order)
+    total += largest * popcnt(mask)
+  }
+}
+
+test "buddy pool" {
+  data bytes = mut [0:u8; tiles * tile_bytes]
+  data masks = mut [0:u64; top + 1]
+  data sizes: *mut [Tile]u8 = mut [0; tiles]
+  data pool = mut Pool(bytes, masks, sizes)
+
+  func take(n: u32) -> Tile {
+    if let Run(first) = pool.reserve(n) { return first }
+    assert false
+    return 0
+  }
+
+  func denied(n: u32) -> bool {
+    if let Unavailable = pool.reserve(n) { return true }
+    return false
+  }
+
+  func cover(covered: u64, i: Index, size: u32) -> u64 {
+    assert i % size == 0 && i + size <= tiles
+    let mask = (~0:u64 >> (tiles - size)) << i
+    assert (covered & mask) == 0
+    return covered | mask
+  }
+
+  // Account for every tile exactly once. Two free siblings at the
+  // same order would indicate a missed merge.
+  func verify() {
+    let covered = 0:u64
+    for order, mask in masks {
+      for i in tiles {
+        continue when (mask & bit(i)) == 0
+        covered = cover(covered, i, width(order))
+        if order < top { assert (mask & bit(sibling(i, order))) == 0 }
+      }
+    }
+    for first, size in sizes {
+      continue when size == 0
+      assert popcnt(size) == 1
+      covered = cover(covered, first as Index, size)
+    }
+    assert covered == ~0:u64
+  }
+
+  test "rounded runs and interior addresses" {
+    pool.reset()
+    assert denied(0) && denied(65) && denied(0xffffffff)
+    let a = take(3)
+    let b = take(5)
+    assert a == 0 && b == 8
+    let buf = pool.buffer(a)
+    assert buf != none && buf.len == 4 * tile_bytes
+    buf[..] = 17
+    assert bytes[63] == 17
+    assert pool.buffer(1) == none && !pool.release(1)
+    assert pool.available().total == 52
+    verify()
+    assert pool.release(a) && !pool.release(a)
+    assert pool.release(b)
+    assert pool.available().largest == tiles
+    verify()
+  }
+
+  test "separated holes cannot satisfy a pair" {
+    pool.reset()
+    for i in tiles {
+      assert take(1) == i as Tile
+      verify()
+    }
+    assert denied(1) && pool.available().total == 0
+    for i in tiles / 2 { assert pool.release((2 * i) as Tile) }
+    let (total, largest) = pool.available()
+    assert total == 32 && largest == 1 && denied(2)
+    verify()
+    for i in tiles / 2 {
+      assert pool.release((2 * i + 1) as Tile)
+      verify()
+    }
+    assert take(tiles) == 0 && denied(1)
+    verify()
+  }
+
+  test "failed growth leaves even the first free sibling alone" {
+    pool.reset()
+    let a = take(1)
+    let neighbor = take(1)
+    let blocker = take(2)
+    assert pool.release(neighbor)
+    assert !pool.resize(a, 4)
+    assert sizes[a] == 1 && take(1) == neighbor
+    assert pool.release(a)
+    assert !pool.resize(neighbor, 2)
+    assert !pool.resize(a, 1)
+    assert sizes[blocker] == 2
+    verify()
+  }
+
+  test "every requested length rounds up to the smallest fitting run" {
+    pool.reset()
+    for k in tiles {
+      let n = k + 1
+      let first = take(n)
+      assert first == 0
+      let size = sizes[first]
+      assert size >= n && size / 2 < n
+      let buf = pool.buffer(first)
+      assert buf != none && buf.len == size as u32 * tile_bytes
+      assert pool.available().total == tiles - size as u32
+      verify()
+      assert pool.release(first)
+      assert pool.available().largest == tiles
+    }
+  }
+
+  test "shrink and regrow preserve the retained prefix" {
+    pool.reset()
+    let a = take(63)
+    let old = pool.buffer(a)
+    assert old != none && old.len == bytes.len
+    old[..] = 42
+    assert !pool.resize(a, 0) && !pool.resize(a, 65)
+    assert pool.resize(a, 3)
+    assert pool.available().total == 60
+    verify()
+    assert pool.resize(a, 4) && pool.resize(a, 33)
+    let expanded = pool.buffer(a)
+    assert expanded != none && expanded.len == bytes.len
+    for b in expanded[..64] { assert b == 42 }
+    assert pool.available().total == 0
+    verify()
+  }
+}

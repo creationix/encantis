@@ -1,0 +1,2 @@
+import "env" "w" global w: i32
+export func f() -> i32 => w

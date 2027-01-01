@@ -1,0 +1,146 @@
+// LEB128 variable-length integers, as protobuf, WebAssembly and DWARF write
+// them: seven bits to a byte, lowest first, the top bit set on every byte
+// but the last. Small numbers take one byte and a u64 at most ten.
+//
+// Signed numbers are zigzagged first (0, -1, 1, -2 ... become 0, 1, 2, 3
+// ...) so that a small negative number is small too, not ten bytes of ones.
+
+// The most bytes a u64 takes: ceil(64 / 7).
+export def max_len = 10
+
+// The number of bytes value takes.
+export func varint_len(value: u64) -> u32 {
+  let bits = 64 - clz(value | 1)
+  return (bits + 6) / 7
+}
+
+// Writes value at the start of out and gives the number of bytes written,
+// or 0 when out is too short (no varint is empty, so 0 is never a length).
+export func put_varint(out: []mut u8, value: u64) -> u32 {
+  let n = varint_len(value)
+  return 0 when n > out.len
+  let p = out.ptr
+  for i in n - 1 {
+    p[i] = (value to u8) | 0x80
+    value >>= 7
+  }
+  p[n - 1] = value to u8
+  return n
+}
+
+// A varint read from the start of src: its value and the number of bytes it
+// took, or a length of 0 when src ends inside it or it is longer than any
+// u64's.
+export func get_varint(src: []u8) -> (value: u64, len: u32) {
+  value = 0
+  for i, byte in src {
+    break when i >= max_len
+    value |= (byte & 0x7f) as u64 << (7 * i)
+    return (value, i + 1) when byte & 0x80 == 0
+  }
+  return (0, 0)
+}
+
+export func zigzag(n: i64) -> u64 => ((n << 1) ^ (n >> 63)) as u64
+
+export func unzigzag(z: u64) -> i64 => (z >> 1) as i64 ^ -((z & 1) as i64)
+
+export func put_signed(out: []mut u8, n: i64) -> u32 => put_varint(out, zigzag(n))
+
+export func get_signed(src: []u8) -> (value: i64, len: u32) {
+  let (z, n) = get_varint(src)
+  return (unzigzag(z), n)
+}
+
+// Writes every value of xs one after another and gives the bytes used, or
+// none when they do not fit.
+export func put_all(out: []mut u8, xs: []u64) -> ?[]u8 {
+  let used: u32 = 0
+  for x in xs {
+    let rest = if let r = out[used..] { r } else { return none }
+    let n = put_varint(rest, x)
+    return none when n == 0
+    used += n
+  }
+  return out[..used]
+}
+
+test "varints" {
+  data buf = mut [0:u8; 64]
+
+  // Whether the first n bytes of buf are expected.
+  func bytes_are(n: u32, expected: []u8) -> bool {
+    let got = buf[..n] ?? []
+    return false when got.len != expected.len || n == 0
+    for i, b in expected {
+      return false when (got[i] ?? 0) != b
+    }
+    return true
+  }
+
+  test "the lengths of values" {
+    assert varint_len(0) == 1
+    assert varint_len(127) == 1
+    assert varint_len(128) == 2
+    assert varint_len(16383) == 2
+    assert varint_len(16384) == 3
+    assert varint_len(0xffffffff) == 5
+    assert varint_len(0xffffffffffffffff) == max_len
+  }
+
+  test "known encodings" {
+    assert bytes_are(put_varint(buf, 0), x"00")
+    assert bytes_are(put_varint(buf, 1), x"01")
+    assert bytes_are(put_varint(buf, 300), x"ac02")
+    assert bytes_are(put_varint(buf, 624485), x"e58e26")
+    assert bytes_are(put_varint(buf, 0xffffffffffffffff), x"ffffffffffffffffff01")
+  }
+
+  test "decoding gives the value and its length" {
+    let (v, n) = get_varint(x"ac02ff")
+    assert v == 300 && n == 2
+    assert get_varint(x"ffffffffffffffffff01").value == 0xffffffffffffffff
+  }
+
+  test "a truncated or overlong varint is refused" {
+    assert get_varint(x"ac").len == 0
+    assert get_varint("").len == 0
+    assert get_varint(x"8080808080808080808001").len == 0
+  }
+
+  test "a short output is refused" {
+    assert put_varint(buf[..1], 300) == 0
+    assert put_varint(buf[..2], 300) == 2
+  }
+
+  test "zigzag keeps small numbers small" {
+    assert zigzag(0) == 0
+    assert zigzag(-1) == 1
+    assert zigzag(1) == 2
+    assert zigzag(-2) == 3
+    assert zigzag(-9223372036854775808) == 0xffffffffffffffff
+    for i in 1000 {
+      let n = i as i64 - 500
+      assert unzigzag(zigzag(n)) == n
+    }
+    assert put_signed(buf, -64) == 1
+    assert put_signed(buf, 64) == 2
+    let (v, n) = get_signed(buf)
+    assert v == 64 && n == 2
+  }
+
+  test "a sequence packs end to end" {
+    let packed = put_all(buf, &[1, 300, 0, 0xffffffff]) ?? ""
+    assert packed.len == 1 + 2 + 1 + 5
+    let rest = packed
+    let (a, n1) = get_varint(rest)
+    rest = rest[n1..] ?? ""
+    let (b, n2) = get_varint(rest)
+    rest = rest[n2..] ?? ""
+    let (c, n3) = get_varint(rest)
+    rest = rest[n3..] ?? ""
+    assert a == 1 && b == 300 && c == 0
+    assert get_varint(rest).value == 0xffffffff
+    assert put_all(buf[..8], &[1, 300, 0, 0xffffffff]) == none
+  }
+}

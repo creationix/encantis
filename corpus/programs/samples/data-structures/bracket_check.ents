@@ -1,0 +1,77 @@
+// Checks that the brackets of a text are balanced: (), [], {} and <>,
+// nested to any depth up to `deepest`. Each opening bracket pushes the
+// closer it expects on a stack of bytes; each closer must match the top.
+//
+// The answer says where the text went wrong, so an editor can point at it.
+
+def deepest = 64
+
+enum Balance {
+  Ok
+  Unexpected(at: u32)       // a closer that doesn't match what's open, or with nothing open
+  Unclosed(depth: u32)      // the text ended with this many still open
+  TooDeep(at: u32)          // an opener past the stack's room
+}
+
+// The closer an opener expects, or 0 for a byte that opens nothing.
+func closer_of(c: u8) -> u8 =>
+  if c == '(' { ')' } elif c == '[' { ']' } elif c == '{' { '}' } elif c == '<' { '>' } else { 0 }
+
+func is_closer(c: u8) -> bool => c == ')' || c == ']' || c == '}' || c == '>'
+
+// The closers expected, innermost last.
+data expected = mut [0:u8; deepest]
+
+export func check(text: []u8) -> Balance {
+  let depth: u32#(deepest + 1) = 0
+  for i, c in text {
+    let want = closer_of(c)
+    if want != 0 {
+      return TooDeep(i) when depth >= deepest
+      expected[depth] = want
+      depth += 1
+    } elif is_closer(c) {
+      return Unexpected(i) when depth == 0
+      let top = depth - 1          // below deepest, as depth is above 0
+      depth = top
+      return Unexpected(i) when expected[top] != c
+    }
+  }
+  return if depth == 0 { Ok } else { Unclosed(depth) }
+}
+
+func is_ok(b: Balance) -> bool => if let Ok = b { true } else { false }
+func unexpected_at(b: Balance) -> u32 => if let Unexpected(at) = b { at } else { 0xFFFFFFFF }
+func unclosed(b: Balance) -> u32 => if let Unclosed(depth) = b { depth } else { 0 }
+
+test "balanced text" {
+  assert check("").is_ok()
+  assert check("no brackets at all").is_ok()
+  assert check("f(a[1], {b: <c>})").is_ok()
+  assert check("(((())))[][]{}").is_ok()
+}
+
+test "a closer that doesn't match" {
+  assert check("(]").unexpected_at() == 1
+  assert check("f(a[1)]").unexpected_at() == 5
+  assert check(")").unexpected_at() == 0
+  assert check("()}").unexpected_at() == 2
+}
+
+test "text that ends with brackets open" {
+  assert check("((").unclosed() == 2
+  assert check("{[()]").unclosed() == 1
+}
+
+test "the stack has room for 64 and no more" {
+  data deep = mut [0:u8; 130]
+  deep[0..64] = '('
+  deep[64..128] = ')'
+  assert check(deep[0..128]).is_ok()
+  deep[0..65] = '['
+  if let TooDeep(at) = check(deep[0..65]) {
+    assert at == 64
+  } else {
+    assert false
+  }
+}

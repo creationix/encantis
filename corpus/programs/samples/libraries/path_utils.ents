@@ -1,0 +1,252 @@
+// Slash-separated paths, as POSIX and URLs write them: their parts, and
+// resolving . and .. without a file system, the way a test runner matches its
+// files or a module finds the one it imports.
+//
+// basename, dirname, extension and the components are slices of the path
+// given. normalize and join write their result into a buffer the caller
+// owns; it never needs to be longer than the path, plus one byte for the
+// "." of an empty one, plus one for join's slash.
+
+export func is_absolute(p: []u8) -> bool => (p[0] ?? 0) == '/'
+
+// p without the slashes it ends with, unless it is nothing but slashes.
+func trim_trailing(p: []u8) -> []u8 {
+  let end = p.len
+  while end > 1 && (p[end - 1] ?? 0) == '/' { end -= 1 }
+  return p[..end] ?? p
+}
+
+// The index of the last slash in p, or p.len when it has none.
+func last_slash(p: []u8) -> u32 {
+  let i = p.len
+  while i > 0 {
+    i -= 1
+    return i when (p[i] ?? 0) == '/'
+  }
+  return p.len
+}
+
+// The last component: basename("/usr/lib/") is "lib", and the root's is "/".
+export func basename(p: []u8) -> []u8 {
+  let t = trim_trailing(p)
+  let i = last_slash(t)
+  return t when i == t.len || t.len == 1
+  return t[i + 1..] ?? t
+}
+
+// All but the last component: "." when there is no slash, "/" for what is
+// in the root.
+export func dirname(p: []u8) -> []u8 {
+  let t = trim_trailing(p)
+  let i = last_slash(t)
+  return "." when i == t.len
+  // The slashes before the last component go too, but not the root's.
+  let end = i
+  while end > 0 && (t[end - 1] ?? 0) == '/' { end -= 1 }
+  return "/" when end == 0
+  return t[..end] ?? t
+}
+
+// The extension of the last component, its dot included: ".gz" of
+// "a.tar.gz". A name that starts with its only dot, ".bashrc", has none.
+export func extension(p: []u8) -> []u8 {
+  let name = basename(p)
+  let i = name.len
+  while i > 1 {
+    i -= 1
+    return name[i..] ?? "" when (name[i] ?? 0) == '.'
+  }
+  return ""
+}
+
+// The last component without its extension.
+export func stem(p: []u8) -> []u8 {
+  let name = basename(p)
+  return name[..name.len - extension(p).len] ?? name
+}
+
+// The first component of p and the rest after it, the slashes between
+// passed over: walking "a//b/" gives "a", "b", then "" with nothing left.
+export func next_component(p: []u8) -> (part: []u8, rest: []u8) {
+  let start: u32 = 0
+  while (p[start] ?? 0) == '/' { start += 1 }
+  let end = start
+  while end < p.len && (p[end] ?? '/') != '/' { end += 1 }
+  return (p[start..end] ?? "", p[end..] ?? "")
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+// Writes p in out with its . components gone, each .. taking away the one
+// before it, and single slashes. A .. at the root stays at the root; one at
+// the start of a relative path has nothing to take away, and is kept. An
+// empty result is ".". Gives none when out is too small.
+export func normalize(p: []u8, out: []mut u8) -> ?[]u8 {
+  let used: u32 = 0
+  let absolute = is_absolute(p)
+  if absolute {
+    if let slot = &out[0] { slot.* = '/' } else { return none }
+    used = 1
+  }
+  // The length kept at the root: .. never takes away what is below it.
+  let root = used
+  // How many leading .. components the result starts with, in a relative
+  // path: one more .. adds a .. rather than taking it away.
+  let ups: u32 = 0
+  let rest = p
+  loop {
+    let (part:, rest: after) = next_component(rest)
+    rest = after
+    break when part.len == 0
+    continue when same(part, ".")
+    if same(part, "..") {
+      continue when absolute && used == root
+      // The leading "../..": ups of them are ups * 3 - 1 bytes, so there
+      // is a name after them to take away only when used is past ups * 3.
+      if used > root + ups * 3 {
+        // Back to the slash before the last component, or to the start.
+        while used > root && (out[used - 1] ?? 0) != '/' { used -= 1 }
+        if used > root { used -= 1 }
+        continue
+      }
+      ups += 1
+    }
+    let sep: u32 = if used > root { 1 } else { 0 }
+    if let dst = out[used..used + sep + part.len] {
+      if sep == 1 { dst[..1] = '/' }
+      dst[sep..] = part
+      used += sep + part.len
+    } else {
+      return none
+    }
+  }
+  if used == 0 {
+    if let slot = &out[0] { slot.* = '.' } else { return none }
+    used = 1
+  }
+  return out[..used]
+}
+
+// b relative to a, normalized: b alone when it is absolute, or when a is
+// empty (a slash between them would make it absolute).
+export func join(a: []u8, b: []u8, out: []mut u8) -> ?[]u8 {
+  return normalize(b, out) when is_absolute(b) || a.len == 0
+  // a and b, with a slash between, are put together at the end of out and
+  // normalized from there to its start: normalizing never writes past what
+  // it has read, so the two may share out.
+  let total = a.len + 1 + b.len
+  return none when total > out.len
+  let start = out.len - total
+  if let dst = out[start..] {
+    if let head = dst[..a.len] { head[..] = a }
+    if let slash = &dst[a.len] { slash.* = '/' }
+    if let tail = dst[a.len + 1..] { tail[..] = b }
+    return normalize(dst, out)
+  }
+  return none
+}
+
+test "parts of a path" {
+  test "basename" {
+    assert same(basename("/usr/lib/libc.so"), "libc.so")
+    assert same(basename("/usr/lib/"), "lib")
+    assert same(basename("file"), "file")
+    assert same(basename("/"), "/")
+    assert same(basename("//"), "/")
+    assert same(basename(""), "")
+  }
+
+  test "dirname" {
+    assert same(dirname("/usr/lib/libc.so"), "/usr/lib")
+    assert same(dirname("/usr/lib/"), "/usr")
+    assert same(dirname("a//b"), "a")
+    assert same(dirname("/etc"), "/")
+    assert same(dirname("/"), "/")
+    assert same(dirname("file"), ".")
+    assert same(dirname(""), ".")
+  }
+
+  test "extension and stem" {
+    assert same(extension("a/b.tar.gz"), ".gz")
+    assert same(stem("a/b.tar.gz"), "b.tar")
+    assert same(extension("notes.md/"), ".md")
+    assert same(extension(".bashrc"), "")
+    assert same(stem(".bashrc"), ".bashrc")
+    assert same(extension("dir.d/file"), "")
+    assert same(extension("trailing."), ".")
+    assert same(stem("trailing."), "trailing")
+    assert same(extension(""), "")
+  }
+
+  test "absolute" {
+    assert is_absolute("/a")
+    assert !is_absolute("a/b")
+    assert !is_absolute("")
+  }
+
+  test "the components in order" {
+    let (part: a, rest: r1) = next_component("/usr//lib/")
+    let (part: b, rest: r2) = next_component(r1)
+    let (part: c, rest: r3) = next_component(r2)
+    assert same(a, "usr") && same(b, "lib") && c.len == 0 && r3.len == 0
+  }
+}
+
+test "normalize and join" {
+  data buf = mut [0:u8; 64]
+
+  func norm(p: []u8) -> []u8 => normalize(p, buf) ?? "(none)"
+
+  test "single slashes and no dots" {
+    assert same(norm("a//b/./c/"), "a/b/c")
+    assert same(norm("/a/./b"), "/a/b")
+    assert same(norm("./"), ".")
+    assert same(norm(""), ".")
+    assert same(norm("///"), "/")
+  }
+
+  test "each .. takes away the one before" {
+    assert same(norm("a/b/../c"), "a/c")
+    assert same(norm("a/b/../../c"), "c")
+    assert same(norm("a/.."), ".")
+    assert same(norm("/a/b/.."), "/a")
+    assert same(norm("/a/.."), "/")
+  }
+
+  test "a .. with nothing before it" {
+    assert same(norm("/.."), "/")
+    assert same(norm("/../x"), "/x")
+    assert same(norm(".."), "..")
+    assert same(norm("../../a"), "../../a")
+    assert same(norm("a/../../b"), "../b")
+    assert same(norm("../a/.."), "..")
+  }
+
+  test "names with dots in them are names" {
+    assert same(norm("a/...b/..c"), "a/...b/..c")
+  }
+
+  test "join" {
+    assert same(join("/srv/www", "img/logo.png", buf) ?? "", "/srv/www/img/logo.png")
+    assert same(join("/srv/www", "../etc", buf) ?? "", "/srv/etc")
+    assert same(join("/srv/www", "/tmp/x", buf) ?? "", "/tmp/x")
+    assert same(join("lib", "", buf) ?? "", "lib")
+    assert same(join("", "x", buf) ?? "", "x")
+    assert same(join("a/b", "../../..", buf) ?? "", "..")
+  }
+
+  test "too small a buffer gives none" {
+    data tiny = mut [0:u8; 4]
+    assert normalize("abcde", tiny) == none
+    assert same(normalize("a/./b", tiny) ?? "", "a/b")
+    assert join("ab", "cd", tiny) == none
+    data none_at_all = mut [0:u8; 0]
+    assert normalize("", none_at_all) == none
+  }
+}

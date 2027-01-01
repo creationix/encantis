@@ -1,0 +1,196 @@
+// Lines on a pixel canvas by Bresenham's algorithm: integer steps only, every
+// octant, and exactly one pixel per step along the major axis.
+//
+// The walk along a line is a struct held in registers, Walk, that `advance`
+// moves one pixel on. Drawing a solid line, a dashed one and measuring one
+// are three loops over the same walk, so the error term is written once.
+//
+// A canvas is a `*mut [h][w]u32` for a w × h image, rows top to bottom. Points
+// off the canvas are skipped, so a line may start or end anywhere.
+
+type Walk = (x: i32, y: i32, x1: i32, y1: i32, dx: i32, dy: i32, sx: i32, sy: i32, err: i32)
+
+func walk(x0: i32, y0: i32, x1: i32, y1: i32) -> Walk {
+  let dx = abs(x1 - x0)
+  let dy = -abs(y1 - y0)
+  let sx = if x0 < x1 { 1 } else { -1 }
+  let sy = if y0 < y1 { 1 } else { -1 }
+  return Walk(x0, y0, x1, y1, dx, dy, sx, sy, dx + dy)
+}
+
+func done(s: Walk) -> bool => s.x == s.x1 && s.y == s.y1
+
+// One pixel on. err is the error of the next pixel diagonally: doubling it
+// against dx and dy says whether x, y or both move.
+func advance(s: Walk) -> Walk {
+  let e2 = 2 * s.err
+  if e2 >= s.dy {
+    s.err += s.dy
+    s.x += s.sx
+  }
+  if e2 <= s.dx {
+    s.err += s.dx
+    s.y += s.sy
+  }
+  return s
+}
+
+// One pixel, or nothing off the canvas. A negative coordinate, seen as a u32,
+// is larger than any width, so one comparison a side clips both ends.
+func plot(comptime w: u32, comptime h: u32, img: *mut [h][w]u32, x: i32, y: i32, c: u32) {
+  let (ux, uy) = (x as u32, y as u32)
+  if ux < w && uy < h {
+    img[uy][ux] = c
+  }
+}
+
+export func line(comptime w: u32, comptime h: u32, img: *mut [h][w]u32, x0: i32, y0: i32, x1: i32, y1: i32, c: u32) {
+  let s = walk(x0, y0, x1, y1)
+  loop {
+    plot(img, s.x, s.y, c)
+    break when s.done()
+    s = s.advance()
+  }
+}
+
+// A dashed line: the 32 bits of pattern, from the top, say which pixels are
+// drawn, and repeat. 0xff00ff00 is dashes of 8; 0xaaaaaaaa every other pixel.
+export func dashed(comptime w: u32, comptime h: u32, img: *mut [h][w]u32, x0: i32, y0: i32, x1: i32, y1: i32, c: u32, pattern: u32) {
+  let s = walk(x0, y0, x1, y1)
+  loop {
+    if pattern >> 31 != 0 { plot(img, s.x, s.y, c) }
+    break when s.done()
+    s = s.advance()
+    pattern = pattern <<< 1
+  }
+}
+
+// The pixels a line covers, ends included: one more than the longer side.
+export func pixels(x0: i32, y0: i32, x1: i32, y1: i32) -> (n: u32) {
+  let s = walk(x0, y0, x1, y1)
+  n = 1
+  while !s.done() {
+    s = s.advance()
+    n += 1
+  }
+}
+
+// A horizontal run from x0 to x1, both included, in either order: one fill
+// of the row's slice instead of a pixel at a time.
+export func hspan(comptime w: u32, comptime h: u32, img: *mut [h][w]u32, x0: i32, x1: i32, y: i32, c: u32) {
+  let uy = y as u32
+  return when uy >= h
+  let lo = max(min(x0, x1), 0)
+  let hi = min(max(x0, x1) + 1, w as i32)
+  return when lo >= hi
+  if let run = img[uy][lo as u32..hi as u32] {
+    run[..] = c
+  }
+}
+
+// Joins the points in order, each line ending where the next starts.
+export func polyline(comptime w: u32, comptime h: u32, img: *mut [h][w]u32, xs: []i32, ys: []i32, c: u32) {
+  for i, x in xs {
+    if let y = ys[i] {
+      let nx = xs[i + 1] ?? x
+      let ny = ys[i + 1] ?? y
+      line(img, x, y, nx, ny, c)
+    }
+  }
+}
+
+test "lines" {
+  data img = mut [[0:u32; 16]; 12]
+
+  func clear() { img[..] = [0; 16] }
+  func count(c: u32) -> (n: u32) {
+    n = 0
+    for &row in img {
+      for p in row {
+        if p == c { n += 1 }
+      }
+    }
+  }
+
+  test "a shallow line steps one row at the right places" {
+    clear()
+    line(img, 0, 0, 7, 3, 1)
+    assert count(1) == 8
+    assert img[0][0] == 1 && img[0][1] == 1
+    assert img[1][2] == 1 && img[1][3] == 1
+    assert img[2][4] == 1 && img[2][5] == 1
+    assert img[3][6] == 1 && img[3][7] == 1
+  }
+
+  test "a line drawn backwards covers as many pixels" {
+    for i in 8 {
+      let (x0, y0, x1, y1) = (i as i32, 11 - i as i32, 15 - 2 * i as i32, i as i32 / 2)
+      clear()
+      line(img, x0, y0, x1, y1, 2)
+      let forward = count(2)
+      clear()
+      line(img, x1, y1, x0, y0, 2)
+      assert count(2) == forward
+      assert forward == pixels(x0, y0, x1, y1)
+    }
+  }
+
+  test "steep, diagonal and single points" {
+    assert pixels(3, 3, 3, 3) == 1
+    assert pixels(0, 0, 5, 5) == 6
+    assert pixels(2, 0, 3, 9) == 10
+    assert pixels(10, 0, -10, 0) == 21
+    clear()
+    line(img, 5, 5, 5, 5, 3)
+    assert count(3) == 1 && img[5][5] == 3
+  }
+
+  test "a line off the canvas draws only what is on it" {
+    clear()
+    line(img, -5, 2, 20, 2, 4)
+    assert count(4) == 16
+    clear()
+    line(img, -10, -10, -1, -1, 4)
+    assert count(4) == 0
+    line(img, 100, 100, 200, 300, 4)
+    assert count(4) == 0
+  }
+
+  test "dashes follow the pattern" {
+    clear()
+    dashed(img, 0, 0, 15, 0, 5, 0xaaaaaaaa)
+    assert count(5) == 8
+    assert img[0][0] == 5 && img[0][1] == 0 && img[0][14] == 5
+    clear()
+    dashed(img, 0, 1, 15, 1, 5, 0xf0000000)    // 4 on, 28 off
+    assert count(5) == 4 && img[1][3] == 5 && img[1][4] == 0
+    clear()
+    dashed(img, 0, 1, 15, 1, 5, 0)
+    assert count(5) == 0
+  }
+
+  test "spans clip to the row" {
+    clear()
+    hspan(img, 12, 3, 4, 6)
+    assert count(6) == 10 && img[4][3] == 6 && img[4][12] == 6 && img[4][2] == 0
+    clear()
+    hspan(img, -4, 40, 0, 6)
+    assert count(6) == 16
+    clear()
+    hspan(img, -4, -1, 0, 6)
+    hspan(img, 16, 30, 0, 6)
+    hspan(img, 0, 15, 12, 6)
+    hspan(img, 0, 15, -1, 6)
+    assert count(6) == 0
+  }
+
+  test "a polyline closes nothing it isn't asked to" {
+    clear()
+    polyline(img, &[0, 5, 5], &[0, 0, 5], 7)
+    assert count(7) == 11
+    assert img[5][5] == 7 && img[5][0] == 0
+    clear()
+    polyline(img, &[0, 5, 5, 0, 0], &[0, 0, 5, 5, 0], 7)
+    assert count(7) == 20        // the outline of a 6 × 6 square
+  }
+}

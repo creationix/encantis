@@ -1,0 +1,192 @@
+// A particle system, as a game uses one for sparks, smoke or rain: a fixed
+// pool of particles that fall under gravity, bounce off the floor losing some
+// of their speed, and die when their life runs out. A dead particle's slot is
+// free for the next one spawned, so nothing is allocated after start-up and
+// a full pool simply spawns nothing.
+//
+// Integration is semi-implicit Euler: the velocity is updated first and the
+// position moves with the new velocity, which is as cheap as plain Euler
+// but doesn't gain energy in a bounce.
+
+type Particle = (x: f32, y: f32, vx: f32, vy: f32, life: f32)
+
+// How the world acts on particles: the pull down, the share of speed kept in
+// a bounce, and the height of the floor. Up is positive y.
+type World = (gravity: f32, bounce: f32, floor: f32)
+
+func alive(p: *Particle) -> bool => p.life > 0.0
+
+// A new particle in the first free slot, or none when every slot is in use.
+func spawn(comptime n: u32, pool: *mut [n]Particle, x: f32, y: f32, vx: f32, vy: f32, life: f32) -> ?*mut Particle {
+  assert life > 0.0
+  for &p in pool {
+    if !p.alive() {
+      p.* = Particle(x, y, vx, vy, life)
+      return p
+    }
+  }
+  return none
+}
+
+// Moves every live particle on by dt seconds. Gives how many are alive after.
+func update(comptime n: u32, pool: *mut [n]Particle, w: World, dt: f32) -> (live: u32) {
+  live = 0
+  for &p in pool {
+    continue when !p.alive()
+    p.life -= dt
+    continue when !p.alive()
+    p.vy -= w.gravity * dt
+    p.x += p.vx * dt
+    p.y += p.vy * dt
+    if p.y < w.floor {
+      // reflect off the floor, keeping `bounce` of the speed
+      p.y = w.floor + (w.floor - p.y) * w.bounce
+      p.vy = -p.vy * w.bounce
+    }
+    live += 1
+  }
+}
+
+// A fountain: `count` particles from (x, y), fanned evenly across the angles
+// from straight left to straight right through straight up, at `speed`.
+// Gives how many found a slot.
+func fountain(comptime n: u32, pool: *mut [n]Particle, x: f32, y: f32, speed: f32, count: u32, life: f32) -> (made: u32) {
+  made = 0
+  for k in count {
+    // the angle as a fraction of a half turn, then as a point on the upper
+    // half of the unit circle
+    let t = if count > 1 { k to f32 / (count - 1) to f32 } else { 0.5 }
+    let (cx:, sy:) = half_circle(t)
+    if spawn(pool, x, y, cx * speed, sy * speed, life) != none {
+      made += 1
+    }
+  }
+}
+
+// cos and sin of t half turns, t in [0, 1], by a rational curve that traces
+// the upper unit half circle exactly (though not at even speed): enough for
+// a spray, with no trigonometry.
+func half_circle(t: f32) -> (cx: f32, sy: f32) {
+  let u = 2.0 * t - 1.0             // -1 to 1
+  let d = 1.0 + u * u
+  return (2.0 * u / d, (1.0 - u * u) / d)
+}
+
+// The centre of the live particles, or the origin when there are none.
+func centroid(comptime n: u32, pool: *[n]Particle) -> (x: f32, y: f32) {
+  let (sx, sy, count) = (0.0:f32, 0.0:f32, 0:u32)
+  for &p in pool {
+    if p.alive() {
+      sx += p.x
+      sy += p.y
+      count += 1
+    }
+  }
+  return (0.0, 0.0) when count == 0
+  return (sx / count to f32, sy / count to f32)
+}
+
+func near(a: f32, b: f32, tolerance: f32) -> bool => abs(a - b) <= tolerance
+
+test "particles" {
+  data pool = mut [Particle(0.0, 0.0, 0.0, 0.0, 0.0); 8]
+  func earth() -> World => World(9.8, 0.5, 0.0)
+  func space() -> World => World(0.0, 1.0, -1000.0)
+
+  func clear() {
+    pool[..] = Particle(0.0, 0.0, 0.0, 0.0, 0.0)
+  }
+
+  test "a full pool spawns none" {
+    clear()
+    for i in 8 {
+      assert spawn(pool, i to f32, 0.0, 0.0, 0.0, 1.0) != none
+    }
+    assert spawn(pool, 0.0, 0.0, 0.0, 0.0, 1.0) == none
+    assert update(pool, space(), 0.1) == 8
+  }
+
+  test "a dead particle's slot is used again" {
+    clear()
+    let short = spawn(pool, 0.0, 0.0, 0.0, 0.0, 0.05)
+    assert short == &pool[0]
+    assert update(pool, space(), 0.1) == 0
+    let again = spawn(pool, 5.0, 5.0, 0.0, 0.0, 1.0)
+    assert again == &pool[0]
+  }
+
+  test "particles drift in a straight line with no gravity" {
+    clear()
+    let p = spawn(pool, 1.0, 2.0, 3.0, -4.0, 10.0)
+    assert p != none
+    for _ in 10 {
+      update(pool, space(), 0.1)
+    }
+    assert near(p.x, 4.0, 1.0e-5)
+    assert near(p.y, -2.0, 1.0e-5)
+    assert near(p.life, 9.0, 1.0e-5)
+  }
+
+  test "a dropped particle falls about half g t squared" {
+    clear()
+    let p = spawn(pool, 0.0, 100.0, 0.0, 0.0, 10.0)
+    assert p != none
+    for _ in 1000 {
+      update(pool, earth(), 0.001)
+    }
+    // After a second: 100 - 4.9, with the small error of the method.
+    assert near(p.y, 95.1, 0.01)
+    assert near(p.vy, -9.8, 1.0e-3)
+  }
+
+  test "each bounce keeps half the speed" {
+    clear()
+    let p = spawn(pool, 0.0, 0.0, 0.0, 10.0, 100.0)
+    assert p != none
+    let bounces: u32 = 0
+    let last_vy = p.vy
+    for _ in 5000 {
+      update(pool, earth(), 0.001)
+      if last_vy < 0.0 && p.vy > 0.0 {
+        bounces += 1
+        if bounces == 1 {
+          assert near(p.vy, 5.0, 0.05)
+        }
+      }
+      last_vy = p.vy
+      assert p.y >= 0.0
+    }
+    assert bounces >= 3
+  }
+
+  test "a fountain sprays symmetrically about its source" {
+    clear()
+    assert fountain(pool, 0.0, 0.0, 5.0, 5, 2.0) == 5
+    assert near(pool[0].vx, -5.0, 1.0e-5) && near(pool[0].vy, 0.0, 1.0e-5)
+    assert near(pool[2].vx, 0.0, 1.0e-5) && near(pool[2].vy, 5.0, 1.0e-5)
+    assert near(pool[4].vx, 5.0, 1.0e-5)
+    for &p in pool {
+      if p.alive() {
+        assert near(p.vx * p.vx + p.vy * p.vy, 25.0, 1.0e-3)
+      }
+    }
+    for _ in 10 {
+      update(pool, earth(), 0.05)
+    }
+    let (x:, y:) = centroid(pool)
+    assert near(x, 0.0, 1.0e-5)
+    assert y > 0.0
+  }
+
+  test "a fountain bigger than the pool fills it" {
+    clear()
+    assert fountain(pool, 0.0, 0.0, 1.0, 20, 1.0) == 8
+    assert fountain(pool, 0.0, 0.0, 1.0, 1, 1.0) == 0
+  }
+
+  test "an empty pool has its centre at the origin" {
+    clear()
+    let (x:, y:) = centroid(pool)
+    assert x == 0.0 && y == 0.0
+  }
+}

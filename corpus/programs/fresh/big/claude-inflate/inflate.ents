@@ -1,0 +1,1754 @@
+// DEFLATE decompression (RFC 1951), and the zlib (RFC 1950) and gzip
+// (RFC 1952) formats around it.
+//
+// A module for a host: it exports its memory, where the host puts a
+// compressed stream and room for what it holds, and passes both as slices.
+//
+//   inflate(src, dst)      raw DEFLATE, as a zip file or a PNG holds it
+//   unzlib(src, dst)       a zlib stream: DEFLATE with a header and an Adler-32
+//   gunzip(src, dst)       a gzip file: one or more members, each with a CRC-32
+//   decompress(src, dst)   whichever of the three src is
+//
+// Each gives Done(written, read), the bytes written to dst and read from src,
+// or Failed(fault, at): what is wrong, and how many bytes of src were read
+// when it was found. Nothing is allocated. dst is the whole window, so a
+// back-reference reads what is already written there, and a stream is
+// decoded in one call, into a dst that has room for all of it.
+//
+// From the bottom up:
+//   Bits reads the input a bit at a time, from the low bit of each byte.
+//   Out writes the output, and repeats what it has written.
+//   Huffman(n) is a canonical prefix code of n symbols, built from the
+//   lengths of its codes and decoded a bit at a time by counting the codes
+//   of each length, as Mark Adler's puff.c does: no table of codes at all.
+//   stored, codes and dynamic read the three kinds of block, and blocks a
+//   stream of them.
+//   zlib_stream and gzip_file read the formats around a stream, and check
+//   it with adler32 and crc32.
+
+export memory
+
+// ---- What can go wrong ----
+
+// Why a stream is not inflated. Fine is no fault: what each step gives
+// when it has done its part, and never what Failed holds.
+enum Fault {
+  Fine
+  Truncated        // the input ends before the stream does
+  OutputFull       // dst has no room for the next byte
+  BlockType        // a block of type 3, which DEFLATE reserves
+  StoredLength     // a stored block's length is not the complement of its check
+  CodeCounts       // a dynamic block has over 286 literal/length codes or 30 distance codes
+  CodeLengthCode   // the code of the code lengths is not complete
+  Repeat           // a repeat of code lengths with none before it, or past their end
+  NoEnd            // a dynamic block gives the end of the block no code
+  LiteralCode      // the literal/length code lengths are over-subscribed or incomplete
+  DistanceCode     // the distance code lengths are over-subscribed or incomplete
+  Code             // bits that are no code of the table they are read with
+  LengthSymbol     // a length symbol of 286 or 287, which stand for no length
+  DistanceSymbol   // a distance symbol of 30 or 31, which stand for no distance
+  TooFar           // a distance back past the start of the output
+  ZlibHeader       // no zlib header: method 8, a window of 32 KiB at most, and its check
+  Dictionary       // a zlib stream that needs a preset dictionary
+  Adler            // the output's Adler-32 is not the one the zlib stream ends with
+  GzipHeader       // no gzip header: its magic, method 8, and no reserved flag
+  HeaderCrc        // a gzip header's CRC-16 is not its own
+  Crc              // a gzip member's output has another CRC-32 than its trailer says
+  Size             // a gzip member's output has another length than its trailer says
+}
+
+// What a call gives: how much it wrote and read, or what went wrong where.
+enum Inflated {
+  Done(written: u32, read: u32)
+  Failed(fault: Fault, at: u32)
+}
+
+// ---- Reading bits ----
+
+// The input, as DEFLATE packs it (RFC 1951 3.1.1): each byte from its low
+// bit up. A byte is loaded only when a bit of it is wanted, so after each
+// read fewer than 8 bits are held, and a stream that ends in a byte boundary
+// has nothing left over. Past the end of src the bits are zeros, and `over`
+// counts the bytes that were wanted there: a reader that finds it above 0
+// knows that what it read is not in the stream.
+type Bits = (src: []u8, at: u32, hold: u32, held: u32, over: u32)
+
+// The next n bits, the first read the lowest: how DEFLATE packs every number
+// but a Huffman code. n is 16 at most.
+func take(r: *mut Bits, n: u32#17) -> u32 {
+  while r.held < n {
+    if let byte = r.src[r.at] {
+      r.hold |= byte:u32 << r.held
+      r.at += 1
+    } else {
+      r.over += 1
+    }
+    r.held += 8
+  }
+  let value = r.hold & ((1:u32 << n) - 1)
+  r.hold >>= n
+  r.held -= n
+  return value
+}
+
+// A field of a header, n bits wide where n is known: its range says so, and
+// proves the indexes it is used for.
+func field(r: *mut Bits, comptime n: u32) -> u32#(1 << n) => r.take(n) & ((1:u32 << n) - 1)
+
+// The next byte, of input that is at a byte boundary.
+func byte(r: *mut Bits) -> u8 => r.field(8)
+
+// Drops the bits left in the byte being read: a stored block, and the
+// trailer of a zlib or gzip stream, start at the next byte.
+func align(r: *mut Bits) {
+  r.hold = 0
+  r.held = 0
+}
+
+// Skips n bytes, of input that is at a byte boundary.
+func skip(r: *mut Bits, n: u32) {
+  let left = r.src.len - r.at
+  if n > left {
+    r.over += n - left
+    r.at = r.src.len
+  } else {
+    r.at += n
+  }
+}
+
+// Numbers of 2 and 4 bytes, the lowest byte first (gzip) or last (zlib).
+func little16(r: *mut Bits) -> u32 => r.take(16)
+
+func little32(r: *mut Bits) -> u32 {
+  let low = r.take(16)
+  return low | r.take(16) << 16
+}
+
+func big32(r: *mut Bits) -> (value: u32) {
+  value = 0
+  for _ in 4 { value = value << 8 | r.byte() }
+}
+
+// The bytes from start to end, which the caller knows are in order and in
+// bytes: what a reader has read since start, or a writer written.
+func between(bytes: []u8, start: u32, end: u32) -> []u8 {
+  assert start <= end && end <= bytes.len
+  return bytes[start..end]
+}
+
+// ---- Writing the output ----
+
+// The output: the first `at` bytes of dst are written. A back-reference
+// reads them, so dst is the window, and it holds all of the stream's output.
+type Out = (dst: []mut u8, at: u32)
+
+// Writes a byte; false when dst is full.
+func put(o: *mut Out, byte: u8) -> bool {
+  let at = o.at
+  let dst = o.dst
+  return false when at >= dst.len
+  dst[at] = byte
+  o.at = at + 1
+  return true
+}
+
+// Writes again the `length` bytes that start `distance` bytes back
+// (RFC 1951 3.2.3). They may overlap what is written: a distance of 1 and a
+// length of 10 write the last byte ten more times. So they are copied one at
+// a time, from the first, and each may be one this copy has just written.
+func repeat(o: *mut Out, distance: u32, length: u32) -> Fault {
+  let at = o.at
+  let dst = o.dst
+  return TooFar when distance > at
+  let into = if let room = dst[at..at + length] { room } else { return OutputFull }
+  // from[i] is `distance` bytes before into[i], which is in dst: so is from[i].
+  let from = dst.ptr + (at - distance)
+  for i in into.len { into[i] = from[i] }
+  o.at = at + length
+  return Fine
+}
+
+// ---- Huffman codes ----
+
+// A canonical prefix code of n symbols (RFC 1951 3.2.2): count[k] is how
+// many codes are k bits long, and `symbol` holds the symbols that have one,
+// shortest code first, then in the order of their values. That is all a
+// canonical code is: the codes of each length are consecutive numbers, the
+// first of them what the shorter ones leave, doubled.
+func Huffman(comptime n: u32) -> type => (count: [16]u16, symbol: [n]u16#n)
+
+// How code lengths fill the space of codes.
+enum Fill {
+  Complete   // every string of bits starts with a code
+  Empty      // no symbol has a code
+  Single     // one symbol has a code of one bit, and the other bit is none
+  Partial    // some strings start with no code
+  Over       // more codes than fit: it is no prefix code at all
+}
+
+// Where each length's symbols go in `symbol` while a code is built.
+data offsets = mut [0:u16; 16]
+
+// Builds the code that gives symbol i a code of lengths[i] bits, none for 0,
+// and says how it fills the space of codes. An Over code is left half built.
+func build(comptime n: u32, h: *mut Huffman(n), lengths: []u8#16) -> Fill {
+  let symbols = lengths.len
+  assert symbols <= n
+  h.count[..] = 0
+  for length in lengths { h.count[length] += 1 }
+  let unused = h.count[0]
+  return Empty when unused == symbols
+
+  // Each length has twice the codes the one before left free.
+  let left: u32 = 1
+  for k in 15 {
+    let used = h.count[k + 1]
+    left *= 2
+    return Over when used > left
+    left -= used
+  }
+
+  offsets[1] = 0
+  for k in 14 { offsets[k + 2] = offsets[k + 1] + h.count[k + 1] }
+  for symbol in symbols {
+    let length = lengths[symbol]
+    if length != 0 {
+      let at = offsets[length]
+      assert at < n                   // at most as many codes as symbols
+      h.symbol[at] = symbol
+      offsets[length] = at + 1
+    }
+  }
+  return if left == 0 { Complete } elif unused + h.count[1] == symbols { Single } else { Partial }
+}
+
+// The symbol whose code comes next in r, or n where the bits are no code,
+// which only a code that is not complete has. A bit at a time: `code` is
+// the bits read so far, and `first` the first code of their length. The
+// codes of that length are first up to first + count, and their symbols
+// follow the `index` symbols of shorter codes.
+func decode(comptime n: u32, h: *Huffman(n), r: *mut Bits) -> u32#(n + 1) {
+  let code: u32 = 0
+  let first: u32 = 0
+  let index: u32 = 0
+  for k in 15 {
+    code |= r.take(1)
+    let count = h.count[k + 1]
+    // code is never below first: each longer code starts past the shorter.
+    return h.symbol[index + (code - first)] ?? n when code - first < count
+    index += count
+    first = (first + count) << 1
+    code <<= 1
+  }
+  return n
+}
+
+// ---- Blocks ----
+
+// A length or a distance: base, plus a number read in `extra` bits.
+type Span = (base: u16, extra: u8#14)
+
+// The lengths of the symbols 257 to 285, 3 to 258 (RFC 1951 3.2.5).
+data length_spans: *[29]Span = [
+  (3, 0), (4, 0), (5, 0), (6, 0), (7, 0), (8, 0), (9, 0), (10, 0),
+  (11, 1), (13, 1), (15, 1), (17, 1), (19, 2), (23, 2), (27, 2), (31, 2),
+  (35, 3), (43, 3), (51, 3), (59, 3), (67, 4), (83, 4), (99, 4), (115, 4),
+  (131, 5), (163, 5), (195, 5), (227, 5), (258, 0),
+]
+
+// The distances of the symbols 0 to 29, 1 to 32768.
+data distance_spans: *[30]Span = [
+  (1, 0), (2, 0), (3, 0), (4, 0), (5, 1), (7, 1), (9, 2), (13, 2),
+  (17, 3), (25, 3), (33, 4), (49, 4), (65, 5), (97, 5), (129, 6), (193, 6),
+  (257, 7), (385, 7), (513, 8), (769, 8), (1025, 9), (1537, 9), (2049, 10), (3073, 10),
+  (4097, 11), (6145, 11), (8193, 12), (12289, 12), (16385, 13), (24577, 13),
+]
+
+// A span's value, its extra bits read from r.
+func read_span(r: *mut Bits, s: Span) -> u32 => s.base + r.take(s.extra)
+
+// The symbols of the two codes: 0 to 255 are bytes, 256 ends a block, and
+// 257 to 285 are lengths. A fixed block has codes for 286 and 287 too, and
+// for the distances 30 and 31, which stand for nothing.
+def literals = 288
+def distances = 32
+def end_of_block = 256
+
+// A stored block (RFC 1951 3.2.4): from the next byte, its length, the
+// complement of its length, and that many bytes, copied as they are.
+func stored(r: *mut Bits, o: *mut Out) -> Fault {
+  r.align()
+  let length = r.little16()
+  let check = r.little16()
+  return Truncated when r.over != 0
+  return StoredLength when length ^ check != 0xffff
+  let at = r.at
+  let from = if let bytes = r.src[at..at + length] { bytes } else { return Truncated }
+  let out = o.at
+  let into = if let room = o.dst[out..out + length] { room } else { return OutputFull }
+  into[..] = from
+  r.at = at + length
+  o.at = out + length
+  return Fine
+}
+
+// The rest of a block of type 1 or 2, up to its end (RFC 1951 3.2.5): bytes,
+// and lengths with distances that repeat what is written.
+func codes(r: *mut Bits, o: *mut Out, lit: *Huffman(literals), dist: *Huffman(distances)) -> Fault {
+  loop {
+    let symbol = lit.decode(r)
+    return Truncated when r.over != 0
+    if symbol < end_of_block {
+      return OutputFull when !o.put(symbol)
+    } elif symbol > end_of_block {
+      return Code when symbol == literals
+      return LengthSymbol when symbol >= 286
+      let length = r.read_span(length_spans[symbol - 257])
+      let d = dist.decode(r)
+      return Truncated when r.over != 0
+      return Code when d == distances
+      return DistanceSymbol when d >= distance_spans.len
+      let distance = r.read_span(distance_spans[d])
+      return Truncated when r.over != 0
+      let fault = o.repeat(distance, length)
+      return fault when fault != Fine
+    } else {
+      return Fine
+    }
+  }
+}
+
+// The codes of a block of type 1 (RFC 1951 3.2.6), built by the first.
+data fixed_lit: *mut Huffman(literals) = mut ([0; 16], [0; literals])
+data fixed_dist: *mut Huffman(distances) = mut ([0; 16], [0; distances])
+global fixed_built = false
+
+// The code lengths of a block, both codes' in a row: 286 literal/length
+// codes and 30 distance codes at most. The fixed codes are built here too.
+data lengths: *mut [316]u8#16 = mut [0; 316]
+
+func build_fixed() {
+  return when fixed_built
+  lengths[..144] = 8
+  lengths[144..256] = 9
+  lengths[256..280] = 7
+  lengths[280..literals] = 8
+  assert fixed_lit.build(lengths[..literals]) == Complete
+  lengths[..distances] = 5
+  assert fixed_dist.build(lengths[..distances]) == Complete
+  fixed_built = true
+}
+
+// The codes of the block being read, when it is of type 2.
+data lit_code: *mut Huffman(literals) = mut ([0; 16], [0; literals])
+data dist_code: *mut Huffman(distances) = mut ([0; 16], [0; distances])
+data length_code: *mut Huffman(19) = mut ([0; 16], [0; 19])
+data length_code_lengths: *mut [19]u8#16 = mut [0; 19]
+
+// The order the code lengths of the code lengths come in: the ones most
+// often used first, so that a header can leave the rest out.
+data length_order: *[19]u8#19 = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+// A block of type 2 (RFC 1951 3.2.7). Its two codes come first, as code
+// lengths: those are Huffman coded too, with a third code, whose lengths
+// come first of all, 3 bits each. A code length of 16 repeats the one
+// before 3 to 6 times, and 17 and 18 give 3 to 10 and 11 to 138 zeros.
+func dynamic(r: *mut Bits, o: *mut Out) -> Fault {
+  let nlit = r.field(5) + 257
+  let ndist = r.field(5) + 1
+  let nlength = r.field(4) + 4
+  return Truncated when r.over != 0
+  return CodeCounts when nlit > 286 || ndist > 30
+
+  length_code_lengths[..] = 0
+  for k in nlength { length_code_lengths[length_order[k]] = r.field(3) }
+  return Truncated when r.over != 0
+  return CodeLengthCode when length_code.build(length_code_lengths) != Complete
+
+  // One run, as a repeat may go on from the last literal/length code into
+  // the distance codes.
+  let count = nlit + ndist
+  let all = lengths[..count]
+  let i: u32 = 0
+  while i < all.len {
+    let symbol = length_code.decode(r)
+    return Truncated when r.over != 0
+    if symbol < 16 {
+      all[i] = symbol
+      i += 1
+    } else {
+      let (value, times) = if symbol == 16 {
+        return Repeat when i == 0
+        (all[i - 1], 3 + r.field(2))
+      } elif symbol == 17 {
+        (0, 3 + r.field(3))
+      } else {
+        // 18: the code is complete, so every symbol it reads is below 19
+        (0, 11 + r.field(7))
+      }
+      return Truncated when r.over != 0
+      let run = if let cells = all[i..i + times] { cells } else { return Repeat }
+      run[..] = value
+      i += times
+    }
+  }
+
+  return NoEnd when lengths[end_of_block] == 0
+  // A code of one symbol is a code of one bit, and the other bit none.
+  let lit_fill = lit_code.build(lengths[..nlit])
+  return LiteralCode when lit_fill != Complete && lit_fill != Single
+  assert nlit <= count
+  let dist_fill = dist_code.build(lengths[nlit..count])
+  return DistanceCode when dist_fill == Partial || dist_fill == Over
+  return codes(r, o, lit_code, dist_code)
+}
+
+// A DEFLATE stream: blocks, up to the one marked last (RFC 1951 3.2.3).
+func blocks(r: *mut Bits, o: *mut Out) -> Fault {
+  loop {
+    let last = r.take(1) == 1
+    let kind = r.field(2)
+    return Truncated when r.over != 0
+    let fault = if kind == 0 {
+      stored(r, o)
+    } elif kind == 1 {
+      build_fixed()
+      codes(r, o, fixed_lit, fixed_dist)
+    } elif kind == 2 {
+      dynamic(r, o)
+    } else {
+      BlockType
+    }
+    return fault when fault != Fine || last
+  }
+}
+
+// ---- Checksums ----
+
+// CRC-32 (ISO 3309, as gzip uses it, RFC 1952 8): the reflected polynomial
+// 0xEDB88320, four bits at a time, from a table of the CRC of each nibble.
+data crc_nibbles = [
+  0x00000000:u32, 0x1db71064, 0x3b6e20c8, 0x26d930ac, 0x76dc4190, 0x6b6b51f4, 0x4db26158, 0x5005713c,
+  0xedb88320, 0xf00f9344, 0xd6d6a3e8, 0xcb61b38c, 0x9b64c2b0, 0x86d3d2d4, 0xa00ae278, 0xbdbdf21c,
+]
+
+// The CRC-32 of bytes, after those whose CRC-32 is crc: 0 for none.
+export func crc32(crc: u32, bytes: []u8) -> u32 {
+  let c = ~crc
+  for b in bytes {
+    c ^= b
+    c = c >> 4 ^ crc_nibbles[c & 15]
+    c = c >> 4 ^ crc_nibbles[c & 15]
+  }
+  return ~c
+}
+
+// Adler-32 (RFC 1950 8.2): the sum of the bytes, plus 1, and the sum of
+// those sums, each modulo 65521, the largest prime below 65536.
+def adler_base = 65521
+// How many bytes the sums take before they could pass 2^32 (zlib's NMAX).
+def adler_run = 5552
+
+// The Adler-32 of bytes, after those whose Adler-32 is adler: 1 for none.
+export func adler32(adler: u32, bytes: []u8) -> u32 {
+  let a = adler & 0xffff
+  let b = adler >> 16
+  func add(run: []u8) {
+    for x in run {
+      a += x
+      b += a
+    }
+    a %= adler_base
+    b %= adler_base
+  }
+  let rest = bytes
+  while rest.len > adler_run {
+    add(rest[..adler_run])
+    rest = rest[adler_run..]
+  }
+  add(rest)
+  return b << 16 | a
+}
+
+// ---- zlib and gzip ----
+
+// Whether two bytes start a zlib stream (RFC 1950 2.2): method 8, a window
+// of 2^15 bytes at most, and a check that makes them a multiple of 31.
+func is_zlib_header(method: u8, flags: u8) -> bool =>
+  method & 15 == 8 && method >> 4 <= 7 && (method as u32 * 256 + flags) % 31 == 0
+
+// A zlib stream: two bytes of header, DEFLATE, and the Adler-32 of the
+// output, its high byte first.
+func zlib_stream(r: *mut Bits, o: *mut Out) -> Fault {
+  let method = r.byte()
+  let flags = r.byte()
+  return Truncated when r.over != 0
+  return ZlibHeader when !is_zlib_header(method, flags)
+  return Dictionary when flags & 0x20 != 0
+  let start = o.at
+  let fault = blocks(r, o)
+  return fault when fault != Fine
+  r.align()
+  let check = r.big32()
+  return Truncated when r.over != 0
+  return Adler when check != adler32(1, between(o.dst, start, o.at))
+  return Fine
+}
+
+// The flags of a gzip header (RFC 1952 2.3.1).
+def has_header_crc = 2
+def has_extra = 4
+def has_name = 8
+def has_comment = 16
+def reserved_flags = 0xe0
+
+// Skips a string that ends at a zero byte: a file name or a comment.
+func skip_string(r: *mut Bits) {
+  loop {
+    break when r.byte() == 0 || r.over != 0
+  }
+}
+
+// A gzip member: a header of 10 bytes and the fields its flags say it has,
+// DEFLATE, the CRC-32 of the output and its length, the low byte first.
+func gzip_member(r: *mut Bits, o: *mut Out) -> Fault {
+  let start = r.at
+  let magic = r.little16()
+  let method = r.byte()
+  let flags = r.byte()
+  r.skip(6)                           // the time, extra flags, and system
+  return Truncated when r.over != 0
+  return GzipHeader when magic != 0x8b1f || method != 8 || flags & reserved_flags != 0
+  if flags & has_extra != 0 { r.skip(r.little16()) }
+  if flags & has_name != 0 { r.skip_string() }
+  if flags & has_comment != 0 { r.skip_string() }
+  if flags & has_header_crc != 0 {
+    let header = between(r.src, start, r.at)
+    let check = r.little16()
+    return Truncated when r.over != 0
+    return HeaderCrc when check != crc32(0, header) & 0xffff
+  }
+  return Truncated when r.over != 0
+
+  let begin = o.at
+  let fault = blocks(r, o)
+  return fault when fault != Fine
+  r.align()
+  let crc = r.little32()
+  let size = r.little32()
+  return Truncated when r.over != 0
+  let out = between(o.dst, begin, o.at)
+  return Crc when crc != crc32(0, out)
+  return Size when size != out.len
+  return Fine
+}
+
+// A gzip file: members to the end of src, whose outputs are joined, as
+// gzip -d joins them (RFC 1952 2.2).
+func gzip_file(r: *mut Bits, o: *mut Out) -> Fault {
+  loop {
+    let fault = gzip_member(r, o)
+    return fault when fault != Fine || r.at == r.src.len
+  }
+}
+
+// Whichever format src is: gzip where it starts with gzip's magic, zlib
+// where it starts with a zlib header, and raw DEFLATE otherwise. One raw
+// stream in 31 or so that starts with a byte of 0x?8 reads as zlib: a
+// caller that knows the format says so.
+func any_format(r: *mut Bits, o: *mut Out) -> Fault {
+  let src = r.src
+  if src.len >= 2 {
+    return gzip_file(r, o) when src[0] == 0x1f && src[1] == 0x8b
+    return zlib_stream(r, o) when is_zlib_header(src[0], src[1])
+  }
+  return blocks(r, o)
+}
+
+// ---- What the host calls ----
+
+data reader: *mut Bits = mut ("", 0, 0, 0, 0)
+data writer: *mut Out = mut ([], 0)
+
+// Reads src as `format` says into dst.
+func run(src: []u8, dst: []mut u8, comptime format: (*mut Bits, *mut Out) -> Fault) -> Inflated {
+  reader.* = Bits(src, 0, 0, 0, 0)
+  writer.* = Out(dst, 0)
+  let fault = format(reader, writer)
+  return Failed(fault, reader.at) when fault != Fine
+  return Done(writer.at, reader.at)
+}
+
+// Raw DEFLATE. What follows its last block is not read.
+export func inflate(src: []u8, dst: []mut u8) -> Inflated => run(src, dst, blocks)
+
+// A zlib stream. What follows its Adler-32 is not read.
+export func unzlib(src: []u8, dst: []mut u8) -> Inflated => run(src, dst, zlib_stream)
+
+// A gzip file, all of src: one member or more.
+export func gunzip(src: []u8, dst: []mut u8) -> Inflated => run(src, dst, gzip_file)
+
+// gzip, zlib or raw DEFLATE, whichever src starts as.
+export func decompress(src: []u8, dst: []mut u8) -> Inflated => run(src, dst, any_format)
+
+// ---- Tests ----
+//
+// Known answers where there are some: the checksums' published values, the
+// example code of RFC 1951 3.2.2, and streams zlib and gzip write. Beside
+// them, a DEFLATE encoder of the tests' own writes streams of every kind of
+// block from random LZ77 tokens, with random codes, and a plain expansion of
+// the tokens says what each must inflate to. Then every fault, from streams
+// the encoder writes wrong on purpose.
+
+test "the decoder" {
+  // What the tests inflate to, and what they expect
+  data out = mut [0:u8; 70000]
+  data expected = mut [0:u8; 70000]
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    let other = b[..a.len]
+    for i, x in a {
+      return false when x != other[i]
+    }
+    return true
+  }
+
+  // Whether a call was Done, having written `bytes` to out and read `read`
+  func done(result: Inflated, bytes: []u8, read: u32) -> bool =>
+    if let Done(written:, read: taken) = result { taken == read && same(out[..written] ?? "", bytes) } else { false }
+
+  // Whether a call Failed with this fault, found after `at` bytes
+  func failed(result: Inflated, fault: Fault, at: u32) -> bool =>
+    if let Failed(fault: found, at: where) = result { found == fault && where == at } else { false }
+
+  func fault_of(result: Inflated) -> Fault => if let Failed(fault:) = result { fault } else { Fine }
+
+  // xorshift32: a number below `below`
+  data seed = mut 2463534242:u32
+  func random(below: u32) -> u32 {
+    let x = seed.*
+    x ^= x << 13
+    x ^= x >> 17
+    x ^= x << 5
+    seed.* = x
+    return x % below
+  }
+
+  // ---- An encoder ----
+
+  // The stream being written: whole bytes in packed, and up to 7 bits more
+  data packed = mut [0:u8; 80000]
+  data pen: *mut (at: u32, hold: u32, held: u32) = mut (0, 0, 0)
+
+  func begin() {
+    pen.at = 0
+    pen.hold = 0
+    pen.held = 0
+  }
+
+  // The low `count` bits of value, the lowest first, as numbers are packed
+  func bits(value: u32, count: u32) {
+    pen.hold |= value << pen.held
+    pen.held += count
+    while pen.held >= 8 {
+      let at = pen.at
+      assert at < packed.len
+      packed[at] = pen.hold as u8
+      pen.at = at + 1
+      pen.hold >>= 8
+      pen.held -= 8
+    }
+  }
+
+  // A Huffman code, its highest bit first (RFC 1951 3.1.1)
+  func code(value: u32, length: u32) {
+    for k in length { bits(value >> (length - 1 - k) & 1, 1) }
+  }
+
+  func flush() {
+    if pen.held > 0 { bits(0, 8 - pen.held) }
+  }
+
+  func raw(bytes: []u8) {
+    for b in bytes { bits(b, 8) }
+  }
+
+  // The stream, ended at a byte boundary
+  func finish() -> []u8 {
+    flush()
+    return packed[..pen.at] ?? ""
+  }
+
+  // The codes RFC 1951 3.2.2 gives the lengths lens, by its three steps
+  data length_counts = mut [0:u32; 16]
+  data next_code = mut [0:u32; 16]
+  func canonical(lens: []u8#16, codes: []mut u32) {
+    length_counts[..] = 0
+    for l in lens { length_counts[l] += 1 }
+    length_counts[0] = 0
+    let c: u32 = 0
+    for k in 15 {
+      c = (c + length_counts[k]) << 1
+      next_code[k + 1] = c
+    }
+    for n, l in lens {
+      if l != 0 {
+        assert n < codes.len
+        codes[n] = next_code[l]
+        next_code[l] += 1
+      }
+    }
+  }
+
+  // A random complete code of at most `longest` bits for the symbols of
+  // lens that are not 0 on the way in; one symbol gets a code of one bit.
+  // Each step splits a random code into two a bit longer.
+  data leaves = mut [0:u8; 320]
+  func random_code(lens: []mut u8#16, longest: u32) {
+    let used: u32 = 0
+    for l in lens {
+      if l != 0 { used += 1 }
+    }
+    return when used == 0
+    leaves[0] = if used == 1 { 1 } else { 0 }
+    for grown in used - 1 {
+      let next = grown + 1
+      loop {
+        let k = random(next)
+        assert next < leaves.len && k < next
+        let l = leaves[k]
+        if l < longest {
+          leaves[k] = l + 1
+          leaves[next] = l + 1
+          break
+        }
+      }
+    }
+    // Then each symbol takes one of the codes' lengths at random
+    let left = used
+    for i in lens.len {
+      if lens[i] != 0 {
+        let k = random(left)
+        let top = left - 1
+        assert top < leaves.len && k <= top
+        lens[i] = leaves[k] & 15
+        leaves[k] = leaves[top]
+        left = top
+      }
+    }
+  }
+
+  // The codes of the block being written, and their lengths
+  data lit_lens: *mut [288]u8#16 = mut [0; 288]
+  data dist_lens: *mut [32]u8#16 = mut [0; 32]
+  data lit_codes = mut [0:u32; 288]
+  data dist_codes = mut [0:u32; 32]
+
+  func use_fixed() {
+    lit_lens[..144] = 8
+    lit_lens[144..256] = 9
+    lit_lens[256..280] = 7
+    lit_lens[280..] = 8
+    dist_lens[..] = 5
+    canonical(lit_lens, lit_codes)
+    canonical(dist_lens, dist_codes)
+  }
+
+  func literal(b: u8) {
+    code(lit_codes[b], lit_lens[b])
+  }
+
+  func symbol(s: u32#288) {
+    code(lit_codes[s], lit_lens[s])
+  }
+
+  // The span of a length or distance: the last whose base it reaches
+  func length_slot(length: u32) -> u32#29 {
+    for k in 29 {
+      return 28 - k when length_spans[28 - k].base <= length
+    }
+    return 0
+  }
+  func distance_slot(distance: u32) -> u32#30 {
+    for k in 30 {
+      return 29 - k when distance_spans[29 - k].base <= distance
+    }
+    return 0
+  }
+
+  func back(length: u32, distance: u32) {
+    let l = length_slot(length)
+    symbol(257 + l)
+    bits(length - length_spans[l].base, length_spans[l].extra)
+    let d = distance_slot(distance)
+    code(dist_codes[d], dist_lens[d])
+    bits(distance - distance_spans[d].base, distance_spans[d].extra)
+  }
+
+  // A block's first three bits
+  func block(last: bool, kind: u32) {
+    bits(if last { 1 } else { 0 }, 1)
+    bits(kind, 2)
+  }
+
+  func stored_block(bytes: []u8, last: bool) {
+    block(last, 0)
+    flush()
+    bits(bytes.len, 16)
+    bits(bytes.len ^ 0xffff, 16)
+    raw(bytes)
+  }
+
+  // A dynamic block's header: HLIT, HDIST and HCLEN, the code of the code
+  // lengths from cl_lens, with as few of them as it needs
+  data cl_lens: *mut [19]u8#16 = mut [0; 19]
+  data cl_codes = mut [0:u32; 19]
+  func header(last: bool, nlit: u32, ndist: u32) {
+    let nlength: u32 = 19
+    while nlength > 4 && (cl_lens[length_order[(nlength - 1) % 19]]) == 0 { nlength -= 1 }
+    block(last, 2)
+    bits(nlit - 257, 5)
+    bits(ndist - 1, 5)
+    bits(nlength - 4, 4)
+    for k in 19 {
+      break when k >= nlength
+      bits(cl_lens[length_order[k]], 3)
+    }
+    canonical(cl_lens, cl_codes)
+  }
+
+  // A code length, or a repeat of 16, 17 or 18 with its count
+  func cl(s: u32#19, times: u32) {
+    code(cl_codes[s], cl_lens[s])
+    if s == 16 {
+      bits(times - 3, 2)
+    } elif s == 17 {
+      bits(times - 3, 3)
+    } elif s == 18 {
+      bits(times - 11, 7)
+    }
+  }
+
+  // The code lengths of a block in a row, and the code-length symbols that
+  // say them, each with its count: 1, or how many a repeat stands for
+  data row: *mut [316]u8#16 = mut [0; 316]
+  data said: *mut [316]u8#19 = mut [0; 316]
+  data said_times = mut [0:u8; 316]
+  data said_count = mut 0:u32
+
+  func say(s: u32#19, times: u32) {
+    let k = said_count.*
+    assert k < said.len
+    said[k] = s
+    said_times[k] = times as u8
+    said_count.* = k + 1
+  }
+
+  // Says row[..n] as code-length symbols: with repeats where `runs` (zeros
+  // by 17 and 18, others by 16 after the first), or each by itself.
+  func say_row(n: u32, runs: bool) {
+    assert n <= row.len
+    said_count.* = 0
+    let i: u32 = 0
+    while i < n {
+      let l = row[i]
+      let alike: u32 = 1
+      while i + alike < n && (row[(i + alike) % row.len]) == l { alike += 1 }
+      if runs && l == 0 && alike >= 11 {
+        let t = min(alike, 138)
+        say(18, t)
+        i += t
+      } elif runs && l == 0 && alike >= 3 {
+        let t = min(alike, 10)
+        say(17, t)
+        i += t
+      } elif runs && l != 0 && alike >= 4 {
+        let t = min(alike - 1, 6)
+        say(l, 1)
+        say(16, t)
+        i += 1 + t
+      } else {
+        say(l, 1)
+        i += 1
+      }
+    }
+  }
+
+  // A dynamic block's header for the codes in lit_lens and dist_lens, with a
+  // random code of the code lengths that gives a code to each one said
+  func dynamic_header(last: bool, nlit: u32, ndist: u32, runs: bool) {
+    assert nlit <= lit_lens.len && ndist <= dist_lens.len && nlit + ndist <= row.len
+    for i, l in lit_lens {
+      break when i >= nlit
+      row[i] = l
+    }
+    for i, l in dist_lens {
+      break when i >= ndist
+      if let cell = &row[nlit + i] { cell.* = l }
+    }
+    say_row(nlit + ndist, runs)
+    cl_lens[..] = 0
+    for k in said.len {
+      break when k >= said_count.*
+      cl_lens[said[k]] = 1
+    }
+    // A complete code needs two symbols at least
+    if cl_lens[0] == 0 { cl_lens[0] = 1 } else { cl_lens[18] = 1 }
+    random_code(cl_lens, 7)
+    header(last, nlit, ndist)
+    for k in said.len {
+      break when k >= said_count.*
+      cl(said[k], said_times[k])
+    }
+  }
+
+  // ---- Tokens: what an LZ77 compressor would find ----
+
+  // Each token is a literal (length 0, the byte as its value) or a match
+  // (a length, and the distance as its value); at is where its output starts.
+  data token_length = mut [0:u16; 70000]
+  data token_value = mut [0:u16; 70000]
+  data token_at = mut [0:u32; 70001]
+  data token_count = mut 0:u32
+
+  // Fills expected[..size] with random literals and matches, and records
+  // them as tokens. This is the plain expansion a stream of the tokens is
+  // checked against: each match copies a byte at a time from `distance` back.
+  // Literals are the `letters` bytes from 'a' on, and matches reach back
+  // `far` bytes at most.
+  func make_tokens(size: u32, letters: u32, far: u32) {
+    assert size <= expected.len
+    let at: u32 = 0
+    let n: u32 = 0
+    while at < size {
+      assert n < token_length.len
+      token_at[n] = at
+      let room = size - at
+      if at > 0 && room >= 3 && random(4) != 0 {
+        let length = 3 + random(min(room, 258) - 2)
+        let distance = 1 + random(min(at, far))
+        for k in length {
+          let b = expected[at + k - distance] ?? 0
+          if let cell = &expected[at + k] { cell.* = b }
+        }
+        token_length[n] = length as u16
+        token_value[n] = distance as u16
+        at += length
+      } else {
+        let b = (0x61 + random(letters)) as u8
+        if let cell = &expected[at] { cell.* = b }
+        token_length[n] = 0
+        token_value[n] = b
+        at += 1
+      }
+      n += 1
+    }
+    token_at[n % token_at.len] = at
+    token_count.* = n
+  }
+
+  // Writes the tokens first to end with the codes of the block
+  func tokens(first: u32, end: u32) {
+    for k in token_length.len {
+      continue when k < first
+      break when k >= end
+      let length = token_length[k]
+      if length == 0 {
+        literal(token_value[k] as u8)
+      } else {
+        back(length, token_value[k])
+      }
+    }
+    symbol(end_of_block)
+  }
+
+  func fixed_block(first: u32, end: u32, last: bool) {
+    use_fixed()
+    block(last, 1)
+    tokens(first, end)
+  }
+
+  // A dynamic block of codes for the symbols the tokens use, and at times
+  // for all of them
+  func dynamic_block(first: u32, end: u32, last: bool) {
+    lit_lens[..] = 0
+    dist_lens[..] = 0
+    lit_lens[end_of_block] = 1
+    for k in token_length.len {
+      continue when k < first
+      break when k >= end
+      let length = token_length[k]
+      if length == 0 {
+        lit_lens[token_value[k] & 255] = 1
+      } else {
+        lit_lens[257 + length_slot(length)] = 1
+        dist_lens[distance_slot(token_value[k])] = 1
+      }
+    }
+    if random(4) == 0 { lit_lens[..286] = 1 }
+    if random(4) == 0 { dist_lens[..30] = 1 }
+    let nlit: u32 = 257
+    for s in 29 {
+      if lit_lens[257 + s] != 0 { nlit = 258 + s }
+    }
+    let ndist: u32 = 1
+    for d in 30 {
+      if dist_lens[d] != 0 { ndist = d + 1 }
+    }
+    random_code(lit_lens, 15)
+    random_code(dist_lens, 15)
+    canonical(lit_lens, lit_codes)
+    canonical(dist_lens, dist_codes)
+    dynamic_header(last, nlit, ndist, random(2) == 0)
+    tokens(first, end)
+  }
+
+  // All the tokens as blocks of random sizes and kinds, the last marked
+  func deflate_tokens() {
+    let n = token_count.*
+    let first: u32 = 0
+    loop {
+      let end = min(n, first + 1 + random(3000))
+      let last = end == n
+      let kind = random(3)
+      let start = token_at[first % token_at.len]
+      let stop = token_at[end % token_at.len]
+      if kind == 0 && stop - start <= 65535 {
+        stored_block(expected[start..stop] ?? "", last)
+      } elif kind == 1 {
+        fixed_block(first, end, last)
+      } else {
+        dynamic_block(first, end, last)
+      }
+      break when last
+      first = end
+    }
+  }
+
+  // Numbers of four bytes, as gzip and zlib write them
+  func little(value: u32) {
+    bits(value, 16)
+    bits(value >> 16, 16)
+  }
+  func big(value: u32) {
+    for k in 4 { bits(value >> (24 - 8 * k) & 255, 8) }
+  }
+
+  // The zlib check byte that makes a header of this first byte a multiple of 31
+  func check_byte(method: u32) -> u32 => (31 - method * 256 % 31) % 31
+
+  // ---- The tests ----
+
+  data input: *mut Bits = mut ("", 0, 0, 0, 0)
+
+  test "checksums" {
+    // CRC-32 a bit at a time, as RFC 1952 8 says it
+    func slow_crc(bytes: []u8) -> u32 {
+      let c: u32 = 0xffffffff
+      for b in bytes {
+        c ^= b
+        for _ in 8 {
+          c = if c & 1 != 0 { c >> 1 ^ 0xedb88320 } else { c >> 1 }
+        }
+      }
+      return ~c
+    }
+
+    // Adler-32 reduced at every byte, as RFC 1950 9 says it
+    func slow_adler(bytes: []u8) -> u32 {
+      let a: u32 = 1
+      let b: u32 = 0
+      for x in bytes {
+        a = (a + x) % adler_base
+        b = (b + a) % adler_base
+      }
+      return b << 16 | a
+    }
+
+    test "their published values" {
+      assert crc32(0, "") == 0
+      assert crc32(0, "a") == 0xe8b7be43
+      assert crc32(0, "abc") == 0x352441c2
+      assert crc32(0, "123456789") == 0xcbf43926
+      assert crc32(0, "The quick brown fox jumps over the lazy dog") == 0x414fa339
+      assert adler32(1, "") == 1
+      assert adler32(1, "a") == 0x00620062
+      assert adler32(1, "abc") == 0x024d0127
+      assert adler32(1, "Wikipedia") == 0x11e60398
+    }
+
+    test "in two pieces as in one" {
+      assert crc32(crc32(0, "1234"), "56789") == 0xcbf43926
+      assert adler32(adler32(1, "Wiki"), "pedia") == 0x11e60398
+    }
+
+    test "the same as a bit or a byte at a time" {
+      for trial in 40 {
+        let size = random(12000)
+        for i in size {
+          if let cell = &expected[i] { cell.* = random(256) as u8 }
+        }
+        let bytes: []u8 = expected[..size] ?? ""
+        assert crc32(0, bytes) == slow_crc(bytes)
+        assert adler32(1, bytes) == slow_adler(bytes)
+      }
+    }
+
+    test "Adler-32's sums at their largest, over many runs" {
+      // 0xff bytes make the sums grow fastest: 5552 of them, and no more,
+      // fit a u32 before they are reduced
+      expected[..] = 0xff
+      for size in &[5551:u32, 5552, 5553, 11104, 11105, 70000] {
+        let bytes: []u8 = expected[..size] ?? ""
+        assert adler32(1, bytes) == slow_adler(bytes)
+      }
+    }
+  }
+
+  test "reading bits" {
+    test "the low bit of each byte first" {
+      input.* = Bits(x"b5 0f", 0, 0, 0, 0)
+      assert input.take(1) == 1
+      assert input.take(2) == 2
+      assert input.take(3) == 6
+      assert input.held < 8
+      assert input.take(4) == 14          // two bits of 0xb5, two of 0x0f
+      assert input.at == 2 && input.held == 6
+      assert input.take(6) == 3
+      assert input.over == 0 && input.held == 0
+    }
+
+    test "past the end, zeros that are counted" {
+      input.* = Bits(x"ff", 0, 0, 0, 0)
+      assert input.take(4) == 15
+      assert input.over == 0
+      assert input.take(8) == 15          // four ones, then four zeros from past the end
+      assert input.over == 1
+      assert input.take(16) == 0 && input.over == 3
+    }
+
+    test "fields, bytes and numbers of several bytes" {
+      input.* = Bits(x"fe 12 34 56 78 9a bc de f0", 0, 0, 0, 0)
+      let low = input.field(1)
+      assert low == 0
+      assert input.field(7) == 0x7f
+      assert input.byte() == 0x12
+      assert input.little16() == 0x5634
+      assert input.big32() == 0x789abcde
+      input.* = Bits(x"78 56 34 12", 0, 0, 0, 0)
+      assert input.little32() == 0x12345678
+    }
+
+    test "align drops what is left of a byte" {
+      input.* = Bits(x"ff 01", 0, 0, 0, 0)
+      assert input.take(3) == 7
+      input.align()
+      assert input.byte() == 1 && input.over == 0
+    }
+
+    test "skip, within and past the end" {
+      input.* = Bits("abcdef", 0, 0, 0, 0)
+      input.skip(2)
+      assert input.byte() == 'c'
+      input.skip(3)
+      assert input.at == 6 && input.over == 0
+      input.skip(5)
+      assert input.at == 6 && input.over == 5
+    }
+
+    test "between" {
+      assert same(between("abcdef", 1, 4), "bcd")
+      assert between("abc", 3, 3).len == 0
+    }
+  }
+
+  test "writing" {
+    data room = mut [0:u8; 8]
+    data o: *mut Out = mut ([], 0)
+
+    test "bytes, until there is no room" {
+      o.* = Out(room, 0)
+      for i in 8 { assert o.put('a' + i as u8) }
+      assert !o.put('z')
+      assert o.at == 8 && same(room, "abcdefgh")
+    }
+
+    test "a repeat of what is written" {
+      o.* = Out(room, 0)
+      assert o.put('a') && o.put('b')
+      assert o.repeat(2, 3) == Fine      // no overlap: "ab" then "aba"
+      assert same(room[..5], "ababa")
+      assert o.repeat(1, 3) == Fine      // the last byte, three times
+      assert same(room, "ababaaaa")
+    }
+
+    test "a repeat from as far back as there is output" {
+      o.* = Out(room, 0)
+      assert o.put('x')
+      assert o.repeat(1, 7) == Fine
+      assert same(room, "xxxxxxxx")
+    }
+
+    test "a repeat from too far back, or past the end" {
+      o.* = Out(room, 0)
+      assert o.put('a') && o.put('b')
+      assert o.repeat(3, 3) == TooFar
+      assert o.repeat(2, 7) == OutputFull
+      assert o.at == 2
+      assert o.repeat(2, 6) == Fine && o.at == 8
+    }
+  }
+
+  test "Huffman codes" {
+    data small: *mut Huffman(8) = mut ([0; 16], [0; 8])
+
+    // How lengths fill the space of codes, by adding up the share of it
+    // each code takes: 2^(15 - length) of 2^15
+    func kraft(lens: []u8#16) -> Fill {
+      let space: u32 = 0
+      let codes: u32 = 0
+      for l in lens {
+        if l != 0 {
+          space += 1:u32 << (15 - l)
+          codes += 1
+        }
+      }
+      return if codes == 0 { Empty } elif space == 32768 { Complete } elif space > 32768 { Over } elif codes == 1 && space == 16384 { Single } else { Partial }
+    }
+
+    test "the example of RFC 1951 3.2.2" {
+      // A to H have codes of 3, 3, 3, 3, 3, 2, 4 and 4 bits, which the RFC
+      // says are 010, 011, 100, 101, 110, 00, 1110 and 1111
+      assert small.build(&[3, 3, 3, 3, 3, 2, 4, 4]) == Complete
+      assert small.count[2] == 1 && small.count[3] == 5 && small.count[4] == 2
+      // F A H G E: 00 010 1111 1110 110, packed from the low bit of each byte
+      input.* = Bits(x"e8 6f", 0, 0, 0, 0)
+      assert small.decode(input) == 5
+      assert small.decode(input) == 0
+      assert small.decode(input) == 7
+      assert small.decode(input) == 6
+      assert small.decode(input) == 4
+      assert input.over == 0
+    }
+
+    test "how lengths fill the space of codes" {
+      assert small.build(&[]) == Empty
+      assert small.build(&[0, 0, 0]) == Empty
+      assert small.build(&[1, 1]) == Complete
+      assert small.build(&[2, 1, 2]) == Complete
+      assert small.build(&[1, 2, 3, 3]) == Complete
+      assert small.build(&[0, 1, 0]) == Single
+      assert small.build(&[2, 2, 2]) == Partial
+      assert small.build(&[2, 0]) == Partial
+      assert small.build(&[1, 1, 1]) == Over
+      assert small.build(&[1, 2, 2, 3]) == Over
+      assert small.build(&[15, 15, 14, 13, 12, 11, 10, 1]) == Partial
+    }
+
+    test "bits that are no code give no symbol" {
+      // A single code: 0 is symbol 1, and 1 is none
+      assert small.build(&[0, 1]) == Single
+      input.* = Bits(x"02", 0, 0, 0, 0)
+      assert small.decode(input) == 1
+      assert small.decode(input) == 8
+      // 00, 01 and 10 are codes, and 11 is none
+      assert small.build(&[2, 2, 2]) == Partial
+      input.* = Bits(x"0f", 0, 0, 0, 0)
+      assert small.decode(input) == 8
+      // With no codes at all, nothing is a symbol
+      assert small.build(&[0, 0]) == Empty
+      assert small.decode(input) == 8
+    }
+
+    test "build says what adding up the codes says" {
+      data lens: *mut [288]u8#16 = mut [0; 288]
+      for trial in 300 {
+        let size = 1 + random(lens.len)
+        let longest = 1 + random(15)
+        for i in size {
+          lens[i % lens.len] = if random(3) == 0 { 0 } else { random(longest) + 1 } & 15
+        }
+        let part = lens[..size] ?? lens
+        assert lit_code.build(part) == kraft(part)
+      }
+    }
+
+    test "decode reads the codes RFC 1951 gives, of random codes" {
+      data lens: *mut [288]u8#16 = mut [0; 288]
+      data codes = mut [0:u32; 288]
+      data sent = mut [0:u16; 2000]
+      for trial in 60 {
+        // Codes for a random part of the first `size` symbols, two at least
+        let size = 2 + random(287)
+        lens[..] = 0
+        for i in lens.len {
+          if i < size && random(4) != 0 { lens[i] = 1 }
+        }
+        lens[0] = 1
+        lens[1] = 1
+        random_code(lens, 9 + random(7))    // 9 bits have room for 288 codes
+        assert lit_code.build(lens) == Complete
+        canonical(lens, codes)
+        // Random symbols that have codes, coded as the RFC says, and decoded
+        begin()
+        for k in sent.len {
+          let s = random(lens.len) % 288
+          let s_fixed = if lens[s] == 0 { 0 } else { s }
+          sent[k] = s_fixed as u16
+          code(codes[s_fixed], lens[s_fixed])
+        }
+        input.* = Bits(finish(), 0, 0, 0, 0)
+        for s in sent {
+          assert lit_code.decode(input) == s
+        }
+        assert input.over == 0
+      }
+    }
+  }
+
+  test "the tables of lengths and distances are RFC 1951's" {
+    // Each base follows the last's range: 2^extra values
+    assert length_spans[0].base == 3 && distance_spans[0].base == 1
+    for k in 27 {
+      let s = length_spans[k]
+      assert s.extra == if k < 8 { 0 } else { k / 4 - 1 }
+      assert length_spans[k + 1].base == s.base + (1:u32 << s.extra)
+    }
+    // 284 covers 227 to 257, and 285 is 258 alone
+    assert length_spans[27].base + 31 == 258
+    assert length_spans[28].base == 258 && length_spans[28].extra == 0
+    for k in 29 {
+      let s = distance_spans[k]
+      assert s.extra == if k < 4 { 0 } else { k / 2 - 1 }
+      assert distance_spans[k + 1].base == s.base + (1:u32 << s.extra)
+    }
+    assert distance_spans[29].base + (1:u32 << distance_spans[29].extra) - 1 == 32768
+  }
+
+  test "streams zlib and gzip wrote" {
+    // zlib.compress in Python, of the text after each, at level 6 but for
+    // the one at level 0; every one but that is a single fixed block, and
+    // the ten a's are a literal, a literal, and a match of 8 at distance 1.
+    test "zlib" {
+      assert done(unzlib(x"789c 0300 00000001", out), "", 8)
+      assert done(unzlib(x"7801 010000ffff 00000001", out), "", 11)
+      assert done(unzlib(x"789c 4b0400 00620062", out), "a", 9)
+      assert done(unzlib(x"789c 4b4c4a0600 024d0127", out), "abc", 11)
+      assert done(unzlib(x"789c cb48cdc9c90700 062c0215", out), "hello", 13)
+      assert done(unzlib(x"789c cb48cdc9c95728cf2fca490100 1a0b045d", out), "hello world", 19)
+      assert done(unzlib(x"789c 4b4c840100 14e103cb", out), "aaaaaaaaaa", 11)
+      assert done(unzlib(x"7801 010500faff 68656c6c6f 062c0215", out), "hello", 16)
+    }
+
+    test "raw DEFLATE, the same streams without their wrapper" {
+      assert done(inflate(x"4b0400", out), "a", 3)
+      assert done(inflate(x"4b4c840100", out), "aaaaaaaaaa", 5)
+      assert done(inflate(x"cb48cdc9c95728cf2fca490100", out), "hello world", 13)
+    }
+
+    // gzip.compress in Python, with no time, at level 9
+    test "gzip" {
+      data empty = x"1f8b 0800 00000000 02ff 0300 00000000 00000000"
+      data hello = x"1f8b 0800 00000000 02ff cb48cdc9c95728cf2fca490100 85114a0d 0b000000"
+      assert done(gunzip(empty, out), "", empty.len)
+      assert done(gunzip(hello, out), "hello world", hello.len)
+    }
+
+    test "what follows a stream is not read" {
+      assert done(inflate(x"4b0400 ffff", out), "a", 3)
+      assert done(unzlib(x"789c 4b0400 00620062 789c", out), "a", 9)
+    }
+
+    test "decompress tells the formats apart" {
+      assert done(decompress(x"1f8b 0800 00000000 02ff cb48cdc9c95728cf2fca490100 85114a0d 0b000000", out), "hello world", 31)
+      assert done(decompress(x"789c cb48cdc9c90700 062c0215", out), "hello", 13)
+      assert done(decompress(x"cb48cdc9c95728cf2fca490100", out), "hello world", 13)
+      assert done(decompress(x"4b0400", out), "a", 3)
+      assert done(decompress(x"0300", out), "", 2)    // a fixed block with only its end
+      assert failed(decompress(x"", out), Truncated, 0)
+      // One byte is too short for gzip's magic: as DEFLATE, 0x1f is a block of type 3
+      assert failed(decompress(x"1f", out), BlockType, 1)
+    }
+  }
+
+  test "streams of every kind of block" {
+    test "an empty stream of each kind" {
+      begin()
+      stored_block("", true)
+      assert done(inflate(finish(), out), "", 5)
+      begin()
+      fixed_block(0, 0, true)
+      assert done(inflate(finish(), out), "", 2)
+      // Only the end of the block has a code, of one bit: a Single code
+      begin()
+      lit_lens[..] = 0
+      dist_lens[..] = 0
+      lit_lens[end_of_block] = 1
+      canonical(lit_lens, lit_codes)
+      dynamic_header(true, 257, 1, true)
+      symbol(end_of_block)
+      assert fault_of(inflate(finish(), out)) == Fine
+    }
+
+    test "random tokens, in random blocks, inflate to their expansion" {
+      for trial in 80 {
+        let size = random(if trial % 8 == 0 { 20000 } else { 2500 })
+        make_tokens(size, 1 + random(if trial % 2 == 0 { 256 } else { 8 }), 32768)
+        begin()
+        deflate_tokens()
+        let stream = finish()
+        assert done(inflate(stream, out), expected[..size] ?? "", stream.len)
+      }
+    }
+
+    test "the largest stored block, and the farthest, longest match" {
+      for i in 65535 {
+        if let cell = &expected[i] { cell.* = random(256) as u8 }
+      }
+      begin()
+      stored_block(expected[..65535], true)
+      let stream = finish()
+      assert done(inflate(stream, out), expected[..65535], 65540)
+      assert fault_of(inflate(stream, out[..65534])) == OutputFull
+
+      // 32768 bytes, then the 258 that start 32768 back
+      for k in 258 { expected[32768 + k] = expected[k] }
+      begin()
+      use_fixed()
+      block(true, 1)
+      for b in expected[..32768] { literal(b) }
+      back(258, 32768)
+      symbol(end_of_block)
+      let far = finish()
+      assert done(inflate(far, out), expected[..33026], far.len)
+    }
+
+    test "in zlib and gzip, and in gzip members one after another" {
+      for trial in 20 {
+        let size = random(3000)
+        make_tokens(size, 1 + random(20), 32768)
+        let bytes: []u8 = expected[..size] ?? ""
+        begin()
+        bits(0x78, 8)
+        bits(0x9c, 8)
+        deflate_tokens()
+        flush()
+        big(adler32(1, bytes))
+        let z = finish()
+        assert done(unzlib(z, out), bytes, z.len)
+        assert done(decompress(z, out), bytes, z.len)
+
+        // The same as two members of half each
+        let half = token_count.* / 2
+        let middle = token_at[half] ?? 0
+        begin()
+        raw(x"1f8b 0800 00000000 00ff")
+        use_fixed()
+        block(true, 1)
+        tokens(0, half)
+        flush()
+        little(crc32(0, expected[..middle] ?? ""))
+        little(middle)
+        raw(x"1f8b 0800 00000000 00ff")
+        stored_block(expected[middle..size] ?? "", true)
+        little(crc32(0, expected[middle..size] ?? ""))
+        little(size - middle)
+        let g = finish()
+        assert done(gunzip(g, out), bytes, g.len)
+        assert done(decompress(g, out), bytes, g.len)
+      }
+    }
+
+    test "a gzip header with every field" {
+      begin()
+      raw(x"1f8b 08 1e 00000000 00 03")    // extra, name, comment and header CRC
+      little(3)
+      raw("xyz")
+      raw("name.txt\x00")
+      raw("a comment\x00")
+      let check = crc32(0, packed[..pen.at] ?? "")
+      bits(check & 0xffff, 16)
+      let body = pen.at
+      raw(x"cb48cdc9c95728cf2fca490100 85114a0d 0b000000")
+      let g = finish()
+      assert done(gunzip(g, out), "hello world", g.len)
+
+      // Cut anywhere, in the fields too, it ends too soon
+      for cut in g.len {
+        assert failed(gunzip(g[..cut] ?? "", out), Truncated, cut)
+      }
+
+      // The same header with a wrong CRC
+      packed[(body - 1) % packed.len] ^= 1
+      assert failed(gunzip(g, out), HeaderCrc, body)
+    }
+  }
+
+  test "faults" {
+    // A dynamic block header whose code-length code is random, over all 19
+    func crafted(nlit: u32, ndist: u32) {
+      cl_lens[..] = 1
+      random_code(cl_lens, 7)
+      header(true, nlit, ndist)
+    }
+
+    test "a truncated stream, at every length" {
+      make_tokens(600, 4, 32768)
+      begin()
+      deflate_tokens()
+      let stream = finish()
+      for cut in stream.len {
+        assert fault_of(inflate(stream[..cut], out)) == Truncated
+      }
+      data hello = x"1f8b 0800 00000000 02ff cb48cdc9c95728cf2fca490100 85114a0d 0b000000"
+      for cut in hello.len {
+        assert fault_of(gunzip(hello[..cut], out)) == Truncated
+      }
+      data zlib_hello = x"789c cb48cdc9c90700 062c0215"
+      for cut in zlib_hello.len {
+        assert fault_of(unzlib(zlib_hello[..cut], out)) == Truncated
+      }
+    }
+
+    test "an output too small, by every length" {
+      make_tokens(600, 4, 32768)
+      begin()
+      deflate_tokens()
+      let stream = finish()
+      for room in 600 {
+        assert fault_of(inflate(stream, out[..room])) == OutputFull
+      }
+      assert done(inflate(stream, out[..600]), expected[..600], stream.len)
+    }
+
+    test "a block of type 3" {
+      begin()
+      block(true, 3)
+      assert failed(inflate(finish(), out), BlockType, 1)
+    }
+
+    test "a stored length and a check that do not agree" {
+      begin()
+      block(true, 0)
+      flush()
+      bits(5, 16)
+      bits(5, 16)
+      raw("hello")
+      assert failed(inflate(finish(), out), StoredLength, 5)
+    }
+
+    test "a stored block shorter than its length" {
+      begin()
+      stored_block("hello", true)
+      let stream = finish()
+      assert done(inflate(stream, out), "hello", 10)
+      // Found at the bytes' start, the header read
+      assert failed(inflate(stream[..9] ?? "", out), Truncated, 5)
+      assert failed(inflate(stream, out[..4]), OutputFull, 5)
+    }
+
+    test "too many codes" {
+      begin()
+      block(true, 2)
+      bits(30, 5)                         // 287 literal/length codes
+      bits(0, 5)
+      bits(0, 4)                          // 17 bits: 3 bytes read
+      assert failed(inflate(finish(), out), CodeCounts, 3)
+      begin()
+      block(true, 2)
+      bits(29, 5)
+      bits(30, 5)                         // 31 distance codes
+      bits(0, 4)
+      assert failed(inflate(finish(), out), CodeCounts, 3)
+    }
+
+    test "a code of the code lengths that is not complete" {
+      for each in 4 {
+        cl_lens[..] = 0
+        if each == 1 {
+          cl_lens[0] = 1                  // a single code
+        } elif each == 2 {
+          cl_lens[0] = 2                  // three codes of two bits
+          cl_lens[8] = 2
+          cl_lens[18] = 2
+        } elif each == 3 {
+          cl_lens[0] = 1                  // three codes of one bit
+          cl_lens[8] = 1
+          cl_lens[18] = 1
+        }
+        begin()
+        header(true, 257, 1)
+        assert fault_of(inflate(finish(), out)) == CodeLengthCode
+      }
+    }
+
+    test "a repeat with nothing before it, or past the end" {
+      begin()
+      crafted(257, 1)
+      cl(16, 3)
+      assert fault_of(inflate(finish(), out)) == Repeat
+      begin()
+      crafted(257, 1)
+      cl(18, 138)
+      cl(18, 121)                         // 259 of 258
+      assert fault_of(inflate(finish(), out)) == Repeat
+      begin()
+      crafted(257, 1)
+      cl(8, 1)
+      cl(16, 6)
+      cl(18, 138)
+      cl(18, 112)
+      cl(16, 3)                           // 259 of 258, by a repeat of a length
+      assert fault_of(inflate(finish(), out)) == Repeat
+    }
+
+    test "no code for the end of the block" {
+      begin()
+      crafted(257, 1)
+      cl(18, 138)
+      cl(18, 120)
+      assert fault_of(inflate(finish(), out)) == NoEnd
+    }
+
+    test "literal and length codes over-subscribed or incomplete" {
+      begin()
+      crafted(257, 1)
+      cl(1, 1)                            // 0, 1 and 256 have codes of one bit
+      cl(1, 1)
+      cl(18, 138)
+      cl(18, 116)
+      cl(1, 1)
+      cl(1, 1)
+      assert fault_of(inflate(finish(), out)) == LiteralCode
+      begin()
+      crafted(257, 1)
+      cl(2, 1)                            // 0 and 256 have codes of two bits
+      cl(18, 138)
+      cl(18, 117)
+      cl(2, 1)
+      cl(1, 1)
+      assert fault_of(inflate(finish(), out)) == LiteralCode
+    }
+
+    test "distance codes over-subscribed or incomplete" {
+      for each in 2 {
+        begin()
+        crafted(257, 3)
+        cl(1, 1)                          // 0 and 256 have codes of one bit
+        cl(18, 138)
+        cl(18, 117)
+        cl(1, 1)
+        let l: u32#19 = if each == 0 { 1 } else { 2 }
+        for _ in 3 { cl(l, 1) }           // three of one bit, or of two
+        assert fault_of(inflate(finish(), out)) == DistanceCode
+      }
+    }
+
+    test "bits that are no code" {
+      // A literal/length code of one symbol, the end, whose code is 0
+      begin()
+      lit_lens[..] = 0
+      dist_lens[..] = 0
+      lit_lens[end_of_block] = 1
+      canonical(lit_lens, lit_codes)
+      dynamic_header(true, 257, 1, true)
+      // A search for a code reads up to 15 bits: more stream than that
+      // follows, so that the fault is the code and not the stream's end
+      bits(1, 1)
+      bits(0, 16)
+      assert fault_of(inflate(finish(), out)) == Code
+      // No distance codes, and a length
+      begin()
+      lit_lens[0] = 2
+      lit_lens[end_of_block] = 2
+      lit_lens[257] = 1
+      canonical(lit_lens, lit_codes)
+      dynamic_header(true, 258, 1, true)
+      literal(0)
+      symbol(257)
+      bits(0, 16)
+      assert fault_of(inflate(finish(), out)) == Code
+      // With no more stream, the end comes first
+      begin()
+      dynamic_header(true, 258, 1, true)
+      literal(0)
+      symbol(257)
+      assert fault_of(inflate(finish(), out)) == Truncated
+    }
+
+    test "the fixed codes that stand for nothing" {
+      use_fixed()
+      for s in 2 {
+        begin()
+        block(true, 1)
+        symbol(286 + s)
+        assert failed(inflate(finish(), out), LengthSymbol, 2)
+        begin()
+        block(true, 1)
+        literal('a')
+        symbol(257)
+        code(dist_codes[30 + s], 5)
+        assert failed(inflate(finish(), out), DistanceSymbol, 3)
+      }
+    }
+
+    test "a distance past the start of the output" {
+      use_fixed()
+      begin()
+      block(true, 1)
+      literal('a')
+      back(3, 2)
+      symbol(end_of_block)
+      assert failed(inflate(finish(), out), TooFar, 3)
+      begin()
+      block(true, 1)
+      literal('a')
+      back(3, 1)
+      symbol(end_of_block)
+      let stream = finish()
+      assert done(inflate(stream, out), "aaaa", stream.len)
+    }
+
+    test "zlib headers and trailers" {
+      // A method of 7, a window of 64 KiB, and a check that fails
+      for start in &[0x7700 + check_byte(0x77), 0x8800 + check_byte(0x88), 0x789d] {
+        begin()
+        big(start << 16)
+        assert failed(unzlib(finish()[..2] ?? "", out), ZlibHeader, 2)
+      }
+      assert failed(unzlib(x"7820 4b0400 00620062", out), Dictionary, 2)
+      assert failed(unzlib(x"789c 4b0400 00620063", out), Adler, 9)
+      assert failed(unzlib(x"78", out), Truncated, 1)
+    }
+
+    test "gzip headers and trailers" {
+      data hello = mut x"1f8b 0800 00000000 02ff cb48cdc9c95728cf2fca490100 85114a0d 0b000000"
+      assert done(gunzip(hello, out), "hello world", 31)
+      for at in &[0:u32, 1, 2] {
+        hello[at % hello.len] ^= 0x40     // the magic, and the method
+        assert failed(gunzip(hello, out), GzipHeader, 10)
+        hello[at % hello.len] ^= 0x40
+      }
+      hello[3] = 0x20                     // a reserved flag
+      assert failed(gunzip(hello, out), GzipHeader, 10)
+      hello[3] = 0
+      hello[24] ^= 1                      // the CRC
+      assert failed(gunzip(hello, out), Crc, 31)
+      hello[24] ^= 1
+      hello[28] ^= 1                      // the length
+      assert failed(gunzip(hello, out), Size, 31)
+      hello[28] ^= 1
+      assert done(gunzip(hello, out), "hello world", 31)
+    }
+
+    test "what follows a gzip member is another, or a fault" {
+      data twice = x"1f8b 0800 00000000 02ff 0300 00000000 00000000 1f8b 0800 00000000 02ff cb48cdc9c95728cf2fca490100 85114a0d 0b000000"
+      assert done(gunzip(twice, out), "hello world", twice.len)
+      data garbage = x"1f8b 0800 00000000 02ff 0300 00000000 00000000 00000000 00000000 0000"
+      assert failed(gunzip(garbage, out), GzipHeader, 30)
+      data short = x"1f8b 0800 00000000 02ff 0300 00000000 00000000 0000"
+      assert failed(gunzip(short, out), Truncated, 22)
+    }
+  }
+}

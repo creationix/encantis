@@ -1,0 +1,230 @@
+// A copying garbage collector, Cheney's algorithm, over two semispaces of
+// words. Objects are allocated by bumping a pointer through one space;
+// collecting copies every object the roots reach into the other space,
+// packed together, and the spaces swap. Garbage is never looked at, so a
+// collection costs what survives it, not what died.
+//
+// A word is a value: 0 is nil, an odd word is a small integer (n << 1 | 1),
+// and any other even word is a reference, the object's word index << 1.
+// An object is a header, its number of fields << 1, then the fields. Once
+// it has been copied its header is the reference to the copy, | 1, so a
+// header says by its low bit whether the object has moved already: that is
+// what keeps shared objects shared and lets cycles end.
+//
+// Objects move. A reference the program holds across an allocation must be
+// in a root, which the collector updates; any other may point at garbage
+// afterwards.
+
+def space_words = 1024
+def max_roots = 16
+def nil = 0:u32
+
+data space_a = mut [0:u32; space_words]
+data space_b = mut [0:u32; space_words]
+
+global from_space: *mut [space_words]u32 = space_a
+global to_space: *mut [space_words]u32 = space_b
+// The next free word. Word 0 is no object, so no reference is nil.
+global top: u32 = 1
+global collections: u32 = 0
+
+data roots = mut [0:u32; max_roots]
+
+export func int (n: i32) -> u32 => (n << 1 | 1) as u32
+export func is_int(w: u32) -> bool => w & 1 == 1
+export func int_of(w: u32) -> i32 => w as i32 >> 1
+func is_ref(w: u32) -> bool => w != nil && w & 1 == 0
+
+// Forgets every object and root.
+export func init() {
+  top = 1
+  collections = 0
+  roots[..] = nil
+}
+
+// The number of words in use.
+export func used() -> u32 => top - 1
+
+// Copies the object w refers to into to_space, once: the reference to the
+// copy. Nil and integers are themselves.
+func forward(w: u32) -> u32 {
+  return w when !is_ref(w)
+  let at = w >> 1
+  let header = from_space[at] ?? 0
+  return header - 1 when header & 1 == 1   // moved already
+  let size = 1 + (header >> 1)
+  let dest = top
+  if let src = from_space[at..at + size] {
+    if let dst = to_space[dest..dest + size] {
+      dst[..] = src
+    }
+  }
+  top += size
+  let moved = dest << 1
+  if let h = &from_space[at] { h.* = moved | 1 }
+  return moved
+}
+
+// Collects: copies what the roots reach and swaps the spaces. Gives the
+// number of words freed.
+export func collect() -> (freed: u32) {
+  let before = top
+  top = 1
+  for &r in roots {
+    r.* = forward(r.*)
+  }
+  // Everything between scan and top is copied but its fields still point
+  // into from_space: forward them, which may copy more, until none is left.
+  let scan: u32 = 1
+  while scan < top {
+    let fields = (to_space[scan] ?? 0) >> 1
+    for i in fields {
+      if let f = &to_space[scan + 1 + i] { f.* = forward(f.*) }
+    }
+    scan += 1 + fields
+  }
+  (from_space, to_space) = (to_space, from_space)
+  collections += 1
+  freed = before - top
+}
+
+// A new object of n nil fields, collecting first where it doesn't fit;
+// nil when it doesn't fit after that either. It may move every object:
+// read references back from the roots after calling it.
+export func alloc(n: u32) -> u32 {
+  let size = n + 1
+  if size > space_words - top {
+    collect()
+    return nil when size > space_words - top
+  }
+  let at = top
+  if let words = from_space[at..at + size] {
+    words[..] = nil
+    if let header = &words[0] { header.* = n << 1 }
+  }
+  top += size
+  return at << 1
+}
+
+// The field i of the object r refers to; nil past its last field.
+export func field(r: u32, i: u32) -> u32 {
+  let at = r >> 1
+  let n = (from_space[at] ?? 0) >> 1
+  return nil when !is_ref(r) || i >= n
+  return from_space[at + 1 + i] ?? nil
+}
+
+export func set_field(r: u32, i: u32, v: u32) {
+  let at = r >> 1
+  let n = (from_space[at] ?? 0) >> 1
+  return when !is_ref(r) || i >= n
+  if let f = &from_space[at + 1 + i] { f.* = v }
+}
+
+// A pair of a and b, for the tests. Both are held in roots 14 and 15 while
+// it allocates, so they may be references: the pair has their new places.
+func pair(a: u32, b: u32) -> u32 {
+  roots[14] = a
+  roots[15] = b
+  let p = alloc(2)
+  set_field(p, 0, roots[14])
+  set_field(p, 1, roots[15])
+  roots[14] = nil
+  roots[15] = nil
+  return p
+}
+
+test "integers and references are told apart by the low bit" {
+  assert is_int(int (-5)) && int_of(int (-5)) == -5
+  assert int_of(int (1073741823)) == 1073741823
+  assert !is_int(nil) && !is_ref(nil)
+  init()
+  let r = alloc(3)
+  assert is_ref(r) && !is_int(r)
+  assert field(r, 0) == nil && field(r, 3) == nil
+  set_field(r, 2, int (7))
+  assert int_of(field(r, 2)) == 7
+  assert used() == 4
+}
+
+test "a collection keeps what the roots reach, and nothing else" {
+  init()
+  alloc(10)                     // garbage
+  roots[0] = pair(int (1), int (2))
+  alloc(5)                      // garbage
+  assert used() == 11 + 3 + 6
+  assert collect() == 17
+  assert used() == 3
+  let p = roots[0]
+  assert int_of(field(p, 0)) == 1 && int_of(field(p, 1)) == 2
+}
+
+test "an object reached twice is copied once" {
+  init()
+  let shared = alloc(1)
+  set_field(shared, 0, int (42))
+  roots[0] = shared
+  roots[1] = pair(shared, shared)
+  alloc(8)
+  collect()
+  let p = roots[1]
+  assert field(p, 0) == field(p, 1)
+  assert field(p, 0) == roots[0]
+  assert used() == 2 + 3
+  // A change through one path is seen through the other
+  set_field(field(p, 0), 0, int (43))
+  assert int_of(field(roots[0], 0)) == 43
+}
+
+test "a cycle is copied and stays a cycle" {
+  init()
+  let a = alloc(1)
+  roots[0] = a
+  let b = alloc(1)
+  a = roots[0]
+  set_field(a, 0, b)
+  set_field(b, 0, a)
+  collect()
+  let a2 = roots[0]
+  let b2 = field(a2, 0)
+  assert field(b2, 0) == a2
+  assert used() == 4
+  // And an unrooted cycle is dropped whole
+  roots[0] = nil
+  assert collect() == 4
+  assert used() == 0
+}
+
+test "alloc collects when the space is full, and moves the survivors" {
+  init()
+  // A list of 100 pairs, kept in root 0, with 8 words of garbage made
+  // before each: 1100 words in all, more than the space holds
+  roots[0] = nil
+  for i in 100 {
+    alloc(7)
+    roots[0] = pair(int (i as i32), roots[0])
+  }
+  assert collections > 0
+  let total: i32 = 0
+  let n: u32 = 0
+  let at = roots[0]
+  while at != nil {
+    total += int_of(field(at, 0))
+    n += 1
+    at = field(at, 1)
+  }
+  assert n == 100 && total == 4950
+}
+
+test "what can never fit" {
+  init()
+  assert alloc(space_words) == nil
+  // The largest object there is: the space has no word left after it
+  roots[0] = alloc(space_words - 2)
+  assert roots[0] != nil && used() == space_words - 1
+  assert alloc(0) == nil
+  // Dropped, it is garbage, and the next alloc collects it
+  roots[0] = nil
+  assert alloc(0) != nil
+  assert used() == 1
+}

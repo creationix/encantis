@@ -1,0 +1,165 @@
+// The area, the centroid and the bounds of a polygon whose corners are
+// integer points, exactly.
+//
+//   data square = [Point(0, 0), Point(4, 0), Point(4, 4), Point(0, 4)]
+//   square.area2()            // 32: twice the area, signed, so a whole number
+//   square.centroid()         // ((2, 1), (2, 1)): (2, 2), as fractions in lowest terms
+//   square.bounds()           // ((0, 0), (4, 4))
+//
+// The polygon is a *[n]Point: its length is in its type, so n is found from
+// the argument, and every corner is read without a check, the one after i
+// included: i counts below n, and so does (i + 1) % n. Each measure is a
+// fold over the edges, `edges`, with the term of the fold given at compile
+// time.
+//
+// Twice the area is kept rather than the area because it is whole: a lattice
+// polygon's area is a multiple of a half. The centroid is the area-weighted
+// centre, not the average of the corners: the two differ for every polygon
+// but the most regular. Its terms are products of three coordinates, so
+// corners within about a million keep the sum in 64 bits.
+
+type Point = (x: i32, y: i32)
+
+// A fraction in lowest terms, its denominator above 0.
+type Part = (num: i64, den: i64)
+
+func gcd(a: u64, b: u64) -> u64 {
+  while b != 0 {
+    (a, b) = (b, a % b)
+  }
+  return a
+}
+
+func frac(num: i64, den: i64) -> Part {
+  assert den != 0
+  let n = if den < 0 { -num } else { num }
+  let d = if den < 0 { -den } else { den }
+  let g = gcd(abs(n) as u64, d as u64)
+  return Part(n / g as i64, d / g as i64)
+}
+
+func same_part(a: Part, b: Part) -> bool => a.num == b.num && a.den == b.den
+
+// The cross product of one corner with the next: twice the area of the
+// triangle the edge cuts off with the origin.
+func shoelace(p: Point, q: Point) -> i64 => (p.x as i64) * (q.y as i64) - (q.x as i64) * (p.y as i64)
+
+// Each edge's cross product, weighted by the x of its two ends.
+func moment_x(p: Point, q: Point) -> i64 => ((p.x as i64) + q.x) * shoelace(p, q)
+
+// The same by y.
+func moment_y(p: Point, q: Point) -> i64 => ((p.y as i64) + q.y) * shoelace(p, q)
+
+// The sum of term over the polygon's edges, the last corner joined to the
+// first: i counts below n, and so does the corner after i, by a remainder.
+func edges(comptime n: u32, poly: *[n]Point, comptime term: (Point, Point) -> i64) -> (sum: i64) {
+  sum = 0
+  for i in n {
+    sum += term(poly[i], poly[(i + 1) % n])
+  }
+}
+
+// Twice the signed area: positive when the corners run counterclockwise. A
+// polygon of fewer than three corners has none, and one that crosses itself
+// counts what it encloses clockwise against what it encloses the other way.
+func area2(comptime n: u32, poly: *[n]Point) -> i64 => poly.edges(shoelace)
+
+// The area-weighted centre, as fractions. Traps for a polygon of no area,
+// which has none.
+func centroid(comptime n: u32, poly: *[n]Point) -> (x: Part, y: Part) {
+  let a = area2(n, poly)
+  assert a != 0
+  return (frac(poly.edges(moment_x), 3 * a), frac(poly.edges(moment_y), 3 * a))
+}
+
+// The square of the distance from p to q: whole, so the one to compare
+// distances by.
+func dist2(p: Point, q: Point) -> i64 =>
+  ((p.x as i64) - q.x) * ((p.x as i64) - q.x) + ((p.y as i64) - q.y) * ((p.y as i64) - q.y)
+
+// The length of the edge from p to q.
+func edge(p: Point, q: Point) -> f64 => (p.dist2(q) to f64).sqrt()
+
+// The perimeter, the one measure here that is not whole.
+func perimeter(comptime n: u32, poly: *[n]Point) -> (length: f64) {
+  length = 0.0
+  for i in n {
+    length += poly[i].edge(poly[(i + 1) % n])
+  }
+}
+
+// The smallest box with sides along the axes that holds the polygon.
+func bounds(comptime n: u32, poly: *[n]Point) -> (lo: Point, hi: Point) {
+  lo = poly[0]
+  hi = lo
+  for p in poly {
+    lo = Point(min(lo.x, p.x), min(lo.y, p.y))
+    hi = Point(max(hi.x, p.x), max(hi.y, p.y))
+  }
+}
+
+// Moves every corner by d, in place.
+func translate(comptime n: u32, poly: *mut [n]Point, d: Point) {
+  for &p in poly {
+    p.x += d.x
+    p.y += d.y
+  }
+}
+
+data square = [Point(0, 0), Point(4, 0), Point(4, 4), Point(0, 4)]
+data square_cw = [Point(0, 0), Point(0, 4), Point(4, 4), Point(4, 0)]
+data triangle = [Point(0, 0), Point(4, 0), Point(0, 3)]
+data ell = [Point(0, 0), Point(4, 0), Point(4, 2), Point(2, 2), Point(2, 4), Point(0, 4)]
+data sliver = [Point(1000000, 1000000), Point(1000007, 1000000), Point(1000000, 1000003)]
+
+test "twice the area, signed by the way the corners run" {
+  assert square.area2() == 32
+  assert square_cw.area2() == -32
+  assert triangle.area2() == 12
+  assert ell.area2() == 24
+  assert sliver.area2() == 21
+  // Degenerate: three points in a line, a segment, a point.
+  data flat = [Point(0, 0), Point(3, 3), Point(6, 6)]
+  data segment = [Point(1, 1), Point(9, 1)]
+  data dot = [Point(2, 5)]
+  assert flat.area2() == 0
+  assert segment.area2() == 0
+  assert dot.area2() == 0
+}
+
+test "the centroid is weighted by area, not the average of the corners" {
+  let (x, y) = square.centroid()
+  assert x.same_part(Part(2, 1)) && y.same_part(Part(2, 1))
+  // The other way round gives the same centre: the signs cancel.
+  let (cx, cy) = square_cw.centroid()
+  assert cx.same_part(Part(2, 1)) && cy.same_part(Part(2, 1))
+  let (tx, ty) = triangle.centroid()
+  assert tx.same_part(Part(4, 3)) && ty.same_part(Part(1, 1))
+  // The corners of the L average to (2, 2); its area pulls the centre to
+  // (5/3, 5/3), toward its heavier arm.
+  let (lx, ly) = ell.centroid()
+  assert lx.same_part(Part(5, 3)) && ly.same_part(Part(5, 3))
+  let (sx, sy) = sliver.centroid()
+  assert sx.same_part(Part(3000007, 3)) && sy.same_part(Part(1000001, 1))
+}
+
+test "perimeter, bounds and a translation" {
+  assert Point(0, 0).edge(Point(4, 0)) == 4.0
+  assert Point(0, 0).edge(Point(0, 3)) == 3.0
+  assert Point(4, 0).edge(Point(0, 3)) == 5.0
+  assert triangle.perimeter() == 12.0        // 4 and 3, and the 5 of a 3-4-5 triangle
+  assert square.perimeter() == 16.0
+  assert ell.perimeter() == 16.0
+  assert sliver.perimeter() > 17.0 && sliver.perimeter() < 18.0   // 7 + 3 + sqrt(58)
+  let (lo, hi) = ell.bounds()
+  assert lo.x == 0 && lo.y == 0 && hi.x == 4 && hi.y == 4
+  data moved = mut [Point(0, 0), Point(4, 0), Point(0, 3)]
+  moved.translate(Point(-10, 4))
+  assert moved[0].x == -10 && moved[0].y == 4
+  assert moved[2].x == -10 && moved[2].y == 7
+  assert moved.area2() == 12
+  let (mx, my) = moved.centroid()
+  assert mx.same_part(Part(-26, 3)) && my.same_part(Part(5, 1))
+  let (mlo, mhi) = moved.bounds()
+  assert mlo.x == -10 && mhi.x == -6 && mlo.y == 4 && mhi.y == 7
+}

@@ -1,0 +1,185 @@
+// Traffic on a ring road, by the Nagel-Schreckenberg cellular automaton. The
+// road is `length` cells, each holding at most one car, and a car's speed is
+// the cells it moves in a step, at most `top`. Each step every car, at once:
+//
+//   1. speeds up by one, up to `top`;
+//   2. slows to the gap before the car ahead, so it cannot hit it;
+//   3. with a small chance, dawdles: slows by one more;
+//   4. moves on by its speed.
+//
+// The dawdling is what makes jams appear out of nothing, the "phantom jams"
+// of real motorways. With no dawdling the road is fully predictable.
+//
+// Cars are kept in the order they drive, car i + 1 ahead of car i and car 0
+// ahead of the last, so the car ahead is an index, not a search of the road.
+
+def top = 5
+
+type Car = (at: u32, speed: u32#(top + 1))
+
+// The road: its length, the chance of dawdling in 256ths, and the state of
+// the generator that decides who dawdles.
+type Road = (length: u32, dawdle: u32#257, seed: u32)
+
+// The cells free between car i and the car ahead of it.
+func gap(comptime n: u32, cars: *[n]Car, i: u32#n, length: u32) -> u32 {
+  let ahead = cars[(i + 1) % n]
+  return (ahead.at + length - cars[i].at - 1) % length
+}
+
+func random(r: *mut Road) -> u32 {
+  let x = r.seed
+  x ^= x << 13
+  x ^= x >> 17
+  x ^= x << 5
+  r.seed = x
+  return x
+}
+
+// One step of the road. Gives how many cars passed the start of the road,
+// the flow that a counter buried in the tarmac there would see.
+func step(comptime n: u32, r: *mut Road, cars: *mut [n]Car) -> (passed: u32) {
+  // The speeds first, all from the positions as they were ...
+  for i in n {
+    let speed: u32#(top + 1) = min(cars[i].speed + 1, top)
+    speed = min(speed, gap(cars, i, r.length))
+    if speed > 0 && random(r) % 256 < r.dawdle {
+      speed -= 1
+    }
+    cars[i].speed = speed
+  }
+  // ... then the moves, which can't collide, as each speed is within its gap.
+  passed = 0
+  for &car in cars {
+    let next = car.at + car.speed
+    if next >= r.length {
+      passed += 1
+    }
+    car.at = next % r.length
+  }
+}
+
+// n cars spread evenly along the road, at rest.
+func spread(comptime n: u32, r: *Road, cars: *mut [n]Car) {
+  assert n <= r.length
+  for i, &car in cars {
+    car.* = Car(i * r.length / n, 0)
+  }
+}
+
+func mean_speed(comptime n: u32, cars: *[n]Car) -> f64 {
+  let total: u32 = 0
+  for car in cars {
+    total += car.speed
+  }
+  return total to f64 / n to f64
+}
+
+// Whether every car is in its own cell and in driving order: then the gaps
+// and the cars fill the ring exactly.
+func consistent(comptime n: u32, r: *Road, cars: *[n]Car) -> bool {
+  let cells: u32 = 0
+  for i in n {
+    return false when cars[i].at >= r.length
+    cells += gap(cars, i, r.length) + 1
+  }
+  return cells == r.length
+}
+
+// The average flow, cars past the start per step, over `steps` steps after
+// `settle` steps for the road to find its pattern.
+func flow(comptime n: u32, r: *mut Road, cars: *mut [n]Car, settle: u32, steps: u32) -> f64 {
+  for _ in settle {
+    step(r, cars)
+  }
+  let passed: u32 = 0
+  for _ in steps {
+    passed += step(r, cars)
+  }
+  return passed to f64 / steps to f64
+}
+
+test "traffic ring" {
+  data road = mut Road(100, 0, 1)
+  data lone = mut [Car(0, 0)]
+  data few = mut [Car(0, 0); 10]
+  data many = mut [Car(0, 0); 25]
+  data crowd = mut [Car(0, 0); 80]
+
+  func reset(length: u32, dawdle: u32#257) {
+    road.* = Road(length, dawdle, 12345)
+  }
+
+  test "a lone car speeds up to the limit and no further" {
+    reset(100, 0)
+    spread(road, lone)
+    for expected in 8 {
+      step(road, lone)
+      assert lone[0].speed == min(expected + 1, top)
+    }
+    assert lone[0].at == 1 + 2 + 3 + 4 + 5 * 4
+  }
+
+  test "a lone car's gap is the rest of the road" {
+    reset(30, 0)
+    spread(road, lone)
+    assert gap(lone, 0, 30) == 29
+  }
+
+  test "well spaced cars all drive at the limit, and keep their spacing" {
+    reset(100, 0)
+    spread(road, few)
+    for _ in 50 {
+      step(road, few)
+    }
+    assert mean_speed(few) == 5.0
+    for i in 10 {
+      assert gap(few, i, 100) == 9
+    }
+  }
+
+  test "a packed road moves at the speed its gaps allow" {
+    // 80 cars in 100 cells: most gaps are 0 or 1, so nobody goes far.
+    reset(100, 0)
+    spread(road, crowd)
+    for _ in 100 {
+      step(road, crowd)
+    }
+    assert mean_speed(crowd) < 1.0
+    assert consistent(road, crowd)
+  }
+
+  test "dawdling never makes cars collide" {
+    reset(100, 64)
+    spread(road, many)
+    for _ in 1000 {
+      step(road, many)
+      assert consistent(road, many)
+    }
+  }
+
+  test "dawdling slows free traffic down" {
+    reset(100, 0)
+    spread(road, few)
+    let smooth = flow(road, few, 100, 500)
+    reset(100, 128)
+    spread(road, few)
+    let slowed = flow(road, few, 100, 500)
+    assert smooth == 0.5       // ten cars at 5 cells a step on 100 cells
+    assert slowed < smooth
+  }
+
+  test "flow rises with density, then falls in the jams" {
+    reset(200, 32)
+    spread(road, few)
+    let light = flow(road, few, 200, 1000)
+    reset(200, 32)
+    spread(road, many)
+    let medium = flow(road, many, 200, 1000)
+    reset(200, 32)
+    spread(road, crowd)
+    let heavy = flow(road, crowd, 200, 1000)
+    assert medium > light
+    assert medium > heavy
+  }
+}

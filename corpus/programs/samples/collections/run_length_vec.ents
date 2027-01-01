@@ -1,0 +1,162 @@
+// A sequence kept as runs of equal values, in at most n runs: a row of map
+// tiles, the colours of a scanline, the owner of each byte of a file. A run
+// holds its value and where it ends, counting from the start of the whole
+// sequence, so the i-th value is found by a binary search for the first run
+// that ends after i, and pushing a value equal to the last one only moves
+// that run's end.
+//
+//   data row: *mut RunVec(64, u8) = mut (0, [(0, 0); 64])
+//   row.push_n(grass, 40)
+
+export func Run(comptime T: eq) -> type => (value: T, end: u32)
+
+export func RunVec(comptime n: u32, comptime T: eq) -> type => (count: u32#(n + 1), runs: [n]Run(T))
+
+// The runs, in order: valid until the next push.
+export func all_runs(comptime n: u32, comptime T: eq, v: *RunVec(n, T)) -> []Run(T) => v.runs[..v.count]
+
+// How many values it holds.
+export func len(comptime n: u32, comptime T: eq, v: *RunVec(n, T)) -> u32 {
+  let count = v.count
+  return 0 when count == 0
+  return v.runs[count - 1].end
+}
+
+// Adds k copies of x at the end. False, with nothing changed, where that
+// would take a run more than there is room for.
+export func push_n(comptime n: u32, comptime T: eq, v: *mut RunVec(n, T), x: T, k: u32) -> bool {
+  return true when k == 0
+  let count = v.count
+  if count > 0 {
+    let last = &v.runs[count - 1]
+    if last.value == x {
+      last.end += k
+      return true
+    }
+  }
+  return false when count >= n
+  v.runs[count] = (x, v.len() + k)
+  v.count = count + 1
+  return true
+}
+
+export func push(comptime n: u32, comptime T: eq, v: *mut RunVec(n, T), x: T) -> bool => v.push_n(x, 1)
+
+// Which run holds the i-th value: the first that ends after i, or the
+// number of runs where i is past the end.
+func run_of(comptime n: u32, comptime T: eq, v: *RunVec(n, T), i: u32) -> (lo: u32) {
+  let runs = v.all_runs()
+  lo = 0
+  let hi = runs.len
+  while lo < hi {
+    // lo <= mid < hi <= runs.len: in range, so the many-pointer reads it unchecked
+    let mid = lo + (hi - lo) / 2
+    if runs.ptr[mid].end <= i {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+}
+
+// The i-th value, or fallback past the end.
+export func get_or(comptime n: u32, comptime T: eq, v: *RunVec(n, T), i: u32, fallback: T) -> T {
+  if let run = v.all_runs()[v.run_of(i)] {
+    return run.value
+  }
+  return fallback
+}
+
+// The values, written out one by one into out, as many as fit.
+export func expand(comptime n: u32, comptime T: eq, v: *RunVec(n, T), out: []mut T) -> (written: u32) {
+  written = 0
+  for run in v.all_runs() {
+    let end = min(run.end, out.len)
+    if let span = out[written..end] {
+      span[..] = run.value
+    }
+    written = max(written, end)
+  }
+}
+
+// How many values, from the start, are x.
+export func count_of(comptime n: u32, comptime T: eq, v: *RunVec(n, T), x: T) -> (total: u32) {
+  total = 0
+  let start: u32 = 0
+  for run in v.all_runs() {
+    if run.value == x {
+      total += run.end - start
+    }
+    start = run.end
+  }
+}
+
+// Runs a slice into v, one value at a time. False where the runs ran out.
+func compress(comptime n: u32, comptime T: eq, v: *mut RunVec(n, T), xs: []T) -> bool {
+  for x in xs {
+    return false when !v.push(x)
+  }
+  return true
+}
+
+def grass = '.'
+def water = '~'
+def wall = '#'
+
+data row = "....~~~~~~~~##..........~~..##.."
+
+test "a row of tiles" {
+  data v: *mut RunVec(16, u8) = mut (0, [(0, 0); 16])
+  assert v.len() == 0
+  assert v.get_or(0, '?') == '?'
+  assert compress(v, row)
+  assert v.count == 8
+  assert v.len() == row.len
+  for i, c in row {
+    assert v.get_or(i, '?') == c
+  }
+  assert v.get_or(row.len, '?') == '?'
+  assert v.count_of(grass) == 18
+  assert v.count_of(water) == 10
+  assert v.count_of(wall) == 4
+}
+
+test "expand gives the values back" {
+  data v: *mut RunVec(16, u8) = mut (0, [(0, 0); 16])
+  data out = mut [0:u8; 40]
+  compress(v, row)
+  let k = v.expand(out)
+  assert k == row.len
+  for i, c in row {
+    assert out[i] == c
+  }
+  // Into less room than it needs: the part that fits.
+  data short = mut [0:u8; 6]
+  assert v.expand(short) == 6
+  assert short[3] == grass && short[4] == water && short[5] == water
+}
+
+test "long runs cost one run each" {
+  data v: *mut RunVec(2, u32) = mut (0, [(0, 0); 2])
+  assert v.push_n(7, 1000000)
+  assert v.push_n(7, 5)
+  assert v.push_n(9, 1)
+  assert v.push_n(9, 0)
+  assert !v.push_n(8, 1)
+  assert v.push_n(8, 0)
+  assert v.count == 2
+  assert v.len() == 1000006
+  assert v.get_or(999999, 0) == 7
+  assert v.get_or(1000004, 0) == 7
+  assert v.get_or(1000005, 0) == 9
+  assert v.get_or(1000006, 0) == 0
+}
+
+test "when the runs run out" {
+  data v: *mut RunVec(3, u8) = mut (0, [(0, 0); 3])
+  assert !compress(v, "abcd")
+  assert v.count == 3
+  assert v.len() == 3
+  assert v.push('c')
+  assert v.get_or(3, 0) == 'c'
+}

@@ -1,0 +1,130 @@
+// The cells of a grid that a ray passes through, in order, by Amanatides and
+// Woo's walk: the core of a tile-based game's line of sight, of a voxel
+// renderer, and of picking in a uniform grid of objects.
+//
+// Unlike a Bresenham line, which picks one cell per column, this visits
+// every cell the ray touches, so nothing is seen through a diagonal crack.
+// For each axis it keeps the t at which the ray next crosses a grid line,
+// and steps whichever axis crosses first, adding the t of one whole cell to
+// that axis. Nothing in the loop but comparisons and additions.
+
+type V = (x: f64, y: f64)
+type Cell = (x: i32, y: i32)
+
+def size = 10
+def infinity = 1.0e308 * 2.0    // there is no literal for it: an overflow gives it
+
+// 1 for a wall. Rows from y = 0.
+data walls = mut [[0:u8; size]; size]
+
+// Whether the cell is a wall. Past the edge of the world everything is: a
+// negative coordinate seen as a u32 is past it too.
+func wall(c: Cell) -> bool {
+  let (x, y) = (c.x as u32, c.y as u32)
+  return true when x >= size || y >= size
+  return walls[y][x] != 0
+}
+
+// One axis of the walk: the direction it steps, the t of the next grid line,
+// and the t of a whole cell.
+type Axis = (step: i32, next: f64, delta: f64)
+
+func axis(o: f64, d: f64) -> Axis {
+  let cell = floor(o)
+  if d > 0.0 { return (1, (cell + 1.0 - o) / d, 1.0 / d) }
+  if d < 0.0 { return (-1, (o - cell) / -d, -1.0 / d) }
+  return (0, infinity, infinity)    // never crosses: every t is before it
+}
+
+// What a cast found: whether it hit a wall, the last cell it reached (the
+// wall, where it hit one), and how many cells it visited.
+type Cast = (hit: bool, cell: Cell, visited: u32)
+
+// Walks the ray from o along d, where t is in lengths of d, until a wall or
+// max_t. Writes the cells visited, in order, to path as far as it has room.
+func cast(o: V, d: V, max_t: f64, path: []mut Cell) -> (result: Cast) {
+  let c = Cell(floor(o.x) to i32, floor(o.y) to i32)
+  let (ax, ay) = (axis(o.x, d.x), axis(o.y, d.y))
+  result = (false, c, 0)
+  loop {
+    if let slot = &path[result.visited] { slot.* = c }
+    result.visited += 1
+    result.cell = c
+    if wall(c) {
+      result.hit = true
+      return
+    }
+    // Step across whichever grid line comes first.
+    if ax.next < ay.next {
+      return when ax.next > max_t
+      c.x += ax.step
+      ax.next += ax.delta
+    } else {
+      return when ay.next > max_t
+      c.y += ay.step
+      ay.next += ay.delta
+    }
+  }
+}
+
+func clear() { walls.u8[..] = 0 }
+
+data path = mut [Cell(0, 0); 64]
+
+func at(i: u32, x: i32, y: i32) -> bool {
+  if let c = path[i] { return c.x == x && c.y == y }
+  return false
+}
+
+test "along an axis" {
+  clear()
+  walls[2][7] = 1
+  let r = cast(V(2.5, 2.5), V(1.0, 0.0), 100.0, path)
+  assert r.hit && r.cell.x == 7 && r.cell.y == 2
+  assert r.visited == 6
+  assert at(0, 2, 2) && at(1, 3, 2) && at(5, 7, 2)
+}
+
+test "a diagonal visits both cells at each step" {
+  clear()
+  let r = cast(V(0.5, 0.2), V(1.0, 1.0), 2.0, path)
+  assert !r.hit
+  // From (0, 0): across x = 1 at t = 0.5, then y = 1 at t = 0.8, then
+  // x = 2 at 1.5, y = 2 at 1.8; the next line is past t = 2.
+  assert r.visited == 5
+  assert at(1, 1, 0) && at(2, 1, 1) && at(3, 2, 1) && at(4, 2, 2)
+}
+
+test "no seeing through a diagonal crack" {
+  clear()
+  walls[4][5] = 1
+  walls[5][4] = 1
+  // The two walls meet only at a corner; a ray between them hits one.
+  let r = cast(V(3.5, 3.6), V(1.0, 1.0), 100.0, path)
+  assert r.hit
+  assert (r.cell.x == 5 && r.cell.y == 4) || (r.cell.x == 4 && r.cell.y == 5)
+}
+
+test "going left and down" {
+  clear()
+  walls[1][1] = 1
+  let r = cast(V(8.5, 1.5), V(-2.0, 0.0), 100.0, path)
+  assert r.hit && r.cell.x == 1
+  let down = cast(V(1.5, 8.5), V(0.0, -1.0), 100.0, path)
+  assert down.hit && down.cell.y == 1
+}
+
+test "the edge of the world stops every ray" {
+  clear()
+  let r = cast(V(5.5, 5.5), V(0.3, 1.0), 1000.0, path)
+  assert r.hit && r.cell.y == size
+  let t = cast(V(5.5, 5.5), V(0.3, 1.0), 2.0, path)
+  assert !t.hit && t.cell.x == 6 && t.cell.y == 7    // (6.1, 7.5) at t = 2
+}
+
+test "starting inside a wall hits it at once" {
+  clear()
+  walls[3][3] = 1
+  let r = cast(V(3.2, 3.9), V(1.0, 0.0), 10.0, path)
+  assert r.hit && r.visited == 1
+}

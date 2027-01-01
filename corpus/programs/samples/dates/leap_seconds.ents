@@ -1,0 +1,152 @@
+// Leap seconds: the seconds UTC has added to keep step with the Earth, and
+// the time scales that count them.
+//
+// TAI, atomic time, counts every second. UTC follows it with a whole number
+// of seconds' lag, which grows by one whenever the IERS adds a leap second,
+// always as a 61st second, 23:59:60, at the end of June or December. TAI -
+// UTC was 10 seconds when the scheme began in 1972, and 27 leap seconds
+// since have made it 37. GPS time counts every second too, from its epoch
+// of 1980-01-06 when it agreed with UTC, so it is TAI less 19 seconds.
+//
+// Unix time pretends leap seconds don't happen: every day is 86400 seconds,
+// so 23:59:60 has no number of its own and shares one with the midnight
+// after it. Converting TAI to Unix time therefore says when the instant is
+// the leap second itself.
+//
+// Before 1972 UTC was adjusted by fractions of seconds, and none of that is
+// here: times before 1972 have no offset from this table.
+
+// The months at whose end a leap second was added, from the IERS bulletins;
+// there has been none since 2016, and the last was its 27th
+type Month = (year: u16, month: u8)
+
+data leap_months = [
+  Month(1972, 6), Month(1972, 12), Month(1973, 12), Month(1974, 12), Month(1975, 12),
+  Month(1976, 12), Month(1977, 12), Month(1978, 12), Month(1979, 12), Month(1981, 6),
+  Month(1982, 6), Month(1983, 6), Month(1985, 6), Month(1987, 12), Month(1989, 12),
+  Month(1990, 12), Month(1992, 6), Month(1993, 6), Month(1994, 6), Month(1995, 12),
+  Month(1997, 6), Month(1998, 12), Month(2005, 12), Month(2008, 12), Month(2012, 6),
+  Month(2015, 6), Month(2016, 12),
+]
+
+def initial_offset = 10           // TAI - UTC on 1972-01-01
+def start_1972 = 63072000         // 1972-01-01T00:00:00Z in Unix time
+def gps_epoch = 315964800         // 1980-01-06T00:00:00Z
+def gps_behind_tai = 19
+
+// Days since 1970-01-01 of the first of a month, for years from 1970
+func first_of_month(year: i64, month: i64) -> i64 {
+  let y = if month <= 2 { year - 1 } else { year }
+  let m = if month <= 2 { month + 9 } else { month - 3 }
+  return 365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 - 719468
+}
+
+// The Unix time of the midnight after the leap second at the end of a month
+func after_leap(m: Month) -> i64 {
+  let december = m.month == 12
+  let year: i64 = if december { m.year + 1 } else { m.year }
+  let month: i64 = if december { 1 } else { m.month + 1 }
+  return first_of_month(year, month) * 86400
+}
+
+// The leap seconds added before the Unix time t: those whose following
+// midnight is at or before t
+export func leaps_before(t: i64) -> (count: u32) {
+  count = 0
+  for m in leap_months {
+    break when after_leap(m) > t
+    count += 1
+  }
+}
+
+// TAI - UTC at the Unix time t, in seconds; known is false before 1972
+export func tai_minus_utc(t: i64) -> (seconds: i32, known: bool) {
+  return (0, false) when t < start_1972
+  return ((initial_offset + leaps_before(t)) as i32, true)
+}
+
+// TAI, as seconds on the same scale as Unix time (equal to it in 1970,
+// before any offset), of a Unix time from 1972
+export func tai_of_unix(t: i64) -> i64 => t + tai_minus_utc(t).seconds
+
+// The Unix time of a TAI instant from 1972, and whether that instant is a
+// leap second, 23:59:60, which shares its Unix time with the midnight after
+export func unix_of_tai(tai: i64) -> (unix: i64, leap: bool) {
+  let offset: i64 = initial_offset
+  for m in leap_months {
+    // With offset seconds of lag before this leap second, the last second
+    // of the month is midnight - 1 + offset in TAI, the leap second is
+    // midnight + offset, and midnight itself comes a second later
+    let midnight = after_leap(m)
+    break when tai < midnight + offset
+    return (midnight, true) when tai == midnight + offset
+    offset += 1
+  }
+  return (tai - offset, false)
+}
+
+// GPS time: seconds since 1980-01-06, with no leap seconds
+export func gps_of_unix(t: i64) -> i64 => tai_of_unix(t) - gps_behind_tai - gps_epoch
+
+// The wall clock of UTC at a TAI instant: the hour, minute and second, the
+// second being 60 during a leap second
+export func utc_clock(tai: i64) -> (hour: u32, minute: u32, second: u32) {
+  let (unix:, leap:) = unix_of_tai(tai)
+  return (23, 59, 60) when leap
+  let s = (unix % 86400) to u32
+  return (s / 3600, s / 60 % 60, s % 60)
+}
+
+test "the table" {
+  assert leap_months.len == 27
+  assert after_leap(leap_months[0]) == 78796800          // 1972-07-01
+  assert after_leap(leap_months[21]) == 915148800        // 1999-01-01
+  assert after_leap(leap_months[23]) == 1230768000       // 2009-01-01
+  assert after_leap(leap_months[26]) == 1483228800       // 2017-01-01
+  // In order, each after the last
+  for i in leap_months.len - 1 {
+    assert after_leap(leap_months[i]) < after_leap(leap_months[i + 1])
+  }
+}
+
+test "TAI - UTC" {
+  assert !tai_minus_utc(0).known
+  assert tai_minus_utc(start_1972).seconds == 10
+  assert tai_minus_utc(78796799).seconds == 10
+  assert tai_minus_utc(78796800).seconds == 11
+  assert tai_minus_utc(1483228799).seconds == 36
+  assert tai_minus_utc(1483228800).seconds == 37
+  assert tai_minus_utc(1798761599).seconds == 37          // the end of 2026
+  assert leaps_before(1798761599) == 27
+}
+
+test "GPS time" {
+  assert gps_of_unix(gps_epoch) == 0
+  assert gps_of_unix(gps_epoch + 86400) == 86400
+  // Each leap second since 1980 puts GPS one more second ahead of Unix time
+  assert gps_of_unix(1483228800) - (1483228800 - gps_epoch) == 18
+}
+
+test "the leap second itself" {
+  let midnight: i64 = 1483228800                        // 2017-01-01T00:00:00Z
+  let tai_before = tai_of_unix(midnight - 1)            // 2016-12-31T23:59:59
+  let (hour:, minute:, second:) = utc_clock(tai_before)
+  assert hour == 23 && minute == 59 && second == 59
+  let leap = utc_clock(tai_before + 1)
+  assert leap.hour == 23 && leap.minute == 59 && leap.second == 60
+  let after = utc_clock(tai_before + 2)
+  assert after.hour == 0 && after.minute == 0 && after.second == 0
+  assert tai_of_unix(midnight) == tai_before + 2        // two TAI seconds, one Unix second
+  let (unix:, leap: is_leap) = unix_of_tai(tai_before + 1)
+  assert is_leap && unix == midnight
+  assert !unix_of_tai(tai_before + 2).leap
+}
+
+test "TAI and Unix time agree away from leap seconds" {
+  let t: i64 = start_1972
+  while t < 1800000000 {
+    let (unix:, leap:) = unix_of_tai(tai_of_unix(t))
+    assert unix == t && !leap
+    t += 86400 * 11 + 7
+  }
+}

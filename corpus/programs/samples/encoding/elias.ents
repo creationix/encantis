@@ -1,0 +1,240 @@
+// Universal codes for positive integers, written most significant bit
+// first: codes that need no agreed maximum, and give small numbers short
+// codes. They suit gaps between sorted ids, run lengths and other counts
+// that are mostly small.
+//
+//   gamma(n)   floor(log2 n) zeros, then n in binary: 2 log2 n + 1 bits
+//   delta(n)   gamma of n's bit length, then n's bits below its top one
+//   rice(n, k) n >> k in unary (ones, then a zero), then n's low k bits
+//
+// Gamma wins for very small numbers, delta for large ones, and Rice when
+// the numbers cluster around 2^k.
+
+export memory
+
+// A run of bits over bytes, the first bit the top bit of the first byte.
+// pos counts bits, both for writing and for reading.
+type Bits = (bytes: []mut u8, pos: u32)
+
+export func bits(b: *mut Bits, bytes: []mut u8) {
+  bytes[..] = 0
+  b.* = Bits(bytes, 0)
+}
+
+// Starts reading from the first bit again
+export func rewind(b: *mut Bits) {
+  b.pos = 0
+}
+
+// Appends one bit; false when there is no room for it.
+export func put_bit(b: *mut Bits, one: bool) -> bool {
+  if let byte = &b.bytes[b.pos >> 3] {
+    if one { byte.* |= 0x80:u8 >> (b.pos & 7) }
+    b.pos += 1
+    return true
+  }
+  return false
+}
+
+// Appends the low n bits of v, the highest of them first.
+func put_bits(b: *mut Bits, v: u32, n: u32) -> bool {
+  let i = n
+  while i > 0 {
+    i -= 1
+    return false when !b.put_bit((v >> i) & 1 == 1)
+  }
+  return true
+}
+
+// Reads one bit; past the end, a zero.
+func get_bit(b: *mut Bits) -> u32 {
+  let byte = b.bytes[b.pos >> 3] ?? 0
+  let bit = (byte >> (7 - (b.pos & 7))) & 1
+  b.pos += 1
+  return bit
+}
+
+func get_bits(b: *mut Bits, n: u32) -> (v: u32) {
+  v = 0
+  for _ in n {
+    v = v << 1 | b.get_bit()
+  }
+}
+
+// The position of n's top bit: floor(log2 n), for n of at least 1
+func top_bit(n: u32) -> u32 => 31 - clz(n)
+
+// Gamma: n's top_bit zeros, then its top_bit + 1 bits, the first a one
+export func put_gamma(b: *mut Bits, n: u32) -> bool {
+  assert n >= 1
+  let k = top_bit(n)
+  return b.put_bits(0, k) && b.put_bits(n, k + 1)
+}
+
+// Reads a gamma code: the zeros count the bits to follow. A code of 32 or
+// more zeros is no u32, and gives 0, which no code is; so does running off
+// the end, where every bit reads 0.
+export func get_gamma(b: *mut Bits) -> u32 {
+  let zeros: u32 = 0
+  while b.get_bit() == 0 {
+    zeros += 1
+    return 0 when zeros == 32
+  }
+  return (1:u32 << zeros) | b.get_bits(zeros)
+}
+
+// Delta: the bit length of n in gamma, then n's bits under its top one,
+// which needs no writing as it is always a one
+export func put_delta(b: *mut Bits, n: u32) -> bool {
+  assert n >= 1
+  let k = top_bit(n)
+  return b.put_gamma(k + 1) && b.put_bits(n, k)
+}
+
+export func get_delta(b: *mut Bits) -> u32 {
+  let len = b.get_gamma()
+  return 0 when len == 0 || len > 32
+  return (1:u32 << (len - 1)) | b.get_bits(len - 1)
+}
+
+// Rice with parameter k: a Golomb code whose divisor is 2^k. It takes 0 as
+// well as positive numbers.
+export func put_rice(b: *mut Bits, n: u32, k: u32#32) -> bool {
+  for _ in n >> k {
+    return false when !b.put_bit(true)
+  }
+  return b.put_bit(false) && b.put_bits(n, k)
+}
+
+export func get_rice(b: *mut Bits, k: u32#32) -> u32 {
+  let q: u32 = 0
+  while b.get_bit() == 1 {
+    q += 1
+  }
+  return q << k | b.get_bits(k)
+}
+
+// The number of bits each code takes for n, to choose between them
+export func gamma_len(n: u32) -> u32 => 2 * top_bit(n) + 1
+export func delta_len(n: u32) -> u32 => top_bit(n) + gamma_len(top_bit(n) + 1)
+export func rice_len(n: u32, k: u32#32) -> u32 => (n >> k) + 1 + k
+
+test "elias" {
+  data storage = mut [0:u8; 4096]
+  data b: *mut Bits = mut ([], 0)
+  data text = mut [0:u8; 64]
+
+  // The first b.pos bits as '0' and '1', to compare with a code on paper
+  func written() -> []u8 {
+    let n = min(b.pos, text.len)
+    for i in n {
+      text[i] = if ((b.bytes[i >> 3] ?? 0) >> (7 - (i & 7))) & 1 == 1 { '1' } else { '0' }
+    }
+    return text[..n]
+  }
+
+  func same(x: []u8, y: []u8) -> bool {
+    return false when x.len != y.len
+    for i, c in x {
+      return false when c != (y[i] ?? 0)
+    }
+    return true
+  }
+
+  test "gamma codes as the tables give them" {
+    b.bits(storage)
+    b.put_gamma(1)
+    assert same(written(), "1")
+    b.bits(storage)
+    b.put_gamma(2)
+    assert same(written(), "010")
+    b.bits(storage)
+    b.put_gamma(5)
+    assert same(written(), "00101")
+    b.bits(storage)
+    b.put_gamma(17)
+    assert same(written(), "000010001")
+  }
+
+  test "delta codes as the tables give them" {
+    b.bits(storage)
+    b.put_delta(1)
+    assert same(written(), "1")
+    b.bits(storage)
+    b.put_delta(2)
+    assert same(written(), "0100")
+    b.bits(storage)
+    b.put_delta(10)
+    assert same(written(), "00100010")
+  }
+
+  test "rice codes" {
+    b.bits(storage)
+    b.put_rice(9, 2)
+    assert same(written(), "11001")
+    b.bits(storage)
+    b.put_rice(0, 3)
+    assert same(written(), "0000")
+    b.bits(storage)
+    b.put_rice(7, 0)
+    assert same(written(), "11111110")
+  }
+
+  test "the lengths agree with what is written" {
+    data samples = [1:u32, 2, 3, 4, 7, 8, 100, 1000, 65535, 65536, 0xFFFFFFFF]
+    for n in samples {
+      b.bits(storage)
+      b.put_gamma(n)
+      assert b.pos == gamma_len(n)
+      b.bits(storage)
+      b.put_delta(n)
+      assert b.pos == delta_len(n)
+    }
+    for n in 40 {
+      b.bits(storage)
+      b.put_rice(n, 3)
+      assert b.pos == rice_len(n, 3)
+    }
+  }
+
+  test "a sequence round-trips through each code" {
+    b.bits(storage)
+    for i in 200 {
+      let n = i * i + 1
+      assert b.put_gamma(n) && b.put_delta(n) && b.put_rice(i, 4)
+    }
+    b.rewind()
+    for i in 200 {
+      let n = i * i + 1
+      assert b.get_gamma() == n
+      assert b.get_delta() == n
+      assert b.get_rice(4) == i
+    }
+  }
+
+  test "the extremes of a u32" {
+    b.bits(storage)
+    assert b.put_gamma(0xFFFFFFFF) && b.put_delta(0xFFFFFFFF) && b.put_delta(0x80000000)
+    b.rewind()
+    assert b.get_gamma() == 0xFFFFFFFF
+    assert b.get_delta() == 0xFFFFFFFF
+    assert b.get_delta() == 0x80000000
+  }
+
+  test "a full buffer refuses more" {
+    b.bits(storage[..1])
+    assert b.put_gamma(5)          // 5 bits
+    assert !b.put_gamma(5)         // 5 more do not fit in 8
+  }
+
+  test "reading past the end gives zero" {
+    b.bits(storage[..2])
+    b.rewind()
+    assert b.get_gamma() == 0
+  }
+
+  test "for small numbers gamma is shorter, for large ones delta" {
+    assert gamma_len(3) < delta_len(3)
+    assert gamma_len(1000000) > delta_len(1000000)
+  }
+}

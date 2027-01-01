@@ -1,0 +1,1161 @@
+// A bounded CDCL solver for DIMACS CNF. Run with encantis run sat.ents < problem.cnf.
+// Each call starts a fresh problem. The input, database and answer belong to
+// the module, so a host can reuse one instance for a sequence of problems.
+
+import "wasi_snapshot_preview1" (
+  "fd_read" func fd_read(fd: u32, buffers: [][]mut u8, size: *mut u32) -> u32
+  "fd_write" func fd_write(fd: u32, buffers: [][]u8, size: *mut u32) -> u32
+)
+
+export memory
+
+def max_vars = 1024
+def signs = 2 * max_vars
+def max_input = 1048576
+def max_original = 8192
+def max_terms = 131072
+def capacity = 2 * max_original
+def space = 2 * max_terms
+
+type Var = brand u32#max_vars
+type Lit = brand u32#signs
+type Count = u32#(max_vars + 1)
+type Width = u32#(signs + 1)
+
+// DIMACS numbers start at one. Internally the low bit means negation,
+// so the two lists affected by a variable are adjacent.
+inline func literal(v: Var, negative: bool) -> Lit =>
+  if negative { (2 * (v as u32#max_vars) + 1) as Lit } else { (2 * (v as u32#max_vars)) as Lit }
+
+inline func variable(x: Lit) -> Var => ((x as u32#signs) >> 1) as Var
+inline func negative(x: Lit) -> bool => (x as u32 & 1) != 0
+inline func opposite(x: Lit) -> Lit => x.variable().literal(!x.negative())
+
+enum Result {
+  Sat
+  Unsat
+  Unknown(line: u32, message: []u8)
+}
+
+// Database. Each clause belongs to two singly linked lists, one per
+// watch. The immutable slice is also the record used to check a model.
+type Watch = (key: Lit, next: ?*mut Clause)
+type Clause = (body: ?[]Lit, a: Watch, b: Watch)
+
+data heads: *mut [Lit]?*mut Clause = mut [none; signs]
+data clauses = mut [Clause(none, Watch(0, none), Watch(0, none)); capacity]
+data pool: *mut [space]Lit = mut [0; space]
+global used: u32#(space + 1) = 0
+global count: u32#(capacity + 1) = 0
+global variables: Count = 0
+
+// Unused slots have no slice, so the whole table starts as zero bytes.
+// A stored empty clause has a real slice of length zero.
+inline func terms(c: *Clause) -> []Lit {
+  let body = c.body
+  assert body != none
+  return body
+}
+
+// A failed allocation leaves the database intact. Search has room even
+// when the DIMACS file uses the entire input allowance.
+func save(xs: []Lit) -> ?*mut Clause {
+  let slot = count
+  let start = used
+  return none when slot >= capacity || xs.len > space - start
+  let end = start + xs.len
+  assert end <= space
+  let dst = pool[start..end]
+  assert dst != none
+  dst[..] = xs
+  let c = &clauses[slot]
+  c.body = dst
+  used = end
+  count = slot + 1
+  return c
+}
+
+func link(c: *mut Clause, w: *mut Watch, x: Lit) {
+  w.* = Watch(x, heads[x])
+  heads[x] = c
+}
+
+// The caller supplies distinct literals. Unit clauses live on the root
+// trail for the whole search and never need watches.
+func attach(c: *mut Clause) {
+  let xs = c.terms()
+  return when xs.len < 2
+  c.link(&c.a, xs[0])
+  c.link(&c.b, xs[1])
+}
+
+// DIMACS. The header occupies a line, but clauses end only at a zero.
+// Consume entire words so that neither "1-2" nor "0junk" is a number.
+func blank(b: u8) -> bool => b == ' ' || b == '\t' || b == '\r'
+
+func next_line(text: []u8) -> (line: []u8, rest: []u8) {
+  for i, b in text {
+    return (text[..i], text[i + 1..] ?? "") when b == '\n'
+  }
+  return (text, "")
+}
+
+func trim(s: []u8) -> []u8 {
+  for i, b in s { return s[i..] when !blank(b) }
+  return ""
+}
+
+func word(s: []u8) -> (token: []u8, rest: []u8) {
+  for i, b in s {
+    return (s[..i], s[i..].trim()) when blank(b)
+  }
+  return (s, "")
+}
+
+func matches(comptime T: eq, comptime n: u32, s: []T, pattern: *[n]T) -> bool {
+  return false when s.len != n
+  for i in n {
+    return false when s[i] != pattern[i]
+  }
+  return true
+}
+
+func decimal(s: []u8) -> (value: u32, ok: bool) {
+  value = 0
+  ok = s.len != 0
+  for b in s {
+    return (0, false) when b < '0' || b > '9'
+    let d: u32 = b - '0'
+    return (0, false) when value > (0xffffffff - d) / 10
+    value = value * 10 + d
+  }
+}
+
+type Header = (vars: Count, total: u32#(max_original + 1))
+enum Preamble { Size(header: Header), BadHeader(message: []u8) }
+
+func header(s: []u8) -> Preamble {
+  let (p, a) = s.word()
+  let (kind, b) = a.word()
+  let (n, c) = b.word()
+  let (m, tail) = c.word()
+  let (v, good_v) = n.decimal()
+  let (k, good_k) = m.decimal()
+  if !p.matches("p") || !kind.matches("cnf") || !good_v || !good_k || tail.len != 0 {
+    return BadHeader("expected p cnf <variables> <clauses>")
+  }
+  return BadHeader("too many variables") when v > max_vars
+  return BadHeader("too many clauses") when k > max_original
+  return Size(Header(v, k))
+}
+
+// Duplicate literals would put both watches on the same list. Keep the
+// first occurrence, including both polarities of a tautology. Tagging by
+// clause number avoids clearing a table between short clauses.
+data stamp: *mut [Lit]u32 = mut [0; signs]
+data pending: *mut [signs]Lit = mut [0; signs]
+global width: Width = 0
+
+func consume(token: []u8, h: Header) -> ?[]u8 {
+  return "extra input after last clause" when count >= h.total
+  assert token.len > 0
+  let neg = token[0] == '-'
+  let digits = if neg { token[1..] } else { token }
+  let (id, ok) = digits.decimal()
+  return "invalid literal" when !ok || neg && id == 0
+  if id == 0 {
+    return "too many input literals" when used + width > max_terms
+    let stored = save(pending[..width])
+    assert stored != none
+    width = 0
+    return none
+  }
+  return "undeclared variable" when id > h.vars
+  let x = literal((id - 1) as Var, neg)
+  if stamp[x] != count + 1 {
+    let i = width
+    assert i < signs
+    pending[i] = x
+    width = i + 1
+    stamp[x] = count + 1
+  }
+  return none
+}
+
+func parse(text: []u8) -> (line: u32, error: ?[]u8) {
+  count = 0
+  used = 0
+  width = 0
+  stamp[..] = 0
+  let h = Header(0, 0)
+  let found = false
+  line = 0
+  while text.len != 0 {
+    line += 1
+    let (raw, rest) = text.next_line()
+    text = rest
+    let s = raw.trim()
+    continue when s.len == 0 || s[0] == 'c'
+    if !found {
+      let first = s.header()
+      if let Size(info) = first {
+        h = info
+        variables = h.vars
+        found = true
+      } elif let BadHeader(msg) = first {
+        return (line, msg)
+      }
+      continue
+    }
+    while s.len != 0 {
+      let (token, after) = s.word()
+      if let msg = consume(token, h) { return (line, msg) }
+      s = after
+    }
+  }
+  return (line + 1, "missing header") when !found
+  return (line + 1, "missing clause terminator") when width != 0
+  return (line + 1, "missing clauses") when count != h.total
+  error = none
+}
+
+// The trail is a queue during propagation and a stack during analysis.
+// Assignment is immediate, only the work of visiting watches is queued.
+func Trail(comptime n: u32, comptime T: type) -> type =>
+  (entries: *mut [n]T, len: u32#(n + 1), done: u32#(n + 1))
+
+func push(comptime n: u32, comptime T: type, t: *mut Trail(n, T), x: T) {
+  let i = t.len
+  assert i < n
+  t.entries[i] = x
+  t.len = i + 1
+}
+
+func take(comptime n: u32, comptime T: type, t: *mut Trail(n, T)) -> ?*T {
+  let i = t.done
+  return none when i >= t.len
+  t.done = i + 1
+  return &t.entries[i]
+}
+
+type Binding = (assigned: bool, neg: bool, level: Count, reason: ?*Clause)
+
+data state: *mut [Var]Binding = mut [Binding(false, false, 0, none); max_vars]
+data entries: *mut [max_vars]Lit = mut [0; max_vars]
+data trail: *mut Trail(max_vars, Lit) = mut (entries, 0, 0)
+global level: Count = 0
+
+inline func holds(x: Lit) -> bool {
+  let b = &state[x.variable()]
+  return b.assigned && b.neg == x.negative()
+}
+
+func assign(x: Lit, reason: ?*Clause) {
+  let v = x.variable()
+  assert !state[v].assigned
+  state[v] = Binding(true, x.negative(), level, reason)
+  trail.push(x)
+}
+
+func backtrack(target: Count) {
+  let n: Count = trail.len
+  while n > 0 {
+    let b = &state[entries[n - 1].variable()]
+    break when b.level <= target
+    // Keep the phase to try first next time.
+    b.assigned = false
+    n -= 1
+  }
+  trail.len = n
+  trail.done = n
+  level = target
+}
+
+func initialize() -> bool {
+  heads[..] = none
+  state[..] = Binding(false, false, 0, none)
+  trail.len = 0
+  trail.done = 0
+  level = 0
+  for &c in clauses[..count] {
+    let xs = c.terms()
+    return false when xs.len == 0
+    if xs.len == 1 {
+      let x = xs[0]
+      return false when x.opposite().holds()
+      if !x.holds() { x.assign(c) }
+    } else {
+      c.attach()
+    }
+  }
+  return true
+}
+
+// Point to the link leading to the current clause. Moving a watch
+// splices out precisely this link, even in the middle of a list.
+func watching(c: *mut Clause, key: Lit) -> (bad: *mut Watch, other: *mut Watch) {
+  return (&c.a, &c.b) when c.a.key == key
+  assert c.b.key == key
+  return (&c.b, &c.a)
+}
+
+func replacement(c: *Clause, other: Lit) -> ?*Lit {
+  for &x in c.terms() {
+    return x when x.* != other && !x.*.opposite().holds()
+  }
+  return none
+}
+
+func visit(falsified: Lit) -> ?*Clause {
+  let incoming = &heads[falsified]
+  while let c = incoming.* {
+    let (bad, other) = c.watching(falsified)
+    let y = other.key
+    if !y.holds() {
+      if let x = c.replacement(y) {
+        incoming.* = bad.next
+        c.link(bad, x.*)
+        continue
+      }
+      return c when y.opposite().holds()
+      y.assign(c)
+    }
+    incoming = &bad.next
+  }
+  return none
+}
+
+func propagate() -> ?*Clause {
+  while let x = trail.take() {
+    if let conflict = x.*.opposite().visit() { return conflict }
+  }
+  return none
+}
+
+// Variable activity. Increasing the reward by 1/0.95 is equivalent to
+// decaying every old score. Only an occasional rescale touches all of them.
+type Statistics = (decisions: u32, conflicts: u32, learned: u32, restarts: u32)
+data stats = mut Statistics(0, 0, 0, 0)
+data activity: *mut [Var]f64 = mut [0.0; max_vars]
+global reward: f64 = 1.0
+
+func decay() {
+  reward /= 0.95
+  if reward > 1.0e100 {
+    for &score in activity { score.* *= 1.0e-100 }
+    reward *= 1.0e-100
+  }
+}
+
+enum Choice { Decide(x: Lit), Complete }
+
+func choose() -> Choice {
+  let highest = -1.0:f64
+  let best: Var = 0
+  for i in variables {
+    let v = i as Var
+    continue when state[v].assigned
+    if activity[v] > highest {
+      best = v
+      highest = activity[v]
+    }
+  }
+  return Complete when highest < 0.0
+  return Decide(best.literal(state[best].neg))
+}
+
+func decide(x: Lit) {
+  stats.decisions += 1
+  let depth = level
+  assert depth < max_vars
+  level = depth + 1
+  x.assign(none)
+}
+
+// First UIP. Mark the false literals of the conflict and walk the trail
+// backwards. Resolve away the latest marked assignment until just one
+// current-level literal remains. That literal will assert after the jump.
+data seen: *mut [Var]u32 = mut [0; max_vars]
+data learned: *mut [max_vars]Lit = mut [0; max_vars]
+
+func analyze(conflict: *Clause) -> (resolvent: []Lit, jump: Count) {
+  defer decay()
+  let epoch = stats.conflicts
+  let cursor: Count = trail.len
+  let open: u32 = 0
+  let length: Count = 1
+  let second: u32#max_vars = 0
+  jump = 0
+  loop {
+    for x in conflict.terms() {
+      let v = x.variable()
+      let depth = state[v].level
+      // The pivot itself is already marked, as are any common ancestors.
+      continue when depth == 0 || seen[v] == epoch
+      seen[v] = epoch
+      activity[v] += reward
+      if depth == level {
+        open += 1
+      } else {
+        assert length < max_vars
+        learned[length] = x
+        if depth > jump {
+          jump = depth
+          second = length
+        }
+        length += 1
+      }
+    }
+
+    let pivot: Lit
+    loop {
+      assert cursor > 0
+      let i = cursor - 1
+      cursor = i
+      pivot = entries[i]
+      break when seen[pivot.variable()] == epoch
+    }
+    assert open > 0
+    open -= 1
+    if open == 0 {
+      learned[0] = pivot.opposite()
+      // Watching the highest remaining level keeps the new clause safe
+      // even if the next backtrack undoes its asserting assignment.
+      if second > 1 {
+        let x = learned[1]
+        learned[1] = learned[second]
+        learned[second] = x
+      }
+      return (learned[..length], jump)
+    }
+    let reason = state[pivot.variable()].reason
+    assert reason != none
+    conflict = reason
+  }
+}
+
+func learn(conflict: *Clause) -> bool {
+  let (xs, target) = analyze(conflict)
+  let c = save(xs)
+  return false when c == none
+  stats.learned += 1
+  backtrack(target)
+  c.attach()
+  let asserting = learned[0]
+  asserting.assign(c)
+  return true
+}
+
+// Construct the signed DIMACS witness first. Verification reads that
+// witness, independently of assignment flags, watches, and trail order.
+data model: *mut [Var]i32 = mut [0; max_vars]
+
+func witnessed(x: Lit) -> bool {
+  let id = (x.variable() as u32) as i32 + 1
+  return model[x.variable()] == if x.negative() { -id } else { id }
+}
+
+func satisfied(c: *Clause, comptime truth: (Lit) -> bool) -> bool {
+  for x in c.terms() { return true when truth(x) }
+  return false
+}
+
+func verified() -> bool {
+  for i in variables {
+    let v = i as Var
+    let id = i as i32 + 1
+    return false when model[v] != id && model[v] != -id
+  }
+  for &c in clauses[..count] {
+    return false when !c.satisfied(witnessed)
+  }
+  return true
+}
+
+func finish() -> Result {
+  for i in variables {
+    let v = i as Var
+    let id = i as i32 + 1
+    model[v] = if state[v].neg { -id } else { id }
+  }
+  return Unknown(0, "model verification failed") when !verified()
+  return Sat
+}
+
+// Restart only at a propagation fixpoint. This also processes a newly
+// learned root unit before the queue can be rewound.
+func search(interval: u32) -> Result {
+  return Unsat when !initialize()
+  let remaining = interval
+  loop {
+    if let conflict = propagate() {
+      stats.conflicts += 1
+      return Unsat when level == 0
+      return Unknown(0, "learned database full") when !conflict.learn()
+      if remaining > 0 { remaining -= 1 }
+      continue
+    }
+    if remaining == 0 {
+      if level > 0 {
+        backtrack(0)
+        stats.restarts += 1
+      }
+      interval += interval / 2 + 1
+      remaining = interval
+    }
+    let choice = choose()
+    if let Decide(x) = choice {
+      x.decide()
+    } elif let Complete = choice {
+      return finish()
+    }
+  }
+}
+
+func reset() {
+  stats.* = Statistics(0, 0, 0, 0)
+  activity[..] = 0.0
+  seen[..] = 0
+  reward = 1.0
+}
+
+func solve(text: []u8) -> Result {
+  reset()
+  return Unknown(0, "input too long") when text.len > max_input
+  let (line, error) = text.parse()
+  if let message = error { return Unknown(line, message) }
+  return search(16)
+}
+
+// Host interface. input() lends the caller a buffer. run(n) consumes its
+// first n bytes and returns SAT competition style text, valid until reuse.
+// The extra byte lets stdin distinguish an exact fit from truncation.
+data source = mut [0:u8; max_input + 1]
+export func input() -> []mut u8 => source[..max_input]
+export func statistics() -> Statistics => stats.*
+
+data output = mut [0:u8; 8 * max_vars + 256]
+global written: u32#(output.len + 1) = 0
+
+func emit(s: []u8) {
+  let start = written
+  let end = start + s.len
+  assert end <= output.len
+  output[start..end] = s
+  written = end
+}
+
+// Only nonnegative magnitudes reach here. Recursion is at most ten digits.
+func digits(comptime T: int, n: T) {
+  if n >= 10 { digits(n / 10) }
+  let i = written
+  assert i < output.len
+  output[i] = '0' + (n % 10) to u8
+  written = i + 1
+}
+
+func report(result: Result) -> []u8 {
+  written = 0
+  if let Sat = result {
+    emit("s SATISFIABLE\nv")
+    for i in variables {
+      if i != 0 && i % 12 == 0 { emit("\nv") }
+      let x = model[i as Var]
+      emit(if x < 0 { " -" } else { " " })
+      digits(abs(x))
+    }
+    emit(" 0\n")
+  } elif let Unsat = result {
+    emit("s UNSATISFIABLE\n")
+  } elif let Unknown(line, msg) = result {
+    emit("c ")
+    if line != 0 {
+      emit("line ")
+      digits(line)
+      emit(": ")
+    }
+    emit(msg)
+    emit("\ns UNKNOWN\n")
+  }
+  return output[..written]
+}
+
+export func run(n: u32) -> []u8 {
+  return solve(source[..min(n, source.len)]).report()
+}
+
+data transferred = mut 0:u32
+
+func read_problem(fd: u32) -> []u8 {
+  let n: u32 = 0
+  while n < source.len {
+    let err = fd_read(fd, &[source[n..]], transferred)
+    if err != 0 {
+      reset()
+      return Unknown(0, "input read failed").report()
+    }
+    break when transferred.* == 0
+    n += transferred.*
+  }
+  return run(n)
+}
+
+func send(fd: u32, bytes: []u8) -> bool {
+  while bytes.len > 0 {
+    let err = fd_write(fd, &[bytes], transferred)
+    return false when err != 0 || transferred.* == 0
+    let n = transferred.*
+    assert n <= bytes.len
+    bytes = bytes[n..]
+  }
+  return true
+}
+
+export "_start" func main() {
+  assert send(1, read_problem(0))
+}
+
+test "DIMACS" {
+  func reject(text: []u8, expected: u32) -> []u8 {
+    if let Unknown(line, msg) = solve(text) {
+      assert line == expected
+      return msg
+    }
+    assert false
+    return ""
+  }
+
+  test "header and counts" {
+    assert reject("", 1).matches("missing header")
+    assert reject("c none\n\t \r\n", 3).matches("missing header")
+    assert reject("1 0", 1).matches("expected p cnf <variables> <clauses>")
+    assert reject("q cnf 2 1", 1).matches("expected p cnf <variables> <clauses>")
+    assert reject("p cn 2 1", 1).matches("expected p cnf <variables> <clauses>")
+    assert reject("p dnf 1 2", 1).matches("expected p cnf <variables> <clauses>")
+    assert reject("p cnf -1 1", 1).matches("expected p cnf <variables> <clauses>")
+    assert reject("p cnf 4", 1).matches("expected p cnf <variables> <clauses>")
+    assert reject("p cnf 2 1 1 0", 1).matches("expected p cnf <variables> <clauses>")
+    assert reject("p cnf 1025 0", 1).matches("too many variables")
+    assert reject("p cnf 1 8193", 1).matches("too many clauses")
+    assert reject("p cnf 0 4294967295", 1).matches("too many clauses")
+    assert reject("p cnf 4294967296 0", 1).matches("expected p cnf <variables> <clauses>")
+    assert reject("p cnf 3 2\n1 0", 3).matches("missing clauses")
+    assert reject("p cnf 2 1\n1 -2\n", 3).matches("missing clause terminator")
+    assert reject("p cnf 2 1\n0 0", 2).matches("extra input after last clause")
+    assert reject("p cnf 1 0\np cnf 1 0", 2).matches("extra input after last clause")
+  }
+
+  test "malformed literals even after a contradiction" {
+    assert reject("p cnf 1 1\n- 0", 2).matches("invalid literal")
+    assert reject("p cnf 1 1\n-0", 2).matches("invalid literal")
+    assert reject("p cnf 1 1\n+1 0", 2).matches("invalid literal")
+    assert reject("p cnf 2 1\n1-2 0", 2).matches("invalid literal")
+    assert reject("p cnf 2 1\n0x", 2).matches("invalid literal")
+    assert reject("p cnf 1 1\n4294967297 0", 2).matches("invalid literal")
+    assert reject("p cnf 0 1\n1 0", 2).matches("undeclared variable")
+    assert reject("p cnf 2 2\n0\n c comment\n-3 0", 4).matches("undeclared variable")
+  }
+
+  test "empty conjunction, empty clause and unused variables" {
+    assert solve("p cnf 0 0").report().matches("s SATISFIABLE\nv 0\n")
+    assert solve("p cnf 0 1\n0").report().matches("s UNSATISFIABLE\n")
+    assert solve("p cnf 3 0\n").report().matches("s SATISFIABLE\nv 1 2 3 0\n")
+    assert statistics().decisions == 3
+  }
+
+  test "split clauses, comments, duplicates and tautologies" {
+    let s = "\tc example\r\n\n p\tcnf  03 3 \r\n -01\t-1\n c split\n0 2 -2 2 0\r\n 1 3 0\nc end"
+    assert solve(s).report().matches("s SATISFIABLE\nv -1 2 3 0\n")
+    assert count == 3 && used == 5
+    assert terms(&clauses[0]).len == 1
+    data either: *[2]Lit = [2, 3]
+    data last: *[2]Lit = [0, 4]
+    assert terms(&clauses[1]).matches(either)
+    assert terms(&clauses[2]).matches(last)
+    assert state[2].level == 0 && statistics().decisions == 1
+  }
+
+  test "DIMACS example with three variables" {
+    let result = solve("c Example CNF format file\np cnf 3 2\n1 -3 0\n2 3 -1 0\n")
+    assert if let Sat = result { verified() } else { false }
+    assert model[0] > 0 || model[2] < 0
+    assert model[1] > 0 || model[2] > 0 || model[0] < 0
+  }
+}
+
+test "propagation" {
+  test "unit agreement, opposition and root conflict" {
+    assert solve("p cnf 1 2\n-1 0 -1 0").report().matches("s SATISFIABLE\nv -1 0\n")
+    assert trail.len == 1 && trail.done == 1
+    assert solve("p cnf 1 2\n1 0 -1 0").report().matches("s UNSATISFIABLE\n")
+    assert solve("p cnf 3 4\n1 0 -1 2 0 -2 3 0 -3 0").report().matches("s UNSATISFIABLE\n")
+    assert stats.conflicts == 1 && stats.learned == 0
+  }
+
+  test "splice a middle link, move both watches, force the last literal" {
+    // The list at 1 starts with (1 2), (1 3 4 5), (1 6).
+    reset()
+    assert parse("p cnf 6 3\n1 6 0 1 3 4 5 0 1 2 0").error == none
+    assert initialize()
+    let middle = &clauses[1]
+    literal(0, true).decide()
+    assert propagate() == none
+    assert heads[0] == &clauses[2] && clauses[2].a.next == &clauses[0]
+    assert heads[6] == middle && middle.a.key == 6
+    assert state[1].reason == &clauses[2] && state[5].reason == &clauses[0]
+    literal(2, true).decide()
+    assert propagate() == none
+    assert heads[4] == none && heads[8] == middle && middle.b.key == 8
+    literal(3, true).decide()
+    assert propagate() == none
+    assert literal(4, false).holds() && state[4].reason == middle
+    backtrack(0)
+    assert trail.len == 0 && trail.done == 0
+    // The moves survive rollback. A true other watch avoids another scan.
+    literal(3, false).decide()
+    literal(4, true).decide()
+    assert propagate() == none
+    assert middle.a.key == 6 && middle.b.key == 8
+    assert middle.satisfied(holds)
+  }
+
+  test "model checker catches a false clause and a missing or mislabeled value" {
+    assert solve("p cnf 2 2\n1 0 -2 0").report().matches("s SATISFIABLE\nv 1 -2 0\n")
+    assert verified()
+    model[1] = 2
+    assert !verified()
+    model[1] = 0
+    assert !verified()
+    model[1] = -1
+    assert !verified()
+    state[1].neg = false
+    assert finish().report().matches("c model verification failed\ns UNKNOWN\n")
+  }
+}
+
+test "learning" {
+  // At level four, 4 implies 5, which implies both 6 and 7. Their joint
+  // conflict depends on levels one and two but not three. Variable 8 is
+  // queued last and irrelevant, and 9 is false at the root. The most
+  // recently linked clause is visited first.
+  data diamond = "p cnf 9 6\n-9 0 -4 5 0 -5 8 0 -5 6 0 -5 7 0 -1 -2 -6 -7 9 0"
+
+  test "first UIP is an implication, with a nonchronological jump" {
+    reset()
+    assert parse(diamond).error == none
+    assert initialize() && propagate() == none
+    for i in 3 {
+      literal(i as Var, false).decide()
+      assert propagate() == none
+    }
+    literal(3, false).decide()
+    let conflict = propagate()
+    assert conflict != none && conflict == &clauses[5]
+    assert trail.len == 9 && trail.done == 7
+    assert entries[6].variable() == 6 && entries[7].variable() == 5
+    assert entries[8].variable() == 7
+    assert !conflict.satisfied(holds)
+    stats.conflicts += 1
+    assert learn(conflict)
+    data expected: *[3]Lit = [9, 3, 1]  // -5 -2 -1
+    assert terms(&clauses[6]).matches(expected)
+    assert level == 2 && !state[2].assigned && !state[3].assigned
+    assert state[4].reason == &clauses[6] && state[4].neg
+    assert trail.done == 3 && trail.len == 4
+    assert propagate() == none
+    assert state[3].neg && state[3].level == 2
+    assert activity[4] == 1.0 && activity[5] == 1.0 && activity[6] == 1.0
+    assert activity[0] == 1.0 && activity[1] == 1.0
+    assert activity[3] == 0.0 && activity[7] == 0.0 && activity[8] == 0.0
+    assert reward > 1.0 && stats.learned == 1
+    // The first free variable is 3. Activity favors 6, whose saved phase
+    // becomes negative after we try that polarity and undo it.
+    assert if let Decide(x) = choose() { x == 10 } else { false }
+    literal(5, true).decide()
+    backtrack(2)
+    assert if let Decide(x) = choose() { x == 11 } else { false }
+  }
+
+  test "root unit, root contradiction and exhausted restart allowance" {
+    reset()
+    assert parse("p cnf 2 2\n-1 2 0 -1 -2 0").error == none
+    assert if let Sat = search(1) { verified() } else { false }
+    assert stats.learned == 1 && stats.restarts == 0
+    assert terms(&clauses[2]).len == 1 && state[0].level == 0 && model[0] == -1
+    assert solve("p cnf 2 4\n1 2 0 -1 2 0 1 -2 0 -1 -2 0").report().matches("s UNSATISFIABLE\n")
+    assert stats.decisions == 1 && stats.learned == 1 && stats.conflicts == 2
+  }
+
+  test "restart retains the learned clause, activities and root" {
+    reset()
+    assert parse(diamond).error == none
+    assert if let Sat = search(1) { verified() } else { false }
+    assert stats.restarts == 1 && stats.learned >= 1
+    assert activity[4] > 0.0 && state[8].level == 0
+    assert satisfied(&clauses[6], witnessed)
+  }
+
+  test "another conflict before a pending restart" {
+    // Under 1, both choices for 2 fail. Learning (-1 -2) triggers
+    // the second conflict before there is a chance to restart.
+    reset()
+    assert parse("p cnf 4 4\n-1 -2 3 0 -1 -2 -3 0 -1 2 4 0 -1 2 -4 0").error == none
+    assert if let Sat = search(1) { verified() } else { false }
+    assert stats.conflicts == 2 && stats.learned == 2 && stats.restarts == 0
+    assert terms(&clauses[4]).len == 2 && terms(&clauses[5]).len == 1
+    assert state[0].level == 0 && model[0] == -1
+    assert activity[0] == activity[1] && activity[0] > 2.0
+  }
+
+  test "rescaling preserves relative activity" {
+    reset()
+    activity[0] = 6.0e99
+    activity[1] = 3.0e99
+    reward = 1.0e100
+    decay()
+    assert reward > 1.0 && reward < 1.1
+    assert activity[0] > 0.59 && activity[0] < 0.61
+    assert activity[0] == 2.0 * activity[1]
+  }
+}
+
+// The reference solver uses two bit masks per input clause. It sees the
+// generated signs before formatting, normalization or watch installation.
+type Row = (positive: u32, negative: u32)
+
+test "generated" {
+  data rows = mut [Row(0, 0); 64]
+  data seed = mut 0:u32
+
+  func random(limit: u32) -> u32 {
+    let x = seed.*
+    x ^= x << 13
+    x ^= x >> 17
+    x ^= x << 5
+    seed.* = x
+    return x % limit
+  }
+
+  func begin(n: u32, m: u32) {
+    written = 0
+    emit("p cnf ")
+    digits(n)
+    emit(" ")
+    digits(m)
+    emit("\n")
+  }
+
+  func term(id: u32, neg: bool) {
+    if neg { emit("-") }
+    digits(id)
+    emit(" ")
+  }
+
+  func accepts(formula: []Row, bits: u32) -> bool {
+    for row in formula {
+      let hits = (bits & row.positive) | (~bits & row.negative)
+      return false when hits == 0
+    }
+    return true
+  }
+
+  // Walk the lists independently of propagation. Every long clause
+  // must contribute exactly two links, on distinct keys in its body.
+  func audit() {
+    let expected = 0:u32
+    for &c in clauses[..count] {
+      continue when c.terms().len < 2
+      assert c.a.key != c.b.key
+      let a = false
+      let b = false
+      for x in c.terms() {
+        a = a || x == c.a.key
+        b = b || x == c.b.key
+      }
+      assert a && b
+      expected += 2
+    }
+    let links = 0:u32
+    for key, head in heads {
+      let next = head
+      while let c = next {
+        links += 1
+        assert links <= expected
+        assert c.terms().len >= 2
+        next = c.watching(key).bad.next
+      }
+    }
+    assert links == expected
+  }
+
+  // Check entailment too. Every model of the original formula must still
+  // be a model of every learned clause, even if CDCL returned another one.
+  func implied(c: *Clause, bits: u32) -> bool {
+    for x in c.terms() {
+      let bit = 1:u32 << (x.variable() as u32)
+      return true when (bits & bit != 0) != x.negative()
+    }
+    return false
+  }
+
+  func compare(n: u32#9, m: u32#65) -> bool {
+    let result = solve(output[..written])
+    let formula = rows[..m]
+    assert count == m + stats.learned && variables == n
+    let any = false
+    for bits in 1:u32 << n {
+      continue when !formula.accepts(bits)
+      any = true
+      for i in stats.learned {
+        let index = m + i
+        assert index < capacity
+        assert implied(&clauses[index], bits)
+      }
+    }
+    if let Sat = result {
+      assert any && verified()
+      audit()
+      let bits = 0:u32
+      for i in n {
+        if model[i as Var] > 0 { bits |= 1:u32 << i }
+      }
+      assert formula.accepts(bits)
+    } elif let Unsat = result {
+      assert !any
+    } elif let Unknown(line, msg) = result {
+      assert false
+    }
+    return any
+  }
+
+  test "all 512 sets of non-tautological clauses over two variables" {
+    let sat_count = 0
+    for subset in 512 {
+      let m: u32#10 = 0
+      begin(2, popcnt(subset))
+      for code in 9 {
+        continue when subset & (1:u32 << code) == 0
+        let row = Row(0, 0)
+        let trits = code
+        for j in 2 {
+          let sign = trits % 3
+          trits /= 3
+          continue when sign == 0
+          if sign == 1 {
+            row.positive |= 1:u32 << j
+          } else {
+            row.negative |= 1:u32 << j
+          }
+          term(j + 1, sign == 2)
+        }
+        emit("0\n")
+        assert m < 9
+        rows[m] = row
+        m += 1
+      }
+      if compare(2, m) { sat_count += 1 }
+    }
+    // Inclusion-exclusion over the four assignments. Each satisfies five
+    // clauses. Four adjacent pairs share three, opposite pairs share two.
+    assert sat_count == 4 * 32 - 4 * 8 - 2 * 4 + 4 * 2 - 1
+  }
+
+  test "3000 seeded CNFs against all assignments, up to eight variables" {
+    seed.* = 0x7d34ac11
+    let satisfiable = 0
+    let learned_count = 0:u32
+    for trial in 3000 {
+      let triples = trial % 2 == 0
+      let n = if triples { 3 + random(6) } else { 1 + random(8) }
+      let m = if triples { 3 * n + random(3 * n) } else { random(36) }
+      assert n <= 8 && m <= 64
+      begin(n, m)
+      for &row in rows[..m] {
+        row.* = Row(0, 0)
+        let size = if triples { 3 } else { 1 + random(5) }
+        for _ in size {
+          let v = random(n)
+          while triples && (row.positive | row.negative) & (1:u32 << v) != 0 {
+            v = random(n)
+          }
+          let neg = random(2) != 0
+          if neg {
+            row.negative |= 1:u32 << v
+          } else {
+            row.positive |= 1:u32 << v
+          }
+          term(v + 1, neg)
+        }
+        emit("0\n")
+      }
+      if compare(n, m) { satisfiable += 1 }
+      learned_count += stats.learned
+    }
+    assert satisfiable > 500 && satisfiable < 2500
+    assert learned_count > 1000
+  }
+
+  // Every pigeon occupies a hole. No two pigeons can occupy the same one.
+  func pigeonhole(p: u32, h: u32) -> Result {
+    begin(p * h, p + h * p * (p - 1) / 2)
+    for i in p {
+      for j in h { term(i * h + j + 1, false) }
+      emit("0\n")
+    }
+    for j in h {
+      for i in p {
+        for k in i {
+          term(i * h + j + 1, true)
+          term(k * h + j + 1, true)
+          emit("0\n")
+        }
+      }
+    }
+    return solve(output[..written])
+  }
+
+  test "pigeonhole principle across the threshold" {
+    assert if let Sat = pigeonhole(6, 6) { verified() } else { false }
+    for j in 6 {
+      let occupants = 0
+      for i in 6 {
+        if model[(6 * i + j) as Var] > 0 { occupants += 1 }
+      }
+      assert occupants == 1
+    }
+    assert if let Unsat = pigeonhole(7, 6) { true } else { false }
+    audit()
+    assert stats.restarts >= 2 && stats.learned > 100
+    assert stats.conflicts == stats.learned + 1
+  }
+}
+
+test "limits" {
+  test "largest decision depth" {
+    let result = solve("p cnf 1024 0")
+    assert if let Sat = result { verified() } else { false }
+    assert stats.decisions == max_vars && level == max_vars
+    assert trail.len == max_vars && trail.done == max_vars
+    backtrack(0)
+    assert trail.len == 0 && !state[1023].assigned
+  }
+
+  test "a long implication with 1022 lower levels in the resolvent" {
+    data prefix = "p cnf 1024 2\n"
+    source[..prefix.len] = prefix
+    written = 0
+    for i in 1023 {
+      emit("-")
+      digits(i + 1)
+      emit(" ")
+    }
+    let start: u32 = prefix.len
+    for i in 2 {
+      source[start..start + written] = output[..written]
+      start += written
+      let tail: []u8 = if i == 0 { "1024 0\n" } else { "-1024 0\n" }
+      source[start..start + tail.len] = tail
+      start += tail.len
+    }
+    let answer = run(start)
+    assert answer.len > 4000 && verified()
+    assert stats.learned == 1 && terms(&clauses[2]).len == 1023
+    assert model[1022] == -1023 && state[1022].level == 1022
+    assert clauses[2].a.key == 2045 && clauses[2].b.key == 2043
+  }
+
+  test "exact byte limit, full trail, final variable and one excess byte" {
+    let buf = input()
+    buf[..] = ' '
+    data start = "p cnf 1024 1\n-1024 0\n"
+    buf[..start.len] = start
+    let answer = run(buf.len)
+    assert answer.len > 4000 && verified()
+    assert model[1023] == -1024 && trail.len == max_vars
+    assert stats.decisions == max_vars - 1 && level == max_vars - 1
+    assert run(buf.len + 1).matches("c input too long\ns UNKNOWN\n")
+    assert run(0xffffffff).matches("c input too long\ns UNKNOWN\n")
+    assert stats.decisions == 0
+  }
+
+  test "all 2048 distinct signed literals in one clause" {
+    data prefix = "p cnf 1024 1\n"
+    source[..prefix.len] = prefix
+    let cursor: u32 = prefix.len
+    for i in max_vars {
+      written = 0
+      digits(i + 1)
+      emit(" -")
+      digits(i + 1)
+      emit(" ")
+      source[cursor..cursor + written] = output[..written]
+      cursor += written
+    }
+    source[cursor..cursor + 3] = "1 0"
+    let result = run(cursor + 3)
+    assert result.len > 4000 && verified()
+    assert used == signs && terms(&clauses[0]).len == signs
+    assert pool[signs - 1] == signs - 1
+  }
+
+  test "maximum input clause and literal counts together" {
+    data prefix = "p cnf 1024 8192\n"
+    data row = "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 "
+    source[..prefix.len] = prefix
+    let cursor: u32 = prefix.len
+    for i in max_original {
+      source[cursor..cursor + row.len] = row
+      cursor += row.len
+      source[cursor..cursor + 2] = "0\n"
+      cursor += 2
+    }
+    let answer = run(cursor)
+    assert answer.len > 4000 && verified()
+    assert used == max_terms && count == max_original
+    source[cursor - 2..cursor + 3] = "17 0\n"
+    assert run(cursor + 3).matches("c line 8193: too many input literals\ns UNKNOWN\n")
+  }
+
+  test "last allocation and failed allocations are atomic" {
+    data unit: *[1]Lit = [0]
+    count = capacity - 1
+    used = space - 1
+    let last = save(unit)
+    assert last != none && last == &clauses[capacity - 1]
+    assert used == space && count == capacity && last.terms().matches(unit)
+    used = 0
+    assert save(unit) == none && used == 0 && count == capacity
+    count = 1
+    used = space
+    assert save(unit) == none && count == 1 && used == space
+  }
+
+  test "no memory to learn gives UNKNOWN" {
+    reset()
+    assert parse("p cnf 2 2\n-1 2 0 -1 -2 0").error == none
+    used = space
+    assert search(16).report().matches("c learned database full\ns UNKNOWN\n")
+    assert stats.conflicts == 1 && stats.learned == 0 && count == 2
+  }
+}
+
+test "host" {
+  test "one instance, multiple answers and line wrapping" {
+    data text = "p cnf 13 2\n-2 0 -11 0"
+    let buf = input()
+    buf[..text.len] = text
+    assert run(text.len).matches("s SATISFIABLE\nv 1 -2 3 4 5 6 7 8 9 10 -11 12\nv 13 0\n")
+    assert statistics().decisions == 11
+    assert run(0).matches("c line 1: missing header\ns UNKNOWN\n")
+    assert statistics().decisions == 0
+    assert run(text.len).matches("s SATISFIABLE\nv 1 -2 3 4 5 6 7 8 9 10 -11 12\nv 13 0\n")
+  }
+
+  test "WASI errors, empty output, and EOF on the test host" {
+    assert read_problem(9).matches("c input read failed\ns UNKNOWN\n")
+    assert !send(9, "bad descriptor")
+    assert send(9, "")
+    assert read_problem(0).matches("c line 1: missing header\ns UNKNOWN\n")
+    main()
+  }
+}

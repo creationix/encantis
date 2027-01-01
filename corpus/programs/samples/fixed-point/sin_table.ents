@@ -1,0 +1,136 @@
+// Sine and cosine from a table: a quarter of a sine wave, 64 steps of it,
+// and a straight line between neighbours. Good to within 1/10000 of 1,
+// with one multiply, no division, and the same answer on every machine.
+//
+// An angle is a binary angle, a u16 where 65536 is a whole turn: 0x4000 is a
+// right angle, 0x8000 half a turn. Adding two of them wraps at a turn by
+// itself, as u16 arithmetic does, so an angle never needs reducing.
+//
+// Results are Q16.16, 0x10000 being 1.0.
+
+type Angle = u16
+
+// sin(k * 90° / 64) * 32768, rounded, for k from 0 to 64: Q1.15. The 66th
+// entry repeats the last, so that the step after the top of the curve is a
+// read of the table, not a check: it is only read with a weight of 0.
+data quarter: *[66]u16 = [
+  0, 804, 1608, 2411, 3212, 4011, 4808, 5602,
+  6393, 7180, 7962, 8740, 9512, 10279, 11039, 11793,
+  12540, 13279, 14010, 14733, 15447, 16151, 16846, 17531,
+  18205, 18868, 19520, 20160, 20788, 21403, 22006, 22595,
+  23170, 23732, 24279, 24812, 25330, 25833, 26320, 26791,
+  27246, 27684, 28106, 28511, 28899, 29269, 29622, 29957,
+  30274, 30572, 30853, 31114, 31357, 31581, 31786, 31972,
+  32138, 32286, 32413, 32522, 32610, 32679, 32729, 32758,
+  32768, 32768,
+]
+
+// The sine of a, in Q16.16.
+export func sin(a: Angle) -> i32 {
+  // The quadrant, and how far into it. The second and fourth quadrants run
+  // the quarter backward; the third and fourth are the first two negated.
+  let quadrant = (a as u32) >> 14
+  let into = (a as u32) & 0x3fff
+  let p = if (quadrant & 1) != 0 { 0x4000 - into } else { into }
+  // 256 angle steps between entries: the entry, and how far to the next
+  let i = p >> 8
+  let t: i32 = p & 0xff
+  let y0: i32 = quarter[i]
+  let y1: i32 = quarter[i + 1]
+  // Q1.15 with 8 more fraction bits, to Q16.16: down 7 bits, rounded
+  let y = (y0 * 256 + (y1 - y0) * t + 64) >> 7
+  return if quadrant >= 2 { -y } else { y }
+}
+
+// The cosine: the sine a right angle further on.
+export func cos(a: Angle) -> i32 => sin(a + 0x4000)
+
+// An angle of a whole number of degrees, of any sign, to the nearest step.
+export func degrees(d: i32) -> Angle {
+  let r = d % 360
+  if r < 0 {
+    r += 360
+  }
+  return ((r * 65536 + 180) / 360) to u16
+}
+
+type Vec2 = (x: i32, y: i32)
+
+// Q16.16 product, rounded to the nearest
+func mul(a: i32, b: i32) -> i32 => ((a as i64 * b + 0x8000) >> 16) to i32
+
+// v turned by a, counterclockwise
+export func rotate(v: Vec2, a: Angle) -> Vec2 {
+  let s = sin(a)
+  let c = cos(a)
+  return Vec2(mul(v.x, c) - mul(v.y, s), mul(v.x, s) + mul(v.y, c))
+}
+
+test "the quadrant points are exact" {
+  assert sin(0) == 0
+  assert sin(0x4000) == 0x10000
+  assert sin(0x8000) == 0
+  assert sin(0xc000) == -0x10000
+  assert cos(0) == 0x10000
+  assert cos(0x8000) == -0x10000
+  assert sin(0x2000) == 46340                // sin 45° = 0.7071068: 46340.95 from the table's 23170
+}
+
+test "degrees" {
+  assert degrees(0) == 0
+  assert degrees(90) == 0x4000
+  assert degrees(-90) == 0xc000
+  assert degrees(360) == 0
+  assert degrees(720 + 180) == 0x8000
+  assert degrees(1) == 182                   // 182.04
+  assert abs(sin(degrees(30)) - 0x8000) <= 4
+  assert abs(cos(degrees(60)) - 0x8000) <= 4
+}
+
+test "sine is odd, and cosine even, exactly" {
+  for k in 65536 {
+    let a = k to u16
+    assert sin(0 - a) == -sin(a)
+    assert cos(0 - a) == cos(a)
+  }
+}
+
+test "against a series, at every angle" {
+  // sin x by its Taylor series in f64, to well past the table's accuracy
+  func series(x: f64) -> (s: f64) {
+    let term = x
+    s = 0.0
+    for k in 20 {
+      s += term
+      let n = (2 * k + 2) to f64
+      term = -term * x * x / (n * (n + 1.0))
+    }
+  }
+  let worst: f64 = 0.0
+  for k in 65536 {
+    // Within one quarter, where the series converges fast; the table's
+    // symmetry brings the rest back to it, as the test before checks
+    let x = (k % 16385) to f64 * (3.14159265358979323846 / 32768.0)
+    let want = series(x) * 65536.0
+    let got = sin((k % 16385) to u16) to f64
+    worst = max(worst, abs(got - want))
+  }
+  assert worst < 6.6                          // 0.0001 of 1
+}
+
+test "rotate" {
+  let one = 0x10000
+  let v = rotate(Vec2(one, 0), 0x4000)
+  assert v.x == 0 && v.y == one
+  let w = rotate(Vec2(3 * one, 4 * one), 0x8000)
+  assert w.x == -3 * one && w.y == -4 * one
+  // Eight turns of an eighth come back to where they began, a little
+  // shorter: sin² + cos² from the table is 1 to within 1/10000, so each
+  // turn may scale the length by that much. Within 1/1000 of the length:
+  let p = Vec2(100 * one, 0)
+  for _ in 8 {
+    p = rotate(p, 0x2000)
+  }
+  assert abs(p.x - 100 * one) < 100 * one / 1000
+  assert abs(p.y) < 100 * one / 1000
+}

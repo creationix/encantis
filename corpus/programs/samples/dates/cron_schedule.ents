@@ -1,0 +1,329 @@
+// A cron schedule: when does "30 9 * * 1-5" next fire?
+//
+// The five fields are the minute (0-59), the hour (0-23), the day of the
+// month (1-31), the month (1-12 or JAN-DEC) and the day of the week (0-7 or
+// SUN-SAT, with both 0 and 7 Sunday). Each is a list of items separated by
+// commas, and an item is *, a number, a range a-b, or either of those with
+// a step: */15, 8-18/2, 5/10 (from 5 to the end, every 10th). The nicknames
+// @yearly, @monthly, @weekly, @daily and @hourly stand for the schedules
+// they name.
+//
+// A field is held as a bitset, a bit for each value it allows, so a time is
+// checked with a shift and an and, and the next allowed hour or minute is
+// found with a count of trailing zeros. Like Vixie cron, when both the day
+// of the month and the day of the week are restricted, a day that matches
+// either one will do: "0 0 13 * 5" is every 13th, and every Friday.
+//
+// Times are whole minutes of UTC, counted since 1970-01-01T00:00Z.
+
+type Schedule = (
+  minutes: u64,       // bits 0-59
+  hours: u32,         // bits 0-23
+  days: u32,          // bits 1-31
+  months: u32,        // bits 1-12
+  weekdays: u32,      // bits 0-6, Sunday 0
+  any_day: bool,      // the day of the month was *
+  any_weekday: bool   // the day of the week was *
+)
+
+enum Parsed {
+  Valid(Schedule)
+  Invalid(field: u32)          // the field, from 1, that could not be read
+}
+
+type Nickname = (name: []u8, means: []u8)
+
+data nicknames = [
+  Nickname("@yearly", "0 0 1 1 *"),
+  Nickname("@annually", "0 0 1 1 *"),
+  Nickname("@monthly", "0 0 1 * *"),
+  Nickname("@weekly", "0 0 * * 0"),
+  Nickname("@daily", "0 0 * * *"),
+  Nickname("@midnight", "0 0 * * *"),
+  Nickname("@hourly", "0 * * * *"),
+]
+
+data month_names: [][]u8 = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+data weekday_names: [][]u8 = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
+
+// The range each field allows, and the names its values may go by, the
+// first name for the lowest value
+type Field = (lo: u32, hi: u32, names: [][]u8)
+
+data fields = [
+  Field(0, 59, &[]),
+  Field(0, 23, &[]),
+  Field(1, 31, &[]),
+  Field(1, 12, month_names),
+  Field(0, 7, weekday_names),
+]
+
+// How many days the search looks ahead before it takes a schedule to fire
+// never: more than eight years, past a gap in leap years like 2100's, for
+// a schedule of 29 February
+def search_days = 3300
+
+func lower(c: u8) -> u8 => if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when lower(c) != lower(b[i] ?? 0)
+  }
+  return true
+}
+
+// Reads a value at the start of s, a number or one of names, the first of
+// which is the value first: the value, and what follows it. ok is false when
+// there is neither.
+func read_value(s: []u8, names: [][]u8, first: u32) -> (value: u32, rest: []u8, ok: bool) {
+  value = 0
+  let digits: u32 = 0
+  for c in s {
+    break when c < '0' || c > '9' || digits == 4
+    value = value * 10 + (c - '0')
+    digits += 1
+  }
+  return (value, s[digits..] ?? "", true) when digits > 0
+  if let word = s[..3] {
+    for i, name in names {
+      return (first + i, s[3..] ?? "", true) when same(word, name)
+    }
+  }
+  return (0, s, false)
+}
+
+// The bits of one field's text, as a list of items; ok is false for an item
+// that can't be read or a value outside the field's range
+func parse_field(text: []u8, field: *Field) -> (bits: u64, ok: bool) {
+  bits = 0
+  let s = text
+  loop {
+    // An item: * or a value, then maybe -value, then maybe /step
+    let lo = field.lo
+    let hi = field.hi
+    if (s[0] ?? 0) == '*' {
+      s = s[1..] ?? ""
+    } else {
+      let (value: first, rest: after, ok: have) = read_value(s, field.names, field.lo)
+      return (0, false) when !have
+      s = after
+      lo = first
+      hi = first
+      if (s[0] ?? 0) == '-' {
+        let (value: last, rest: after_range, ok: have_last) = read_value(s[1..] ?? "", field.names, field.lo)
+        return (0, false) when !have_last
+        s = after_range
+        hi = last
+      } elif (s[0] ?? 0) == '/' {
+        hi = field.hi                      // a/n runs from a to the end
+      }
+    }
+    let step: u32 = 1
+    if (s[0] ?? 0) == '/' {
+      let (value: n, rest: after_step, ok: have_step) = read_value(s[1..] ?? "", &[], 0)
+      return (0, false) when !have_step || n == 0
+      s = after_step
+      step = n
+    }
+    return (0, false) when lo < field.lo || hi > field.hi || lo > hi
+    let v = lo
+    while v <= hi {
+      bits |= 1:u64 << v
+      v += step
+    }
+    break when s.len == 0
+    return (0, false) when (s[0] ?? 0) != ','
+    s = s[1..] ?? ""
+  }
+  return (bits, true)
+}
+
+export func parse(text: []u8) -> Parsed {
+  for nickname in nicknames {
+    return parse(nickname.means) when same(text, nickname.name)
+  }
+  let s = text
+  // The next field's text, taken off the front of s
+  func take() -> []u8 {
+    while (s[0] ?? 0) == ' ' { s = s[1..] ?? "" }
+    let length: u32 = 0
+    for c in s {
+      break when c == ' '
+      length += 1
+    }
+    let item = s[..length] ?? ""
+    s = s[length..] ?? ""
+    return item
+  }
+  let minute_text = take()
+  let hour_text = take()
+  let day_text = take()
+  let month_text = take()
+  let weekday_text = take()
+  return Invalid(6) when take().len != 0
+
+  let (bits: minutes, ok: m) = parse_field(minute_text, &fields[0])
+  return Invalid(1) when !m
+  let (bits: hours, ok: h) = parse_field(hour_text, &fields[1])
+  return Invalid(2) when !h
+  let (bits: days, ok: d) = parse_field(day_text, &fields[2])
+  return Invalid(3) when !d
+  let (bits: months, ok: mo) = parse_field(month_text, &fields[3])
+  return Invalid(4) when !mo
+  let (bits: weekdays, ok: w) = parse_field(weekday_text, &fields[4])
+  return Invalid(5) when !w
+  // Sunday is both 0 and 7
+  let sunday_first = (weekdays | weekdays >> 7) & 0x7f
+  return Valid(Schedule(minutes, hours to u32, days to u32, months to u32, sunday_first to u32, same(day_text, "*"), same(weekday_text, "*")))
+}
+
+// The first set bit of bits at from or above, or 64 when there is none
+func first_from(bits: u64, from: u32) -> u32 {
+  return 64 when from >= 64
+  let rest = bits >> from
+  return if rest == 0 { 64 } else { from + ctz(rest) }
+}
+
+// The month and day of a count of days since 1970-01-01 (Hinnant)
+func month_and_day(days: i64) -> (month: u32, day: u32) {
+  let z = days + 719468
+  let era = if z >= 0 { z / 146097 } else { (z - 146096) / 146097 }
+  let day_of_era = z - era * 146097
+  let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36524 - day_of_era / 146096) / 365
+  let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100)
+  let mp = (5 * day_of_year + 2) / 153
+  return ((if mp < 10 { mp + 3 } else { mp - 9 }) to u32, (day_of_year - (153 * mp + 2) / 5 + 1) to u32)
+}
+
+// Whether the schedule runs on a day at all
+func runs_on(s: Schedule, days: i64) -> bool {
+  let (month:, day:) = month_and_day(days)
+  return false when s.months >> month & 1 == 0
+  let r = (days + 4) % 7                   // 1970-01-01 was a Thursday, 4
+  let weekday = if r < 0 { r + 7 } else { r }
+  let by_day = s.days >> day & 1 != 0
+  let by_weekday = s.weekdays >> weekday to u32 & 1 != 0
+  return by_day && by_weekday when s.any_day || s.any_weekday
+  return by_day || by_weekday
+}
+
+// Whether the schedule fires at the minute t
+export func fires_at(s: Schedule, t: i64) -> bool {
+  let r = t % 1440
+  let minute_of_day = (if r < 0 { r + 1440 } else { r }) to u32
+  return runs_on(s, (t - minute_of_day) / 1440)
+    && s.hours >> minute_of_day / 60 & 1 != 0
+    && s.minutes >> minute_of_day % 60 & 1 != 0
+}
+
+// The first minute after t at which the schedule fires; found is false for
+// a schedule that never does, such as "0 0 30 2 *"
+export func next_after(s: Schedule, t: i64) -> (at: i64, found: bool) {
+  let start = t + 1
+  let r = start % 1440
+  let first_minute = (if r < 0 { r + 1440 } else { r }) to u32
+  let day = (start - first_minute) / 1440
+  let from = first_minute                  // the earliest minute of the day to try
+  for _ in search_days {
+    if runs_on(s, day) {
+      let hour = first_from(s.hours, from / 60)
+      while hour < 24 {
+        let minute = first_from(s.minutes, if hour == from / 60 { from % 60 } else { 0 })
+        return (day * 1440 + hour * 60 + minute, true) when minute < 60
+        hour = first_from(s.hours, hour + 1)
+      }
+    }
+    day += 1
+    from = 0
+  }
+  return (0, false)
+}
+
+// The minute of a day since the epoch at a time
+func at(days: i64, hour: i64, minute: i64) -> i64 => days * 1440 + hour * 60 + minute
+
+// The schedule of text, or one that never fires when text is no schedule
+func schedule(text: []u8) -> Schedule => if let Valid(s) = parse(text) { s } else { Schedule(0, 0, 0, 0, 0, false, false) }
+
+func invalid_at(text: []u8, field: u32) -> bool => if let Invalid(f) = parse(text) { f == field } else { false }
+
+func next(text: []u8, t: i64) -> i64 {
+  let (at:, found:) = next_after(schedule(text), t)
+  return if found { at } else { -1 }
+}
+
+// Thursday 2026-12-31 is day 20818
+def thursday = 20818
+
+test "reading fields" {
+  let s = schedule("*/15 9-17 * * 1-5")
+  assert s.minutes == 1 | 1 << 15 | 1 << 30 | 1 << 45
+  assert s.hours == 0x3fe00
+  assert s.weekdays == 0x3e
+  assert s.any_day && !s.any_weekday
+  assert schedule("0 0 * * 7").weekdays == 1
+  assert schedule("0 0 * * SUN,sat").weekdays == 0x41
+  assert schedule("0 0 1 JAN-MAR *").months == 0xe
+  assert schedule("5/20 * * * *").minutes == 1 << 5 | 1 << 25 | 1 << 45
+  assert schedule("0-10/5,59 * * * *").minutes == 1 | 1 << 5 | 1 << 10 | 1:u64 << 59
+  assert schedule("@daily").hours == 1
+}
+
+test "what isn't a schedule" {
+  assert invalid_at("", 1)
+  assert invalid_at("60 * * * *", 1)
+  assert invalid_at("* 24 * * *", 2)
+  assert invalid_at("* * 0 * *", 3)
+  assert invalid_at("* * * 13 *", 4)
+  assert invalid_at("* * * * 8", 5)
+  assert invalid_at("* * * * FOO", 5)
+  assert invalid_at("*/0 * * * *", 1)
+  assert invalid_at("5-1 * * * *", 1)
+  assert invalid_at("1,,2 * * * *", 1)
+  assert invalid_at("* * * *", 5)
+  assert invalid_at("* * * * * *", 6)
+  assert invalid_at("@sometimes", 1)
+}
+
+test "the next time" {
+  let now = at(thursday, 10, 7)
+  assert next("* * * * *", now) == now + 1
+  assert next("*/15 * * * *", now) == at(thursday, 10, 15)
+  assert next("0 * * * *", now) == at(thursday, 11, 0)
+  assert next("30 9 * * *", now) == at(thursday + 1, 9, 30)
+  assert next("30 9 * * 1-5", now) == at(thursday + 1, 9, 30)          // Friday
+  assert next("30 9 * * 1-5", at(thursday + 1, 9, 30)) == at(thursday + 4, 9, 30)   // over the weekend
+  assert next("@hourly", at(thursday, 23, 0)) == at(thursday + 1, 0, 0)
+  assert next("@yearly", now) == at(thursday + 1, 0, 0)               // 2027-01-01
+  assert next("0 0 1 * *", at(thursday + 1, 0, 0)) == at(thursday + 32, 0, 0)    // 2027-02-01
+}
+
+test "days of the month and of the week" {
+  // 2027-02-29 doesn't exist: the next 29 February is in 2028, day 21243
+  assert next("0 12 29 2 *", at(thursday, 0, 0)) == at(21243, 12, 0)
+  assert next("0 0 30 2 *", at(thursday, 0, 0)) == -1
+  // Every 13th and every Friday: Friday 2027-01-01 first, then the 8th
+  assert next("0 0 13 * 5", at(thursday, 0, 0)) == at(thursday + 1, 0, 0)
+  assert next("0 0 13 * 5", at(thursday + 1, 0, 0)) == at(thursday + 8, 0, 0)
+  assert next("0 0 13 * 5", at(thursday + 8, 0, 0)) == at(thursday + 13, 0, 0)   // the 13th, a Wednesday
+}
+
+test "each next time fires, and none is skipped" {
+  let patterns: [][]u8 = &["*/7 */5 * * *", "0 8-18/3 * * MON-FRI", "15 3 1,15 * *", "0 0 * FEB 0", "@weekly"]
+  for text in patterns {
+    let s = schedule(text)
+    let t = at(thursday - 40, 0, 0)
+    for _ in 40 {
+      let (at: next_t, found:) = next_after(s, t)
+      assert found && next_t > t && fires_at(s, next_t)
+      // every minute between is one it doesn't fire at
+      let k = t + 1
+      while k < next_t && k < t + 20000 {
+        assert !fires_at(s, k)
+        k += 1
+      }
+      t = next_t
+    }
+  }
+}

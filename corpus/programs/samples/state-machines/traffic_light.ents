@@ -1,0 +1,112 @@
+// A crossroads controller: two roads, north-south and east-west, and a
+// pedestrian crossing over the east-west road.
+//
+// The plan is a fixed cycle of phases laid out as data, each with the lamp
+// for each road and how long it lasts. The controller is only a place in
+// that cycle and the seconds left in it, ticked once a second. Keeping the
+// timing in a table, not in code, is what lets a city change it without
+// touching the controller.
+//
+// Two rules aren't in the table:
+// - the walk phase is skipped unless someone pressed the button;
+// - a press during the east-west green cuts it short, to at most `hurry`
+//   seconds, so nobody waits a whole green for the walk.
+
+enum Lamp { Red, Amber, Green }
+
+type Phase = (ns: Lamp, ew: Lamp, walk: bool, seconds: u32)
+
+def phases = 6
+def hurry = 5
+
+data cycle: *[phases]Phase = [
+  Phase(Green, Red, false, 30),
+  Phase(Amber, Red, false, 4),
+  Phase(Red, Green, false, 25),
+  Phase(Red, Amber, false, 4),
+  Phase(Red, Red, true, 12),    // the walk: every lamp red, only on request
+  Phase(Red, Red, false, 2),    // all red, to clear the junction
+]
+
+def ew_green = 2
+def walk = 4
+
+type Controller = (at: u32#phases, left: u32, requested: bool)
+
+data junction: *mut Controller = mut (0, 30, false)
+
+// The phase the controller is in.
+export func phase(c: *Controller) -> *Phase => &cycle[c.at]
+
+// Someone pressed the crossing button.
+export func press(c: *mut Controller) {
+  c.requested = true
+  if c.at == ew_green { c.left = min(c.left, hurry) }
+}
+
+// One second passes.
+export func tick(c: *mut Controller) {
+  c.left -= 1
+  return when c.left > 0
+  let at: u32#phases = (c.at + 1) % phases
+  if at == walk {
+    if c.requested {
+      c.requested = false
+    } else {
+      at = walk + 1
+    }
+  }
+  c.at = at
+  c.left = cycle[at].seconds
+}
+
+// Ticks n seconds.
+func run(c: *mut Controller, n: u32) {
+  for _ in n { c.tick() }
+}
+
+test "the cycle without a walk" {
+  assert junction.phase().ns == Green && junction.phase().ew == Red
+  junction.run(29)
+  assert junction.phase().ns == Green
+  junction.run(1)
+  assert junction.phase().ns == Amber
+  junction.run(4)
+  assert junction.phase().ew == Green && junction.left == 25
+  junction.run(25 + 4)
+  // no one pressed: straight past the walk to the all-red
+  assert junction.at == 5 && !junction.phase().walk
+  junction.run(2)
+  assert junction.at == 0 && junction.left == 30
+}
+
+test "a press during east-west green hurries it, then walks" {
+  junction.run(30 + 4 + 3)
+  assert junction.at == ew_green && junction.left == 22
+  junction.press()
+  assert junction.left == hurry
+  junction.run(hurry + 4)
+  assert junction.phase().walk
+  assert junction.phase().ns == Red && junction.phase().ew == Red
+  assert !junction.requested
+  junction.run(12 + 2)
+  assert junction.at == 0
+}
+
+test "a press near the end of the green changes nothing of its length" {
+  junction.run(30 + 4 + 23)
+  assert junction.left == 2
+  junction.press()
+  assert junction.left == 2
+  junction.run(2 + 4)
+  assert junction.phase().walk
+}
+
+test "a press during north-south green waits for its turn" {
+  let c: *mut Controller = junction
+  c.* = Controller(0, 30, false)
+  c.press()
+  assert c.left == 30
+  c.run(30 + 4 + 25 + 4)
+  assert c.phase().walk && c.left == 12
+}

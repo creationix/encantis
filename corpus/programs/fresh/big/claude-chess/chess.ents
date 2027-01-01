@@ -1,0 +1,1820 @@
+// A chess move generator.
+//
+// It holds a position as a board of 64 bytes, generates the legal moves of
+// it (castling, en passant and promotion included), makes and unmakes a
+// move in place, reads and writes Forsyth-Edwards Notation (FEN) and the
+// long algebraic moves of UCI ("e2e4", "e7e8q"), and counts the leaves of
+// the move tree to a depth (perft), which is how a move generator is
+// checked: the counts of a handful of positions are published, and a
+// generator that is wrong anywhere gets one of them wrong.
+//
+// Moves are generated as a player would list them, piece by piece, and
+// each is then tried: made, the mover's king tested for attack, and
+// unmade. That is slower than tracking pins, and much harder to get wrong.
+//
+// Squares are numbered a1 = 0, b1 = 1, ... h1 = 7, a2 = 8, ... h8 = 63, as
+// a brand of u32#64: a square indexes a board with no check, and no other
+// number can be taken for one. A square is only ever made from a file and
+// a rank that are each proven below 8, in `square`, or from a constant.
+
+export memory
+
+// === Squares, sides and pieces ===
+
+type Square = brand u32#64
+type Color = brand u32#2
+
+def white = 0 as Color
+def black = 1 as Color
+
+func file_of(s: Square) -> u32#8 => (s as u32#64) % 8
+func rank_of(s: Square) -> u32#8 => (s as u32#64) / 8
+func square(file: u32#8, rank: u32#8) -> Square => (rank * 8 + file) as Square
+
+func other(c: Color) -> Color => (1 - c as u32#2) as Color
+
+// A rank counted from a side's own back rank: rank 1 is white's 0 and
+// black's 7. Pawns start on relative rank 1 and promote on 7.
+func relative(rank: u32#8, c: Color) -> u32#8 => if c == white { rank } else { 7 - rank }
+
+// A square that may be off the board: where a step lands, and the square
+// a pawn passed over on the last move.
+enum Spot { Nowhere, At(Square) }
+
+// A step on the board, in files and ranks.
+type Delta = (df: i32, dr: i32)
+
+// The square one step from s, or Nowhere when it leaves the board. The
+// comparisons with 8 prove the file and the rank: a step left of file a
+// wraps to a huge u32, which 8 refuses too.
+func step(s: Square, d: Delta) -> Spot {
+  let f = (file_of(s) as i32 + d.df) as u32
+  let r = (rank_of(s) as i32 + d.dr) as u32
+  return Nowhere when f >= 8 || r >= 8
+  return At(square(f, r))
+}
+
+data knight_steps: *[8]Delta = [(1, 2), (2, 1), (2, -1), (1, -2), (-1, -2), (-2, -1), (-2, 1), (-1, 2)]
+data king_steps: *[8]Delta = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]
+data orthogonals: *[4]Delta = [(1, 0), (0, 1), (-1, 0), (0, -1)]
+data diagonals: *[4]Delta = [(1, 1), (-1, 1), (-1, -1), (1, -1)]
+data pawn_files: *[2]i32 = [-1, 1]
+
+// A piece is a byte: its kind in the low three bits, and 8 for black. An
+// empty square is 0.
+def pawn = 1
+def knight = 2
+def bishop = 3
+def rook = 4
+def queen = 5
+def king = 6
+
+func piece(c: Color, kind: u32#7) -> u8#16 => (c as u32#2) * 8 + kind
+func kind_of(p: u8) -> u8#8 => p & 7
+func color_of(p: u8) -> Color => (p >> 3 & 1) as Color
+
+// The FEN letter of each piece byte; '.' where no piece has that byte.
+data letters = ".PNBRQK..pnbrqk."
+
+// The piece a FEN letter names, or 0.
+func piece_named(c: u8) -> u8 {
+  return 0 when c == '.'
+  for i, l in letters {
+    return i when l == c
+  }
+  return 0
+}
+
+// === Positions ===
+
+// The castling rights, as bits of Position.castling.
+def white_short = 1
+def white_long = 2
+def black_short = 4
+def black_long = 8
+
+type Position = (
+  board: [Square]u8,      // the piece on each square, 0 where empty
+  side: Color,            // who moves next
+  castling: u32#16,       // the rights still held, white_short | ...
+  ep: Spot,               // the square a pawn passed over on the last move
+  halfmove: u32,          // plies since the last capture or pawn move
+  fullmove: u32,          // 1 at the start, counted up after each black move
+  kings: [Color]Square    // where each king stands: the check test's start
+)
+
+// What a castle moves, and what it needs: the right, the squares between
+// king and rook empty, and neither the king's square nor the one it
+// crosses (the rook's destination) attacked. That the king doesn't land in
+// check is left to the test every move gets.
+type CastleRule = (right: u32#16, king_from: Square, king_dest: Square, rook_from: Square, rook_dest: Square, between: []Square)
+
+// White's short and long, then black's: a side's pair at 2 * side.
+data castle_rules: *[4]CastleRule = [
+  (white_short, 4, 6, 7, 5, &[5, 6]),
+  (white_long, 4, 2, 0, 3, &[1, 2, 3]),
+  (black_short, 60, 62, 63, 61, &[61, 62]),
+  (black_long, 60, 58, 56, 59, &[57, 58, 59]),
+]
+
+// The rule of a castle whose king lands on dest, a square of the rules.
+func castle_rule(c: Color, dest: Square) -> *CastleRule {
+  let long: u32#2 = if file_of(dest) == 2 { 1 } else { 0 }
+  return &castle_rules[(c as u32#2) * 2 + long]
+}
+
+// The rights that survive a move from or to each square: a king or a rook
+// that leaves home, or a rook taken at home, ends the rights it had.
+data rights_kept: *[Square]u32#16 = [
+  13, 15, 15, 15, 12, 15, 15, 14,
+  15, 15, 15, 15, 15, 15, 15, 15,
+  15, 15, 15, 15, 15, 15, 15, 15,
+  15, 15, 15, 15, 15, 15, 15, 15,
+  15, 15, 15, 15, 15, 15, 15, 15,
+  15, 15, 15, 15, 15, 15, 15, 15,
+  15, 15, 15, 15, 15, 15, 15, 15,
+  7, 15, 15, 15, 3, 15, 15, 11,
+]
+
+// === Moves ===
+
+// What a move does besides moving one piece from one square to another.
+// A capture needs no flag of its own: it is whatever stood on dest.
+enum Special { Plain, DoublePush, EnPassant, Castle, Promotion(kind: u32#7) }
+
+type Move = (from: Square, dest: Square, special: Special)
+
+// What make changes that unmake can't work out again from the move.
+type Undo = (captured: u8, castling: u32#16, ep: Spot, halfmove: u32)
+
+// No position has more than 218 legal moves, nor 256 pseudo-legal ones.
+def max_moves = 256
+
+type MoveList = (len: u32#(max_moves + 1), moves: [max_moves]Move)
+
+func push(list: *mut MoveList, m: Move) {
+  let n = list.len
+  assert n < max_moves
+  list.moves[n] = m
+  list.len = n + 1
+}
+
+func items(list: *MoveList) -> []Move => list.moves[..list.len]
+
+// The kind a move promotes to, or 0.
+func promotion_of(m: Move) -> u32#7 => if let Promotion(kind) = m.special { kind } else { 0 }
+
+// === Attacks ===
+
+// Whether the piece on the square a step lands on is p.
+func holds(pos: *Position, spot: Spot, p: u8) -> bool => if let At(s) = spot { pos.board[s] == p } else { false }
+
+// The first piece along a ray from s, not counting s, or 0.
+func first_on_ray(pos: *Position, s: Square, d: Delta) -> u8 {
+  let at = s
+  while let At(next) = step(at, d) {
+    let p = pos.board[next]
+    return p when p != 0
+    at = next
+  }
+  return 0
+}
+
+// Whether a piece on one of the rays from s, the first one there, is one
+// of the two given.
+func slides_to(pos: *Position, s: Square, rays: []Delta, a: u8, b: u8) -> bool {
+  for d in rays {
+    let p = first_on_ray(pos, s, d)
+    return true when p == a || p == b
+  }
+  return false
+}
+
+// Whether a pawn of side `by` attacks s. A pawn takes forward, so it stands
+// one rank behind s, as that side sees it, on a file beside.
+func pawn_attacks(pos: *Position, s: Square, by: Color) -> bool {
+  let behind = if by == white { -1 } else { 1 }
+  for df in pawn_files {
+    return true when pos.holds(step(s, Delta(df, behind)), piece(by, pawn))
+  }
+  return false
+}
+
+// Whether a piece of side `by` attacks s. Each kind is looked for from s
+// outward: a knight a knight's jump away, a rook or queen at the end of a
+// file or rank, and so on.
+func attacked(pos: *Position, s: Square, by: Color) -> bool {
+  return true when pos.pawn_attacks(s, by)
+  for d in knight_steps {
+    return true when pos.holds(step(s, d), piece(by, knight))
+  }
+  for d in king_steps {
+    return true when pos.holds(step(s, d), piece(by, king))
+  }
+  let q = piece(by, queen)
+  return pos.slides_to(s, orthogonals, piece(by, rook), q) || pos.slides_to(s, diagonals, piece(by, bishop), q)
+}
+
+// Whether the side to move is in check.
+func in_check(pos: *Position) -> bool => pos.attacked(pos.kings[pos.side], other(pos.side))
+
+// === Pseudo-legal moves ===
+//
+// These are the moves each piece can make by its own rules, whether or not
+// they leave the mover's own king attacked.
+
+// Whether the side to move may land on s: it is empty or the other side's.
+func open_to(pos: *Position, s: Square) -> bool {
+  let p = pos.board[s]
+  return p == 0 || color_of(p) != pos.side
+}
+
+// A knight's or a king's moves: one step each way.
+func step_moves(pos: *Position, from: Square, steps: []Delta, list: *mut MoveList) {
+  for d in steps {
+    if let At(dest) = step(from, d) {
+      if pos.open_to(dest) { list.push(Move(from, dest, Plain)) }
+    }
+  }
+}
+
+// A bishop's, a rook's or a queen's: along each ray up to the first piece,
+// which is taken if it is the other side's.
+func slide_moves(pos: *Position, from: Square, rays: []Delta, list: *mut MoveList) {
+  for d in rays {
+    let at = from
+    while let At(dest) = step(at, d) {
+      let p = pos.board[dest]
+      if p == 0 || color_of(p) != pos.side { list.push(Move(from, dest, Plain)) }
+      break when p != 0
+      at = dest
+    }
+  }
+}
+
+data promotions: *[4]u32#7 = [queen, rook, bishop, knight]
+
+// A pawn's move to dest: four moves where it reaches the last rank.
+func pawn_move(list: *mut MoveList, from: Square, dest: Square) {
+  let r = rank_of(dest)
+  if r == 0 || r == 7 {
+    for kind in promotions { list.push(Move(from, dest, Promotion(kind))) }
+  } else {
+    list.push(Move(from, dest, Plain))
+  }
+}
+
+func pawn_moves(pos: *Position, from: Square, list: *mut MoveList) {
+  let us = pos.side
+  let ahead = if us == white { 1 } else { -1 }
+  if let At(one) = step(from, Delta(0, ahead)) {
+    if pos.board[one] == 0 {
+      list.pawn_move(from, one)
+      if relative(rank_of(from), us) == 1 {
+        if let At(two) = step(one, Delta(0, ahead)) {
+          if pos.board[two] == 0 { list.push(Move(from, two, DoublePush)) }
+        }
+      }
+    }
+  }
+  for df in pawn_files {
+    if let At(dest) = step(from, Delta(df, ahead)) {
+      let p = pos.board[dest]
+      if p != 0 {
+        if color_of(p) != us { list.pawn_move(from, dest) }
+      } elif let At(ep) = pos.ep {
+        if ep == dest { list.push(Move(from, dest, EnPassant)) }
+      }
+    }
+  }
+}
+
+func castle_moves(pos: *Position, list: *mut MoveList) {
+  let us = pos.side
+  let them = other(us)
+  for k in 2 {
+    let rule = &castle_rules[(us as u32#2) * 2 + k]
+    continue when pos.castling & rule.right == 0
+    do blocked {
+      for s in rule.between {
+        break blocked when pos.board[s] != 0
+      }
+      continue when pos.attacked(rule.king_from, them) || pos.attacked(rule.rook_dest, them)
+      list.push(Move(rule.king_from, rule.king_dest, Castle))
+    }
+  }
+}
+
+// Every pseudo-legal move of the side to move.
+func generate(pos: *Position, list: *mut MoveList) {
+  list.len = 0
+  let us = pos.side
+  for from, p in pos.board {
+    continue when p == 0 || color_of(p) != us
+    let kind = kind_of(p)
+    if kind == pawn {
+      pos.pawn_moves(from, list)
+    } elif kind == knight {
+      pos.step_moves(from, knight_steps, list)
+    } elif kind == bishop {
+      pos.slide_moves(from, diagonals, list)
+    } elif kind == rook {
+      pos.slide_moves(from, orthogonals, list)
+    } elif kind == queen {
+      pos.slide_moves(from, orthogonals, list)
+      pos.slide_moves(from, diagonals, list)
+    } else {
+      pos.step_moves(from, king_steps, list)
+      pos.castle_moves(list)
+    }
+  }
+}
+
+// === Make and unmake ===
+
+// Plays m, which must be a pseudo-legal move of the side to move, and
+// gives what unmake needs to take it back.
+func make(pos: *mut Position, m: Move) -> (undo: Undo) {
+  let us = pos.side
+  let them = other(us)
+  let mover = pos.board[m.from]
+  let captured = pos.board[m.dest]
+  undo = Undo(captured, pos.castling, pos.ep, pos.halfmove)
+  pos.ep = Nowhere
+  pos.board[m.from] = 0
+  pos.board[m.dest] = mover
+  if let EnPassant = m.special {
+    // The pawn taken stands beside the mover's start, on the file it lands on.
+    pos.board[square(file_of(m.dest), rank_of(m.from))] = 0
+  } elif let DoublePush = m.special {
+    pos.ep = At(square(file_of(m.from), (rank_of(m.from) + rank_of(m.dest)) / 2))
+  } elif let Castle = m.special {
+    let rule = castle_rule(us, m.dest)
+    pos.board[rule.rook_from] = 0
+    pos.board[rule.rook_dest] = piece(us, rook)
+  } elif let Promotion(kind) = m.special {
+    pos.board[m.dest] = piece(us, kind)
+  }
+  if kind_of(mover) == king { pos.kings[us] = m.dest }
+  // The rights of two ranged values, and-ed, are a plain u32: the last mask
+  // says again that they fit in four bits.
+  pos.castling = pos.castling & rights_kept[m.from] & rights_kept[m.dest] & 15
+  pos.halfmove = if kind_of(mover) == pawn || captured != 0 { 0 } else { pos.halfmove + 1 }
+  if us == black { pos.fullmove += 1 }
+  pos.side = them
+}
+
+// Takes back m, the last move made, with what make gave for it.
+func unmake(pos: *mut Position, m: Move, undo: Undo) {
+  let them = pos.side
+  let us = other(them)
+  pos.side = us
+  let mover = if let Promotion(_) = m.special { piece(us, pawn) } else { pos.board[m.dest] }
+  pos.board[m.from] = mover
+  pos.board[m.dest] = undo.captured
+  if let EnPassant = m.special {
+    pos.board[square(file_of(m.dest), rank_of(m.from))] = piece(them, pawn)
+  } elif let Castle = m.special {
+    let rule = castle_rule(us, m.dest)
+    pos.board[rule.rook_dest] = 0
+    pos.board[rule.rook_from] = piece(us, rook)
+  }
+  if kind_of(mover) == king { pos.kings[us] = m.from }
+  pos.castling = undo.castling
+  pos.ep = undo.ep
+  pos.halfmove = undo.halfmove
+  if us == black { pos.fullmove -= 1 }
+}
+
+// === Legal moves ===
+
+// Whether m leaves the mover's king out of check.
+func is_legal(pos: *mut Position, m: Move) -> bool {
+  let us = pos.side
+  let undo = pos.make(m)
+  let safe = !pos.attacked(pos.kings[us], other(us))
+  pos.unmake(m, undo)
+  return safe
+}
+
+// The pseudo-legal moves, before they are tried. legal_moves is done with
+// them before it returns, so one list serves every call, perft's at every
+// depth too.
+data pseudo: *mut MoveList = mut (0, [(0, 0, Plain); max_moves])
+
+// Every legal move of the side to move, in the order they are generated.
+func legal_moves(pos: *mut Position, list: *mut MoveList) {
+  pos.generate(pseudo)
+  list.len = 0
+  for m in pseudo.items() {
+    if pos.is_legal(m) { list.push(m) }
+  }
+}
+
+// === Text out ===
+
+def text_max = 4096
+
+// Bytes written one after another: FEN, moves, perft's report.
+type Writer = (len: u32#(text_max + 1), bytes: [text_max]u8)
+
+func put(w: *mut Writer, c: u8) {
+  let n = w.len
+  assert n < text_max
+  w.bytes[n] = c
+  w.len = n + 1
+}
+
+func write(w: *mut Writer, s: []u8) {
+  let start = w.len
+  let end = start + s.len
+  assert start <= end && end <= text_max
+  w.bytes[start..end] = s
+  w.len = end
+}
+
+data decimal = mut [0:u8; 20]
+
+// n in decimal. The largest u64 has 20 digits, so a count of 20 proves
+// each index, and the loop always ends at its break.
+func write_number(w: *mut Writer, n: u64) {
+  let start: u32#21 = 20
+  for k in 20 {
+    let i = 19 - k
+    decimal[i] = '0' + n % 10
+    n /= 10
+    start = i
+    break when n == 0
+  }
+  w.write(decimal[start..])
+}
+
+func written(w: *Writer) -> []u8 => w.bytes[..w.len]
+
+func write_square(w: *mut Writer, s: Square) {
+  w.put('a' + file_of(s))
+  w.put('1' + rank_of(s))
+}
+
+// A move in UCI's long algebraic form: from, dest, and the lower-case
+// letter of a promotion's piece, as "e7e8q". A castle is the king's move.
+func write_move(w: *mut Writer, m: Move) {
+  w.write_square(m.from)
+  w.write_square(m.dest)
+  if let Promotion(kind) = m.special { w.put(letters[piece(black, kind)]) }
+}
+
+// The position in FEN: the board from rank 8 down, each rank from file a,
+// runs of empty squares as a digit; then the side to move, the castling
+// rights, the en passant square and the two counters.
+func write_fen(pos: *Position, w: *mut Writer) {
+  for i in 8 {
+    let rank = 7 - i
+    let gap: u32 = 0
+    for file in 8 {
+      let p = pos.board[square(file, rank)]
+      if p == 0 {
+        gap += 1
+      } else {
+        if gap > 0 { w.write_number(gap) }
+        gap = 0
+        w.put(letters[p & 15])
+      }
+    }
+    if gap > 0 { w.write_number(gap) }
+    if rank > 0 { w.put('/') }
+  }
+  w.write(if pos.side == white { " w " } else { " b " })
+  if pos.castling == 0 {
+    w.put('-')
+  } else {
+    for k, rule in castle_rules {
+      if pos.castling & rule.right != 0 { w.put(castle_letters[k]) }
+    }
+  }
+  w.put(' ')
+  if let At(s) = pos.ep { w.write_square(s) } else { w.put('-') }
+  w.put(' ')
+  w.write_number(pos.halfmove)
+  w.put(' ')
+  w.write_number(pos.fullmove)
+}
+
+// The letter of each castling right, in the order of castle_rules.
+data castle_letters = "KQkq"
+
+// === FEN in ===
+
+enum FenError {
+  PieceLetter       // a letter on the board that names no piece
+  RankLength        // a rank of more or fewer than 8 squares
+  RankCount         // more or fewer than 8 ranks
+  SideToMove        // a side that is neither w nor b
+  CastlingField     // not -, nor some of KQkq, in that order, each once
+  EnPassantField    // not -, nor a square of the rank the last pawn to move passed over
+  Counter           // a move counter that is no number, or is past counter_max
+  Separator         // no single space after a field: one is missing
+  Trailing          // text after the last field
+  KingCount         // not one king of each side
+  PawnOnEdge        // a pawn on the first or the last rank
+  CastlingRights    // a right whose king or rook is not at home
+  EnPassantPawn     // an en passant square that no pawn can just have passed over
+  OpponentInCheck   // the side that just moved has left its king attacked
+}
+
+// What read_fen did: loaded the position, or found the text bad at a
+// byte. An error of the position, not of the text, is at the start of the
+// field it is about: 0 for the board.
+enum FenResult { Loaded, Bad(why: FenError, at: u32) }
+
+def counter_max = 999999
+
+// read_fen fills this, and copies it out only when it is whole and sound,
+// so a bad FEN leaves the position it was given as it was.
+data staging: *mut Position = mut ([0; 64], 0, 0, Nowhere, 0, 1, [0, 0])
+
+// Reads a position from FEN. The two counters may be left out, as EPD
+// leaves them, for 0 and 1.
+func read_fen(pos: *mut Position, text: []u8) -> FenResult {
+  let at: u32 = 0
+  func peek() -> u8 => text[at] ?? 0
+  func bad(why: FenError) -> FenResult => Bad(why, at)
+  // Passes the space that ends a field, or says there is none.
+  func space() -> bool {
+    return false when peek() != ' '
+    at += 1
+    return true
+  }
+  // A counter of one digit or more, or counter_max + 1, with `at` on the
+  // byte that is wrong, where there is none or it is too large.
+  func counter() -> (n: u32) {
+    n = 0
+    let digits: u32 = 0
+    while peek() >= '0' && peek() <= '9' {
+      n = n * 10 + (peek() - '0')
+      return counter_max + 1 when n > counter_max
+      digits += 1
+      at += 1
+    }
+    if digits == 0 { n = counter_max + 1 }
+  }
+
+  let p = staging
+  p.board[..] = 0
+  // The board, rank 8 first.
+  let rank: u32#8 = 7
+  let file: u32 = 0
+  loop {
+    let c = peek()
+    break when c == ' ' || c == 0
+    if c == '/' {
+      return bad(RankLength) when file != 8
+      return bad(RankCount) when rank == 0
+      rank -= 1
+      file = 0
+    } elif c >= '1' && c <= '8' {
+      file += c - '0'
+      return bad(RankLength) when file > 8
+    } else {
+      let named = piece_named(c)
+      return bad(PieceLetter) when named == 0
+      return bad(RankLength) when file >= 8
+      p.board[square(file, rank)] = named
+      file += 1
+    }
+    at += 1
+  }
+  return bad(RankLength) when file != 8
+  return bad(RankCount) when rank != 0
+  return bad(Separator) when !space()
+
+  let side_at = at
+  let side = peek()
+  if side == 'w' {
+    p.side = white
+  } elif side == 'b' {
+    p.side = black
+  } else {
+    return bad(SideToMove)
+  }
+  at += 1
+  return bad(Separator) when !space()
+
+  let castling_at = at
+  p.castling = 0
+  if peek() == '-' {
+    at += 1
+  } else {
+    for k, rule in castle_rules {
+      if peek() == castle_letters[k] {
+        p.castling = (p.castling | rule.right) & 15
+        at += 1
+      }
+    }
+    return bad(CastlingField) when p.castling == 0 || (peek() != ' ' && peek() != 0)
+  }
+  return bad(Separator) when !space()
+
+  let ep_at = at
+  if peek() == '-' {
+    p.ep = Nowhere
+    at += 1
+  } else {
+    let f = (peek() - 'a') as u32
+    return bad(EnPassantField) when f >= 8
+    at += 1
+    let passed = relative(5, p.side)
+    return bad(EnPassantField) when peek() != '1' + passed
+    p.ep = At(square(f, passed))
+    at += 1
+  }
+
+  p.halfmove = 0
+  p.fullmove = 1
+  if at < text.len {
+    return bad(Separator) when !space()
+    p.halfmove = counter()
+    return bad(Counter) when p.halfmove > counter_max
+    return bad(Separator) when !space()
+    p.fullmove = counter()
+    return bad(Counter) when p.fullmove > counter_max
+  }
+  return bad(Trailing) when at != text.len
+
+  // The text is well formed. Now, whether it is a position.
+  at = 0
+  let white_kings: u32 = 0
+  let black_kings: u32 = 0
+  for s, q in p.board {
+    let kind = kind_of(q)
+    if kind == king {
+      let c = color_of(q)
+      if c == white { white_kings += 1 } else { black_kings += 1 }
+      p.kings[c] = s
+    } elif kind == pawn {
+      let r = rank_of(s)
+      return bad(PawnOnEdge) when r == 0 || r == 7
+    }
+  }
+  return bad(KingCount) when white_kings != 1 || black_kings != 1
+
+  at = castling_at
+  for k, rule in castle_rules {
+    continue when p.castling & rule.right == 0
+    let c = (k / 2) as Color
+    return bad(CastlingRights) when p.board[rule.king_from] != piece(c, king) || p.board[rule.rook_from] != piece(c, rook)
+  }
+
+  at = ep_at
+  if let At(s) = p.ep {
+    // It stands between where the pawn started and where it is now, both
+    // counted from the side that moved it, the one not to move now.
+    let them = other(p.side)
+    let f = file_of(s)
+    return bad(EnPassantPawn) when p.board[s] != 0 || p.board[square(f, relative(1, them))] != 0 || p.board[square(f, relative(3, them))] != piece(them, pawn)
+  }
+
+  at = side_at
+  return bad(OpponentInCheck) when p.attacked(p.kings[other(p.side)], p.side)
+  pos.* = p.*
+  return Loaded
+}
+
+// === Moves as text ===
+
+// What a search for a move found: a legal move, or none by that name.
+enum Lookup { Unknown, Found(Move) }
+
+data found: *mut MoveList = mut (0, [(0, 0, Plain); max_moves])
+data name: *mut Writer = mut (0, [0; text_max])
+
+// The legal move that UCI text names, as write_move writes it.
+func find_move(pos: *mut Position, text: []u8) -> Lookup {
+  pos.legal_moves(found)
+  for m in found.items() {
+    name.len = 0
+    name.write_move(m)
+    return Found(m) when same_text(name.written(), text)
+  }
+  return Unknown
+}
+
+// Whether two texts are the same bytes. b[..a.len] is b once the lengths
+// agree, and the loop over a proves its indexes.
+func same_text(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  let same_length = b[..a.len]
+  for i, x in a {
+    return false when x != same_length[i]
+  }
+  return true
+}
+
+// Plays the legal move text names, if there is one.
+func play(pos: *mut Position, text: []u8) -> bool {
+  if let Found(m) = pos.find_move(text) {
+    pos.make(m)
+    return true
+  }
+  return false
+}
+
+// === Perft ===
+
+// Perft counts to at most this depth, with a list of moves for each.
+def max_depth = 12
+type Depth = u32#(max_depth + 1)
+
+data plies: *mut [max_depth + 1]MoveList = mut [(0, [(0, 0, Plain); max_moves]); max_depth + 1]
+
+// The number of leaves of the tree of legal moves depth plies deep. At the
+// last ply the moves are counted, not made.
+func perft(pos: *mut Position, depth: Depth) -> (nodes: u64) {
+  return 1 when depth == 0
+  let list = &plies[depth]
+  pos.legal_moves(list)
+  return list.len when depth == 1
+  nodes = 0
+  for m in list.items() {
+    let undo = pos.make(m)
+    nodes += pos.perft(depth - 1)
+    pos.unmake(m, undo)
+  }
+}
+
+// The leaves of perft, and what the moves that reach them are, as the
+// published tables count them. A castle is no capture, an en passant is
+// one, and a checkmate is also a check.
+type Tally = (nodes: u64, captures: u64, en_passant: u64, castles: u64, promotions: u64, checks: u64, checkmates: u64)
+
+func plus(a: Tally, b: Tally) -> Tally => Tally(a.nodes + b.nodes, a.captures + b.captures, a.en_passant + b.en_passant, a.castles + b.castles, a.promotions + b.promotions, a.checks + b.checks, a.checkmates + b.checkmates)
+
+func one_if(c: bool) -> u64 => if c { 1 } else { 0 }
+
+// What the move just made, m, is: called with it on the board.
+func leaf(pos: *mut Position, m: Move, undo: Undo) -> Tally {
+  let ep = if let EnPassant = m.special { true } else { false }
+  let castle = if let Castle = m.special { true } else { false }
+  let check = pos.in_check()
+  let mate = false
+  if check {
+    // plies[0] is no depth's: perft stops at 1.
+    pos.legal_moves(&plies[0])
+    mate = plies[0].len == 0
+  }
+  return Tally(1, one_if(undo.captured != 0 || ep), one_if(ep), one_if(castle), one_if(promotion_of(m) != 0), one_if(check), one_if(mate))
+}
+
+func tally(pos: *mut Position, depth: Depth) -> (t: Tally) {
+  t = Tally(0, 0, 0, 0, 0, 0, 0)
+  return Tally(1, 0, 0, 0, 0, 0, 0) when depth == 0
+  let list = &plies[depth]
+  pos.legal_moves(list)
+  for m in list.items() {
+    let undo = pos.make(m)
+    t = t.plus(if depth == 1 { pos.leaf(m, undo) } else { pos.tally(depth - 1) })
+    pos.unmake(m, undo)
+  }
+}
+
+// Perft split by the first move: a line "e2e4: 20" for each, in the order
+// generated, then "total: 400". Comparing this with another generator's
+// finds the move under which they disagree.
+func divide(pos: *mut Position, depth: Depth, w: *mut Writer) -> (total: u64) {
+  total = 0
+  return when depth == 0
+  let list = &plies[depth]
+  pos.legal_moves(list)
+  for m in list.items() {
+    let undo = pos.make(m)
+    let nodes = pos.perft(depth - 1)
+    pos.unmake(m, undo)
+    w.write_move(m)
+    w.write(": ")
+    w.write_number(nodes)
+    w.put('\n')
+    total += nodes
+  }
+  w.write("total: ")
+  w.write_number(total)
+  w.put('\n')
+}
+
+// === Hashing ===
+//
+// A position's Zobrist hash: the exclusive or of a 64-bit key for each
+// piece on its square, one for black to move, one for the castling rights
+// and one for the file of an en passant square that a pawn can take on.
+// Two positions that are one position for the repetition rule, the same
+// pieces, side, rights and captures, hash alike; an en passant square no
+// pawn can use changes no move, and so no hash.
+//
+// Key i is splitmix64's output for i: fixed, well mixed, and computed where
+// it is needed, with no table to fill first.
+
+def side_key = 1024        // keys 0 to 1023 are piece * 64 + square
+def castling_keys = 1040   // and 16 on, one for each set of rights
+def ep_keys = 1056         // and 8 on, one for each file
+
+func key(i: u32) -> u64 {
+  let x: u64 = i
+  x += 0x9e3779b97f4a7c15
+  x = (x ^ x >> 30) * 0xbf58476d1ce4e5b9
+  x = (x ^ x >> 27) * 0x94d049bb133111eb
+  return x ^ x >> 31
+}
+
+func hash_of(pos: *Position) -> (h: u64) {
+  h = 0
+  for s, p in pos.board {
+    if p != 0 { h ^= key(p as u32 * 64 + s as u32) }
+  }
+  if pos.side == black { h ^= key(side_key) }
+  h ^= key(castling_keys + pos.castling)
+  if let At(s) = pos.ep {
+    if pos.pawn_attacks(s, pos.side) { h ^= key(ep_keys + file_of(s)) }
+  }
+}
+
+// === The state of the game ===
+
+enum Status {
+  Ongoing
+  Checkmate          // the side to move is checkmated
+  Stalemate          // the side to move has no move and is not in check
+  FiftyMoves         // a hundred plies without a capture or a pawn move
+  Repetition         // the position has stood three times, with the same side to move
+  DeadPosition       // no sequence of moves can mate: too little material
+}
+
+// How many times the position has stood before: past holds the hashes of
+// the positions of the game before it, the oldest first. Only the last
+// halfmove of them can be the same, as a capture or a pawn move can't be
+// taken back, and only every other one has the same side to move.
+func times_seen(pos: *Position, past: []u64) -> (n: u32) {
+  n = 0
+  let h = pos.hash_of()
+  for i, earlier in past {
+    let plies_ago = past.len - i    // the last is 1
+    continue when plies_ago > pos.halfmove || plies_ago % 2 == 1
+    if earlier == h { n += 1 }
+  }
+}
+
+// Whether neither side can mate: bare kings, kings and one knight or
+// bishop, or kings and bishops all on squares of one color.
+func too_little_material(pos: *Position) -> bool {
+  let knights: u32 = 0
+  let dark = false     // a bishop on a dark square, as a1 is
+  let light = false
+  for s, p in pos.board {
+    let kind = kind_of(p)
+    return false when kind == pawn || kind == rook || kind == queen
+    if kind == knight {
+      knights += 1
+    } elif kind == bishop {
+      if (file_of(s) + rank_of(s)) % 2 == 0 { dark = true } else { light = true }
+    }
+  }
+  return knights == 0 && !(dark && light) || knights == 1 && !dark && !light
+}
+
+data replies: *mut MoveList = mut (0, [(0, 0, Plain); max_moves])
+
+// Whether the game is over, and how, where past holds the hashes of its
+// earlier positions (see times_seen). Mate and stalemate come before the
+// fifty-move rule and repetition, which need a move to claim them.
+func status(pos: *mut Position, past: []u64) -> Status {
+  pos.legal_moves(replies)
+  if replies.len == 0 {
+    return if pos.in_check() { Checkmate } else { Stalemate }
+  }
+  return FiftyMoves when pos.halfmove >= 100
+  return Repetition when pos.times_seen(past) >= 2
+  return DeadPosition when pos.too_little_material()
+  return Ongoing
+}
+
+// === The host's interface ===
+//
+// One game, which the host loads, plays and asks about. Text goes in as a
+// slice of memory the host has written, such as inbox, and comes out as a
+// slice of report, good until the next call.
+
+// The start of a game, laid out when compiled.
+data game: *mut Position = mut (
+  [
+    4, 2, 3, 5, 6, 3, 2, 4,
+    1, 1, 1, 1, 1, 1, 1, 1,
+    0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0,
+    9, 9, 9, 9, 9, 9, 9, 9,
+    12, 10, 11, 13, 14, 11, 10, 12,
+  ],
+  0,
+  15,
+  Nowhere,
+  0,
+  1,
+  [4, 60]
+)
+
+// The hashes of the game's positions before the one on the board, for the
+// repetition rule. A capture or a pawn move makes every earlier position
+// unreachable, so they are dropped then. A game that goes on for
+// max_history plies with neither stops recording: the fifty-move rule
+// has ended it long before.
+def max_history = 1024
+
+type History = (len: u32#(max_history + 1), hashes: [max_history]u64)
+
+data history: *mut History = mut (0, [0; max_history])
+
+data inbox = mut [0:u8; 256]
+data report: *mut Writer = mut (0, [0; text_max])
+
+// Where the host writes the text it passes in.
+export func input() -> []mut u8 => inbox
+
+// Loads a position from FEN, as a new game, or leaves the game as it was.
+export func load(fen: []u8) -> FenResult {
+  let r = game.read_fen(fen)
+  if let Loaded = r { history.len = 0 }
+  return r
+}
+
+// The game's position in FEN.
+export func fen() -> []u8 {
+  report.len = 0
+  game.write_fen(report)
+  return report.written()
+}
+
+// The legal moves, in UCI form, each followed by a space.
+export func moves() -> []u8 {
+  report.len = 0
+  game.legal_moves(found)
+  for m in found.items() {
+    report.write_move(m)
+    report.put(' ')
+  }
+  return report.written()
+}
+
+// Plays a move given in UCI form, if it is legal.
+export func move(text: []u8) -> bool {
+  let before = game.hash_of()
+  return false when !game.play(text)
+  let n = history.len
+  if game.halfmove == 0 {
+    history.len = 0
+  } elif n < max_history {
+    history.hashes[n] = before
+    history.len = n + 1
+  }
+  return true
+}
+
+export func count(depth: Depth) -> u64 => game.perft(depth)
+
+// Perft split by the first move, as divide writes it.
+export func split(depth: Depth) -> []u8 {
+  report.len = 0
+  game.divide(depth, report)
+  return report.written()
+}
+
+export func state() -> Status => game.status(history.hashes[..history.len])
+
+// === Tests ===
+//
+// One group, so that the positions and buffers the tests share are laid out
+// in the test build only.
+
+// The reference model's moves (below): squares as plain numbers.
+type RefMove = (from: u32#64, dest: u32#64, promo: u32#7)
+type RefList = (len: u32#(max_moves + 1), moves: [max_moves]RefMove)
+
+test "chess" {
+
+  data start_fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+  // The published perft positions (chessprogramming.org, "Perft Results").
+  data kiwipete = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"
+  data position3 = "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1"
+  data position4 = "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1"
+  data position4_mirrored = "r2q1rk1/pP1p2pp/Q4n2/bbp1p3/Np6/1B3NBn/pPPP1PPP/R3K2R b KQ - 0 1"
+  data position5 = "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8"
+  data position6 = "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10"
+
+  data board: *mut Position = mut ([0; 64], 0, 0, Nowhere, 0, 1, [0, 0])
+  data saved: *mut Position = mut ([0; 64], 0, 0, Nowhere, 0, 1, [0, 0])
+  data out: *mut Writer = mut (0, [0; text_max])
+  data legal: *mut MoveList = mut (0, [(0, 0, Plain); max_moves])
+
+  func loaded(r: FenResult) -> bool => if let Loaded = r { true } else { false }
+
+  // Loads text onto board, which must take it.
+  func setup(text: []u8) -> *mut Position {
+    assert loaded(board.read_fen(text))
+    return board
+  }
+
+  func fen_of(pos: *Position) -> []u8 {
+    out.len = 0
+    pos.write_fen(out)
+    return out.written()
+  }
+
+  func count_moves(text: []u8) -> u32 {
+    setup(text).legal_moves(legal)
+    return legal.len
+  }
+
+  test "perft of the published positions" {
+    test "the start" {
+      let pos = setup(start_fen)
+      assert pos.perft(0) == 1
+      assert pos.perft(1) == 20
+      assert pos.perft(2) == 400
+      assert pos.perft(3) == 8902
+      assert pos.perft(4) == 197281
+      assert pos.perft(5) == 4865609
+    }
+    test "kiwipete" {
+      let pos = setup(kiwipete)
+      assert pos.perft(1) == 48
+      assert pos.perft(2) == 2039
+      assert pos.perft(3) == 97862
+      assert pos.perft(4) == 4085603
+    }
+    test "position 3" {
+      let pos = setup(position3)
+      assert pos.perft(1) == 14
+      assert pos.perft(2) == 191
+      assert pos.perft(3) == 2812
+      assert pos.perft(4) == 43238
+      assert pos.perft(5) == 674624
+    }
+    test "position 4, and its mirror" {
+      let pos = setup(position4)
+      assert pos.perft(1) == 6
+      assert pos.perft(2) == 264
+      assert pos.perft(3) == 9467
+      assert pos.perft(4) == 422333
+      let mirror = setup(position4_mirrored)
+      assert mirror.perft(1) == 6
+      assert mirror.perft(2) == 264
+      assert mirror.perft(3) == 9467
+      assert mirror.perft(4) == 422333
+    }
+    test "position 5" {
+      let pos = setup(position5)
+      assert pos.perft(1) == 44
+      assert pos.perft(2) == 1486
+      assert pos.perft(3) == 62379
+      assert pos.perft(4) == 2103487
+    }
+    test "position 6" {
+      let pos = setup(position6)
+      assert pos.perft(1) == 46
+      assert pos.perft(2) == 2079
+      assert pos.perft(3) == 89890
+      assert pos.perft(4) == 3894594
+    }
+  }
+
+  // A tally as the published tables give it, to compare in one assert.
+  func matches(t: Tally, nodes: u64, captures: u64, en_passant: u64, castles: u64, promotions: u64, checks: u64, checkmates: u64) -> bool => t.nodes == nodes && t.captures == captures && t.en_passant == en_passant && t.castles == castles && t.promotions == promotions && t.checks == checks && t.checkmates == checkmates
+
+  test "what the leaves of perft are" {
+    test "the start" {
+      let pos = setup(start_fen)
+      assert pos.tally(0).matches(1, 0, 0, 0, 0, 0, 0)
+      assert pos.tally(1).matches(20, 0, 0, 0, 0, 0, 0)
+      assert pos.tally(2).matches(400, 0, 0, 0, 0, 0, 0)
+      assert pos.tally(3).matches(8902, 34, 0, 0, 0, 12, 0)
+      assert pos.tally(4).matches(197281, 1576, 0, 0, 0, 469, 8)
+    }
+    test "kiwipete" {
+      let pos = setup(kiwipete)
+      assert pos.tally(1).matches(48, 8, 0, 2, 0, 0, 0)
+      assert pos.tally(2).matches(2039, 351, 1, 91, 0, 3, 0)
+      assert pos.tally(3).matches(97862, 17102, 45, 3162, 0, 993, 1)
+    }
+    test "position 3" {
+      let pos = setup(position3)
+      assert pos.tally(1).matches(14, 1, 0, 0, 0, 2, 0)
+      assert pos.tally(2).matches(191, 14, 0, 0, 0, 10, 0)
+      assert pos.tally(3).matches(2812, 209, 2, 0, 0, 267, 0)
+      assert pos.tally(4).matches(43238, 3348, 123, 0, 0, 1680, 17)
+    }
+    test "position 4" {
+      let pos = setup(position4)
+      assert pos.tally(1).matches(6, 0, 0, 0, 0, 0, 0)
+      assert pos.tally(2).matches(264, 87, 0, 6, 48, 10, 0)
+      assert pos.tally(3).matches(9467, 1021, 4, 0, 120, 38, 22)
+    }
+  }
+
+  func same_spot(a: Spot, b: Spot) -> bool {
+    if let At(x) = a {
+      return if let At(y) = b { x == y } else { false }
+    }
+    return if let Nowhere = b { true } else { false }
+  }
+
+  func same_position(a: *Position, b: *Position) -> bool {
+    for s, p in a.board {
+      return false when p != b.board[s]
+    }
+    return a.side == b.side && a.castling == b.castling && same_spot(a.ep, b.ep) && a.halfmove == b.halfmove && a.fullmove == b.fullmove && a.kings[white] == b.kings[white] && a.kings[black] == b.kings[black]
+  }
+
+  func lands(spot: Spot, s: Square) -> bool => same_spot(spot, At(s))
+
+  // How many of the steps from s stay on the board.
+  func reach(s: Square, steps: []Delta) -> (n: u32) {
+    n = 0
+    for d in steps {
+      if let At(_) = step(s, d) { n += 1 }
+    }
+  }
+
+  test "squares and steps" {
+    assert square(4, 3) == 28            // e4
+    assert file_of(28) == 4 && rank_of(28) == 3
+    assert file_of(63) == 7 && rank_of(63) == 7
+    assert other(white) == black && other(black) == white
+    assert relative(1, white) == 1 && relative(1, black) == 6
+    // Off each edge, and on.
+    assert same_spot(step(0, Delta(-1, 0)), Nowhere)
+    assert same_spot(step(0, Delta(0, -1)), Nowhere)
+    assert same_spot(step(63, Delta(1, 0)), Nowhere)
+    assert same_spot(step(63, Delta(0, 1)), Nowhere)
+    assert same_spot(step(7, Delta(1, 1)), Nowhere)
+    assert lands(step(0, Delta(1, 2)), 17)
+    assert lands(step(63, Delta(-2, -1)), 53)
+    // A knight in the corner has 2 squares and in the middle 8; a king 3 and 8.
+    assert reach(0, knight_steps) == 2 && reach(27, knight_steps) == 8
+    assert reach(0, king_steps) == 3 && reach(27, king_steps) == 8
+    assert reach(0, diagonals) == 1 && reach(0, orthogonals) == 2
+    out.len = 0
+    out.write_square(0)
+    out.write_square(63)
+    out.write_square(28)
+    assert same_text(out.written(), "a1h8e4")
+  }
+
+  test "pieces and their letters" {
+    assert piece(white, pawn) == 1 && piece(black, king) == 14
+    assert kind_of(14) == king && kind_of(9) == pawn
+    assert color_of(14) == black && color_of(4) == white
+    for i, l in letters {
+      if l != '.' { assert piece_named(l) == i }
+    }
+    assert piece_named('.') == 0 && piece_named('x') == 0 && piece_named('1') == 0 && piece_named(0) == 0
+  }
+
+  test "a list of moves" {
+    data few: *mut MoveList = mut (0, [(0, 0, Plain); max_moves])
+    assert few.items().len == 0
+    few.push(Move(12, 28, DoublePush))
+    few.push(Move(52, 60, Promotion(knight)))
+    assert few.items().len == 2
+    if let m = few.items()[1] {
+      assert m.from == 52 && m.dest == 60 && promotion_of(m) == knight
+    } else {
+      assert false
+    }
+    assert promotion_of(Move(12, 28, DoublePush)) == 0
+    // The largest list fits.
+    few.len = 0
+    for _ in max_moves { few.push(Move(0, 1, Plain)) }
+    assert few.len == max_moves && few.items().len == 256
+  }
+
+  test "writing text" {
+    out.len = 0
+    out.write_number(0)
+    out.put(' ')
+    out.write_number(18446744073709551615)
+    out.put(' ')
+    out.write_number(1000)
+    out.write("")
+    assert same_text(out.written(), "0 18446744073709551615 1000")
+    out.len = 0
+    out.write_move(Move(52, 60, Promotion(knight)))
+    out.write_move(Move(4, 6, Castle))
+    out.write_move(Move(8, 24, DoublePush))
+    out.write_move(Move(11, 3, Promotion(queen)))
+    assert same_text(out.written(), "e7e8ne1g1a2a4d2d1q")
+    // The whole buffer fills, to the last byte.
+    out.len = 0
+    for _ in text_max { out.put('x') }
+    assert out.written().len == text_max
+    assert same_text("", "") && !same_text("a", "") && !same_text("ab", "ac")
+  }
+
+  test "reading FEN" {
+    test "the start is the game's first position" {
+      assert same_position(setup(start_fen), game)
+      assert board.side == white && board.castling == 15 && same_spot(board.ep, Nowhere)
+      assert board.halfmove == 0 && board.fullmove == 1
+      assert board.kings[white] == 4 && board.kings[black] == 60
+      assert board.board[0] == piece(white, rook) && board.board[59] == piece(black, queen)
+    }
+    test "published positions come back as they went in" {
+      for text in &[start_fen, kiwipete, position3, position4, position4_mirrored, position5, position6] {
+        assert same_text(fen_of(setup(text)), text)
+      }
+      let after_e4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1"
+      assert same_text(fen_of(setup(after_e4)), after_e4)
+      assert lands(board.ep, 20)
+      let largest = "7k/8/8/8/8/8/8/K7 w - - 999999 999999"
+      assert same_text(fen_of(setup(largest)), largest)
+    }
+    test "the counters may be left out" {
+      let pos = setup("r3k2r/8/8/8/8/8/8/R3K2R b Kq -")
+      assert pos.halfmove == 0 && pos.fullmove == 1 && pos.side == black
+      assert pos.castling == white_short | black_long
+      assert same_text(fen_of(pos), "r3k2r/8/8/8/8/8/8/R3K2R b Kq - 0 1")
+    }
+  }
+
+  // Whether text is refused for why, at that byte, with the board unchanged.
+  func refused(text: []u8, why: FenError, at: u32) -> bool {
+    setup(kiwipete)
+    let r = board.read_fen(text)
+    let unchanged = same_text(fen_of(board), kiwipete)
+    return unchanged && if let Bad(w, a) = r { w == why && a == at } else { false }
+  }
+
+  test "FEN errors, and where they are" {
+    test "the board" {
+      assert refused("", RankLength, 0)
+      assert refused("rnbqkbnr/ppppxppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", PieceLetter, 13)
+      assert refused("rnbqkbnr/ppppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", RankLength, 17)
+      assert refused("rnbqkbnr/ppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", RankLength, 16)
+      assert refused("rnbqkbnr/pppppppp/4p4/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", RankLength, 20)
+      assert refused("rnbqkbnr/pppppppp/9/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", PieceLetter, 18)
+      assert refused("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBN w KQkq - 0 1", RankLength, 42)
+      assert refused("rnbqkbnr/pppppppp/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", RankCount, 41)
+      assert refused("rnbqkbnr/pppppppp/8/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", RankCount, 36)
+    }
+    test "the fields after it" {
+      assert refused("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR", Separator, 43)
+      assert refused("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR  w KQkq - 0 1", SideToMove, 44)
+      assert refused("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR x KQkq - 0 1", SideToMove, 44)
+      assert refused("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w", Separator, 45)
+      assert refused("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w X - 0 1", CastlingField, 46)
+      assert refused("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w QK - 0 1", CastlingField, 47)
+      assert refused("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkqK - 0 1", CastlingField, 50)
+      assert refused("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq", Separator, 50)
+      assert refused("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq e4 0 1", EnPassantField, 52)
+      assert refused("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq i6 0 1", EnPassantField, 51)
+      assert refused("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq e 0 1", EnPassantField, 52)
+      assert refused("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -x", Separator, 52)
+      assert refused("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - x 1", Counter, 53)
+      assert refused("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0", Separator, 54)
+      assert refused("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 ", Counter, 55)
+      assert refused("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1000000", Counter, 61)
+      assert refused("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1 ", Trailing, 56)
+      assert refused("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1x", Trailing, 56)
+    }
+    test "what is no position" {
+      assert refused("8/8/8/8/8/8/8/K7 w - - 0 1", KingCount, 0)
+      assert refused("k7/8/8/8/8/8/8/K6K w - - 0 1", KingCount, 0)
+      assert refused("P3k3/8/8/8/8/8/8/4K3 w - - 0 1", PawnOnEdge, 0)
+      assert refused("4k3/8/8/8/8/8/8/p3K3 w - - 0 1", PawnOnEdge, 0)
+      assert refused("r3k2r/8/8/8/8/8/8/R3K1R1 w KQkq - 0 1", CastlingRights, 27)
+      assert refused("r3k2r/8/8/8/8/8/8/R4K1R w KQkq - 0 1", CastlingRights, 26)
+      assert refused("1r2k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", CastlingRights, 27)
+      assert refused("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", CastlingRights, 0) == false
+      assert refused("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq e3 0 1", EnPassantPawn, 51)
+      // A pawn on e4, but e3 is not empty, or e2 isn't, so it didn't just pass.
+      assert refused("4k3/8/8/8/4P3/4n3/8/4K3 b - e3 0 1", EnPassantPawn, 28)
+      assert refused("4k3/8/8/8/4P3/8/4P3/4K3 b - e3 0 1", EnPassantPawn, 28)
+      assert loaded(board.read_fen("4k3/8/8/8/4P3/8/8/4K3 b - e3 0 1"))
+      assert refused("4k3/4R3/8/8/8/8/8/4K3 w - - 0 1", OpponentInCheck, 22)
+      assert refused("8/8/8/8/8/8/3k4/4K3 w - - 0 1", OpponentInCheck, 20)
+    }
+  }
+
+  test "attacks" {
+    let pos = setup(start_fen)
+    assert pos.attacked(20, white) && pos.attacked(21, white) && !pos.attacked(20, black)
+    assert pos.attacked(44, black) && !pos.attacked(28, white) && !pos.attacked(28, black)
+    assert !pos.in_check()
+    // A slider is stopped by the first piece; a pawn takes forward only.
+    setup("4k3/8/8/8/1b6/8/3P4/4K3 w - - 0 1")
+    assert board.attacked(18, black) && board.attacked(11, black) && !board.attacked(4, black)
+    assert board.attacked(18, white) && board.attacked(20, white) && !board.attacked(2, white)
+    setup("4k3/3p4/8/8/8/8/8/4K3 w - - 0 1")
+    assert board.attacked(42, black) && board.attacked(44, black) && !board.attacked(43, black) && !board.attacked(35, black)
+    // Each kind of piece gives check.
+    assert setup("4k3/8/8/8/8/8/3p4/4K3 w - - 0 1").in_check()
+    assert setup("4k3/8/8/8/8/5n2/8/4K3 w - - 0 1").in_check()
+    assert setup("4k3/8/8/8/1b6/8/8/4K3 w - - 0 1").in_check()
+    assert setup("4k3/8/8/8/8/8/8/r3K3 w - - 0 1").in_check()
+    assert setup("4k3/8/8/8/4q3/8/8/4K3 w - - 0 1").in_check()
+    assert setup("4k3/8/8/8/8/8/8/4K3 w - - 0 1").in_check() == false
+    assert setup("4k3/8/8/8/8/8/3K4/8 b - - 0 1").in_check() == false
+  }
+
+  func has(text: []u8) -> bool => if let Found(_) = board.find_move(text) { true } else { false }
+
+  test "castling" {
+    setup("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1")
+    assert has("e1g1") && has("e1c1") && count_moves("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1") == 26
+    if let Found(m) = board.find_move("e1g1") {
+      assert if let Castle = m.special { true } else { false }
+      let undo = board.make(m)
+      assert board.board[6] == piece(white, king) && board.board[5] == piece(white, rook)
+      assert board.board[4] == 0 && board.board[7] == 0
+      assert board.kings[white] == 6 && board.castling == black_short | black_long
+      board.unmake(m, undo)
+      assert same_text(fen_of(board), "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1")
+      assert board.kings[white] == 4
+    } else {
+      assert false
+    }
+    // Black's too, both ways.
+    setup("r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1")
+    assert board.play("e8c8")
+    assert same_text(fen_of(board), "2kr3r/8/8/8/8/8/8/R3K2R w KQ - 1 2")
+    setup("r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1")
+    assert board.play("e8g8")
+    assert same_text(fen_of(board), "r4rk1/8/8/8/8/8/8/R3K2R w KQ - 1 2")
+    assert board.play("e1c1")
+    assert same_text(fen_of(board), "r4rk1/8/8/8/8/8/8/2KR3R b - - 2 2")
+    // Not without the right, nor through a piece, nor out of, through or into check.
+    setup("r3k2r/8/8/8/8/8/8/R3K2R w - - 0 1")
+    assert !has("e1g1") && !has("e1c1")
+    setup("r3k2r/8/8/8/8/8/8/RN2K1NR w KQkq - 0 1")
+    assert !has("e1g1") && !has("e1c1")
+    setup("r3k2r/8/8/8/8/8/5r2/R3K2R w KQkq - 0 1")
+    assert !has("e1g1") && has("e1c1")
+    setup("4k3/4r3/8/8/8/8/8/R3K2R w KQ - 0 1")
+    assert !has("e1g1") && !has("e1c1")
+    setup("4k1r1/8/8/8/8/8/8/R3K2R w KQ - 0 1")
+    assert !has("e1g1") && has("e1c1")
+    // The rook's square on the long side, b1, may be attacked.
+    setup("1r2k3/8/8/8/8/8/8/R3K3 w Q - 0 1")
+    assert has("e1c1")
+    // Rights end when the king or a rook moves, or a rook is taken at home.
+    setup("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1")
+    assert board.play("h1h8")
+    assert board.castling == white_long | black_long
+    assert !board.play("e8d8")        // along the rook's rank: still in check
+    assert board.play("e8e7")
+    assert board.castling == white_long
+    assert board.play("a1a2")
+    assert board.castling == 0
+  }
+
+  test "en passant" {
+    let text = "rnbqkbnr/ppp1pppp/8/8/3pP3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 3"
+    setup(text)
+    if let Found(m) = board.find_move("d4e3") {
+      assert if let EnPassant = m.special { true } else { false }
+      let undo = board.make(m)
+      assert board.board[28] == 0 && board.board[20] == piece(black, pawn) && board.board[27] == 0
+      assert undo.captured == 0 && same_spot(board.ep, Nowhere) && board.halfmove == 0
+      board.unmake(m, undo)
+      assert same_text(fen_of(board), text)
+    } else {
+      assert false
+    }
+    // Only on the move right after the double step.
+    setup("rnbqkbnr/ppp1pppp/8/8/3p4/8/PPPPPPPP/RNBQKBNR w KQkq - 0 3")
+    assert board.play("e2e4") && lands(board.ep, 20) && has("d4e3")
+    assert board.play("g8f6") && board.play("g1f3")
+    assert !has("d4e3")
+    // Not when taking it opens the king's rank to a rook.
+    setup("8/8/8/KPp4r/8/8/8/7k w - c6 0 1")
+    // The king has a4, a6 and b6 (the pawn guards b4), and the pawn b6.
+    assert !has("b5c6") && count_moves("8/8/8/KPp4r/8/8/8/7k w - c6 0 1") == 4
+    // A single step makes no en passant square.
+    setup(start_fen)
+    assert board.play("e2e3") && same_spot(board.ep, Nowhere)
+  }
+
+  test "promotion" {
+    setup("4k3/1P6/8/8/8/8/8/4K3 w - - 0 1")
+    assert count_moves("4k3/1P6/8/8/8/8/8/4K3 w - - 0 1") == 9
+    assert has("b7b8q") && has("b7b8r") && has("b7b8b") && has("b7b8n") && !has("b7b8") && !has("b7b8k")
+    // Taking as it promotes, and then taking back.
+    let text = "2r1k3/1P6/8/8/8/8/8/4K3 w - - 0 1"
+    assert count_moves(text) == 13
+    if let Found(m) = board.find_move("b7c8n") {
+      let undo = board.make(m)
+      assert board.board[58] == piece(white, knight) && board.board[49] == 0 && undo.captured == piece(black, rook)
+      assert same_text(fen_of(board), "2N1k3/8/8/8/8/8/8/4K3 b - - 0 1")
+      board.unmake(m, undo)
+      assert same_text(fen_of(board), text)
+    } else {
+      assert false
+    }
+    // Black promotes on rank 1.
+    setup("4k3/8/8/8/8/8/6p1/4K3 b - - 0 1")
+    assert board.play("g2g1q")
+    assert same_text(fen_of(board), "4k3/8/8/8/8/8/8/4K1q1 w - - 0 2")
+    assert board.in_check()
+  }
+
+  test "the counters, and playing a game" {
+    // The moves of the FEN article: 1. e4 c5 2. Nf3.
+    setup(start_fen)
+    assert board.play("e2e4")
+    assert same_text(fen_of(board), "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1")
+    assert board.play("c7c5")
+    assert same_text(fen_of(board), "rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq c6 0 2")
+    assert board.play("g1f3")
+    assert same_text(fen_of(board), "rnbqkbnr/pp1ppppp/8/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2")
+    // A king's move is followed, and moves that aren't legal change nothing.
+    assert board.play("e8e7") == false && board.play("e7e5q") == false && board.play("") == false && board.play("e2") == false
+    assert same_text(fen_of(board), "rnbqkbnr/pp1ppppp/8/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2")
+    assert board.play("d7d6") && board.play("e1e2")
+    assert board.kings[white] == 12 && board.castling == black_short | black_long
+    if let Found(_) = board.find_move("e8d7") { assert true } else { assert false }
+    if let Unknown = board.find_move("e8e6") { assert true } else { assert false }
+  }
+
+  test "making and unmaking every move gives the position back" {
+    for text in &[start_fen, kiwipete, position3, position4, position4_mirrored, position5, position6] {
+      let pos = setup(text)
+      pos.legal_moves(legal)
+      for m in legal.items() {
+        saved.* = pos.*
+        let undo = pos.make(m)
+        assert !same_position(pos, saved)
+        pos.unmake(m, undo)
+        assert same_position(pos, saved)
+      }
+    }
+  }
+
+  test "the position with the most moves" {
+    assert count_moves("R6R/3Q4/1Q4Q1/4Q3/2Q4Q/Q4Q2/pp1Q4/kBNN1KB1 w - - 0 1") == 218
+    assert count_moves("3Q4/1Q4Q1/4Q3/2Q4R/Q4Q2/3Q4/1Q4Rp/1K1BBNNk w - - 0 1") == 218
+  }
+
+  test "divide" {
+    setup(start_fen)
+    out.len = 0
+    assert board.divide(2, out) == 400
+    let expected = "b1c3: 20\nb1a3: 20\ng1h3: 20\ng1f3: 20\na2a3: 20\na2a4: 20\nb2b3: 20\nb2b4: 20\nc2c3: 20\nc2c4: 20\nd2d3: 20\nd2d4: 20\ne2e3: 20\ne2e4: 20\nf2f3: 20\nf2f4: 20\ng2g3: 20\ng2g4: 20\nh2h3: 20\nh2h4: 20\ntotal: 400\n"
+    assert same_text(out.written(), expected)
+    out.len = 0
+    assert board.divide(0, out) == 0 && out.len == 0
+    setup(position3)
+    out.len = 0
+    assert board.divide(3, out) == 2812
+  }
+
+  // The status of a position with no history before it.
+  func status_of(text: []u8) -> Status => setup(text).status(&[])
+
+  test "the state of the game" {
+    // Fool's mate.
+    assert status_of("rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3") == Checkmate
+    assert count_moves("rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3") == 0
+    assert status_of("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1") == Stalemate
+    assert status_of("4k3/8/8/8/8/8/8/R3K3 w - - 100 80") == FiftyMoves
+    assert status_of("4k3/8/8/8/8/8/8/R3K3 w - - 99 80") == Ongoing
+    // Mate on the hundredth ply is mate.
+    assert status_of("R3k3/8/4K3/8/8/8/8/8 b - - 100 80") == Checkmate
+    assert status_of("4k3/8/8/8/8/8/8/4K3 w - - 0 1") == DeadPosition
+    assert status_of("4k3/8/8/8/8/8/8/4KN2 w - - 0 1") == DeadPosition
+    assert status_of("4k3/8/8/8/8/8/8/4KB2 b - - 0 1") == DeadPosition
+    assert status_of("4kb2/8/8/8/8/8/8/2B1K3 w - - 0 1") == DeadPosition
+    assert status_of("4k1b1/8/8/8/8/8/8/2B1K3 w - - 0 1") == Ongoing
+    assert status_of("4k3/8/8/8/8/8/8/3NKN2 w - - 0 1") == Ongoing
+    assert status_of("4k3/8/8/8/8/8/8/3BKN2 w - - 0 1") == Ongoing
+    assert status_of("4k3/8/8/8/8/8/8/4KR2 w - - 0 1") == Ongoing
+    assert status_of("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1") == Ongoing
+    assert status_of("4k3/8/8/8/8/8/8/3QK3 w - - 0 1") == Ongoing
+    assert status_of(start_fen) == Ongoing
+  }
+
+  func hash_after(text: []u8, first: []u8, second: []u8, third: []u8) -> u64 {
+    let pos = setup(text)
+    assert pos.play(first) && pos.play(second) && pos.play(third)
+    return pos.hash_of()
+  }
+
+  func same_hash(a: []u8, b: []u8) -> bool {
+    let h = setup(a).hash_of()
+    return setup(b).hash_of() == h
+  }
+
+  test "hashing" {
+    test "each key is its own" {
+      for i in ep_keys + 8 {
+        for j in i {
+          assert key(i) != key(j)
+        }
+      }
+    }
+    test "one position by two paths hashes alike" {
+      let a = hash_after(start_fen, "g1f3", "g8f6", "b1c3")
+      assert a == hash_after(start_fen, "b1c3", "g8f6", "g1f3")
+      assert a != hash_after(start_fen, "b1c3", "b8c6", "g1f3")
+      assert a != setup(start_fen).hash_of()
+    }
+    test "what the hash is of" {
+      // The side to move and the rights count; the counters don't.
+      assert !same_hash("4k3/8/8/8/8/8/8/4K3 w - - 0 1", "4k3/8/8/8/8/8/8/4K3 b - - 0 1")
+      assert !same_hash("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", "r3k2r/8/8/8/8/8/8/R3K2R w Kkq - 0 1")
+      assert same_hash("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 31 40")
+      // An en passant square counts only where a pawn can take on it.
+      assert same_hash("4k3/8/8/8/4P3/8/8/4K3 b - e3 0 1", "4k3/8/8/8/4P3/8/8/4K3 b - - 0 1")
+      assert !same_hash("4k3/8/8/8/3pP3/8/8/4K3 b - e3 0 1", "4k3/8/8/8/3pP3/8/8/4K3 b - - 0 1")
+      assert !same_hash("4k3/8/8/8/3pP3/8/8/4K3 b - e3 0 1", "4k3/8/8/8/4Pp2/8/8/4K3 b - e3 0 1")
+      // A piece's key is its square's and its kind's.
+      assert !same_hash("4k3/8/8/8/8/8/8/4K2R w - - 0 1", "4k3/8/8/8/8/8/8/4K2Q w - - 0 1")
+      assert !same_hash("4k3/8/8/8/8/8/8/4K2R w - - 0 1", "4k3/8/8/8/8/8/7R/4K3 w - - 0 1")
+    }
+  }
+
+  test "repetition" {
+    data past = mut [0:u64; 16]
+    let pos = setup(start_fen)
+    let n: u32 = 0
+    // The knights go out and back twice: the start stands a third time.
+    for text in &["g1f3", "g8f6", "f3g1", "f6g8", "g1f3", "g8f6", "f3g1", "f6g8"] {
+      assert pos.status(past[..n] ?? &[]) == Ongoing
+      if let slot = &past[n] { slot.* = pos.hash_of() }
+      n += 1
+      assert pos.play(text)
+    }
+    assert pos.times_seen(past[..n] ?? &[]) == 2
+    assert pos.status(past[..n] ?? &[]) == Repetition
+    // Seen once before in the first four plies; and never across a pawn
+    // move, which the halfmove counter marks.
+    assert pos.times_seen(past[..4]) == 1
+    pos.halfmove = 3
+    assert pos.times_seen(past[..n] ?? &[]) == 0 && pos.status(past[..n] ?? &[]) == Ongoing
+  }
+
+  test "the host's interface" {
+    assert input().len == 256
+    assert same_text(fen(), start_fen)
+    let listed = moves()
+    assert listed.len == 100 && same_text(listed[..10] ?? "", "b1c3 b1a3 ")
+    assert move("f2f3") && move("e7e5") && move("g2g4") && !move("g2g4")
+    assert state() == Ongoing
+    assert move("d8h4") && state() == Checkmate && moves().len == 0
+    assert same_text(fen(), "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3")
+    // A FEN that is refused leaves the game as it was.
+    assert if let Bad(why, at) = load("8/8/8 w - - 0 1") { why == RankCount && at == 5 } else { false }
+    assert same_text(fen(), "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3")
+    // Text the host writes into the inbox.
+    inbox[..kiwipete.len] = kiwipete
+    assert loaded(load(inbox[..kiwipete.len]))
+    assert count(3) == 97862
+    let report_text = split(1)
+    assert report_text.len == 48 * 8 + 10    // 48 lines "e1g1: 1\n", and "total: 48\n"
+    assert same_text(report_text[report_text.len - 10..] ?? "", "total: 48\n")
+    // The game keeps its history: a repetition is seen, a pawn move ends it.
+    assert loaded(load(start_fen)) && history.len == 0
+    for _ in 2 {
+      assert move("b1c3") && move("b8c6") && move("c3b1") && move("c6b8")
+    }
+    assert history.len == 8 && state() == Repetition
+    assert move("e2e4") && history.len == 0 && state() == Ongoing
+  }
+
+  // === A reference model ===
+  //
+  // A second generator, as plain as can be and sharing nothing with the first
+  // but the position it reads: every pair of squares is asked whether the
+  // piece on one may go to the other, by the geometry of its kind, each move
+  // that passes is played on a copy of the board by the plainest rules, and
+  // it is kept where the mover's king, found by a search, is not then
+  // attacked by any piece of the other side. Its squares are plain numbers.
+
+  data reference: *mut RefList = mut (0, [(0, 0, 0); max_moves])
+  data trial = mut [0:u8; 64]
+  data seed = mut [0x2545f491:u32]
+  data ref_kinds: *[4]u32#7 = [5, 4, 3, 2]    // what a pawn may become
+
+  // xorshift32: the same games on every run.
+  func random() -> u32 {
+    let x = seed[0]
+    x ^= x << 13
+    x ^= x >> 17
+    x ^= x << 5
+    seed[0] = x
+    return x
+  }
+
+  func plain_board(pos: *Position) -> *[64]u8 => (&pos.board) as *[64]u8
+
+  func sign(x: i32) -> i32 => if x > 0 { 1 } elif x < 0 { -1 } else { 0 }
+
+  // Whether the squares strictly between two squares on one line are empty.
+  func ref_clear(b: *[64]u8, from: u32#64, dest: u32#64) -> bool {
+    let df = sign((dest % 8) as i32 - (from % 8) as i32)
+    let dr = sign((dest / 8) as i32 - (from / 8) as i32)
+    let at = from as i32 + dr * 8 + df
+    while at != dest as i32 {
+      return false when (b[at as u32] ?? 1) != 0
+      at += dr * 8 + df
+    }
+    return true
+  }
+
+  // Whether the piece on from attacks dest, by the geometry of its kind.
+  func ref_attacks(b: *[64]u8, from: u32#64, dest: u32#64) -> bool {
+    let p = b[from]
+    let df = (dest % 8) as i32 - (from % 8) as i32
+    let dr = (dest / 8) as i32 - (from / 8) as i32
+    let ax = abs(df)
+    let ay = abs(dr)
+    let kind = p & 7
+    if kind == pawn { return ax == 1 && dr == (if p < 8 { 1 } else { -1 }) }
+    if kind == knight { return ax * ay == 2 }
+    if kind == king { return max(ax, ay) == 1 }
+    let straight = (ax == 0 || ay == 0) && ax + ay > 0
+    let slanted = ax == ay && ax > 0
+    if kind == bishop { return slanted && ref_clear(b, from, dest) }
+    if kind == rook { return straight && ref_clear(b, from, dest) }
+    if kind == queen { return (straight || slanted) && ref_clear(b, from, dest) }
+    return false
+  }
+
+  func ref_attacked(b: *[64]u8, target: u32#64, by_black: bool) -> bool {
+    for from in 64 {
+      let p = b[from]
+      continue when p == 0 || (p >= 8) != by_black
+      return true when ref_attacks(b, from, target)
+    }
+    return false
+  }
+
+  // Whether the king on from may castle to dest, two files along its rank.
+  func ref_can_castle(pos: *Position, b: *[64]u8, from: u32#64, dest: u32#64) -> bool {
+    let black_moves = b[from] >= 8
+    let rank = from / 8
+    let short = dest % 8 == 6
+    let right: u32 = if short { 1 } else { 2 }
+    if black_moves { right *= 4 }
+    let rook_at = rank * 8 + if short { 7:u32 } else { 0 }
+    let crossed = if short { from + 1 } else { from - 1 }
+    return pos.castling & right != 0 && from % 8 == 4 && rank == (if black_moves { 7 } else { 0 }) && b[rook_at] == (if black_moves { 12 } else { 4 }) && ref_clear(b, from, rook_at) && !ref_attacked(b, from, !black_moves) && !ref_attacked(b, crossed & 63, !black_moves)
+  }
+
+  // The board after a move, played on trial: the piece moves; a pawn that
+  // moves aside onto an empty square takes the pawn beside it; a king that
+  // moves two files brings its rook; a promotion becomes its piece.
+  func ref_play(b: *[64]u8, from: u32#64, dest: u32#64, promo: u32#7) {
+    trial[..] = b[..]
+    let p = b[from]
+    let df = (dest % 8) as i32 - (from % 8) as i32
+    let rank = from / 8
+    if p & 7 == pawn && df != 0 && b[dest] == 0 { trial[rank * 8 + dest % 8] = 0 }
+    if p & 7 == king && df == 2 {
+      trial[rank * 8 + 7] = 0
+      trial[rank * 8 + 5] = p - 2
+    }
+    if p & 7 == king && df == -2 {
+      trial[rank * 8] = 0
+      trial[rank * 8 + 3] = p - 2
+    }
+    trial[from] = 0
+    trial[dest] = p
+    if promo != 0 { trial[dest] = promo + (p & 8) }
+  }
+
+  // Keeps the move where the mover's king is then safe.
+  func ref_try(b: *[64]u8, from: u32#64, dest: u32#64, promo: u32#7) {
+    let black_moves = b[from] >= 8
+    ref_play(b, from, dest, promo)
+    let own_king: u8 = if black_moves { 14 } else { 6 }
+    for s in 64 {
+      if trial[s] == own_king {
+        if !ref_attacked(trial, s, !black_moves) {
+          let n = reference.len
+          assert n < max_moves
+          reference.moves[n] = RefMove(from, dest, promo)
+          reference.len = n + 1
+        }
+        return
+      }
+    }
+  }
+
+  func ref_generate(pos: *Position) {
+    reference.len = 0
+    let b = plain_board(pos)
+    let black_moves = pos.side == black
+    let forward: i32 = if black_moves { -1 } else { 1 }
+    for from in 64 {
+      let p = b[from]
+      continue when p == 0 || (p >= 8) != black_moves
+      for dest in 64 {
+        let q = b[dest]
+        continue when q != 0 && (q >= 8) == black_moves
+        let df = (dest % 8) as i32 - (from % 8) as i32
+        let dr = (dest / 8) as i32 - (from / 8) as i32
+        let kind = p & 7
+        let ok = false
+        if kind == pawn {
+          let home = if black_moves { 6:u32 } else { 1 }
+          let over = (from as i32 + forward * 8) as u32
+          let ep = if let At(s) = pos.ep { s as u32 == dest } else { false }
+          ok = df == 0 && q == 0 && (dr == forward || dr == 2 * forward && from / 8 == home && (b[over] ?? 1) == 0) || abs(df) == 1 && dr == forward && (q != 0 || ep)
+        } elif kind == king && abs(df) == 2 && dr == 0 {
+          ok = ref_can_castle(pos, b, from, dest)
+        } else {
+          ok = ref_attacks(b, from, dest)
+        }
+        continue when !ok
+        if kind == pawn && (dest / 8 == 0 || dest / 8 == 7) {
+          for promo in ref_kinds { ref_try(b, from, dest, promo) }
+        } else {
+          ref_try(b, from, dest, 0)
+        }
+      }
+    }
+  }
+
+  // Whether the two generators give the same moves, each once, and say the
+  // same of every square's attackers.
+  func agrees(pos: *mut Position) -> bool {
+    let b = plain_board(pos)
+    for s in 64 {
+      return false when pos.attacked(s as Square, white) != ref_attacked(b, s, false)
+      return false when pos.attacked(s as Square, black) != ref_attacked(b, s, true)
+    }
+    pos.legal_moves(legal)
+    ref_generate(pos)
+    return false when legal.len != reference.len
+    for r in reference.moves[..reference.len] {
+      let times: u32 = 0
+      for m in legal.items() {
+        if m.from as u32 == r.from && m.dest as u32 == r.dest && promotion_of(m) == r.promo { times += 1 }
+      }
+      return false when times != 1
+    }
+    return true
+  }
+
+  test "the generator agrees with the reference model" {
+    test "on the published positions" {
+      for text in &[start_fen, kiwipete, position3, position4, position4_mirrored, position5, position6] {
+        assert agrees(setup(text))
+      }
+    }
+    test "on the positions they lead to" {
+      let pos = setup(kiwipete)
+      let first = &plies[2]
+      let second = &plies[1]
+      pos.legal_moves(first)
+      for m in first.items() {
+        let undo = pos.make(m)
+        pos.legal_moves(second)
+        for reply in second.items() {
+          let back = pos.make(reply)
+          assert agrees(pos)
+          pos.unmake(reply, back)
+        }
+        pos.unmake(m, undo)
+      }
+    }
+    // Random games from each position: at each ply the generators agree,
+    // the position goes out as FEN and comes back the same, and the move
+    // taken back restores it.
+    test "over random games" {
+      let positions: u32 = 0
+      for text in &[start_fen, kiwipete, position3, position4, position5, position6, "8/P1k5/K7/8/8/8/8/8 w - - 0 1", "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1"] {
+        for _ in 12 {
+          let pos = setup(text)
+          for _ in 80 {
+            assert agrees(pos)
+            positions += 1
+            // The position read back from its own FEN is the position.
+            saved.* = pos.*
+            let written = fen_of(pos)
+            assert loaded(saved.read_fen(written)) && same_position(saved, pos)
+            pos.legal_moves(legal)
+            break when legal.len == 0
+            let pick = random() % legal.len
+            if let m = legal.items()[pick] {
+              saved.* = pos.*
+              let undo = pos.make(m)
+              pos.unmake(m, undo)
+              assert same_position(pos, saved)
+              pos.make(m)
+            }
+          }
+        }
+      }
+      assert positions > 5000
+    }
+  }
+
+}

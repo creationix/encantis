@@ -1,0 +1,103 @@
+// Is an investment worth it? Net present value, internal rate of return and
+// payback period of a series of cash flows, one per period.
+//
+// These are estimates for a decision, not amounts for the books, so they are
+// computed in floating point. The NPV discounts each period's flow back to
+// today; the IRR is the rate at which the NPV is zero, found by bisection,
+// which can't diverge the way Newton's method can on an awkward series:
+// the NPV falls as the rate rises for a series that is spent first and
+// earned later, so halving a bracket around the root always closes in on it.
+
+enum Irr {
+  Rate(r: f64)
+  NoSignChange // all flows one sign: no rate makes the NPV zero
+  NotBracketed // no root between the rates searched
+}
+
+// The value today of flows[t] received at the end of period t.
+export func npv(rate: f64, flows: []f64) -> (value: f64) {
+  value = 0.0
+  let discount: f64 = 1.0
+  for f in flows {
+    value += f / discount
+    discount *= 1.0 + rate
+  }
+}
+
+// The rate at which the NPV is zero, between -99% and 1000% a period.
+export func irr(flows: []f64) -> Irr {
+  let (pos, neg) = (false, false)
+  for f in flows {
+    if f > 0.0 { pos = true }
+    if f < 0.0 { neg = true }
+  }
+  return NoSignChange when !pos || !neg
+  let lo: f64 = -0.99
+  let hi: f64 = 10.0
+  let at_lo = npv(lo, flows)
+  return NotBracketed when (at_lo > 0.0) == (npv(hi, flows) > 0.0)
+  // 60 halvings narrow 11 to well below a billionth.
+  for _ in 60 {
+    let mid = (lo + hi) / 2.0
+    let at_mid = npv(mid, flows)
+    if (at_mid > 0.0) == (at_lo > 0.0) {
+      (lo, at_lo) = (mid, at_mid)
+    } else {
+      hi = mid
+    }
+  }
+  return Rate((lo + hi) / 2.0)
+}
+
+// The periods until the flows so far add up to zero, counting a fraction of
+// the period in which they do, as if its flow came evenly; -1 if never.
+export func payback(flows: []f64) -> f64 {
+  let total: f64 = 0.0
+  for t, f in flows {
+    let before = total
+    total += f
+    if before < 0.0 && total >= 0.0 {
+      return (t - 1) to f64 + (0.0 - before) / f
+    }
+    return 0.0 when t == 0 && total >= 0.0
+  }
+  return -1.0
+}
+
+func near(a: f64, b: f64, tolerance: f64) -> bool => abs(a - b) <= tolerance
+
+data project = [-1000.0, 300.0, 400.0, 500.0]
+
+test "net present value" {
+  assert near(npv(0.0, project), 200.0, 0.000001)
+  assert near(npv(0.1, project), -21.036814, 0.000001)
+  assert near(npv(0.05, &[0.0, 105.0]), 100.0, 0.000001)
+  assert npv(0.1, &[]) == 0.0
+}
+
+test "internal rate of return" {
+  if let Rate(r) = irr(project) {
+    assert near(r, 0.088963, 0.000001)
+    assert near(npv(r, project), 0.0, 0.000001)
+  } else {
+    assert false
+  }
+  // A loan of 100 repaid as 110 a period later: 10%.
+  assert if let Rate(r) = irr(&[-100.0, 110.0]) { near(r, 0.1, 0.000000001) } else { false }
+  // Losing money has a negative rate.
+  assert if let Rate(r) = irr(&[-100.0, 50.0]) { near(r, -0.5, 0.000000001) } else { false }
+}
+
+test "no rate for flows of one sign" {
+  assert if let NoSignChange = irr(&[100.0, 50.0]) { true } else { false }
+  assert if let NoSignChange = irr(&[-100.0, 0.0]) { true } else { false }
+  assert if let NoSignChange = irr(&[]) { true } else { false }
+}
+
+test "payback" {
+  // -1000, then -700, -300, +200: paid back 0.6 of the way through period 3.
+  assert near(payback(project), 2.6, 0.000000001)
+  assert payback(&[-100.0, 50.0]) == -1.0
+  assert payback(&[-100.0, 100.0]) == 1.0
+  assert payback(&[5.0, 1.0]) == 0.0
+}

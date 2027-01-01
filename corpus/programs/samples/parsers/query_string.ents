@@ -1,0 +1,231 @@
+// URL query strings and HTML form bodies (application/x-www-form-urlencoded,
+// as the WHATWG URL standard defines it): "q=caf%C3%A9+au+lait&page=2".
+//
+// Pairs are separated by '&', a name from its value by the first '='. In
+// both, '+' is a space and %XX is the byte XX. A '%' without two hex digits
+// after it is kept as it is, as browsers keep it. Looking a name up compares
+// it decoded, one byte at a time, so it needs no buffer; only a value that
+// is asked for is decoded, into memory the caller gives.
+
+type Pair = (name: []u8, value: []u8)  // both still encoded
+
+// s split at its first c: what is before it, what is after it, and whether
+// there was a c at all (when not, head is all of s)
+func split(s: []u8, c: u8) -> (head: []u8, tail: []u8, found: bool) {
+  for i, x in s {
+    return (s[..i], s[i + 1..] ?? "", true) when x == c
+  }
+  return (s, "", false)
+}
+
+// The first pair of s, and what follows it; found is false when s has no
+// more. Empty pieces ("a=1&&b=2") are skipped, and a piece with no '=' is a
+// name with an empty value.
+export func next_pair(s: []u8) -> (pair: Pair, rest: []u8, found: bool) {
+  loop {
+    return (Pair("", ""), "", false) when s.len == 0
+    let (head: piece, tail: after) = split(s, '&')
+    s = after
+    continue when piece.len == 0
+    let (head: name, tail: value) = split(piece, '=')
+    return (Pair(name, value), s, true)
+  }
+}
+
+def not_hex = 0xff
+
+func hex_value(c: u8) -> u8 =>
+  if c >= '0' && c <= '9' { c - '0' }
+  elif c >= 'a' && c <= 'f' { c - 'a' + 10 }
+  elif c >= 'A' && c <= 'F' { c - 'A' + 10 }
+  else { not_hex }
+
+// The first decoded byte of s (which is not empty), and how many bytes of s
+// it took
+func decode_one(s: []u8) -> (byte: u8, len: u32) {
+  let c = s[0] ?? 0
+  return (' ', 1) when c == '+'
+  if c == '%' {
+    let hi = hex_value(s[1] ?? 0)
+    let lo = hex_value(s[2] ?? 0)
+    return (hi << 4 | lo, 3) when hi != not_hex && lo != not_hex
+  }
+  return (c, 1)
+}
+
+// Decodes s into out and returns its length. Decoding never lengthens
+// text, so out needs no more room than s.
+export func decode(s: []u8, out: []mut u8) -> (len: u32) {
+  assert out.len >= s.len
+  let dst = out.ptr  // at most s.len bytes are written: within out
+  len = 0
+  while s.len > 0 {
+    let (byte, taken) = decode_one(s)
+    dst[len] = byte
+    len += 1
+    s = s[taken..] ?? ""
+  }
+}
+
+// Whether encoded decodes to plain
+export func decodes_to(encoded: []u8, plain: []u8) -> bool {
+  for c in plain {
+    return false when encoded.len == 0
+    let (byte, taken) = decode_one(encoded)
+    return false when byte != c
+    encoded = encoded[taken..] ?? ""
+  }
+  return encoded.len == 0
+}
+
+// The still encoded value of the first pair called name, or none
+export func find(query: []u8, name: []u8) -> ?[]u8 {
+  loop {
+    let (pair, rest, found) = next_pair(query)
+    return none when !found
+    return pair.value when decodes_to(pair.name, name)
+    query = rest
+  }
+}
+
+// How many pairs are called name: a form sends a checkbox group as one pair
+// for each box that is ticked
+export func count(query: []u8, name: []u8) -> (n: u32) {
+  n = 0
+  loop {
+    let (pair, rest, found) = next_pair(query)
+    return when !found
+    if decodes_to(pair.name, name) { n += 1 }
+    query = rest
+  }
+}
+
+// Bytes a form sends as they are; every other byte but the space is %XX
+func is_plain(c: u8) -> bool =>
+  c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+  || c == '*' || c == '-' || c == '.' || c == '_'
+
+data upper_hex = "0123456789ABCDEF"
+
+// A query string being built, in a buffer; len counts what didn't fit too
+type Query = (buf: []mut u8, len: u32)
+
+func put(q: *mut Query, c: u8) {
+  if let p = &q.buf[q.len] { p.* = c }
+  q.len += 1
+}
+
+func put_encoded(q: *mut Query, s: []u8) {
+  for c in s {
+    if is_plain(c) {
+      q.put(c)
+    } elif c == ' ' {
+      q.put('+')
+    } else {
+      q.put('%')
+      q.put(upper_hex[c >> 4])
+      q.put(upper_hex[c & 15])
+    }
+  }
+}
+
+// Adds name=value, encoded, after a '&' unless it is the first
+export func add(q: *mut Query, name: []u8, value: []u8) {
+  if q.len > 0 { q.put('&') }
+  q.put_encoded(name)
+  q.put('=')
+  q.put_encoded(value)
+}
+
+// What q holds, or none when it didn't fit in its buffer
+export func built(q: *Query) -> ?[]u8 => q.buf[..q.len]
+
+test "query strings" {
+  data space = mut [0:u8; 128]
+  data query: *mut Query = mut (space, 0)
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  // The decoded value of name, in space; "<none>" when there's no such pair
+  func value(q: []u8, name: []u8) -> []u8 {
+    if let raw = find(q, name) {
+      return space[..decode(raw, space)] ?? ""
+    }
+    return "<none>"
+  }
+
+  test "pairs, one after another" {
+    let (pair: a, rest: r1) = next_pair("x=1&y=&z&=4")
+    assert same(a.name, "x") && same(a.value, "1")
+    let (pair: b, rest: r2) = next_pair(r1)
+    assert same(b.name, "y") && b.value.len == 0
+    let (pair: c, rest: r3) = next_pair(r2)
+    assert same(c.name, "z") && c.value.len == 0
+    let (pair: d, rest: r4) = next_pair(r3)
+    assert d.name.len == 0 && same(d.value, "4")
+    assert r4.len == 0
+    let (found: more) = next_pair(r4)
+    assert !more
+    let (found: any) = next_pair("&&&")
+    assert !any
+  }
+
+  test "a value has only its first '=' split off" {
+    assert same(value("expr=a%3Db=c", "expr"), "a=b=c")
+    assert same(value("k=v=w", "k"), "v=w")
+  }
+
+  test "plus, percent, and a percent that is no escape" {
+    assert same(value("q=caf%C3%A9+au+lait", "q"), "café au lait")
+    assert same(value("q=100%", "q"), "100%")
+    assert same(value("q=%zz%4", "q"), "%zz%4")
+    assert same(value("q=%2b%2B+", "q"), "++ ")
+  }
+
+  test "names are compared decoded" {
+    assert same(value("first+name=Ada&last%20name=Lovelace", "first name"), "Ada")
+    assert same(value("first+name=Ada&last%20name=Lovelace", "last name"), "Lovelace")
+    assert same(value("a=1&b=2", "c"), "<none>")
+    assert same(value("", "a"), "<none>")
+    assert same(value("ab=1", "a"), "<none>")
+    assert same(value("a=1&a=2", "a"), "1")  // the first wins
+  }
+
+  test "a name with no '=' is there, with no value" {
+    assert same(value("debug&x=1", "debug"), "")
+    assert find("x=1", "debug") == none
+  }
+
+  test "a repeated name" {
+    assert count("tag=a&tag=b&x=1&tag=c", "tag") == 3
+    assert count("tag=a", "x") == 0
+    assert count("", "") == 0
+  }
+
+  test "built, encoded, and read back" {
+    query.* = Query(space, 0)
+    query.add("q", "rock & roll")
+    query.add("page", "2")
+    query.add("emoji", "☃")
+    let text = built(query) ?? ""
+    assert same(text, "q=rock+%26+roll&page=2&emoji=%E2%98%83")
+    data copy = mut [0:u8; 128]
+    copy[..text.len] = text
+    let q = copy[..text.len] ?? []
+    assert same(value(q, "q"), "rock & roll")
+    assert same(value(q, "emoji"), "☃")
+  }
+
+  test "a buffer too small is none" {
+    query.* = Query(space[..4], 0)
+    query.add("name", "value")
+    assert query.len == 10
+    assert built(query) == none
+  }
+}

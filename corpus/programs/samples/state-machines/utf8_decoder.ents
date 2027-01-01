@@ -1,0 +1,152 @@
+// A UTF-8 decoder as an automaton, after Björn Höhrmann's: each byte is put
+// in one of twelve classes, and a table says where each class takes each
+// state. Nine states are enough to refuse everything UTF-8 forbids:
+// overlong forms, surrogates, code points past U+10FFFF, stray
+// continuation bytes and sequences cut short.
+//
+// It takes one byte at a time, so text that arrives in pieces (a socket, a
+// stream) decodes the same as text that arrives whole: a character split
+// across two pieces is held in the decoder between calls.
+
+type State = brand u32#9
+type Class = brand u32#12
+
+// 0 accept, 1 reject, 2 one continuation left, 3 two left, 4 after E0
+// (the next is A0..BF), 5 after ED (the next is 80..9F, no surrogates),
+// 6 three left, 7 after F0 (the next is 90..BF), 8 after F4 (the next is
+// 80..8F, nothing past U+10FFFF).
+def accept = 0 as State
+def reject = 1 as State
+
+// 0 ASCII, 1 80..8F, 2 90..9F, 3 A0..BF (the continuations, split where a
+// state takes only part of them), 4 C2..DF, 5 E0, 6 E1..EC and EE..EF,
+// 7 ED, 8 F0, 9 F1..F3, 10 F4, 11 C0, C1 and F5..FF (never in UTF-8).
+func class(b: u8) -> Class {
+  return 0 when b < 0x80
+  return 1 when b < 0x90
+  return 2 when b < 0xa0
+  return 3 when b < 0xc0
+  return 11 when b < 0xc2
+  return 4 when b < 0xe0
+  return 5 when b == 0xe0
+  return 7 when b == 0xed
+  return 6 when b < 0xf0
+  return 8 when b == 0xf0
+  return 9 when b < 0xf4
+  return 10 when b == 0xf4
+  return 11
+}
+
+data moves: *[State][Class]State = [
+  // 00 80 90 A0 C2 E0 E1 ED F0 F1 F4 bad
+  [0, 1, 1, 1, 2, 4, 3, 5, 7, 6, 8, 1],
+  [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+  [1, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1],
+  [1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1],
+  [1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1],
+  [1, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+  [1, 3, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1],
+  [1, 1, 3, 3, 1, 1, 1, 1, 1, 1, 1, 1],
+  [1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+]
+
+// The bits of a first byte that belong to the code point, by its class.
+data lead_bits: *[Class]u8 = [0x7f, 0, 0, 0, 0x1f, 0x0f, 0x0f, 0x0f, 0x07, 0x07, 0x07, 0]
+
+enum Step {
+  More          // the byte was taken; the character isn't whole yet
+  Char(u32)     // a whole character
+  Bad           // not UTF-8: the decoder starts again at the next byte
+}
+
+// The decoder is two registers: where the automaton is, and the bits of
+// the code point so far. It is a value, so a loop keeps it in locals.
+type Decoder = (state: State, code: u32)
+
+export func decoder() -> Decoder => (accept, 0)
+
+// Takes one byte: the decoder after it, and what the byte did.
+export func feed(d: Decoder, b: u8) -> (next: Decoder, step: Step) {
+  let c = class(b)
+  let code = if d.state == accept { b & lead_bits[c] } else { d.code << 6 | b & 0x3f }
+  let state = moves[d.state][c]
+  return ((state, code), Char(code)) when state == accept
+  return (decoder(), Bad) when state == reject
+  return ((state, code), More)
+}
+
+// Whether the decoder is between characters, so the text so far ended
+// where a character did.
+export func complete(d: Decoder) -> bool => d.state == accept
+
+// The characters of s, and whether all of it is UTF-8.
+export func count(s: []u8) -> (chars: u32, valid: bool) {
+  chars = 0
+  valid = true
+  let d = decoder()
+  for b in s {
+    let (next:, step:) = d.feed(b)
+    d = next
+    if let Char(_) = step {
+      chars += 1
+    } elif let Bad = step {
+      valid = false
+    }
+  }
+  valid = valid && d.complete()
+}
+
+// The first character of s, or U+FFFD, the replacement character, where
+// s doesn't begin with one.
+func first(s: []u8) -> u32 {
+  let d = decoder()
+  for b in s {
+    let (next:, step:) = d.feed(b)
+    d = next
+    if let Char(code) = step {
+      return code
+    } elif let Bad = step {
+      return 0xfffd
+    }
+  }
+  return 0xfffd
+}
+
+func is_more(step: Step) -> bool => if let More = step { true } else { false }
+
+test "characters of one to four bytes" {
+  assert first("A") == 0x41
+  assert first("é") == 0xe9
+  assert first("€") == 0x20ac
+  assert first("\xF0\x9F\x98\x80") == 0x1f600
+  assert first("\xF4\x8F\xBF\xBF") == 0x10ffff
+  let (chars:, valid:) = count("héllo, wörld €")
+  assert chars == 14 && valid
+}
+
+test "what UTF-8 forbids" {
+  assert first("\xC0\x80") == 0xfffd           // an overlong zero
+  assert first("\xE0\x80\x80") == 0xfffd       // an overlong three
+  assert first("\xED\xA0\x80") == 0xfffd       // a surrogate
+  assert first("\xF4\x90\x80\x80") == 0xfffd   // past U+10FFFF
+  assert first("\x80") == 0xfffd               // a continuation alone
+  assert first("\xFF") == 0xfffd
+  assert !count("ab\xC3").valid                // cut short at the end
+  assert !count("\xE2\x82A").valid             // cut short in the middle
+}
+
+test "a character split across two pieces" {
+  let (next: d, step: a) = decoder().feed(0xe2)
+  assert is_more(a) && !d.complete()
+  let (next: e, step: b) = d.feed(0x82)
+  assert is_more(b) && !e.complete()
+  let (next: f, step: c) = e.feed(0xac)
+  assert if let Char(code) = c { code == 0x20ac } else { false }
+  assert f.complete()
+}
+
+test "after a bad byte the decoder starts again" {
+  let (chars:, valid:) = count("a\xFFb")
+  assert chars == 2 && !valid
+  assert count("").valid && count("").chars == 0
+}

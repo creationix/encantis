@@ -1,0 +1,126 @@
+// A synthesizer can reuse a voice before an old note-off arrives.
+// A ticket identifies one occupation of a slot. Vacant slots keep the
+// free list in the same bytes that hold the playing notes.
+
+export def voices = 4
+export type Id = brand u32#voices
+type Link = u32#(voices + 1)
+export type Ticket = (id: Id, serial: u32)
+
+export enum Slot {
+  Vacant(next: Link, serial: u32)
+  Playing(serial: u32, pitch: u8, gain: u8)
+  Retired
+}
+
+export enum Start {
+  Started(ticket: Ticket)
+  Busy
+}
+
+export type Bank = (head: Link, slots: *mut [Id]Slot)
+
+// Only for a fresh bank, before any tickets have escaped. The sentinel
+// is one past the last slot, so all four slot numbers are usable.
+export func init(bank: *mut Bank) {
+  for id, &slot in bank.slots {
+    slot.* = Vacant(id as u32#voices + 1, 0)
+  }
+  bank.head = 0
+}
+
+export func start(bank: *mut Bank, pitch: u8, gain: u8) -> Start {
+  let i = bank.head
+  return Busy when i >= voices
+  let id = i as Id
+  let slot = &bank.slots[id]
+  if let Vacant(next, serial) = slot.* {
+    bank.head = next
+    slot.* = Playing(serial, pitch, gain)
+    return Started(Ticket(id, serial))
+  }
+  // Only a broken free list can lead here.
+  assert false
+  return Busy
+}
+
+export func stop(bank: *mut Bank, ticket: Ticket) -> bool {
+  let slot = &bank.slots[ticket.id]
+  if let Playing(serial, _, _) = slot.* {
+    return false when serial != ticket.serial
+    if serial == 0xffffffff {
+      // Never let an ancient ticket come back to life after wraparound.
+      slot.* = Retired
+    } else {
+      slot.* = Vacant(bank.head, serial + 1)
+      bank.head = ticket.id as u32#voices
+    }
+    return true
+  }
+  return false
+}
+
+// Simultaneous notes on the same pitch add, even if one is silent.
+export func level(bank: *Bank, key: u8) -> (sum: u32) {
+  sum = 0
+  for slot in bank.slots {
+    if let Playing(_, pitch, gain) = slot {
+      if pitch == key { sum += gain }
+    }
+  }
+}
+
+test "voice allocation" {
+  data table: *mut [Id]Slot = mut [Retired; voices]
+  data synth = mut Bank(voices, table)
+
+  func play(pitch: u8, gain: u8) -> Ticket {
+    if let Started(t) = synth.start(pitch, gain) { return t }
+    assert false
+    return Ticket(0, 0)
+  }
+
+  func full() -> bool {
+    if let Busy = synth.start(100, 1) { return true }
+    return false
+  }
+
+  test "a delayed release cannot silence the next note" {
+    synth.init()
+    let old = play(60, 200)
+    let held = play(60, 120)
+    assert synth.level(60) == 320
+    assert synth.stop(old)
+    assert !synth.stop(old)
+    let fresh = play(61, 0)
+    assert old.id == fresh.id && old.serial != fresh.serial
+    assert !synth.stop(old)
+    assert synth.level(60) == 120
+    assert synth.stop(fresh) && synth.stop(held)
+  }
+
+  test "a full chord loses nothing and gaps reopen in LIFO order" {
+    synth.init()
+    let a = play(48, 5)
+    play(52, 6)
+    let c = play(55, 7)
+    play(59, 8)
+    assert full()
+    assert synth.level(48) == 5 && synth.level(59) == 8
+    assert synth.stop(a) && synth.stop(c)
+    assert play(70, 9).id == c.id
+    assert play(71, 10).id == a.id
+    assert full() && synth.level(52) == 6
+  }
+
+  test "the last generation retires its slot" {
+    synth.init()
+    table[0] = Vacant(1, 0xffffffff)
+    let last = play(64, 2)
+    assert synth.stop(last)
+    assert !synth.stop(last)
+    for _ in voices - 1 { play(65, 1) }
+    assert full() && synth.level(65) == voices - 1
+    assert synth.level(64) == 0
+  }
+}

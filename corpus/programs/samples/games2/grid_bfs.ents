@@ -1,0 +1,194 @@
+// Breadth-first search on a tile map: the distance from a start tile to
+// every tile it can reach, and the shortest path to one of them.
+//
+// This is the pathfinder a roguelike wants when every step costs the same:
+// one pass fills a distance field, and then any number of monsters can walk
+// downhill on it toward the player, or a path can be read back from any
+// goal. Moves are the four directions; `#` is a wall.
+//
+// A tile is its index, y * map_w + x, a u32#cells: every read of the map,
+// the field and the queue is proven in range, and none is checked.
+
+def map_w = 12
+def map_h = 8
+def cells = map_w * map_h
+
+type Map = *[map_h]*[map_w]u8
+
+data level: Map = [
+  "############",
+  "#....#.....#",
+  "#.##.#.###.#",
+  "#.#..#...#.#",
+  "#.#.####.#.#",
+  "#.#......#.#",
+  "#...##.#...#",
+  "############",
+]
+
+// A map with a room the rest can't reach.
+data islands: Map = [
+  "############",
+  "#....#.....#",
+  "#....#.###.#",
+  "######.#.#.#",
+  "#......#.#.#",
+  "#.######.#.#",
+  "#..........#",
+  "############",
+]
+
+def unreached = 0xffff
+
+data dist = mut [unreached:u16; cells]
+data queue: *mut [cells]u32#cells = mut [0; cells]
+
+func tile(x: u32#map_w, y: u32#map_h) -> u32#cells => y * map_w + x
+
+func open(m: Map, t: u32#cells) -> bool => m[t / map_w][t % map_w] != '#'
+
+// The neighbour of t in direction d (0 up, 1 right, 2 down, 3 left), or t
+// itself at the edge of the map.
+func step(t: u32#cells, d: u32#4) -> u32#cells {
+  let x = t % map_w
+  let y = t / map_w
+  if d == 0 && y > 0 { return tile(x, y - 1) }
+  if d == 1 && x < map_w - 1 { return tile(x + 1, y) }
+  if d == 2 && y < map_h - 1 { return tile(x, y + 1) }
+  if d == 3 && x > 0 { return tile(x - 1, y) }
+  return t
+}
+
+// Fills `dist` with the steps from start to each tile, unreached where
+// there's no way. Returns how many tiles were reached, start included.
+export func flood(m: Map, start: u32#cells) -> (reached: u32) {
+  dist[..] = unreached
+  reached = 0
+  return when !open(m, start)
+  dist[start] = 0
+  queue[0] = start
+  let tail: u32 = 1
+  // Each tile is queued once, so the queue never holds more than cells.
+  for head in cells {
+    break when head >= tail
+    let t = queue[head]
+    let d = dist[t] + 1
+    for dir in 4 {
+      let n = step(t, dir)
+      continue when dist[n] != unreached || !open(m, n)
+      dist[n] = d
+      assert tail < cells       // each tile is queued once at most
+      queue[tail] = n
+      tail += 1
+    }
+  }
+  reached = tail
+}
+
+// The path from the start of the last flood to goal, written into out from
+// the first step to goal itself, and its length. 0 where goal is
+// unreached, or where out is too short for the path.
+export func path_to(goal: u32#cells, out: []mut u32) -> u32 {
+  let len: u32 = dist[goal]
+  return 0 when len == unreached || len > out.len
+  let at: u32#cells = goal
+  // Walk downhill from goal: each step back is a neighbour one closer.
+  for i in len {
+    if let slot = &out[len - 1 - i] { slot.* = at }
+    for dir in 4 {
+      let n = step(at, dir)
+      if dist[n] + 1 == dist[at] {
+        at = n
+        break
+      }
+    }
+  }
+  return len
+}
+
+// The direction a monster at t takes to close in on the start of the last
+// flood, or 4 where it is there or can't reach it.
+export func toward(t: u32#cells) -> u32#5 {
+  let best: u32#5 = 4
+  let here = dist[t]
+  for dir in 4 {
+    let n = step(t, dir)
+    if dist[n] < here {
+      here = dist[n]
+      best = dir
+    }
+  }
+  return best
+}
+
+// Whether two tiles are next to each other (four ways).
+func adjacent(a: u32, b: u32) -> bool {
+  let (ax, ay, bx, by) = (a % map_w, a / map_w, b % map_w, b / map_w)
+  let dx = if ax > bx { ax - bx } else { bx - ax }
+  let dy = if ay > by { ay - by } else { by - ay }
+  return dx + dy == 1
+}
+
+test "distances" {
+  let start = tile(1, 1)
+  assert flood(level, start) == 39          // every open tile
+  assert dist[start] == 0
+  assert dist[tile(2, 1)] == 1
+  assert dist[tile(0, 0)] == unreached      // a wall
+  assert dist[tile(3, 5)] == 8              // two ways, both 8
+  // Along the top to x = 4, down to row 5, along it and round the wall at
+  // x = 9 by the bottom row.
+  assert dist[tile(10, 6)] == 16
+  assert dist[tile(10, 1)] == 21             // on up the right-hand column
+}
+
+test "a path, step by step" {
+  data out = mut [0:u32; 32]
+  flood(level, tile(1, 1))
+  let goal = tile(10, 6)
+  let n = path_to(goal, out)
+  assert n == 16
+  assert out[15] == goal
+  assert adjacent(tile(1, 1), out[0])
+  for i in n - 1 {
+    let (a, b) = (out[i] ?? 0, out[i + 1] ?? 0)
+    assert adjacent(a, b)
+    assert open(level, a % cells)
+  }
+}
+
+test "a path that doesn't fit, and none to the start" {
+  data short = mut [0:u32; 4]
+  flood(level, tile(1, 1))
+  assert path_to(tile(10, 6), short) == 0
+  assert path_to(tile(1, 1), short) == 0
+  assert path_to(tile(2, 1), short) == 1 && short[0] == tile(2, 1)
+}
+
+test "a room that can't be reached" {
+  let n = flood(islands, tile(1, 1))
+  assert n == 8
+  assert dist[tile(6, 4)] == unreached
+  data out = mut [0:u32; 32]
+  assert path_to(tile(6, 4), out) == 0
+  assert toward(tile(6, 4)) == 4
+}
+
+test "starting in a wall reaches nothing" {
+  assert flood(level, tile(0, 0)) == 0
+  assert dist[tile(1, 1)] == unreached
+}
+
+test "monsters walk downhill" {
+  flood(level, tile(1, 1))
+  let at: u32#cells = tile(10, 6)
+  let steps: u32 = 0
+  loop {
+    let d = toward(at)
+    break when d == 4
+    at = step(at, d % 4)
+    steps += 1
+  }
+  assert at == tile(1, 1)
+  assert steps == 16
+}

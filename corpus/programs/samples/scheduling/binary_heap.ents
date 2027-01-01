@@ -1,0 +1,161 @@
+// A binary heap of at most n elements: the priority queue under most
+// schedulers. The capacity is in the type, so the heap never grows and every
+// slot it touches is proven in range; `before(a, b)` says a comes out first,
+// so one definition serves min-heaps, max-heaps and heaps of records.
+//
+//   data slots = mut [0:u32; 16]
+//   data q: *mut Heap(16, u32) = mut (0, slots)
+//   q.push(7, less)
+//   let top = q.pop(less)
+
+export func Heap(comptime n: u32, comptime T: type) -> type => (len: u32#(n + 1), items: *mut [n]T)
+
+// Adds x, moving it up past every parent it comes before. False, with
+// nothing changed, when the heap is full.
+export func push(comptime n: u32, comptime T: type, h: *mut Heap(n, T), x: T, comptime before: (T, T) -> bool) -> bool {
+  let i = h.len
+  return false when i >= n
+  h.len = i + 1
+  let at: u32#n = i
+  while at > 0 {
+    let parent = (at - 1) / 2
+    let p = h.items[parent]
+    break when !before(x, p)
+    h.items[at] = p
+    at = parent
+  }
+  h.items[at] = x
+  return true
+}
+
+// The element that comes out next, left in place. Traps when the heap is empty.
+export func peek(comptime n: u32, comptime T: type, h: *Heap(n, T)) -> T {
+  assert h.len > 0
+  return h.items[0]
+}
+
+// Takes out the element that comes first. Traps when the heap is empty.
+export func pop(comptime n: u32, comptime T: type, h: *mut Heap(n, T), comptime before: (T, T) -> bool) -> (top: T) {
+  assert h.len > 0
+  top = h.items[0]
+  let last = (h.len - 1) as u32#n
+  h.len = last
+  return when last == 0
+  // Move the old last element down from the root, into the hole each
+  // promoted child leaves, until neither child comes before it.
+  let x = h.items[last]
+  let at: u32#n = 0
+  loop {
+    let child = at * 2 + 1
+    break when child >= last
+    let c: u32#n = child
+    let right = child + 1
+    if right < last && before(h.items[right], h.items[c]) {
+      c = right
+    }
+    break when !before(h.items[c], x)
+    h.items[at] = h.items[c]
+    at = c
+  }
+  h.items[at] = x
+}
+
+// Empties it.
+export func clear(comptime n: u32, comptime T: type, h: *mut Heap(n, T)) {
+  h.len = 0
+}
+
+func less(a: u32, b: u32) -> bool => a < b
+
+func greater(a: u32, b: u32) -> bool => a > b
+
+test "a min-heap gives its elements back in order" {
+  data slots = mut [0:u32; 8]
+  data q: *mut Heap(8, u32) = mut (0, slots)
+  for x in &[5:u32, 3, 8, 1, 9, 2, 7] {
+    assert q.push(x, less)
+  }
+  assert q.len == 7
+  assert q.peek() == 1
+  let prev: u32 = 0
+  for _ in 7 {
+    let x = q.pop(less)
+    assert x >= prev
+    prev = x
+  }
+  assert prev == 9
+  assert q.len == 0
+}
+
+test "the same storage as a max-heap" {
+  data slots = mut [0:u32; 4]
+  data q: *mut Heap(4, u32) = mut (0, slots)
+  assert q.push(10, greater)
+  assert q.push(40, greater)
+  assert q.push(20, greater)
+  assert q.push(30, greater)
+  assert !q.push(50, greater)         // full: nothing changes
+  assert q.len == 4
+  assert q.pop(greater) == 40
+  assert q.pop(greater) == 30
+  assert q.push(35, greater)
+  assert q.pop(greater) == 35
+  assert q.pop(greater) == 20
+  assert q.pop(greater) == 10
+  q.clear()
+  assert q.len == 0
+}
+
+test "equal priorities and a heap of one" {
+  data slots = mut [0:u32; 1]
+  data one: *mut Heap(1, u32) = mut (0, slots)
+  assert one.push(4, less)
+  assert !one.push(1, less)
+  assert one.pop(less) == 4
+  assert one.push(6, less)
+  assert one.peek() == 6
+
+  data more = mut [0:u32; 6]
+  data q: *mut Heap(6, u32) = mut (0, more)
+  for x in &[2:u32, 2, 1, 2, 1, 1] {
+    assert q.push(x, less)
+  }
+  for want in &[1:u32, 1, 1, 2, 2, 2] {
+    assert q.pop(less) == want
+  }
+}
+
+// A heap of records: the job with the earliest deadline first, and of two
+// with one deadline, the one queued first (its sequence number).
+type Job = (deadline: u32, seq: u32, id: u8)
+
+func sooner(a: Job, b: Job) -> bool => a.deadline < b.deadline || a.deadline == b.deadline && a.seq < b.seq
+
+test "records, with ties broken by arrival" {
+  data slots = mut [Job(0, 0, 0); 8]
+  data q: *mut Heap(8, Job) = mut (0, slots)
+  q.push(Job(30, 0, 'a'), sooner)
+  q.push(Job(10, 1, 'b'), sooner)
+  q.push(Job(30, 2, 'c'), sooner)
+  q.push(Job(10, 3, 'd'), sooner)
+  q.push(Job(20, 4, 'e'), sooner)
+  for id in "bdeac" {
+    assert q.pop(sooner).id == id
+  }
+}
+
+test "a heap sorts: many pushes and pops in a random order" {
+  data slots = mut [0:u32; 64]
+  data q: *mut Heap(64, u32) = mut (0, slots)
+  let seed: u32 = 12345
+  for _ in 64 {
+    seed = seed * 1103515245 + 12345
+    assert q.push(seed >> 16, less)
+  }
+  let prev: u32 = 0
+  for _ in 64 {
+    let x = q.pop(less)
+    assert x >= prev
+    prev = x
+  }
+}

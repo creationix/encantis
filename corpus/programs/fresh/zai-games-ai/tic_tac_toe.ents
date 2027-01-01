@@ -1,0 +1,245 @@
+// Tic-tac-toe on bitboards, played perfectly by a negamax search with
+// alpha-beta pruning.
+//
+// A position is two 9-bit masks, one per player, and whose turn it is: bit c
+// is the cell c, numbered 0 to 8 along the rows. The eight lines of three are
+// masks too, so a win is one and-mask compared for equality, and the search
+// walks the free cells by peeling the lowest bit off their mask: each step is
+// a shift and a count of trailing zeros, never a loop that asks each of the
+// nine cells whether it is free.
+//
+// A Cell and a Player are brands: each is a u32 in wasm, but no plain number
+// stands for either, and a cell is never given where a player is wanted. The
+// search hands a cell out at the one place a number becomes one, with as.
+//
+// Scores are for the player to move: win - depth for a win in depth plies, so
+// a faster win scores higher; depth - win for a loss; 0 for a draw.
+
+type Cell = brand u32#9
+type Player = brand u32#2
+
+// Bit c is a stone of that player in cell c; turn is who moves next.
+type Board = (x: u32, o: u32, turn: Player)
+
+enum Outcome { Won(p: Player), Draw, Open }
+
+def all_cells = 0b111111111
+def win = 10
+
+data line_masks: *[8]u32 = [
+  0b000000111:u32, 0b000111000, 0b111000000,    // the rows
+  0b001001001, 0b010010010, 0b100100100,         // the columns
+  0b100010001, 0b001010100,                      // the diagonals
+]
+
+// Where render writes the nine letters a host shows.
+data text = mut [0:u8; 9]
+
+func other(p: Player) -> Player => ((p as u32) ^ 1) as Player
+
+// The stones of p on b.
+func stones(b: Board, p: Player) -> u32 => if p == 0 { b.x } else { b.o }
+
+// Whether m holds a whole line.
+func full(m: u32) -> bool {
+  for line in line_masks {
+    return true when m & line == line
+  }
+  return false
+}
+
+// The free cells of b, one bit each.
+func free(b: Board) -> u32 => all_cells & ~(b.x | b.o)
+
+// b after the player to move takes c.
+func place(b: Board, c: Cell) -> Board {
+  let bit = 1:u32 << (c as u32)
+  return if b.turn == 0 { Board(b.x | bit, b.o, 1) } else { Board(b.x, b.o | bit, 0) }
+}
+
+// Who has won, or whether the board is full or still open. Only the player
+// who just moved can have won.
+func outcome(b: Board) -> Outcome {
+  return Won(other(b.turn)) when stones(b, other(b.turn)).full()
+  return Draw when b.free() == 0
+  return Open
+}
+
+// Whether the game has ended.
+func over(b: Board) -> bool => if let Open = b.outcome() { false } else { true }
+
+// How many positions the last search looked at.
+global nodes: u32 = 0
+
+// The score of b for the player to move, by negamax: each reply position is
+// searched for the other player and its score negated. alpha and beta bound
+// what the two players can already count on: once a reply shows that the
+// mover can score at least beta, the other replies are not looked at, since
+// the other player would never have allowed this position to be reached.
+func search(b: Board, depth: i32, alpha: i32, beta: i32) -> (best: i32) {
+  nodes += 1
+  let result = b.outcome()
+  if let Won = result {
+    return depth - win
+  }
+  if let Draw = result {
+    return 0
+  }
+  best = -win - 1
+  let rest = b.free()
+  while rest != 0 {
+    let bit = rest & -rest              // the lowest free cell
+    rest ^= bit
+    let score = -search(b.place(ctz(bit) as Cell), depth + 1, -beta, -alpha)
+    best = max(best, score)
+    alpha = max(alpha, score)
+    break when alpha >= beta
+  }
+}
+
+// The score of b, exactly.
+func value(b: Board) -> i32 => search(b, 0, -win - 1, win)
+
+// The best move for the player to move and its score: the lowest cell among
+// those that score highest. The root keeps its best score so far as alpha, so
+// a move that cannot beat it is cut off, and such a move never scores higher.
+func best_move(b: Board) -> (cell: Cell, score: i32) {
+  assert !b.over()
+  cell = 0
+  score = -win - 1
+  let rest = b.free()
+  while rest != 0 {
+    let bit = rest & -rest
+    rest ^= bit
+    let candidate = ctz(bit) as Cell
+    let found = -search(b.place(candidate), 1, -win - 1, -score)
+    if found > score {
+      score = found
+      cell = candidate
+    }
+  }
+}
+
+// The board nine letters long, X, O and anything else for empty. X is to move
+// when the counts are even.
+func from_text(s: []u8) -> Board {
+  let (x, o):(u32, u32) = (0, 0)
+  for c in 9 {
+    let ch = s[c] ?? '.'
+    let bit = 1:u32 << c
+    if ch == 'X' || ch == 'x' { x |= bit }
+    if ch == 'O' || ch == 'o' { o |= bit }
+  }
+  return Board(x, o, if popcnt(x) == popcnt(o) { 0 } else { 1 })
+}
+
+// The board as nine letters, X, O and a dot, in a cell the host reads.
+func render(b: Board) -> []u8 {
+  for c in 9 {
+    let bit = 1:u32 << c
+    text[c] = if b.x & bit != 0 { 'X' } elif b.o & bit != 0 { 'O' } else { '.' }
+  }
+  return text
+}
+
+// Whether two strings hold the same bytes.
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  let other = b[..a.len]
+  for i, c in a {
+    return false when c != other[i]
+  }
+  return true
+}
+
+// How many legal games can be played from b, each counted once.
+func games(b: Board) -> (count: u32) {
+  if b.over() {
+    return 1
+  }
+  count = 0
+  let rest = b.free()
+  while rest != 0 {
+    let bit = rest & -rest
+    rest ^= bit
+    count += games(b.place(ctz(bit) as Cell))
+  }
+}
+
+test "a line is three bits of one mask" {
+  assert full(0b111) && full(0b111000) && full(0b001001001)
+  assert full(0b100010001) && full(0b001010100)
+  assert !full(0) && !full(0b010101010) && !full(0b110011)
+}
+
+test "a board is open, won or drawn" {
+  let open = Board(0b011, 0b110000, 1)
+  assert if let Open = open.outcome() { true } else { false }
+  assert !open.over() && open.free() == 0b111001100
+  let won = Board(0b111, 0b110000, 1)
+  assert if let Won(p) = won.outcome() { p == 0 } else { false }
+  assert won.over()
+  let draw = from_text("XXOOOXXXO")
+  assert if let Draw = draw.outcome() { true } else { false }
+  assert draw.free() == 0
+}
+
+test "text round-trips, and whose turn it is follows from the counts" {
+  let b = from_text("X.O..X...")
+  assert b.x == 0b100001 && b.o == 0b100 && b.turn == 1    // X has moved twice: O's turn
+  assert same(b.render(), "X.O..X...")
+  let after = b.place(1)
+  assert after.turn == 0 && same(after.render(), "XOO..X...")
+  assert from_text("XOX......").turn == 1    // X moved last, so it is O's turn
+  assert from_text("XXOOE....").x == 0b11    // an unknown letter is an empty cell
+}
+
+test "the search takes a win and blocks a loss" {
+  let (take, score) = Board(0b011, 0b110000, 0).best_move()
+  assert take == 2 && score == win - 1
+  let (block, lost) = Board(0b001, 0b110000, 0).best_move()
+  assert block == 3 && lost == 0
+}
+
+test "a corner fork wins, and only an edge stops it" {
+  // X in both corners of the main diagonal and O in the centre: O to move.
+  let edge = Board(0b100000001, 0b010000, 1)
+  let (reply, score) = edge.best_move()
+  assert reply == 1 && score == 0          // the lowest edge; every edge draws
+  // O answered with a corner instead, and X forks it with the third corner.
+  let (fork, quick) = Board(0b100000001, 0b010100, 0).best_move()
+  assert fork == 6 && quick == win - 3
+  assert Board(0b100000001, 0b010100, 0).value() == win - 3
+}
+
+test "perfect play from the empty board is a draw" {
+  let (cell, score) = Board(0, 0, 0).best_move()
+  assert score == 0 && cell == 0
+  assert Board(0, 0, 0).value() == 0
+  assert Board(0b100000001, 0b010000, 1).value() == 0    // the corner position is drawn too
+}
+
+test "alpha-beta looks at fewer positions than the whole tree" {
+  let empty = Board(0, 0, 0)
+  nodes = 0
+  assert empty.value() == 0
+  let pruned = nodes
+  func tree(b: Board) -> u32 {
+    return 1 when b.over()
+    let total: u32 = 1
+    let rest = b.free()
+    while rest != 0 {
+      let bit = rest & -rest
+      rest ^= bit
+      total += tree(b.place(ctz(bit) as Cell))
+    }
+    return total
+  }
+  assert pruned < tree(empty)
+  assert pruned > 0
+}
+
+test "the game tree holds 255168 games" {
+  assert Board(0, 0, 0).games() == 255168
+  assert Board(0b111, 0, 1).games() == 1
+}

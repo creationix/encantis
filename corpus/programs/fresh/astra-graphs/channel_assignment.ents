@@ -1,0 +1,97 @@
+// Match transmitters to distinct channels in preference order. An on-air
+// station can be moved if it frees a channel for a less flexible one.
+// A failed request leaves the entire previous assignment intact.
+type Channel = brand u32#16
+type Station = (name: []u8, choices: []Channel)
+type Board = [Channel]?*Station
+
+// A board borrows the station records. Keep them and their lists alive
+// for as long as they are assigned.
+enum Reply {
+  Assigned(channel: Channel)
+  AlreadyOn(channel: Channel)
+  Busy(channels: u32)
+}
+
+inline func mask(c: Channel) -> u32 => 1:u32 << (c as u32)
+
+export func request(board: *mut Board, station: *Station) -> Reply {
+  for c, occupant in board {
+    return AlreadyOn(c) when occupant == station
+  }
+
+  let seen: u32 = 0
+  func place(who: *Station) -> Reply {
+    for c in who.choices {
+      continue when seen & mask(c) != 0
+      seen |= mask(c)
+      if let other = board[c] {
+        if let Busy(_) = place(other) { continue }
+      }
+      // Only write on the way back from an empty channel. No failed
+      // branch needs cleanup, even in a cycle of preferences.
+      board[c] = who
+      return Assigned(c)
+    }
+    // The exhausted channels cannot take one more station.
+    return Busy(seen)
+  }
+  return place(station)
+}
+
+data silent = Station("off air", &[])
+
+export func label(board: *Board, c: Channel) -> []u8 => (board[c] ?? silent).name
+
+export func release(board: *mut Board, station: *Station) -> bool {
+  for &slot in board {
+    if slot.* == station {
+      slot.* = none
+      return true
+    }
+  }
+  return false
+}
+
+test "transmitters" {
+  data board: *mut Board = mut [none; 16]
+  data local = Station("local", &[0, 1])
+  data news = Station("news", &[1, 2])
+  data traffic = Station("traffic", &[0])
+  data weather = Station("weather", &[1, 0, 1])
+
+  test "an alternating path moves two incumbents" {
+    board[..] = none
+    board.request(local)
+    board.request(news)
+    if let Assigned(c) = board.request(traffic) {
+      assert c == 0
+    } else { assert false }
+    assert board[0] == traffic && board[1] == local && board[2] == news
+    if let AlreadyOn(c) = board.request(local) {
+      assert c == 1
+    } else { assert false }
+    assert board.label(2).len == 4 && board.label(15).len == 7
+  }
+
+  test "a failed search reports the crowded subset" {
+    board[..] = none
+    board.request(traffic)
+    board.request(local)
+    if let Busy(channels) = board.request(weather) {
+      assert channels == 3 && popcnt(channels) == 2
+    } else { assert false }
+    assert board[0] == traffic && board[1] == local
+    assert board.release(traffic) && !board.release(traffic)
+    board.request(weather)
+    assert board[0] == local && board[1] == weather
+  }
+
+  test "no supported channels" {
+    board[..] = none
+    if let Busy(channels) = board.request(silent) {
+      assert channels == 0
+    } else { assert false }
+    assert !board.release(silent)
+  }
+}

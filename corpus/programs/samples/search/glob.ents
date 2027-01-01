@@ -1,0 +1,224 @@
+// Shell-style glob matching.
+//
+//   *       any run of bytes, empty too
+//   ?       any one byte
+//   [abc]   one byte of the set; [a-z] a range; [!abc] or [^abc] any other
+//   \x      the byte x itself, so \* is a star
+//
+// A pattern is read one token at a time as it is matched, with no compiled
+// form. The matcher keeps one place to go back to, the last star: when the
+// rest fails to match, that star takes one more byte and the rest is tried
+// again. Going back further can't help, as a later star can take anything
+// an earlier one could, so the match is O(n * m) at worst, with no
+// recursion.
+//
+// glob_path matches paths a segment at a time: there * and ? never match a
+// '/', and a segment that is just ** matches any number of whole segments.
+
+enum Token {
+  Literal(u8)
+  One                            // ?
+  Star                           // *
+  Class(members: []u8, negated: bool)
+}
+
+// The token pattern starts with, and the bytes after it. pattern is not
+// empty. A [ with no ] to close it is a literal [.
+func next_token(pattern: []u8) -> (tok: Token, rest: []u8) {
+  let c = pattern[0] ?? 0
+  let after = pattern[1..] ?? ""
+  if c == '*' {
+    return (Star, after)
+  } elif c == '?' {
+    return (One, after)
+  } elif c == '\\' {
+    if let escaped = after[0] {
+      return (Literal(escaped), after[1..] ?? "")
+    }
+    return (Literal('\\'), after)
+  } elif c == '[' {
+    let first = after[0] ?? 0
+    let negated = first == '!' || first == '^'
+    let body = if negated { after[1..] ?? "" } else { after }
+    // A ] first in the set is one of its bytes, not its end.
+    for i, b in body {
+      if b == ']' && i > 0 {
+        return (Class(body[..i], negated), body[i + 1..] ?? "")
+      }
+    }
+  }
+  return (Literal(c), after)
+}
+
+// Whether c is in a class's members: its bytes, and ranges written a-z.
+func in_set(members: []u8, c: u8) -> bool {
+  let i: u32 = 0
+  while i < members.len {
+    let lo = members[i]
+    let dash = members[i + 1] ?? 0
+    if dash == '-' {
+      if let hi = members[i + 2] {
+        return true when c >= lo && c <= hi
+        i += 3
+        continue
+      }
+    }
+    return true when c == lo
+    i += 1
+  }
+  return false
+}
+
+// Whether a token that takes one byte takes c. Star takes any.
+func takes(tok: Token, c: u8) -> bool => if let Literal(l) = tok {
+  l == c
+} elif let One = tok {
+  true
+} elif let Star = tok {
+  true
+} elif let Class(members:, negated:) = tok {
+  in_set(members, c) != negated
+}
+
+// Whether the whole of name matches the whole of pattern.
+export func glob(pattern: []u8, name: []u8) -> bool {
+  let p = pattern
+  let n = name
+  // Where to go back to: the pattern after the last star, and the name at
+  // the byte that star would take next.
+  let star_rest: ?[]u8 = none
+  let star_name: []u8 = ""
+  loop {
+    if p.len > 0 {
+      let (tok:, rest:) = next_token(p)
+      if let Star = tok {
+        star_rest = rest
+        star_name = n
+        p = rest
+        continue
+      }
+      if let c = n[0] {
+        if takes(tok, c) {
+          p = rest
+          n = n[1..] ?? ""
+          continue
+        }
+      }
+    } elif n.len == 0 {
+      return true
+    }
+    // A mismatch, or pattern used up before the name: the last star takes
+    // one more byte, if there is one to take.
+    if let back = star_rest {
+      return false when star_name.len == 0
+      star_name = star_name[1..] ?? ""
+      p = back
+      n = star_name
+    } else {
+      return false
+    }
+  }
+}
+
+// The segment s starts with, up to its first '/', and what follows that '/'.
+func segment(s: []u8) -> (head: []u8, rest: []u8, more: bool) {
+  for i, c in s {
+    return (s[..i], s[i + 1..] ?? "", true) when c == '/'
+  }
+  return (s, "", false)
+}
+
+func is_globstar(s: []u8) -> bool => s.len == 2 && s[0] == '*' && s[1] == '*'
+
+// Whether path matches pattern, segment by segment: * and ? stay in a
+// segment, and a ** segment matches no segments or any number of them.
+export func glob_path(pattern: []u8, path: []u8) -> bool {
+  let (head: ph, rest: pr, more: pmore) = segment(pattern)
+  if is_globstar(ph) {
+    return true when !pmore                 // a final ** takes all there is
+    // Try the rest of the pattern at each '/' boundary of the path.
+    let p = path
+    loop {
+      return true when glob_path(pr, p)
+      let (rest: next, more:) = segment(p)
+      return false when !more
+      p = next
+    }
+  }
+  let (head: nh, rest: nr, more: nmore) = segment(path)
+  return false when !glob(ph, nh)
+  return pmore == nmore && (!pmore || glob_path(pr, nr))
+}
+
+test "literals and ?" {
+  assert glob("hello", "hello")
+  assert !glob("hello", "hell")
+  assert !glob("hell", "hello")
+  assert glob("h?llo", "hallo")
+  assert !glob("h?llo", "hllo")
+  assert glob("", "")
+  assert !glob("", "a")
+  assert !glob("?", "")
+}
+
+test "stars" {
+  assert glob("*", "")
+  assert glob("*", "anything")
+  assert glob("*.txt", "notes.txt")
+  assert !glob("*.txt", "notes.txt.bak")
+  assert glob("a*b*c", "aXXbYYc")
+  assert glob("a*b*c", "abc")
+  assert !glob("a*b*c", "acb")
+  assert glob("*a*a*a", "aaaa")
+  assert glob("**x", "abx")
+  assert !glob("a*", "ba")
+  // The last star goes back: the first b is not the one that ends the match.
+  assert glob("*bc", "abcbc")
+  assert glob("a*?", "ab")
+  assert !glob("a*?", "a")
+}
+
+test "classes" {
+  assert glob("[abc]", "b")
+  assert !glob("[abc]", "d")
+  assert glob("[a-z]x", "qx")
+  assert !glob("[a-z]x", "Qx")
+  assert glob("[!a-z]", "Q")
+  assert glob("[^0-9]", "x")
+  assert !glob("[!a-z]", "q")
+  assert glob("[]]", "]")
+  assert glob("[a-]", "-")
+  assert glob("file[0-9][0-9].log", "file42.log")
+  assert !glob("file[0-9][0-9].log", "file4.log")
+  assert glob("[ab", "[ab")                // no ], so a literal [
+}
+
+test "escapes" {
+  assert glob("\\*", "*")
+  assert !glob("\\*", "x")
+  assert glob("what\\?", "what?")
+  assert glob("a\\", "a\\")
+}
+
+test "the tokens of a pattern" {
+  let (tok:, rest:) = next_token("[!x-z]rest")
+  assert if let Class(members:, negated:) = tok { negated && members.len == 3 } else { false }
+  assert rest.len == 4
+  let (tok: t2) = next_token("\\[")
+  assert if let Literal(c) = t2 { c == '[' } else { false }
+}
+
+test "paths" {
+  assert glob_path("src/*.ents", "src/main.ents")
+  assert !glob_path("src/*.ents", "src/lib/main.ents")
+  assert !glob_path("*", "a/b")
+  assert glob_path("src/**/*.ents", "src/main.ents")
+  assert glob_path("src/**/*.ents", "src/a/b/c/main.ents")
+  assert !glob_path("src/**/*.ents", "lib/a/main.ents")
+  assert glob_path("**", "any/path/at/all")
+  assert glob_path("docs/**", "docs/a/b")
+  assert glob_path("**/test_?.ents", "a/b/test_1.ents")
+  assert !glob_path("**/test_?.ents", "a/b/test_12.ents")
+  assert !glob_path("a/b", "a")
+  assert !glob_path("a", "a/b")
+}

@@ -1,0 +1,180 @@
+// A hex map for a wargame, in axial coordinates (q, r): q runs along a row,
+// r down-right, and the third cube coordinate is s = -q - r. In cube form
+// the distance between two hexes is the largest of the three differences,
+// and the six neighbours are the six unit steps, which is why hex games
+// store axial and think in cubes.
+//
+// The map is stored as a rhombus of `size` by `size` hexes, q and r from 0
+// to size - 1, one byte a hex for its terrain's movement cost (0 for
+// impassable). reachable() is how far a unit with a movement budget can
+// go: Dijkstra's algorithm, in its simplest form, since budgets are small.
+
+type Hex = (q: i32, r: i32)
+
+def size = 8
+def hexes = size * size
+
+// The six directions, clockwise from east.
+data directions: *[6]Hex = [Hex(1, 0), Hex(1, -1), Hex(0, -1), Hex(-1, 0), Hex(-1, 1), Hex(0, 1)]
+
+func add(a: Hex, b: Hex) -> Hex => Hex(a.q + b.q, a.r + b.r)
+
+func scale(a: Hex, k: i32) -> Hex => Hex(a.q * k, a.r * k)
+
+export func distance(a: Hex, b: Hex) -> u32 {
+  let dq = a.q - b.q
+  let dr = a.r - b.r
+  return max(abs(dq), max(abs(dr), abs(dq + dr))) as u32
+}
+
+export func neighbour(h: Hex, d: u32#6) -> Hex => h.add(directions[d])
+
+// Where a hex is stored, and whether it is on the map at all. (An optional
+// is for pointers and slices; a number says "none" beside itself.)
+func slot(h: Hex) -> (at: u32#hexes, on: bool) {
+  on = h.q >= 0 && h.r >= 0 && h.q < size && h.r < size
+  at = (h.r as u32 % size) * size + h.q as u32 % size
+}
+
+// The hexes at exactly distance n from centre, walked round the ring,
+// written into out. Gives how many: 6 * n, or 1 for n = 0, or 0 where out
+// is too short. Hexes off the map are included: the caller clips.
+export func ring(centre: Hex, n: u32, out: []mut Hex) -> (count: u32) {
+  count = 0
+  if n == 0 {
+    if let first = &out[0] {
+      first.* = centre
+      count = 1
+    }
+    return
+  }
+  return when out.len < 6 * n
+  // Start n steps out to the south-west, then walk n steps in each of the
+  // six directions in turn.
+  let h = centre.add(directions[4].scale(n as i32))
+  for d in 6 {
+    for _ in n {
+      if let slot = &out[count] { slot.* = h }
+      count += 1
+      h = h.neighbour(d)
+    }
+  }
+}
+
+data terrain = mut [1:u8; hexes]       // movement cost, 0 impassable
+data cost = mut [0xff:u8; hexes]       // the least cost found to each hex
+def unreached = 0xff
+
+// Fills `cost` with the least movement to reach each hex from start
+// within budget (unreached otherwise), and gives how many hexes that is.
+export func reachable(start: Hex, budget: u8) -> (n: u32) {
+  cost[..] = unreached
+  n = 0
+  let (s, on) = slot(start)
+  return when !on
+  cost[s] = 0
+  // Relax every hex until nothing improves: with budgets of a few moves
+  // this takes a few sweeps, and needs no queue.
+  let changed = true
+  while changed {
+    changed = false
+    for i in hexes {
+      let c = cost[i]
+      continue when c == unreached
+      let h = Hex((i % size) as i32, (i / size) as i32)
+      for d in 6 {
+        let (j, inside) = slot(h.neighbour(d))
+        let step = terrain[j]
+        let through = c as u32 + step
+        if inside && step != 0 && through <= budget && through < cost[j] {
+          cost[j] = through as u8
+          changed = true
+        }
+      }
+    }
+  }
+  for c in cost {
+    if c != unreached { n += 1 }
+  }
+}
+
+test "distances" {
+  let o = Hex(3, 3)
+  assert distance(o, o) == 0
+  for d in 6 {
+    assert distance(o, o.neighbour(d)) == 1
+  }
+  assert distance(Hex(0, 0), Hex(3, 0)) == 3
+  assert distance(Hex(0, 0), Hex(3, -3)) == 3
+  assert distance(Hex(0, 0), Hex(2, 2)) == 4
+  assert distance(Hex(-2, 5), Hex(1, 1)) == distance(Hex(1, 1), Hex(-2, 5))
+}
+
+test "opposite directions cancel" {
+  for d in 3 {
+    let a = directions[d]
+    let b = directions[d + 3]
+    assert a.q + b.q == 0 && a.r + b.r == 0
+  }
+}
+
+test "rings" {
+  data out = mut [Hex(0, 0); 24]
+  let centre = Hex(3, 3)
+  assert ring(centre, 0, out) == 1
+  assert out[0].q == 3 && out[0].r == 3
+  for n in 4 {
+    let k = ring(centre, n + 1, out)
+    assert k == 6 * (n + 1)
+    for i in k {
+      let h = out[i] ?? Hex(0, 0)
+      assert distance(centre, h) == n + 1
+    }
+  }
+  assert ring(centre, 5, out) == 0      // 30 won't fit in 24
+}
+
+test "a ring is a closed walk" {
+  data out = mut [Hex(0, 0); 12]
+  let k = ring(Hex(0, 0), 2, out)
+  for i in k {
+    let a = out[i] ?? Hex(0, 0)
+    let b = out[(i + 1) % k] ?? Hex(0, 0)
+    assert distance(a, b) == 1
+  }
+}
+
+test "reach on open ground is a hexagon" {
+  terrain[..] = 1
+  // 1 + 6 + 12 hexes within 2 moves.
+  assert reachable(Hex(3, 3), 2) == 19
+  assert cost[3 * size + 3] == 0
+  assert cost[3 * size + 5] == 2
+  assert cost[3 * size + 6] == unreached
+}
+
+test "the edge of the map and rough ground cut reach short" {
+  terrain[..] = 1
+  // From a corner, only the hexes on the map count: (0,0) (1,0) (0,1) at
+  // most 1 away, and (2,0) (1,1) (0,2) at 2. (-1, 2) and such are off.
+  assert reachable(Hex(0, 0), 2) == 6
+  // A river of impassable hexes down column q = 4.
+  for r in size {
+    terrain[r * size + 4] = 0
+  }
+  terrain[4 * size + 2] = 3               // a hill at (2, 4), next to (3, 3)
+  reachable(Hex(3, 3), 3)
+  assert cost[4 * size + 2] == 3           // the hill takes all three
+  assert cost[5 * size + 1] == 3           // behind it, reached round it
+  // Nothing across the river is reached.
+  for r in size {
+    for k in size - 4 {
+      assert cost[r * size + 4 + k] == unreached
+    }
+  }
+}
+
+test "starting off the map reaches nothing" {
+  assert reachable(Hex(-1, 0), 5) == 0
+  assert reachable(Hex(0, size), 5) == 0
+}

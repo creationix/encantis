@@ -1,0 +1,161 @@
+// Random variates for simulations: a PCG32 generator and the distributions
+// a queueing or arrival model draws from. Exponential gaps between arrivals
+// need a natural logarithm, and wasm has none, so `ln` is written here:
+// the exponent of the float gives the powers of two, and a short atanh
+// series gives the rest.
+//
+// The generator lives in memory, where the caller keeps it, so that several
+// independent streams (arrivals, service times) can run side by side.
+
+type Pcg = (state: u64, inc: u64)
+
+def multiplier = 6364136223846793005:u64
+def ln2 = 0.6931471805599453
+
+// A generator seeded as the PCG reference seeds one: `stream` picks one of
+// 2^63 sequences, and the same seed and stream give the same numbers.
+func seed(r: *mut Pcg, initial: u64, stream: u64) {
+  r.state = 0
+  r.inc = (stream << 1) | 1
+  r.next()
+  r.state += initial
+  r.next()
+}
+
+// The next 32 random bits: an LCG step, with a xorshift and a rotation of
+// the old state as the output.
+func next(r: *mut Pcg) -> u32 {
+  let old = r.state
+  r.state = old * multiplier + r.inc
+  let xorshifted = (((old >> 18) ^ old) >> 27) to u32
+  let rot = (old >> 59) to u32
+  return xorshifted >>> rot
+}
+
+// A number in [0, 1), with the 53 bits a double holds.
+func uniform(r: *mut Pcg) -> f64 {
+  let hi = r.next() as u64 >> 5
+  let lo = r.next() as u64 >> 6
+  return ((hi << 26) | lo) to f64 * (1.0 / 9007199254740992.0)
+}
+
+// A whole number below n, without the bias of a plain `%`: draws that fall
+// in the short last stretch of the u32 range are thrown back.
+func below(r: *mut Pcg, n: u32) -> u32 {
+  assert n > 0
+  let threshold = (0 - n) % n
+  loop {
+    let x = r.next()
+    return x % n when x >= threshold
+  }
+}
+
+// The natural logarithm of a positive x.
+func ln(x: f64) -> f64 {
+  assert x > 0.0
+  let bits = x asbits u64
+  let e = ((bits >> 52) & 0x7ff) as i64 - 1023
+  // m is x with its exponent set to 0, so in [1, 2); above sqrt 2 it is
+  // halved, so that it is near 1, where the series is quick.
+  let m = ((bits & 0x000fffffffffffff) | 0x3ff0000000000000) asbits f64
+  if m > 1.4142135623730951 {
+    m *= 0.5
+    e += 1
+  }
+  // ln m = 2 atanh(s), s = (m - 1) / (m + 1), and |s| < 0.172
+  let s = (m - 1.0) / (m + 1.0)
+  let s2 = s * s
+  let term = s
+  let sum = 0.0
+  for k in 12 {
+    sum += term / (2 * k + 1) to f64
+    term *= s2
+  }
+  return e to f64 * ln2 + 2.0 * sum
+}
+
+// The time to the next event of a Poisson process that has `rate` events
+// per unit of time: -ln(U) / rate, with U in (0, 1].
+func exponential(r: *mut Pcg, rate: f64) -> f64 => -ln(1.0 - r.uniform()) / rate
+
+// A Bernoulli trial: true with probability p.
+func chance(r: *mut Pcg, p: f64) -> bool => r.uniform() < p
+
+func near(a: f64, b: f64, tolerance: f64) -> bool => abs(a - b) <= tolerance
+
+test "random variates" {
+  data gen = mut Pcg(0, 0)
+
+  test "the reference's first outputs for seed 42, stream 54" {
+    gen.seed(42, 54)
+    assert gen.next() == 0xa15c02b7
+    assert gen.next() == 0x7b47f409
+    assert gen.next() == 0xba1d3330
+    assert gen.next() == 0x83d2f293
+  }
+
+  test "the same seed gives the same numbers, another stream others" {
+    gen.seed(7, 1)
+    let a = gen.next()
+    gen.seed(7, 1)
+    assert gen.next() == a
+    gen.seed(7, 2)
+    assert gen.next() != a
+  }
+
+  test "uniform stays in [0, 1) and averages a half" {
+    gen.seed(1, 1)
+    let sum = 0.0
+    for _ in 10000 {
+      let u = gen.uniform()
+      assert u >= 0.0 && u < 1.0
+      sum += u
+    }
+    assert near(sum / 10000.0, 0.5, 0.01)
+  }
+
+  test "below covers each value and nothing past n" {
+    data hits = mut [0:u32; 6]
+    gen.seed(3, 3)
+    for _ in 6000 {
+      let k = gen.below(6)
+      assert k < 6
+      hits[k % 6] += 1
+    }
+    for h in hits {
+      assert h > 900 && h < 1100
+    }
+    assert gen.below(1) == 0
+  }
+
+  test "ln matches known values" {
+    assert ln(1.0) == 0.0
+    assert near(ln(2.0), ln2, 1.0e-15)
+    assert near(ln(10.0), 2.302585092994046, 1.0e-14)
+    assert near(ln(0.001), -6.907755278982137, 1.0e-13)
+    assert near(ln(1.0e300), 690.7755278982137, 1.0e-10)
+    assert near(ln(1.4142135623730951), 0.34657359027997264, 1.0e-15)
+  }
+
+  test "exponential gaps average one over the rate" {
+    gen.seed(11, 5)
+    let total = 0.0
+    for _ in 20000 {
+      let gap = gen.exponential(4.0)
+      assert gap >= 0.0
+      total += gap
+    }
+    assert near(total / 20000.0, 0.25, 0.01)
+  }
+
+  test "a chance of 0 never happens, of 1 always" {
+    gen.seed(5, 9)
+    let heads: u32 = 0
+    for _ in 1000 {
+      assert !gen.chance(0.0)
+      assert gen.chance(1.0)
+      if gen.chance(0.3) { heads += 1 }
+    }
+    assert heads > 250 && heads < 350
+  }
+}

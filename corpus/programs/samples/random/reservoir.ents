@@ -1,0 +1,164 @@
+// Sampling without replacement: k items chosen uniformly, all k-subsets
+// equally likely.
+//
+// Reservoir sampling (Vitter's Algorithm R) takes items one at a time from a
+// stream whose length nobody knows in advance. The first k fill the
+// reservoir; the i-th after that replaces a random one of them with
+// probability k / i. At any moment the reservoir is a uniform sample of
+// everything seen so far, in O(k) memory.
+//
+// Floyd's algorithm picks k distinct numbers below n with exactly k draws
+// and no retries, where drawing and rejecting repeats would slow down as k
+// nears n. For each j from n - k up to n - 1 it draws t at or below j, and
+// takes t, or j itself when t is already taken: j is new at that point, as
+// nothing above j - 1 has been taken yet.
+
+type Rng = (state: u64)
+
+// splitmix64, truncated to 32 bits.
+func next(g: *mut Rng) -> u32 {
+  g.state += 0x9e3779b97f4a7c15
+  let z = g.state
+  z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+  z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+  return ((z ^ (z >> 31)) >> 32) to u32
+}
+
+// Below bound, unbiased. bound is at least 1.
+func below(g: *mut Rng, bound: u32) -> u32 {
+  let threshold = (0 - bound) % bound
+  loop {
+    let r = g.next()
+    return r % bound when r >= threshold
+  }
+}
+
+// A sample of k of the u32s offered, and how many have been offered.
+func Reservoir(comptime k: u32) -> type => (seen: u32, items: [k]u32)
+
+func offer(comptime k: u32, r: *mut Reservoir(k), x: u32, g: *mut Rng) {
+  r.seen += 1
+  if r.seen <= k {
+    if let slot = &r.items[r.seen - 1] { slot.* = x }
+  } else {
+    // A draw below seen lands in the reservoir k times in seen.
+    let j = g.below(r.seen)
+    if j < k { r.items[j] = x }
+  }
+}
+
+// The sample so far: fewer than k while fewer have been offered.
+func kept(comptime k: u32, r: *Reservoir(k)) -> []u32 => r.items[..min(r.seen, k)]
+
+// A set of numbers below 32 * words, one bit each.
+func has(bits: []u32, i: u32) -> bool => ((bits[i / 32] ?? 0) >> (i % 32)) & 1 != 0
+
+func put(bits: []mut u32, i: u32) {
+  if let w = &bits[i / 32] {
+    w.* |= 1:u32 << (i % 32)
+  }
+}
+
+// Floyd's algorithm: k distinct numbers below n into out, in the order
+// drawn, marking them in taken, which has room for n bits and is cleared
+// first. Returns how many it wrote: min(k, n, out.len).
+func choose(n: u32, out: []mut u32, taken: []mut u32, g: *mut Rng) -> (count: u32) {
+  taken[..] = 0
+  let k = min(out.len, n)
+  count = 0
+  for i in k {
+    let j = n - k + i
+    let t = g.below(j + 1)
+    let pick = if has(taken, t) { j } else { t }
+    put(taken, pick)
+    if let slot = &out[count] { slot.* = pick }
+    count += 1
+  }
+}
+
+test "sampling" {
+  data g = mut Rng(12345)
+
+  test "the reservoir fills, then holds k of the stream" {
+    data r: *mut Reservoir(3) = mut (0, [0; 3])
+    r.offer(10, g)
+    r.offer(20, g)
+    assert r.kept().len == 2
+    assert r.items[0] == 10 && r.items[1] == 20
+    for i in 100 {
+      r.offer(100 + i, g)
+    }
+    assert r.seen == 102
+    assert r.kept().len == 3
+    // The offers were all different, so the three kept are too, and each
+    // is one that was offered.
+    let a = r.items[0]
+    let b = r.items[1]
+    let c = r.items[2]
+    assert a != b && b != c && a != c
+    for x in r.kept() {
+      assert x == 10 || x == 20 || (x >= 100 && x < 200)
+    }
+  }
+
+  test "each item of the stream is kept about k / n of the time" {
+    data hits = mut [0:u32; 10]
+    data r: *mut Reservoir(2) = mut (0, [0; 2])
+    for _ in 5000 {
+      r.seen = 0
+      for i in 10 {
+        r.offer(i, g)
+      }
+      for x in r.kept() {
+        if let h = &hits[x] { h.* += 1 }
+      }
+    }
+    // 2 of 10, 5000 times: about 1000 each.
+    for h in hits {
+      assert h > 880 && h < 1120
+    }
+  }
+
+  data taken = mut [0:u32; 4]
+  data out = mut [0:u32; 8]
+
+  test "Floyd's algorithm gives k distinct numbers below n" {
+    for _ in 50 {
+      let count = choose(100, out, taken, g)
+      assert count == 8
+      let marked: u32 = 0
+      for w in taken { marked += popcnt(w) }
+      assert marked == 8
+      for x in out {
+        assert x < 100 && has(taken, x)
+      }
+    }
+  }
+
+  test "asking for all of them gives all of them" {
+    let count = choose(8, out, taken, g)
+    assert count == 8
+    assert taken[0] == 0xff
+  }
+
+  test "k is at most n, and n of 0 gives nothing" {
+    assert choose(3, out, taken, g) == 3
+    assert taken[0] == 0b111
+    assert choose(0, out, taken, g) == 0
+    assert choose(50, out[..0], taken, g) == 0
+  }
+
+  test "every number is equally likely to be chosen" {
+    data hits = mut [0:u32; 16]
+    for _ in 4000 {
+      let count = choose(16, out[..4], taken, g)
+      for x in out[..count] ?? out[..0] {
+        if let h = &hits[x] { h.* += 1 }
+      }
+    }
+    // 4 of 16, 4000 times: about 1000 each.
+    for h in hits {
+      assert h > 880 && h < 1120
+    }
+  }
+}

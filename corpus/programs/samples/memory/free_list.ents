@@ -1,0 +1,201 @@
+// A free-list heap in the style of K&R's malloc. Free blocks form a list kept
+// in address order, so a freed block finds its neighbours as it is put back
+// and merges with them: the heap never splits into slivers that sum to
+// enough but fit nothing.
+//
+// Every block, free or in use, starts with an 8-byte header. size counts the
+// whole block, header included, and is a multiple of 8, so every payload is
+// 8-byte aligned. next is the following free block, and is only read while
+// the block is free.
+
+type Block = (size: u32, next: ?*mut Block)
+
+def header = sizeof(Block)
+def smallest = 16                      // a header and 8 bytes: a split leaves no less
+
+data heap = mut [0:u8; 16384]
+global free_list: ?*mut Block = none
+global ready = false
+
+func payload(b: *mut Block) -> [*]mut u8 => (b as [*]mut u8) + header
+
+func block_of(p: [*]mut u8) -> *mut Block => (p - header) as *mut Block
+
+// The address just past a block.
+func end_of(b: *Block) -> u32 => (b as u32) + b.size
+
+// Makes the whole heap one free block, the first time it is used.
+func init() {
+  return when ready
+  let all = heap as *mut Block
+  all.* = Block(heap.len, none)
+  free_list = all
+  ready = true
+}
+
+// n bytes, 8-byte aligned, or none when no free block holds them. The first
+// free block large enough is used, and split when what is left can stand as
+// a block of its own.
+func malloc(n: u32) -> ?[*]mut u8 {
+  init()
+  return none when n > heap.len - header
+  let need = max((n + header + 7) & ~7:u32, smallest)
+  let prev: ?*mut Block = none
+  let at = free_list
+  while let b = at {
+    if b.size >= need {
+      let taken: *mut Block = b
+      let rest: ?*mut Block = b.next
+      if b.size - need >= smallest {
+        // Keep the front, hand out the back: the list's links don't move.
+        let tail = ((b as [*]mut u8) + (b.size - need)) as *mut Block
+        tail.size = need
+        b.size -= need
+        taken = tail
+        rest = b
+      }
+      if rest != b {
+        if let p = prev { p.next = rest } else { free_list = rest }
+      }
+      return payload(taken)
+    }
+    prev = b
+    at = b.next
+  }
+  return none
+}
+
+// Gives a block back, merging it with a free block right before or right
+// after it.
+func free(p: ?[*]mut u8) {
+  if let q = p {
+    let b = block_of(q)
+    // The free blocks around b: before ends at or below b, after starts past it.
+    let before: ?*mut Block = none
+    let after = free_list
+    while let a = after {
+      break when (a as u32) > (b as u32)
+      before = a
+      after = a.next
+    }
+    b.next = after
+    if let a = after {
+      if end_of(b) == (a as u32) {
+        b.size += a.size
+        b.next = a.next
+      }
+    }
+    if let f = before {
+      if end_of(f) == (b as u32) {
+        f.size += b.size
+        f.next = b.next
+      } else {
+        f.next = b
+      }
+    } else {
+      free_list = b
+    }
+  }
+}
+
+// How many free blocks there are, and the bytes in the largest of them.
+export func fragments() -> (count: u32, largest: u32) {
+  init()
+  count = 0
+  largest = 0
+  let at = free_list
+  while let b = at {
+    count += 1
+    largest = max(largest, b.size)
+    at = b.next
+  }
+}
+
+test "the first allocation comes from the end of the heap" {
+  let p = malloc(10)
+  assert p != none
+  assert (p as u32) % 8 == 0
+  // 10 bytes and the header round up to a block of 24: its payload is the last 16
+  assert (p as u32) + 16 == (heap as u32) + heap.len
+  free(p)
+  let (count, largest) = fragments()
+  assert count == 1 && largest == heap.len
+}
+
+test "freed neighbours merge back into one block" {
+  let a = malloc(100)
+  let b = malloc(200)
+  let c = malloc(300)
+  assert a != none && b != none && c != none
+  assert fragments().count == 1
+  free(b)
+  assert fragments().count == 2                  // the hole where b was
+  free(a)                                        // merges with b's hole, below it
+  assert fragments().count == 2
+  free(c)                                        // joins the hole and the rest
+  let (count, largest) = fragments()
+  assert count == 1 && largest == heap.len
+}
+
+test "a hole is reused once the blocks before it are too small" {
+  let a = malloc(64)
+  let b = malloc(64)
+  let c = malloc(64)
+  assert b != none
+  let hole = b as u32
+  free(b)
+  // The rest of the heap lies below the hole, so it is the first fit until
+  // it's taken whole: an exact fit is not split.
+  let rest = malloc(fragments().largest - header)
+  assert rest != none
+  assert fragments().count == 1
+  let d = malloc(40)
+  assert d != none
+  assert (d as u32) >= hole && (d as u32) < hole + 64
+  free(a)
+  free(rest)
+  free(c)
+  free(d)
+  let (count, largest) = fragments()
+  assert count == 1 && largest == heap.len
+}
+
+test "what is written in a block stays there" {
+  let a = malloc(16)
+  let b = malloc(16)
+  assert a != none && b != none
+  a[..16] = 0xAA
+  b[..16] = 0xBB
+  free(malloc(8))
+  assert a[0] == 0xAA && a[15] == 0xAA
+  assert b[0] == 0xBB && b[15] == 0xBB
+  free(a)
+  free(b)
+}
+
+test "too large, or the heap full" {
+  assert malloc(heap.len) == none
+  assert malloc(0xFFFFFFFF) == none
+  let all = malloc(heap.len - header)
+  assert all != none
+  assert malloc(1) == none
+  assert fragments().count == 0
+  free(all)
+  free(none)                                     // nothing, like free(NULL)
+  assert fragments().largest == heap.len
+}
+
+test "many blocks freed in any order merge back" {
+  data held = mut [0:u32; 32]
+  for i in 32 {
+    let p = malloc(i * 13 + 1)
+    assert p != none
+    held[i] = p as u32
+  }
+  // Every other one first, then the rest backwards
+  for i in 16 { free(held[i * 2] as [*]mut u8) }
+  assert fragments().count >= 16
+  for k in 16 { free(held[31 - k * 2] as [*]mut u8) }
+  let (count, largest) = fragments()
+  assert count == 1 && largest == heap.len
+}

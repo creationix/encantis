@@ -1,0 +1,318 @@
+// Finding one value in a JSON document by its path, without parsing the
+// rest: `.users[1].name` walks into the member "users", its element 1, and
+// that element's member "name", and gives the bytes of the value there, a
+// slice of the document. A program that wants three fields of a large
+// response reads just as far as those three.
+//
+// Skipping a value needs no recursion: past a string is past its closing
+// quote, and past an array or object is where the brackets around it have
+// all closed. The document is assumed to be JSON (json_validate checks it);
+// text that is not gives none, or a slice that is not a value, but never
+// reads outside the text.
+
+enum Kind { Object, Array, String, Number, True, False, Null, Invalid }
+
+def lost = 0xFFFFFFFF:u32  // an offset past any text: where skipping fails
+
+func is_blank(c: u8) -> bool => c == ' ' || c == '\t' || c == '\n' || c == '\r'
+
+func skip_blanks(s: []u8, at: u32) -> u32 {
+  while is_blank(s[at] ?? 0) { at += 1 }
+  return at
+}
+
+// Past the string whose opening quote is at `at`
+func skip_string(s: []u8, at: u32) -> u32 {
+  let i = at + 1
+  while let c = s[i] {
+    return i + 1 when c == '"'
+    i += if c == '\\' { 2 } else { 1 }
+  }
+  return lost
+}
+
+// Past the value at `at` (after any blanks): a string, a container with all
+// it holds, or a number or word, which run to the next delimiter
+func skip_value(s: []u8, at: u32) -> u32 {
+  let i = skip_blanks(s, at)
+  let c = s[i] ?? 0
+  return skip_string(s, i) when c == '"'
+  if c == '[' || c == '{' {
+    let depth: u32 = 0
+    while let d = s[i] {
+      if d == '"' {
+        i = skip_string(s, i)
+        continue
+      }
+      if d == '[' || d == '{' {
+        depth += 1
+      } elif d == ']' || d == '}' {
+        depth -= 1
+        return i + 1 when depth == 0
+      }
+      i += 1
+    }
+    return lost
+  }
+  let start = i
+  while let d = s[i] {
+    break when is_blank(d) || d == ',' || d == ']' || d == '}'
+    i += 1
+  }
+  return if i == start { lost } else { i }
+}
+
+func hex(c: u8) -> u32 =>
+  if c >= '0' && c <= '9' { c - '0' } elif c >= 'a' && c <= 'f' { c - 'a' + 10 }
+  elif c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 0 }
+
+// Whether the body of a key, as written between its quotes, is name. Its
+// escapes are compared as what they stand for: \" as ", \u00e9 as é's two
+// bytes of UTF-8. (A surrogate pair matches nothing.)
+func key_is(body: []u8, name: []u8) -> bool {
+  let i: u32 = 0
+  let j: u32 = 0
+  // Whether the next byte of name is b
+  func want(b: u8) -> bool {
+    let ok = if let x = name[j] { x == b } else { false }
+    j += 1
+    return ok
+  }
+  while let c = body[i] {
+    if c != '\\' {
+      return false when !want(c)
+      i += 1
+      continue
+    }
+    let e = body[i + 1] ?? 0
+    i += 2
+    if e == 'u' {
+      let u: u32 = 0
+      for k in 4 { u = u << 4 | hex(body[i + k] ?? 0) }
+      i += 4
+      if u < 0x80 {
+        return false when !want(u as u8)
+      } elif u < 0x800 {
+        return false when !want((0xC0 | u >> 6) as u8) || !want((0x80 | u & 0x3F) as u8)
+      } else {
+        return false when u >= 0xD800 && u <= 0xDFFF
+        return false when !want((0xE0 | u >> 12) as u8)
+        return false when !want((0x80 | u >> 6 & 0x3F) as u8) || !want((0x80 | u & 0x3F) as u8)
+      }
+    } else {
+      let b = if e == 'n' { '\n' } elif e == 't' { '\t' } elif e == 'r' { '\r' }
+      elif e == 'b' { 8:u8 } elif e == 'f' { 12:u8 } else { e }
+      return false when !want(b)
+    }
+  }
+  return j == name.len
+}
+
+// The value of the member called name of the object at `at`, or lost
+func member(s: []u8, at: u32, name: []u8) -> u32 {
+  let i = skip_blanks(s, at + 1)
+  return lost when (s[i] ?? 0) == '}'
+  loop {
+    i = skip_blanks(s, i)
+    return lost when (s[i] ?? 0) != '"'
+    let key_end = skip_string(s, i)
+    return lost when key_end == lost
+    let body = s[i + 1..key_end - 1] ?? ""
+    i = skip_blanks(s, key_end)
+    return lost when (s[i] ?? 0) != ':'
+    i = skip_blanks(s, i + 1)
+    return i when key_is(body, name)
+    i = skip_blanks(s, skip_value(s, i))
+    return lost when (s[i] ?? 0) != ','
+    i += 1
+  }
+}
+
+// Element n of the array at `at`, or lost
+func element(s: []u8, at: u32, n: u32) -> u32 {
+  let i = skip_blanks(s, at + 1)
+  return lost when (s[i] ?? 0) == ']'
+  for _ in n {
+    i = skip_blanks(s, skip_value(s, i))
+    return lost when (s[i] ?? 0) != ','
+    i += 1
+  }
+  return skip_blanks(s, i)
+}
+
+// The value at path in json: a slice of json from its first byte to its
+// last, or none where the path leads nowhere. The path is a run of steps,
+// each `.name` or `[index]`; the empty path is the whole document. A name
+// runs to the next '.' or '['.
+export func find(json: []u8, path: []u8) -> ?[]u8 {
+  let at = skip_blanks(json, 0)
+  let p: u32 = 0
+  while let step = path[p] {
+    let c = json[at] ?? 0
+    if step == '.' {
+      let start = p + 1
+      p = start
+      while let x = path[p] {
+        break when x == '.' || x == '['
+        p += 1
+      }
+      return none when c != '{'
+      at = member(json, at, path[start..p] ?? "")
+    } elif step == '[' {
+      let n: u32 = 0
+      p += 1
+      let digits: u32 = 0
+      while let x = path[p] {
+        break when x < '0' || x > '9' || digits == 9
+        n = n * 10 + (x - '0')
+        digits += 1
+        p += 1
+      }
+      return none when digits == 0 || (path[p] ?? 0) != ']' || c != '['
+      p += 1
+      at = element(json, at, n)
+    } else {
+      return none  // a path that is no path
+    }
+    return none when at == lost
+  }
+  let end = skip_value(json, at)
+  return none when end == lost
+  return json[at..end]
+}
+
+// What kind of value raw is, by its first byte
+export func kind(raw: []u8) -> Kind {
+  let c = raw[0] ?? 0
+  return if c == '{' { Object } elif c == '[' { Array } elif c == '"' { String }
+  elif c == '-' || c >= '0' && c <= '9' { Number }
+  elif c == 't' { True } elif c == 'f' { False } elif c == 'n' { Null } else { Invalid }
+}
+
+// The number raw holds, where it is a whole number an i64 holds
+export func integer(raw: []u8) -> (n: i64, ok: bool) {
+  let negative = (raw[0] ?? 0) == '-'
+  let digits = if negative { raw[1..] ?? "" } else { raw }
+  return (0, false) when digits.len == 0 || digits.len > 18
+  n = 0
+  for c in digits {
+    return (0, false) when c < '0' || c > '9'
+    n = n * 10 + (c - '0')
+  }
+  if negative { n = -n }
+  ok = true
+}
+
+// How many elements an array has, or members an object
+export func length(raw: []u8) -> (n: u32) {
+  n = 0
+  let open = raw[0] ?? 0
+  return when open != '[' && open != '{'
+  let i = skip_blanks(raw, 1)
+  let c = raw[i] ?? 0
+  return when c == ']' || c == '}'
+  loop {
+    if open == '{' {
+      i = skip_blanks(raw, skip_string(raw, skip_blanks(raw, i)))
+      i += 1  // past the ':'
+    }
+    i = skip_blanks(raw, skip_value(raw, i))
+    n += 1
+    return when (raw[i] ?? 0) != ','
+    i += 1
+  }
+}
+
+test "json paths" {
+  data doc = "{
+  \"name\": \"demo\",
+  \"version\": 3,
+  \"tags\": [\"a\", \"b,c\", \"d]\"],
+  \"users\": [
+    {\"id\": 1, \"name\": \"Ada\", \"admin\": true},
+    {\"id\": -20, \"name\": \"Grace\", \"admin\": false, \"note\": null},
+    {\"id\": 300, \"name\": \"Lin \\\"the\\\" Builder\"}
+  ],
+  \"caf\\u00e9\": {\"open\": false},
+  \"a.b\": 1,
+  \"nested\": {\"deep\": {\"deeper\": [[1, 2], [3, {\"x\": \"found\"}]]}},
+  \"empty\": {}
+}"
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  func at(path: []u8) -> []u8 => find(doc, path) ?? "<none>"
+
+  test "members and elements" {
+    assert same(at(".name"), "\"demo\"")
+    assert same(at(".version"), "3")
+    assert same(at(".tags[1]"), "\"b,c\"")
+    assert same(at(".tags[2]"), "\"d]\"")
+    assert same(at(".users[1].name"), "\"Grace\"")
+    assert same(at(".users[2].name"), "\"Lin \\\"the\\\" Builder\"")
+    assert same(at(".users[1].note"), "null")
+    assert same(at(".nested.deep.deeper[1][1].x"), "\"found\"")
+    assert same(at(".nested.deep.deeper[0]"), "[1, 2]")
+    assert same(at(".empty"), "{}")
+  }
+
+  test "the whole document, and paths that lead nowhere" {
+    assert (find(doc, "") ?? "").len == doc.len
+    assert same(at(".missing"), "<none>")
+    assert same(at(".tags[3]"), "<none>")
+    assert same(at(".name.first"), "<none>")
+    assert same(at(".tags.x"), "<none>")
+    assert same(at(".users[0]x"), "<none>")
+    assert same(at(".users[]"), "<none>")
+    assert same(at(".empty.x"), "<none>")
+    assert same(at("[0]"), "<none>")
+    assert same(at("name"), "<none>")
+  }
+
+  test "a key's escapes are what they stand for" {
+    assert same(at(".café.open"), "false")
+    assert same(find("{\"say \\\"hi\\\"\": 1}", ".say \"hi\"") ?? "", "1")
+    assert same(find("{\"tab\\there\": 2}", ".tab\there") ?? "", "2")
+    assert same(find("{\"\\u2603\": 3}", ".☃") ?? "", "3")
+  }
+
+  test "a name stops at a '.', so a key with one can't be reached" {
+    assert same(at(".a.b"), "<none>")
+  }
+
+  test "kinds, numbers and lengths" {
+    assert kind(at(".users")) == Array
+    assert kind(at(".users[0]")) == Object
+    assert kind(at(".name")) == String
+    assert kind(at(".version")) == Number
+    assert kind(at(".users[0].admin")) == True
+    assert kind(at(".users[1].admin")) == False
+    assert kind(at(".users[1].note")) == Null
+    assert kind("") == Invalid
+    let (id, ok) = integer(at(".users[1].id"))
+    assert ok && id == -20
+    let (_, not_number) = integer(at(".name"))
+    assert !not_number
+    assert length(at(".users")) == 3
+    assert length(at(".users[1]")) == 4
+    assert length(at(".tags")) == 3
+    assert length(at(".empty")) == 0
+    assert length("[ ]") == 0
+    assert length(at(".version")) == 0
+    assert length(doc) == 8
+  }
+
+  test "text that is no JSON gives none, not a crash" {
+    assert find("[1, 2", "[5]") == none
+    assert find("{\"a\": \"unclosed", ".a") == none
+    assert find("{\"a\" 1}", ".a") == none
+    assert find("[[[", "[0][0][0]") == none
+    assert find("", ".a") == none
+  }
+}

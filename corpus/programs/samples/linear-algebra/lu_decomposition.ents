@@ -1,0 +1,203 @@
+// LU decomposition with partial pivoting: P A = L U, for an n x n matrix A of
+// f64 whose size is fixed when the program is compiled. Factoring costs n^3/3
+// multiplications once; after that each right-hand side is solved in n^2,
+// and the determinant and the inverse come almost free. That is why a
+// simulation that solves with one matrix many times factors it first.
+//
+// n is a comptime parameter, so each size is its own instance: every row and
+// column index is a u32#n, and no access to the matrix is checked when the
+// program runs.
+
+// The factors of one matrix. L (unit lower triangular, its diagonal of ones
+// not stored) and U share the one square: L below the diagonal, U on and
+// above it. Row i of the factors is row perm[i] of the original matrix.
+func LU(comptime n: u32) -> type => (
+  lu: [n][n]f64,
+  perm: [n]u32#n,
+  // +1 or -1: the sign of the permutation, which the determinant needs.
+  sign: f64
+)
+
+// Factors a into f. False, with f of no use, when a is singular: some column
+// has no pivot larger than eps left.
+func factor(comptime n: u32, a: *[n][n]f64, f: *mut LU(n), eps: f64) -> bool {
+  f.lu[..] = a[..]
+  for i in n { f.perm[i] = i }
+  f.sign = 1.0
+  for k in n {
+    // The largest pivot in column k, at or below the diagonal. The loops
+    // count all of n and skip the rows above, so each index stays a u32#n
+    // that needs no check; counting from k + 1 would lose the range.
+    let p: u32#n = k
+    for i in n {
+      if i > k && abs(f.lu[i][k]) > abs(f.lu[p][k]) { p = i }
+    }
+    return false when abs(f.lu[p][k]) <= eps
+    if p != k {
+      let row = f.lu[p]
+      f.lu[p] = f.lu[k]
+      f.lu[k] = row
+      let at = f.perm[p]
+      f.perm[p] = f.perm[k]
+      f.perm[k] = at
+      f.sign = -f.sign
+    }
+    let pivot = f.lu[k][k]
+    for i in n {
+      continue when i <= k
+      let m = f.lu[i][k] / pivot
+      f.lu[i][k] = m
+      for j in n {
+        if j > k { f.lu[i][j] -= m * f.lu[k][j] }
+      }
+    }
+  }
+  return true
+}
+
+// The determinant: the product of U's diagonal, with the permutation's sign.
+func det(comptime n: u32, f: *LU(n)) -> (d: f64) {
+  d = f.sign
+  for i in n { d *= f.lu[i][i] }
+}
+
+// Solves A x = b with the factors of A: L y = P b forward, then U x = y back.
+// y is built in x while b is still being read through the permutation, so x
+// and b must be different arrays.
+func solve(comptime n: u32, f: *LU(n), b: *[n]f64, x: *mut [n]f64) {
+  assert x as u32 != b as u32
+  for i in n {
+    let sum = b[f.perm[i]]
+    for j in n {
+      break when j == i
+      sum -= f.lu[i][j] * x[j]
+    }
+    x[i] = sum
+  }
+  for step in n {
+    let i = n - 1 - step
+    let sum = x[i]
+    for j in n {
+      if j > i { sum -= f.lu[i][j] * x[j] }
+    }
+    x[i] = sum / f.lu[i][i]
+  }
+}
+
+// The inverse of A: column j of it is the solution of A x = e_j.
+func invert(comptime n: u32, f: *LU(n), out: *mut [n][n]f64, e: *mut [n]f64, x: *mut [n]f64) {
+  for j in n {
+    e[..] = 0.0
+    e[j] = 1.0
+    solve(f, e, x)
+    for i in n { out[i][j] = x[i] }
+  }
+}
+
+func close(a: f64, b: f64) -> bool => abs(a - b) < 1.0e-10
+
+test "three by three" {
+  data a: *[3][3]f64 = [[2.0, -1.0, -2.0], [-4.0, 6.0, 3.0], [-4.0, -2.0, 8.0]]
+  data f: *mut LU(3) = mut ([[0.0; 3]; 3], [0; 3], 1.0)
+  data b: *[3]f64 = [-1.0, 14.0, -10.0]
+  data x = mut [0.0:f64; 3]
+
+  test "factors multiply back to the permuted matrix" {
+    assert factor(a, f, 1.0e-12)
+    for i in 3 {
+      for j in 3 {
+        // (L U)[i][j], with L's diagonal of ones.
+        let sum = 0.0
+        for k in 3 {
+          let l = if k < i { f.lu[i][k] } elif k == i { 1.0 } else { 0.0 }
+          let u = if k <= j { f.lu[k][j] } else { 0.0 }
+          sum += l * u
+        }
+        assert close(sum, a[f.perm[i]][j])
+      }
+    }
+  }
+
+  test "the determinant" {
+    assert close(det(f), 24.0)
+  }
+
+  test "solve" {
+    solve(f, b, x)
+    // 2x - y - 2z = -1, -4x + 6y + 3z = 14, -4x - 2y + 8z = -10
+    assert close(x[0], 1.0) && close(x[1], 3.0) && close(x[2], 0.0)
+  }
+
+  test "the inverse times the matrix is the identity" {
+    data inv = mut [[0.0:f64; 3]; 3]
+    data e = mut [0.0:f64; 3]
+    invert(f, inv, e, x)
+    for i in 3 {
+      for j in 3 {
+        let sum = 0.0
+        for k in 3 { sum += inv[i][k] * a[k][j] }
+        assert close(sum, if i == j { 1.0 } else { 0.0 })
+      }
+    }
+  }
+}
+
+test "pivoting on a zero" {
+  data a: *[2][2]f64 = [[0.0, 1.0], [1.0, 0.0]]
+  data f: *mut LU(2) = mut ([[0.0; 2]; 2], [0; 2], 1.0)
+  assert factor(a, f, 1.0e-12)
+  assert f.perm[0] == 1 && f.perm[1] == 0
+  assert det(f) == -1.0
+  data b: *[2]f64 = [7.0, 9.0]
+  data x = mut [0.0:f64; 2]
+  solve(f, b, x)
+  assert x[0] == 9.0 && x[1] == 7.0
+}
+
+test "a singular matrix does not factor" {
+  data a: *[3][3]f64 = [[1.0, 2.0, 3.0], [2.0, 4.0, 6.0], [1.0, 0.0, 1.0]]
+  data f: *mut LU(3) = mut ([[0.0; 3]; 3], [0; 3], 1.0)
+  assert !factor(a, f, 1.0e-12)
+  data z: *[1][1]f64 = [[0.0]]
+  data g: *mut LU(1) = mut ([[0.0; 1]; 1], [0; 1], 1.0)
+  assert !factor(z, g, 1.0e-12)
+}
+
+test "one by one" {
+  data a: *[1][1]f64 = [[-4.0]]
+  data f: *mut LU(1) = mut ([[0.0; 1]; 1], [0; 1], 1.0)
+  assert factor(a, f, 1.0e-12)
+  assert det(f) == -4.0
+  data x = mut [0.0:f64]
+  solve(f, &[2.0], x)
+  assert x[0] == -0.5
+}
+
+test "one solve per right-hand side" {
+  data a: *[4][4]f64 = [
+    [4.0, 1.0, 0.0, 0.0],
+    [1.0, 4.0, 1.0, 0.0],
+    [0.0, 1.0, 4.0, 1.0],
+    [0.0, 0.0, 1.0, 4.0],
+  ]
+  data f: *mut LU(4) = mut ([[0.0; 4]; 4], [0; 4], 1.0)
+  assert factor(a, f, 1.0e-12)
+  data b = mut [0.0:f64; 4]
+  data x = mut [0.0:f64; 4]
+  // Three different answers, each made into a right-hand side with a and
+  // found again with the same factors.
+  for t in 3 {
+    let want: [4]f64 = [1.0, t to f64, -2.0, 0.5 * t to f64]
+    b[..] = want
+    for i in 4 {
+      let sum = 0.0
+      for j in 4 { sum += a[i][j] * b[j] }
+      x[i] = sum
+    }
+    b[..] = x[..]
+    solve(f, b, x)
+    assert close(x[0], want[0]) && close(x[1], want[1]) && close(x[2], want[2]) && close(x[3], want[3])
+  }
+  // A tridiagonal determinant by its recurrence: d(k) = 4 d(k-1) - d(k-2).
+  assert close(det(f), 209.0)
+}

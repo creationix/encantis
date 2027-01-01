@@ -1,0 +1,149 @@
+// PackBits, the run-length coding of TIFF and of the Macintosh: a header
+// byte, read as a signed number n, says what follows.
+//
+//   0 to 127     the next n + 1 bytes are copied as they are (a literal run)
+//   -127 to -1   the next byte is repeated 1 - n times (a repeat run)
+//   -128         nothing: skipped
+//
+// So a run of up to 128 equal bytes costs two bytes, and data with no runs
+// grows by one byte in 128 at worst.
+
+def max_run = 128
+
+// A repeat run starts at three equal bytes. Two would cost as much as a
+// literal, and would break the literal around them into two.
+def min_repeat = 3
+
+// The worst case of packing n bytes: a header for every 128 of them.
+export func packed_bound(n: u32) -> u32 => n + (n + max_run - 1) / max_run
+
+// How many times the byte at the start of s repeats, up to max_run; 0 for
+// an empty s.
+func run_at(s: []u8) -> (n: u32) {
+  n = 0
+  if let first = s[0] {
+    n = 1
+    while n < max_run && n < s.len && s[n] == first {
+      n += 1
+    }
+  }
+}
+
+// Packs src into out and gives the packed bytes, or none when out is too
+// short. out of packed_bound(src.len) bytes is always enough.
+export func pack(src: []u8, out: []mut u8) -> ?[]u8 {
+  let used: u32 = 0
+
+  // Appends bytes to out; false, with nothing written, when they don't fit.
+  func emit(bytes: []u8) -> bool {
+    if let room = out[used..used + bytes.len] {
+      room[..] = bytes
+      used += bytes.len
+      return true
+    }
+    return false
+  }
+
+  let rest = src
+  while let first = rest[0] {
+    let len = run_at(rest)
+    if len >= min_repeat {
+      return none when !emit(&[(1 - len as i32) as u8, first])
+    } else {
+      // A literal run goes on up to the next repeat run.
+      len = 1
+      while len < max_run && len < rest.len && run_at(rest[len..]) < min_repeat {
+        len += 1
+      }
+      let literal = rest[..len] ?? ""
+      return none when !emit(&[(len - 1) as u8]) || !emit(literal)
+    }
+    rest = rest[len..] ?? ""
+  }
+  return out[..used]
+}
+
+// Unpacks src into out and gives the bytes, or none when out is too short
+// or src ends inside a run.
+export func unpack(src: []u8, out: []mut u8) -> ?[]u8 {
+  let at: u32 = 0
+  let used: u32 = 0
+  while let header = src[at] {
+    let n = header as i8
+    let len: u32 = if n >= 0 { n as u32 + 1 } elif n != -128 { (1 - n as i32) as u32 } else { 0 }
+    let dest = if let room = out[used..used + len] { room } else { return none }
+    if n >= 0 {
+      if let literal = src[at + 1..at + 1 + len] { dest[..] = literal } else { return none }
+      at += 1 + len
+    } elif n != -128 {
+      if let byte = src[at + 1] { dest[..] = byte } else { return none }
+      at += 2
+    } else {
+      at += 1
+    }
+    used += len
+  }
+  return out[..used]
+}
+
+test "packbits" {
+  data packed = mut [0:u8; 512]
+  data unpacked = mut [0:u8; 512]
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, x in a {
+      return false when x != (b[i] ?? ~x)
+    }
+    return true
+  }
+
+  // Whether src packs to within its bound and unpacks to itself.
+  func round_trip(src: []u8) -> bool {
+    if let p = pack(src, packed) {
+      return p.len <= packed_bound(src.len) && same(unpack(p, unpacked) ?? "", src)
+    }
+    return false
+  }
+
+  test "Apple's example" {
+    let src = x"aaaaaa80002aaaaaaaaa80002a22aaaaaaaaaaaaaaaaaaaa"
+    let p = pack(src, packed) ?? ""
+    assert same(p, x"feaa0280002afdaa0380002a22f7aa")
+    assert same(unpack(p, unpacked) ?? "", src)
+  }
+
+  test "short inputs" {
+    assert round_trip("")
+    assert round_trip("a")
+    assert same(pack("aa", packed) ?? "", x"016161")
+    assert same(pack("aaa", packed) ?? "", x"fe61")
+    assert round_trip("abba")
+  }
+
+  test "runs and literals longer than 128 are split" {
+    data long = mut [0:u8; 300]
+    long[..] = 'x'
+    let p = pack(long, packed) ?? ""
+    assert same(p, x"81788178d578")     // 128, 128 and 44 times x
+    assert round_trip(long)
+    for i in 300 {
+      long[i] = (i * 31 + i / 7) as u8
+    }
+    assert round_trip(long)
+    assert (pack(long, packed) ?? "").len == packed_bound(300)
+  }
+
+  test "a -128 header is skipped" {
+    assert same(unpack(x"80fe7a800000", unpacked) ?? "", "zzz\x00")
+  }
+
+  test "bad input and short outputs are refused" {
+    assert unpack(x"0361", unpacked) == none          // a literal of 4 with 1 byte
+    assert unpack(x"fe", unpacked) == none            // a repeat with no byte
+    assert unpack(x"fe61", unpacked[..2]) == none     // 3 bytes into 2
+    assert pack("aaa", packed[..1]) == none
+    assert pack("abc", packed[..3]) == none
+    assert pack("abc", packed[..4]) != none
+  }
+}

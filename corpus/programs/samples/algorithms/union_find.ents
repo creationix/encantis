@@ -1,0 +1,111 @@
+// Union-find (a disjoint-set forest) over the elements 0 to n - 1.
+//
+// Each set is a tree whose root names it. find walks to the root, halving the
+// path as it goes (each node it passes is pointed at its grandparent), and
+// union hangs the smaller tree under the larger. Together they keep the trees
+// so flat that a run of operations costs next to nothing per operation.
+//
+// The capacity n is a comptime parameter, so the forest is one block of
+// memory with its size in its type. A parent is a u32#n: it is always an
+// element, so following one indexes the arrays with no check.
+
+func Forest(comptime n: u32) -> type => (parent: [n]u32#n, size: [n]u32, sets: u32)
+
+// Makes every element a set of its own.
+func reset(comptime n: u32, f: *mut Forest(n)) {
+  for i in n {
+    f.parent[i] = i
+    f.size[i] = 1
+  }
+  f.sets = n
+}
+
+// The root of x's set, flattening the path to it on the way.
+func find(comptime n: u32, f: *mut Forest(n), x: u32#n) -> u32#n {
+  loop {
+    let p = f.parent[x]
+    return x when p == x
+    let g = f.parent[p]
+    f.parent[x] = g
+    x = g
+  }
+}
+
+// Joins the sets of a and b. False when they were one set already.
+func union(comptime n: u32, f: *mut Forest(n), a: u32#n, b: u32#n) -> bool {
+  // Typed, so the swap below keeps them roots of the arrays' range.
+  let ra: u32#n = f.find(a)
+  let rb: u32#n = f.find(b)
+  return false when ra == rb
+  if f.size[ra] < f.size[rb] {
+    (ra, rb) = (rb, ra)
+  }
+  f.parent[rb] = ra
+  f.size[ra] += f.size[rb]
+  f.sets -= 1
+  return true
+}
+
+func same(comptime n: u32, f: *mut Forest(n), a: u32#n, b: u32#n) -> bool => f.find(a) == f.find(b)
+
+// How many elements share x's set.
+func size_of(comptime n: u32, f: *mut Forest(n), x: u32#n) -> u32 => f.size[f.find(x)]
+
+// The size of the largest set.
+func largest(comptime n: u32, f: *mut Forest(n)) -> (best: u32) {
+  best = 0
+  for i in n {
+    if f.parent[i] == i {
+      best = max(best, f.size[i])
+    }
+  }
+}
+
+data small = mut Forest(8)([0; 8], [0; 8], 0)
+
+test "every element starts alone" {
+  small.reset()
+  assert small.sets == 8
+  for i in 8 {
+    assert small.find(i) == i
+    assert small.size_of(i) == 1
+  }
+  assert small.largest() == 1
+}
+
+test "unions merge sets and count them" {
+  small.reset()
+  assert small.union(0, 1)
+  assert small.union(2, 3)
+  assert small.union(1, 3)
+  assert !small.union(0, 2)        // already one set
+  assert small.sets == 5
+  assert small.same(0, 3)
+  assert !small.same(0, 4)
+  assert small.size_of(2) == 4
+  assert small.largest() == 4
+}
+
+test "a union with itself changes nothing" {
+  small.reset()
+  assert !small.union(5, 5)
+  assert small.sets == 8
+}
+
+test "a long chain is flattened by find" {
+  data big = mut Forest(64)([0; 64], [0; 64], 0)
+  big.reset()
+  // Joining each to the next builds one set of all 64.
+  for i in 63 {
+    assert big.union(i, i + 1)
+  }
+  assert big.sets == 1
+  assert big.size_of(40) == 64
+  let root = big.find(63)
+  for i in 64 {
+    assert big.find(i) == root
+  }
+  // After a find, every node on the path points closer to the root.
+  big.find(0)
+  assert big.parent[0] == root || big.parent[big.parent[0]] == root
+}

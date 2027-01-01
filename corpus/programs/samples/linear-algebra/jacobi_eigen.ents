@@ -1,0 +1,145 @@
+// All the eigenvalues and eigenvectors of a symmetric matrix, by Jacobi's
+// method: each rotation in the plane of two coordinates (p, q) zeroes the
+// entries a[p][q] and a[q][p]. Later rotations bring some of that back, but
+// the sum of the squares off the diagonal falls with every rotation, so
+// sweeping over all pairs again and again leaves a diagonal matrix: the
+// eigenvalues. The product of the rotations holds the eigenvectors. Slower
+// than QR for large matrices, but simple, and accurate to the last digits,
+// which suits the 3x3 inertia tensors and covariance matrices it meets most.
+
+// The sum of the squares of the entries off the diagonal.
+func off(comptime n: u32, a: *[n][n]f64) -> (sum: f64) {
+  sum = 0.0
+  for i in n {
+    for j in n {
+      if i != j { sum += a[i][j] * a[i][j] }
+    }
+  }
+}
+
+// Diagonalizes the symmetric a in place and writes the eigenvectors into the
+// columns of v: afterwards a[i][i] is an eigenvalue and column i of v its unit
+// eigenvector. sweeps is the number it took; done is false when limit sweeps
+// were not enough to bring the off-diagonal sum below eps.
+func diagonalize(comptime n: u32, a: *mut [n][n]f64, v: *mut [n][n]f64, eps: f64, limit: u32) -> (done: bool, sweeps: u32) {
+  v[..] = [0.0; n]
+  for i in n { v[i][i] = 1.0 }
+  for sweep in limit {
+    return (true, sweep) when off(a) < eps
+    for p in n {
+      for q in n {
+        continue when q <= p || a[p][q] == 0.0
+        // The angle that zeroes a[p][q], as a tangent t, taking the smaller of
+        // the two roots so the rotation is at most a quarter turn.
+        let theta = (a[q][q] - a[p][p]) / (2.0 * a[p][q])
+        let t = copysign(1.0, theta) / (abs(theta) + (theta * theta + 1.0).sqrt())
+        let c = 1.0 / (t * t + 1.0).sqrt()
+        let s = t * c
+        // a = J^T a J, columns then rows, and v = v J.
+        for k in n {
+          let (kp, kq) = (a[k][p], a[k][q])
+          a[k][p] = c * kp - s * kq
+          a[k][q] = s * kp + c * kq
+        }
+        for k in n {
+          let (pk, qk) = (a[p][k], a[q][k])
+          a[p][k] = c * pk - s * qk
+          a[q][k] = s * pk + c * qk
+        }
+        for k in n {
+          let (kp, kq) = (v[k][p], v[k][q])
+          v[k][p] = c * kp - s * kq
+          v[k][q] = s * kp + c * kq
+        }
+      }
+    }
+  }
+  return (off(a) < eps, limit)
+}
+
+func close(a: f64, b: f64) -> bool => abs(a - b) < 1.0e-9
+
+// Whether column i of v is a unit eigenvector of m with eigenvalue value.
+func eigenpair(comptime n: u32, m: *[n][n]f64, v: *[n][n]f64, i: u32#n, value: f64) -> bool {
+  let length = 0.0
+  for r in n {
+    let mv = 0.0
+    for k in n { mv += m[r][k] * v[k][i] }
+    return false when !close(mv, value * v[r][i])
+    length += v[r][i] * v[r][i]
+  }
+  return close(length, 1.0)
+}
+
+test "a 2 x 2 in one rotation" {
+  data a = mut [[2.0:f64, 1.0], [1.0, 2.0]]
+  data v = mut [[0.0:f64; 2]; 2]
+  data m: *[2][2]f64 = [[2.0, 1.0], [1.0, 2.0]]
+  let (done:, sweeps:) = diagonalize(a, v, 1.0e-20, 10)
+  assert done && sweeps == 1
+  assert close(min(a[0][0], a[1][1]), 1.0) && close(max(a[0][0], a[1][1]), 3.0)
+  assert eigenpair(m, v, 0, a[0][0]) && eigenpair(m, v, 1, a[1][1])
+}
+
+test "a diagonal matrix needs no sweep" {
+  data a = mut [[5.0:f64, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 2.0]]
+  data v = mut [[0.0:f64; 3]; 3]
+  let (done:, sweeps:) = diagonalize(a, v, 1.0e-20, 10)
+  assert done && sweeps == 0
+  assert v[0][0] == 1.0 && v[1][1] == 1.0 && v[0][1] == 0.0
+}
+
+test "a 3 x 3 with known eigenvalues" {
+  // Eigenvalues 2 - sqrt(2), 2 and 2 + sqrt(2).
+  data m: *[3][3]f64 = [[2.0, -1.0, 0.0], [-1.0, 2.0, -1.0], [0.0, -1.0, 2.0]]
+  data a = mut [[0.0:f64; 3]; 3]
+  data v = mut [[0.0:f64; 3]; 3]
+  a[..] = m[..]
+  let (done:) = diagonalize(a, v, 1.0e-24, 20)
+  assert done
+  let (lo, hi) = (2.0 - 2.0.sqrt(), 2.0 + 2.0.sqrt())
+  let total = 0.0
+  for i in 3 {
+    let e = a[i][i]
+    assert close(e, lo) || close(e, 2.0) || close(e, hi)
+    assert eigenpair(m, v, i, e)
+    total += e
+  }
+  // The trace is kept: it is the sum of the eigenvalues.
+  assert close(total, 6.0)
+}
+
+test "a larger matrix, with a repeated eigenvalue" {
+  // The 4 x 4 of all ones: eigenvalue 4 once and 0 three times.
+  data m: *[4][4]f64 = [[1.0; 4]; 4]
+  data a = mut [[0.0:f64; 4]; 4]
+  data v = mut [[0.0:f64; 4]; 4]
+  a[..] = m[..]
+  let (done:) = diagonalize(a, v, 1.0e-24, 30)
+  assert done
+  let fours = 0
+  for i in 4 {
+    if close(a[i][i], 4.0) {
+      fours += 1
+    } else {
+      assert close(a[i][i], 0.0)
+    }
+    assert eigenpair(m, v, i, a[i][i])
+  }
+  assert fours == 1
+  // The eigenvectors are orthonormal, the repeated ones too.
+  for i in 4 {
+    for j in 4 {
+      let d = 0.0
+      for k in 4 { d += v[k][i] * v[k][j] }
+      assert close(d, if i == j { 1.0 } else { 0.0 })
+    }
+  }
+}
+
+test "too few sweeps report it" {
+  data a = mut [[4.0:f64, 1.0, 2.0], [1.0, 3.0, 0.5], [2.0, 0.5, 1.0]]
+  data v = mut [[0.0:f64; 3]; 3]
+  let (done:, sweeps:) = diagonalize(a, v, 1.0e-24, 1)
+  assert !done && sweeps == 1
+}

@@ -1,0 +1,131 @@
+// Nim, and the Sprague-Grundy numbers that solve every game like it.
+//
+// In Nim, players take turns removing any number of counters from one heap,
+// and whoever takes the last counter wins. Bouton's theorem: the player to
+// move loses, with best play, exactly when the xor of the heap sizes (the
+// nim-sum) is 0. A winning move makes it 0 again.
+//
+// Any game where both players have the same moves and the last to move
+// wins is Nim in disguise: each position has a Grundy number, the smallest
+// number not among the numbers of the positions one move away, and a sum of
+// games is lost exactly when the xor of their numbers is 0.
+
+func nim_sum(heaps: []u32) -> (sum: u32) {
+  sum = 0
+  for h in heaps { sum ^= h }
+}
+
+type Move = (heap: u32, take: u32)
+
+// A move that leaves a nim-sum of 0, or none when every move loses: the
+// first heap that gets smaller when xored with the nim-sum is cut to that.
+func winning_move(heaps: []u32) -> (move: Move, found: bool) {
+  let s = nim_sum(heaps)
+  for i, h in heaps {
+    let target = h ^ s
+    return (Move(i, h - target), true) when s != 0 && target < h
+  }
+  return (Move(0, 0), false)
+}
+
+func apply(heaps: []mut u32, m: Move) {
+  if let h = &heaps[m.heap] {
+    assert m.take > 0 && m.take <= h.*
+    h.* -= m.take
+  }
+}
+
+// The smallest number not in the set of a bitmask of up to 64 numbers.
+func mex(seen: u64) -> u32 => ctz(~seen) to u32
+
+// The Grundy numbers of a subtraction game, where a move takes one of the
+// amounts in `moves` from a heap: grundy[n] for a heap of n.
+func subtraction_grundy(moves: []u32, grundy: []mut u32) {
+  for n, &slot in grundy {
+    let seen: u64 = 0
+    for m in moves {
+      continue when m > n
+      let g = grundy[n - m] ?? 64
+      if g < 64 { seen |= 1:u64 << g }    // a number past 63 can't be the mex here
+    }
+    slot.* = mex(seen)
+  }
+}
+
+test "the nim-sum says who wins" {
+  assert nim_sum(&[1, 2, 3]) == 0          // lost for the player to move
+  assert nim_sum(&[3, 4, 5]) == 2
+  assert nim_sum(&[]) == 0
+  assert !winning_move(&[1, 2, 3]).found
+  assert !winning_move(&[]).found
+}
+
+test "the winning move leaves a nim-sum of 0" {
+  data heaps = mut [3:u32, 4, 5]
+  let (m, found) = winning_move(heaps)
+  assert found && m.heap == 0 && m.take == 2   // 3 ^ 2 = 1: leave 1, 4, 5
+  heaps.apply(m)
+  assert nim_sum(heaps) == 0
+}
+
+test "playing the winning move every turn wins against anything" {
+  // The first player follows Bouton; the second takes one counter from
+  // the first heap that has any. The first player must take the last one.
+  data heaps = mut [7:u32, 11, 13, 2]
+  assert nim_sum(heaps) != 0
+  let first_to_move = true
+  let last_mover_first = false
+  loop {
+    let left = heaps[0] + heaps[1] + heaps[2] + heaps[3]
+    break when left == 0
+    if first_to_move {
+      let (m, found) = winning_move(heaps)
+      assert found
+      heaps.apply(m)
+    } else {
+      assert nim_sum(heaps) == 0               // every position it gets is lost
+      for i, h in heaps {
+        if h > 0 {
+          heaps.apply(Move(i, 1))
+          break
+        }
+      }
+    }
+    last_mover_first = first_to_move
+    first_to_move = !first_to_move
+  }
+  assert last_mover_first
+}
+
+test "the subtraction game of 1, 2 or 3 repeats every four" {
+  data grundy = mut [0:u32; 20]
+  subtraction_grundy(&[1, 2, 3], grundy)
+  for n, g in grundy {
+    assert g == n % 4
+  }
+}
+
+test "a game where any amount may be taken is Nim itself" {
+  data grundy = mut [0:u32; 16]
+  data any = [1:u32, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+  subtraction_grundy(any, grundy)
+  for n, g in grundy {
+    assert g == n
+  }
+}
+
+test "the game of taking 1 or 4 has period five" {
+  // Lost (Grundy 0) for the mover at 0, 2, 5, 7, 10, ...
+  data grundy = mut [0:u32; 15]
+  subtraction_grundy(&[1, 4], grundy)
+  data expected = [0:u32, 1, 0, 1, 2, 0, 1, 0, 1, 2, 0, 1, 0, 1, 2]
+  for n, g in grundy {
+    assert g == expected[n]
+  }
+}
+
+test "mex finds the first gap" {
+  assert mex(0) == 0
+  assert mex(0b1011) == 2
+  assert mex(~0:u64 >> 1) == 63
+}

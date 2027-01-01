@@ -1,0 +1,253 @@
+// The n by n sliding puzzle, solved by IDA*: iterative deepening A* with the
+// Manhattan distance.
+//
+// A position is one u64: four bits a cell, row by row, with 0 for the gap
+// and 1 to n * n - 1 for the tiles. The goal has tile i + 1 in cell i and
+// the gap last. A move slides a tile into the gap, so it swaps two nibbles,
+// and the Manhattan distance of that one tile is all that changes: the
+// search carries the total along instead of adding it up over the board at
+// every node.
+//
+// IDA* is a depth-first search that will not go deeper than a bound, run
+// again with the bound raised by two each time it fails. The distance is a
+// lower bound on the moves left and changes parity with every move, so the
+// first bound that succeeds gives a shortest solution, whose moves are in
+// path. A position of the wrong parity never succeeds, which is why solve
+// takes the most moves to try.
+
+enum Search { Missing, Found(moves: u32) }
+
+// Where the gap goes: up, down, left and right are 0 to 3; no move is 4.
+def no_move = 4
+
+// The moves of the last solution found, in order.
+data path = mut [0:u8; 80]
+
+global nodes: u32 = 0
+
+// The tile in cell c: 0 is the gap.
+func tile(state: u64, c: u32#16) -> u32#16 => (state >> (4 * c)) & 15
+
+// Where the gap is.
+func gap(comptime n: u32, state: u64) -> u32#16 {
+  for c in n * n {
+    return c when tile(state, c) == 0
+  }
+  return 0
+}
+
+// The cell the gap moves to in direction d.
+func target(comptime n: u32, hole: u32#16, d: u32#4) -> u32#16 => (if d == 0 {
+    hole - n
+  } elif d == 1 {
+    hole + n
+  } elif d == 2 {
+    hole - 1
+  } else {
+    hole + 1
+}) as u32#16
+
+// Whether the gap can move that way.
+func fits(comptime n: u32, hole: u32#16, d: u32#4) -> bool {
+  let row = hole / n
+  let col = hole % n
+  return if d == 0 { row > 0 } elif d == 1 { row < n - 1 } elif d == 2 { col > 0 } else { col < n - 1 }
+}
+
+// The move that undoes d.
+func undo(d: u32#4) -> u32#4 => if d == 0 { 1 } elif d == 1 { 0 } elif d == 2 { 3 } else { 2 }
+
+// The moves between cells a and b, along rows and columns.
+func distance(comptime n: u32, a: u32#16, b: u32#16) -> u32 {
+  return max(a / n, b / n) - min(a / n, b / n) + max(a % n, b % n) - min(a % n, b % n)
+}
+
+// The tiles' distance from home, added up: a lower bound on the moves left.
+func manhattan(comptime n: u32, state: u64) -> (total: u32) {
+  total = 0
+  for c in n * n {
+    let t = tile(state, c)
+    if t != 0 {
+      total += distance(n, c, t - 1)
+    }
+  }
+}
+
+// Tile i + 1 in cell i, and the gap last.
+func goal(comptime n: u32) -> (state: u64) {
+  state = 0
+  for c in n * n - 1 {
+    state |= (c + 1) as u64 << (4 * c)
+  }
+}
+
+// The position with these tiles, row by row; a missing one is the gap.
+func pack(tiles: []u8) -> (state: u64) {
+  state = 0
+  for c in 16 {
+    state |= (tiles[c] ?? 0) as u64 << (4 * c)
+  }
+}
+
+// Depth-first from a position whose gap is at hole and whose distance is h,
+// with left moves to spend and prev the move that led here, which is not
+// undone. ply is how many moves the path holds so far.
+func dfs(comptime n: u32, state: u64, hole: u32#16, h: u32, left: u32, prev: u32, ply: u32) -> Search {
+  nodes += 1
+  return Found(0) when h == 0
+  return Missing when h > left
+  assert ply < path.len
+  for d in 4 {
+    continue when undo(d) == prev
+    continue when !fits(n, hole, d)
+    let dest = target(n, hole, d)
+    let t = tile(state, dest)
+    assert t != 0                                 // the gap is at hole, not here
+    let next = state & ~(15:u64 << (4 * hole)) & ~(15:u64 << (4 * dest)) | (t as u64) << (4 * hole)
+    let moved = h - distance(n, dest, t - 1) + distance(n, hole, t - 1)
+    path[ply] = d
+    if let Found(k) = dfs(n, next, dest, moved, left - 1, d, ply + 1) {
+      return Found(k + 1)
+    }
+  }
+  return Missing
+}
+
+// A shortest solution of at most most moves, or Missing.
+func solve(comptime n: u32, start: u64, most: u32) -> Search {
+  let h = manhattan(n, start)
+  let hole = gap(n, start)
+  let bound = h
+  while bound <= most {
+    if let Found(k) = dfs(n, start, hole, h, bound, no_move, 0) {
+      return Found(k)
+    }
+    bound += 2                                    // a move changes h by one: the parity is kept
+  }
+  return Missing
+}
+
+// The position after the first moves of path are played from start.
+func replay(comptime n: u32, start: u64, moves: u32) -> u64 {
+  assert moves <= path.len
+  let state = start
+  for i in moves {
+    let d = (path[i] ?? 0) as u32#4
+    let hole = gap(n, state)
+    assert fits(n, hole, d)
+    let dest = target(n, hole, d)
+    let t = tile(state, dest)
+    assert t != 0
+    state = state & ~(15:u64 << (4 * hole)) & ~(15:u64 << (4 * dest)) | (t as u64) << (4 * hole)
+  }
+  return state
+}
+
+// The moves of a solution, or -1.
+func moves_of(s: Search) -> i32 => if let Found(k) = s { k to i32 } else { -1 }
+
+export func solve15(start: u64, most: u32) -> i32 => moves_of(solve(4, start, most))
+
+export func manhattan15(start: u64) -> u32 => manhattan(4, start)
+
+export func move15(i: u32) -> u32 => path[i] ?? no_move
+
+test "the goal, and one step from it" {
+  assert goal(2) == pack(&[1, 2, 3, 0]) && goal(3) == pack(&[1, 2, 3, 4, 5, 6, 7, 8, 0])
+  assert goal(4) == pack(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0])
+  assert manhattan(4, goal(4)) == 0 && gap(4, goal(4)) == 15
+  // The gap moved up: tile 12 is one row from home.
+  let up = pack(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 13, 14, 15, 12])
+  assert manhattan(4, up) == 1 && gap(4, up) == 11
+  assert moves_of(solve(4, up, 6)) == 1 && path[0] == 1 && replay(4, up, 1) == goal(4)
+  assert moves_of(solve(4, up, 0)) == -1       // no solution that short
+  assert distance(4, 0, 15) == 6 && distance(3, 3, 5) == 2 && distance(2, 1, 2) == 2
+}
+
+test "a scramble of twelve moves needs twelve back" {
+  // The gap went up, left, up, left, down, right, up, left, up, right, down
+  // and left from the goal. The tiles are twelve steps from home, so no
+  // shorter solution exists and the scramble undoes in exactly twelve.
+  let start = pack(&[1, 3, 10, 4, 5, 0, 2, 8, 9, 7, 6, 11, 13, 14, 15, 12])
+  assert tile(start, 2) == 10 && tile(start, 15) == 12 && tile(start, 1) == 3 && gap(4, start) == 5
+  assert distance(4, 2, 9) == 3 && distance(4, 10, 5) == 2 && distance(4, 9, 6) == 2
+  assert manhattan(4, pack(&[0, 0, 10])) == 3 && manhattan(4, pack(&[0, 3])) == 1
+  assert manhattan(4, start) == 12
+  assert solve15(start, 12) == 12
+  assert replay(4, start, 12) == goal(4)
+  assert move15(0) == 3 && move15(80) == 4      // the gap starts rightwards; nothing past the path
+  // A bound short of the tiles' distance is not worth a single look.
+  nodes = 0
+  assert moves_of(solve(4, start, 11)) == -1 && nodes == 0
+}
+
+test "the hardest eight puzzle takes 31 moves" {
+  let start = pack(&[8, 6, 7, 2, 5, 4, 3, 0, 1])
+  assert moves_of(solve(3, start, 40)) == 31
+  assert replay(3, start, 31) == goal(3)
+  let easy = pack(&[1, 2, 3, 5, 0, 6, 4, 7, 8])
+  assert manhattan(3, easy) == 4 && moves_of(solve(3, easy, 20)) == 4
+  assert replay(3, easy, 4) == goal(3)
+}
+
+test "a position of the wrong parity is never solved" {
+  // Two tiles swapped.
+  assert moves_of(solve(2, pack(&[2, 1, 3, 0]), 10)) == -1
+  assert moves_of(solve(4, pack(&[2, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0]), 12)) == -1
+}
+
+test "every three puzzle is solved in as few moves as a breadth-first search finds" {
+  // The twelve positions the three puzzle can reach, by breadth-first search
+  // from the goal, each ranked as a permutation of four tiles.
+  data dist = mut [255:u8; 24]
+  data queue = mut [0:u64; 24]
+  func rank(s: u64) -> u32 {
+    let code: u32 = 0
+    for i in 4 {
+      let smaller: u32 = 0
+      for j in 4 {
+        if j > i && tile(s, j) < tile(s, i) { smaller += 1 }
+      }
+      code = code * (4 - i) + smaller
+    }
+    return code
+  }
+  dist[..] = 255
+  let first = rank(goal(2))
+  assert first < 24
+  dist[first] = 0
+  queue[0] = goal(2)
+  let (head, tail):(u32, u32) = (0, 1)
+  while head < tail {
+    assert head < tail && head < queue.len
+    let s = queue[head]
+    head += 1
+    let here = dist[rank(s)] ?? 255
+    let hole = gap(2, s)
+    for d in 4 {
+      continue when !fits(2, hole, d)
+      let dest = target(2, hole, d)
+      let t = tile(s, dest)
+      assert t != 0
+      let next = s & ~(15:u64 << (4 * hole)) & ~(15:u64 << (4 * dest)) | (t as u64) << (4 * hole)
+      let r = rank(next)
+      if (dist[r] ?? 255) == 255 {
+        assert r < 24 && tail < 24
+        dist[r] = here + 1
+        queue[tail] = next
+        tail += 1
+      }
+    }
+  }
+  assert tail == 12
+  for i in 24 {
+    continue when i >= tail
+    let s = queue[i]
+    let expected = (dist[rank(s)] ?? 255) as i32
+    let found = moves_of(solve(2, s, 10))
+    assert found == expected
+    if expected > 0 {
+      assert replay(2, s, found to u32) == goal(2)
+    }
+  }
+}

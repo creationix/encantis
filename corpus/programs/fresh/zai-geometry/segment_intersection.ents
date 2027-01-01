@@ -1,0 +1,202 @@
+// Where two segments meet, exactly. This is the one routine that a polygon
+// test, a clipper and a triangulation all need, and the one that goes wrong
+// most often when it is written with floats: here every decision is the sign
+// of a cross product in i64.
+//
+//   if let Cross(s, t) = a.meet(b, c, d) {        // one shared point
+//     let p = a.at(b, s)                           // s of the way along a-b, t along c-d
+//   } elif let Overlap(from, to) = a.meet(b, c, d) {
+//     ...                                          // a shared stretch of one line
+//   } elif let Miss = a.meet(b, c, d) {
+//     ...
+//   }
+//
+// The shared point of two integer segments is rarely an integer point, so it
+// is given as a fraction of the way along each segment, in lowest terms with
+// a positive denominator, and `at` turns a fraction into a point. A fraction
+// is a Part; a point is a Point.
+
+type Point = (x: i32, y: i32)
+
+// A fraction of the way along a segment: num / den, with den above 0.
+type Part = (num: i64, den: i64)
+
+// Twice the signed area of the triangle o-a-b: positive when o, a, b turn left.
+func cross(o: Point, a: Point, b: Point) -> i64 =>
+  (a.x as i64 - o.x) * (b.y as i64 - o.y) - (a.y as i64 - o.y) * (b.x as i64 - o.x)
+
+func gcd(a: u64, b: u64) -> u64 {
+  while b != 0 {
+    (a, b) = (b, a % b)
+  }
+  return a
+}
+
+// The fraction num / den in lowest terms, its denominator made positive.
+func frac(num: i64, den: i64) -> Part {
+  assert den != 0
+  let n = if den < 0 { -num } else { num }
+  let d = if den < 0 { -den } else { den }
+  let g = gcd(abs(n) as u64, d as u64)
+  return Part(n / g as i64, d / g as i64)
+}
+
+// Whether the fraction is a whole number, so that the point it names is a
+// lattice point.
+func whole(s: Part) -> bool => s.num % s.den == 0
+
+func same_part(a: Part, b: Part) -> bool => a.num == b.num && a.den == b.den
+
+func same_point(a: Point, b: Point) -> bool => a.x == b.x && a.y == b.y
+
+// The point s of the way from a to b. A fraction that is not whole names a
+// point between lattice points: the one toward a is given.
+func at(a: Point, b: Point, s: Part) -> Point => Point(
+  (((a.x as i64) * s.den + s.num * (b.x as i64 - a.x)) / s.den) to i32,
+  (((a.y as i64) * s.den + s.num * (b.y as i64 - a.y)) / s.den) to i32
+)
+
+// How far p is along a-b, for a p on the line through them: by x when they
+// differ in x, otherwise by y.
+func part(a: Point, b: Point, p: Point) -> Part =>
+  if a.x != b.x {
+    frac((p.x as i64) - a.x, (b.x as i64) - a.x)
+  } else {
+    frac((p.y as i64) - a.y, (b.y as i64) - a.y)
+  }
+
+// Whether p, known to be on the line through a and b, lies between them.
+func between(a: Point, b: Point, p: Point) -> bool =>
+  min(a.x, b.x) <= p.x && p.x <= max(a.x, b.x) && min(a.y, b.y) <= p.y && p.y <= max(a.y, b.y)
+
+// Reading order: by x, then by y. On one line it is the line's own order.
+func before(p: Point, q: Point) -> bool => p.x < q.x || (p.x == q.x && p.y < q.y)
+
+enum Meet {
+  Miss
+  Cross(s: Part, t: Part)
+  Overlap(a: Point, b: Point)
+}
+
+// Where the segment a-b meets c-d. Cross is one shared point, as its place
+// along each segment; Overlap is a shared stretch of one line, of no length
+// when the segments share only an end.
+func meet(a: Point, b: Point, c: Point, d: Point) -> Meet {
+  // Which side of c-d the ends of a-b lie on, and which side of a-b the ends
+  // of c-d: the sign of an area, and 0 for an end on the other's line.
+  let d1 = c.cross(d, a)
+  let d2 = c.cross(d, b)
+  let d3 = a.cross(b, c)
+  let d4 = a.cross(b, d)
+  let split_ab = (d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)
+  let split_cd = (d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0)
+  if split_ab && split_cd {
+    return Cross(frac(d1, d1 - d2), frac(d3, d3 - d4))
+  }
+  // Both ends of each on the other's line: one line, or a segment shrunk to
+  // a point that lies on the other.
+  return overlap(a, b, c, d) when d1 == 0 && d2 == 0 && d3 == 0 && d4 == 0
+  // Otherwise an end may rest on the other segment.
+  return Cross(Part(0, 1), c.part(d, a)) when d1 == 0 && between(c, d, a)
+  return Cross(Part(1, 1), c.part(d, b)) when d2 == 0 && between(c, d, b)
+  return Cross(a.part(b, c), Part(0, 1)) when d3 == 0 && between(a, b, c)
+  return Cross(a.part(b, d), Part(1, 1)) when d4 == 0 && between(a, b, d)
+  return Miss
+}
+
+// Two segments of one line: the stretch they share, if there is one.
+func overlap(a: Point, b: Point, c: Point, d: Point) -> Meet {
+  let (p, q) = if a.before(b) { (a, b) } else { (b, a) }
+  let (r, s) = if c.before(d) { (c, d) } else { (d, c) }
+  let lo = if p.before(r) { r } else { p }
+  let hi = if q.before(s) { q } else { s }
+  return Miss when hi.before(lo)
+  return Overlap(lo, hi)
+}
+
+// Three ways of asking what a meeting is. A struct carries no ==, so the
+// answers are compared field by field here, once, for every caller.
+func misses(m: Meet) -> bool => if let Miss = m { true } else { false }
+
+func crosses(m: Meet, s: Part, t: Part) -> bool =>
+  if let Cross(at, along) = m { at.same_part(s) && along.same_part(t) } else { false }
+
+func overlaps(m: Meet, from: Point, till: Point) -> bool =>
+  if let Overlap(a, b) = m { a.same_point(from) && b.same_point(till) } else { false }
+
+// Whether the segments share any point at all.
+func shares(m: Meet) -> bool => if let Miss = m { false } else { true }
+
+test "segments that cross share one point, as fractions along each" {
+  let a = Point(0, 0)
+  let b = Point(10, 10)
+  assert a.meet(b, Point(0, 10), Point(10, 0)).crosses(Part(1, 2), Part(1, 2))
+  assert a.meet(b, Point(5, -3), Point(5, 7)).crosses(Part(1, 2), Part(4, 5))
+  // A third of the way along, given in lowest terms.
+  let m = Point(0, 0).meet(Point(3, 0), Point(1, -3), Point(1, 3))
+  assert m.crosses(Part(1, 3), Part(1, 2))
+  // The same segments the other way round: the fractions swap.
+  assert Point(1, -3).meet(Point(1, 3), Point(0, 0), Point(3, 0)).crosses(Part(1, 2), Part(1, 3))
+  assert m.shares() && !m.misses()
+}
+
+test "an end resting on the other segment is a crossing at 0 or 1" {
+  let a = Point(0, 0)
+  let b = Point(10, 0)
+  // A T: c rests on a-b, a fifth of the way along it.
+  assert a.meet(b, Point(2, 0), Point(2, 7)).crosses(Part(1, 5), Part(0, 1))
+  // An L: the end of the second segment is the end of the first.
+  assert a.meet(b, Point(10, 0), Point(10, 4)).crosses(Part(1, 1), Part(0, 1))
+  assert Point(0, 0).meet(Point(5, 5), Point(5, 5), Point(10, 0)).crosses(Part(1, 1), Part(0, 1))
+  assert Point(0, 0).meet(Point(5, 5), Point(0, 0), Point(-3, 3)).crosses(Part(0, 1), Part(0, 1))
+  assert Point(0, 0).meet(Point(5, 5), Point(-3, 3), Point(0, 0)).crosses(Part(0, 1), Part(1, 1))
+  // Resting on the line but past the end is no meeting.
+  assert a.meet(b, Point(2, 3), Point(2, 1)).misses()
+  assert a.meet(b, Point(12, -3), Point(12, 3)).misses()
+}
+
+test "collinear segments share a stretch, an end, or nothing" {
+  let a = Point(0, 0)
+  let b = Point(10, 0)
+  assert a.meet(b, Point(5, 0), Point(15, 0)).overlaps(Point(5, 0), Point(10, 0))
+  assert Point(15, 0).meet(Point(5, 0), b, a).overlaps(Point(5, 0), Point(10, 0))
+  assert a.meet(b, Point(2, 0), Point(4, 0)).overlaps(Point(2, 0), Point(4, 0))
+  // Only an end in common: a stretch of no length.
+  assert a.meet(b, Point(10, 0), Point(20, 0)).overlaps(Point(10, 0), Point(10, 0))
+  assert a.meet(b, Point(11, 0), Point(20, 0)).misses()
+  // Steep ones, and a segment shrunk to a point on the other.
+  assert Point(0, 0).meet(Point(0, 10), Point(0, 6), Point(0, 3)).overlaps(Point(0, 3), Point(0, 6))
+  assert a.meet(b, Point(4, 0), Point(4, 0)).overlaps(Point(4, 0), Point(4, 0))
+  assert a.meet(b, Point(4, 1), Point(4, 1)).misses()
+}
+
+test "apart, and parallel" {
+  assert Point(0, 0).meet(Point(1, 1), Point(2, 0), Point(3, 1)).misses()
+  assert Point(0, 0).meet(Point(4, 0), Point(0, 2), Point(4, 2)).misses()
+  assert Point(-5, -5).meet(Point(-1, -1), Point(6, 1), Point(1, 6)).misses()
+  assert Miss.misses() && !Miss.shares()
+  assert Cross(Part(1, 2), Part(1, 2)).shares()
+  assert Overlap(Point(0, 0), Point(0, 0)).shares()
+}
+
+test "fractions are in lowest terms, and name points" {
+  assert frac(2, 6).same_part(Part(1, 3))
+  assert frac(-2, -6).same_part(Part(1, 3))
+  assert frac(-3, 9).same_part(Part(-1, 3))
+  assert frac(0, -8).same_part(Part(0, 1))
+  assert frac(7, 1).same_part(Part(7, 1))
+  assert whole(Part(4, 2)) && !whole(Part(1, 3))
+  let a = Point(0, 0)
+  let b = Point(10, 0)
+  assert a.at(b, Part(1, 2)).same_point(Point(5, 0))
+  assert a.at(b, Part(0, 1)).same_point(a)
+  assert a.at(b, Part(1, 1)).same_point(b)
+  assert a.at(b, Part(3, 5)).same_point(Point(6, 0))
+  assert Point(1, -3).at(Point(1, 3), Part(1, 2)).same_point(Point(1, 0))
+  // Not whole: the lattice point toward a.
+  assert a.at(b, Part(1, 3)).same_point(Point(3, 0))
+  assert Point(-10, -10).at(Point(10, 10), Part(1, 4)).same_point(Point(-5, -5))
+  assert a.part(b, Point(4, 0)).same_part(Part(2, 5))
+  assert Point(0, 0).part(Point(0, 8), Point(0, 6)).same_part(Part(3, 4))
+  assert between(a, b, Point(10, 0)) && !between(a, b, Point(10, 1))
+}

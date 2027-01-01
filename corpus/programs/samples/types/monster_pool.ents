@@ -1,0 +1,141 @@
+// A fixed pool of 16 monsters, reached by handles that go stale. A Slot is
+// a brand of u32#16: it indexes the tables that claim it, `[Slot]T`, with no
+// check, and nothing else indexes them, so a stray u32 or another table's
+// index can't be given by mistake. A Handle is a slot and the generation
+// the slot had when the monster was made; once the monster is gone the
+// generation moves on, and the old handle finds nothing.
+
+type Slot = brand u32#16
+type Handle = brand(slot: Slot, gen: u16)
+
+enum Kind { Rat, Bat, Ghost }
+
+type Monster = (kind: Kind, hp: i16, x: i16, y: i16)
+
+// A slot's generation is odd while a monster lives in it.
+data gens: *mut [Slot]u16 = mut [0; 16]
+data monsters: *mut [Slot]Monster = mut [Monster(Rat, 0, 0, 0); 16]
+
+enum Spawned { Full, Made(Handle) }
+
+func alive(gen: u16) -> bool => gen & 1 == 1
+
+func spawn(m: Monster) -> Spawned {
+  for s, g in gens {
+    if !alive(g) {
+      gens[s] = g + 1
+      monsters[s] = m
+      return Made((s, g + 1) as Handle)
+    }
+  }
+  return Full
+}
+
+// The monster a handle names, or none where it has died since.
+func get(h: Handle) -> ?*mut Monster {
+  return none when gens[h.slot] != h.gen
+  return &monsters[h.slot]
+}
+
+// Removes the monster. False where the handle was already stale.
+func despawn(h: Handle) -> bool {
+  return false when gens[h.slot] != h.gen
+  gens[h.slot] = h.gen + 1
+  return true
+}
+
+// Hurts a monster, and removes it when its hit points run out. False where
+// the handle is stale.
+func hit(h: Handle, damage: i16) -> bool {
+  if let m = get(h) {
+    m.hp -= damage
+    if m.hp <= 0 { despawn(h) }
+    return true
+  }
+  return false
+}
+
+func count_alive() -> (n: u32) {
+  n = 0
+  for g in gens { if alive(g) { n += 1 } }
+}
+
+// The live monster of a kind closest (x, y), by squares of distance.
+func closest(kind: Kind, x: i16, y: i16) -> ?*mut Monster {
+  let best: ?*mut Monster = none
+  let best_d: i32 = 0
+  for s, g in gens {
+    continue when !alive(g)
+    let m = &monsters[s]
+    continue when m.kind != kind
+    let dx = m.x as i32 - x
+    let dy = m.y as i32 - y
+    let d = dx * dx + dy * dy
+    if best == none || d < best_d {
+      best = m
+      best_d = d
+    }
+  }
+  return best
+}
+
+func handle(s: Spawned) -> Handle {
+  if let Made(h) = s { return h }
+  assert false
+}
+
+func reset() {
+  for s, g in gens {
+    if alive(g) { gens[s] = g + 1 }
+  }
+}
+
+test "a handle finds its monster until it dies" {
+  reset()
+  let rat = handle(spawn(Monster(Rat, 3, 0, 0)))
+  let bat = handle(spawn(Monster(Bat, 5, 4, 4)))
+  assert count_alive() == 2
+  if let m = get(bat) { assert m.hp == 5 && m.kind == Bat } else { assert false }
+  assert hit(rat, 2)
+  assert get(rat) != none
+  assert hit(rat, 2)                        // down to -1: gone
+  assert get(rat) == none
+  assert !hit(rat, 1)                       // stale
+  assert !despawn(rat)
+  assert count_alive() == 1
+}
+
+test "a slot is reused, and the old handle does not see the new monster" {
+  reset()
+  let first = handle(spawn(Monster(Ghost, 1, 0, 0)))
+  assert despawn(first)
+  let second = handle(spawn(Monster(Rat, 9, 0, 0)))
+  assert second.slot == first.slot          // the same slot
+  assert second.gen != first.gen            // a later generation
+  assert get(first) == none
+  if let m = get(second) { assert m.hp == 9 } else { assert false }
+}
+
+test "sixteen fit, the seventeenth does not" {
+  reset()
+  for i in 16 {
+    assert if let Made = spawn(Monster(Bat, 1, i as i16, 0)) { true } else { false }
+  }
+  assert if let Full = spawn(Monster(Bat, 1, 0, 0)) { true } else { false }
+  assert count_alive() == 16
+  reset()
+  assert count_alive() == 0
+}
+
+test "the closest of a kind" {
+  reset()
+  spawn(Monster(Rat, 1, 10, 10))
+  let close = handle(spawn(Monster(Rat, 1, 1, -1)))
+  spawn(Monster(Ghost, 1, 0, 0))            // nearer, but a ghost
+  if let m = closest(Rat, 0, 0) {
+    assert m.x == 1 && m.y == -1
+  } else { assert false }
+  despawn(close)
+  if let m = closest(Rat, 0, 0) { assert m.x == 10 } else { assert false }
+  assert closest(Bat, 0, 0) == none
+}

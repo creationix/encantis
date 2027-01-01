@@ -1,0 +1,122 @@
+// Digit grouping: 1234567 as 1,234,567, 1.234.567, 12,34,567 or 123 4567.
+//
+// Groups count from the right, so the number is written from the end of a
+// scratch buffer towards its start, a separator placed before each group
+// that is full and has digits still to come.
+
+// How digits are grouped. Indian numbering puts a group of three on the
+// right and groups of two after it: 1,23,45,678.
+enum Grouping {
+  Flat
+  Thousands
+  Indian
+  Every(size: u32)
+}
+
+// A u64 has at most 20 digits, with at most 19 separators between them of up
+// to three bytes each (a narrow no-break space is three in UTF-8), and a sign.
+def scratch_len = 20 + 19 * 3 + 1
+
+// The size of the group that starts `done` digits from the right, or 0 where
+// there are no groups.
+func group_size(g: Grouping, done: u32) -> u32 => if let Flat = g {
+  0
+} elif let Thousands = g {
+  3
+} elif let Indian = g {
+  if done < 3 { 3 } else { 2 }
+} elif let Every(size) = g {
+  size
+}
+
+// Writes n with its digits grouped by g, separated by sep, and returns the
+// slice of out written. A negative number keeps its sign ahead of the digits.
+export func group(comptime T: int, n: T, g: Grouping, sep: []u8, out: *mut [scratch_len]u8) -> []u8 {
+  assert sep.len <= 3
+  let negative = n < 0
+  let m = if negative { 0 - n to u64 } else { n to u64 }
+
+  let i: u32 = scratch_len
+  func push(b: u8) {
+    i -= 1
+    if let slot = &out[i] { slot.* = b }
+  }
+
+  let done: u32 = 0      // digits written so far
+  let in_group: u32 = 0  // digits written in the current group
+  loop {
+    // The size of the group being filled, which began in_group digits ago.
+    let size = group_size(g, done - in_group)
+    if size != 0 && in_group == size {
+      // Walk sep backwards, as everything here is written right to left.
+      for k in sep.len {
+        push(sep[sep.len - 1 - k] ?? ' ')
+      }
+      in_group = 0
+    }
+    push('0' + (m % 10) as u8)
+    done += 1
+    in_group += 1
+    m /= 10
+    break when m == 0
+  }
+  if negative { push('-') }
+  return out[i..] ?? ""
+}
+
+// The usual case: thousands with commas.
+export func commas(comptime T: int, n: T, out: *mut [scratch_len]u8) -> []u8 => group(n, Thousands, ",", out)
+
+test "thousands" {
+  data scratch = mut [0:u8; scratch_len]
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  test "commas" {
+    assert same(commas(0:u32, scratch), "0")
+    assert same(commas(999:u32, scratch), "999")
+    assert same(commas(1000:u32, scratch), "1,000")
+    assert same(commas(999999:u32, scratch), "999,999")
+    assert same(commas(1234567:u32, scratch), "1,234,567")
+    assert same(commas(-1234:i32, scratch), "-1,234")
+    assert same(commas(-100:i16, scratch), "-100")
+  }
+
+  test "the extremes" {
+    assert same(commas(18446744073709551615:u64, scratch), "18,446,744,073,709,551,615")
+    assert same(commas(-9223372036854775808:i64, scratch), "-9,223,372,036,854,775,808")
+  }
+
+  test "other separators" {
+    assert same(group(1234567:u32, Thousands, ".", scratch), "1.234.567")
+    assert same(group(1234567:u32, Thousands, "'", scratch), "1'234'567")
+    assert same(group(1234567:u32, Thousands, "", scratch), "1234567")
+    // U+202F, the narrow no-break space SI recommends
+    assert same(group(-1234567:i32, Thousands, "\xE2\x80\xAF", scratch), "-1\xE2\x80\xAF234\xE2\x80\xAF567")
+  }
+
+  test "Indian numbering" {
+    assert same(group(100:u32, Indian, ",", scratch), "100")
+    assert same(group(1000:u32, Indian, ",", scratch), "1,000")
+    assert same(group(100000:u32, Indian, ",", scratch), "1,00,000")
+    assert same(group(12345678:u32, Indian, ",", scratch), "1,23,45,678")
+  }
+
+  test "fixed groups and none" {
+    assert same(group(12345678:u32, Every(4), " ", scratch), "1234 5678")
+    assert same(group(255:u32, Every(1), "_", scratch), "2_5_5")
+    assert same(group(1234567:u32, Flat, ",", scratch), "1234567")
+    assert same(group(1234567:u32, Every(0), ",", scratch), "1234567")
+  }
+
+  test "the widest output fits the scratch" {
+    let wide = group(-9223372036854775808:i64, Every(1), "\xE2\x80\xAF", scratch)
+    assert wide.len == 1 + 19 + 18 * 3
+  }
+}

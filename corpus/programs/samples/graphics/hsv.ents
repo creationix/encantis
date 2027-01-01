@@ -1,0 +1,169 @@
+// RGB to HSV and HSL and back: the colour pickers' spaces, where hue is an
+// angle round the colour wheel and the other two say how vivid and how
+// bright.
+//
+// Channels are f32 from 0 to 1 and hue is in degrees, 0 to 360: 0 red, 120
+// green, 240 blue. A grey has no hue, and gets 0. Bytes go through
+// `from_bytes` and `to_bytes`, which round, so a colour converted there and
+// back is the colour it was.
+
+type Rgb = (r: f32, g: f32, b: f32)
+type Hsv = (h: f32, s: f32, v: f32)
+type Hsl = (h: f32, s: f32, l: f32)
+
+func from_bytes(x: u32) -> Rgb =>
+  Rgb(((x >> 16) & 0xff) to f32 / 255.0, ((x >> 8) & 0xff) to f32 / 255.0, (x & 0xff) to f32 / 255.0)
+
+// A channel to a byte, rounded and held between 0 and 255.
+func level(c: f32) -> u32 => min(nearest(c * 255.0) within u32, 255)
+
+func to_bytes(c: Rgb) -> u32 => level(c.r) << 16 | level(c.g) << 8 | level(c.b)
+
+// An angle in degrees brought into 0 up to 360.
+func wrap_degrees(h: f32) -> f32 => h - 360.0 * floor(h / 360.0)
+
+// The hue of a colour whose largest channel is hi and range hi - lo is d,
+// with d above 0: which channel is largest picks a third of the wheel, and
+// the other two say where in it.
+func hue(c: Rgb, hi: f32, d: f32) -> f32 {
+  let sixth = if hi == c.r {
+    (c.g - c.b) / d
+  } elif hi == c.g {
+    (c.b - c.r) / d + 2.0
+  } else {
+    (c.r - c.g) / d + 4.0
+  }
+  return wrap_degrees(60.0 * sixth)
+}
+
+export func to_hsv(c: Rgb) -> Hsv {
+  let hi = max(max(c.r, c.g), c.b)
+  let d = hi - min(min(c.r, c.g), c.b)
+  return Hsv(0.0, 0.0, hi) when d == 0.0
+  return Hsv(hue(c, hi, d), d / hi, hi)
+}
+
+// The colour at hue h of value v and saturation s, from the hexcone: the
+// wheel in six sectors, each with one channel at v, one at the floor
+// v · (1 - s), and one moving between them.
+export func from_hsv(c: Hsv) -> Rgb {
+  let h6 = wrap_degrees(c.h) / 60.0
+  // A hue just below 0 wraps to 360 exactly once rounded, sector 6, which
+  // is sector 0 again.
+  let sector = (h6 within u32) % 6
+  let f = h6 - floor(h6)
+  let v = c.v
+  let p = v * (1.0 - c.s)
+  let q = v * (1.0 - c.s * f)          // falling
+  let t = v * (1.0 - c.s * (1.0 - f))  // rising
+  return if sector == 0 {
+    Rgb(v, t, p)
+  } elif sector == 1 {
+    Rgb(q, v, p)
+  } elif sector == 2 {
+    Rgb(p, v, t)
+  } elif sector == 3 {
+    Rgb(p, q, v)
+  } elif sector == 4 {
+    Rgb(t, p, v)
+  } else {
+    Rgb(v, p, q)
+  }
+}
+
+export func to_hsl(c: Rgb) -> Hsl {
+  let hi = max(max(c.r, c.g), c.b)
+  let lo = min(min(c.r, c.g), c.b)
+  let d = hi - lo
+  let l = (hi + lo) / 2.0
+  return Hsl(0.0, 0.0, l) when d == 0.0
+  return Hsl(hue(c, hi, d), d / (1.0 - abs(2.0 * l - 1.0)), l)
+}
+
+// HSL is HSV with the top of the cone pulled up to white: the same hue at
+// value l + s·min(l, 1 - l), and a saturation measured against that.
+export func from_hsl(c: Hsl) -> Rgb {
+  let v = c.l + c.s * min(c.l, 1.0 - c.l)
+  let s = if v == 0.0 { 0.0 } else { 2.0 * (1.0 - c.l / v) }
+  return from_hsv(Hsv(c.h, s, v))
+}
+
+// Turns every colour of a row round the wheel by `degrees`, keeping each
+// pixel's alpha byte: a hue-shift filter.
+export func rotate_hue(row: []mut u32, degrees: f32) {
+  for &p in row {
+    let hsv = to_hsv(from_bytes(p.*))
+    p.* = p.* &0xff000000 | to_bytes(from_hsv(Hsv(hsv.h + degrees, hsv.s, hsv.v)))
+  }
+}
+
+// A row of the colour wheel at full saturation and value, from hue 0 at the
+// left to just short of 360 at the right: what a hue slider shows.
+export func hue_strip(row: []mut u32) {
+  let step = 360.0 / row.len to f32
+  for i, &p in row {
+    p.* = 0xff000000 | to_bytes(from_hsv(Hsv(i to f32 * step, 1.0, 1.0)))
+  }
+}
+
+func near(a: f32, b: f32) -> bool => abs(a - b) < 0.001
+
+test "primaries and greys" {
+  let red = to_hsv(from_bytes(0xff0000))
+  assert red.h == 0.0 && red.s == 1.0 && red.v == 1.0
+  assert near(to_hsv(from_bytes(0x00ff00)).h, 120.0)
+  assert near(to_hsv(from_bytes(0x0000ff)).h, 240.0)
+  assert near(to_hsv(from_bytes(0xff00ff)).h, 300.0)
+  assert near(to_hsv(from_bytes(0xffff00)).h, 60.0)
+  let grey = to_hsv(from_bytes(0x808080))
+  assert grey.h == 0.0 && grey.s == 0.0 && near(grey.v, 128.0:f32 / 255.0)
+  assert to_hsv(from_bytes(0)).v == 0.0
+}
+
+test "hsl of a few colours" {
+  let pink = to_hsl(from_bytes(0xff8080))
+  assert near(pink.h, 0.0) && near(pink.s, 1.0) && near(pink.l, 0.75098)
+  let navy = to_hsl(from_bytes(0x000080))
+  assert near(navy.h, 240.0) && near(navy.s, 1.0) && near(navy.l, 0.25098)
+  assert to_hsl(from_bytes(0xffffff)).l == 1.0
+  assert to_bytes(from_hsl(Hsl(0.0, 0.0, 1.0))) == 0xffffff
+  assert to_bytes(from_hsl(Hsl(120.0, 1.0, 0.5))) == 0x00ff00
+}
+
+test "hue wraps both ways" {
+  assert to_bytes(from_hsv(Hsv(360.0, 1.0, 1.0))) == 0xff0000
+  assert to_bytes(from_hsv(Hsv(-120.0, 1.0, 1.0))) == 0x0000ff
+  assert to_bytes(from_hsv(Hsv(840.0, 1.0, 1.0))) == 0x00ff00
+  assert wrap_degrees(-0.00001) == 360.0
+  assert to_bytes(from_hsv(Hsv(-0.00001, 1.0, 1.0))) == 0xff0000
+}
+
+test "every byte colour survives both round trips" {
+  for ri in 18 {
+    for gi in 18 {
+      for bi in 18 {
+        let x = (ri * 15) << 16 | (gi * 15) << 8 | bi * 15
+        assert to_bytes(from_hsv(to_hsv(from_bytes(x)))) == x
+        assert to_bytes(from_hsl(to_hsl(from_bytes(x)))) == x
+      }
+    }
+  }
+}
+
+test "rotating hue" {
+  data row = mut [0xffff0000:u32, 0x8000ff00, 0xff808080]
+  rotate_hue(row, 120.0)
+  assert row[0] == 0xff00ff00
+  assert row[1] == 0x800000ff     // alpha kept
+  assert row[2] == 0xff808080     // greys have no hue to turn
+  rotate_hue(row, 240.0)
+  assert row[0] == 0xffff0000
+}
+
+test "a hue strip" {
+  data strip = mut [0:u32; 6]
+  hue_strip(strip)
+  assert strip[0] == 0xffff0000 && strip[1] == 0xffffff00 && strip[2] == 0xff00ff00
+  assert strip[3] == 0xff00ffff && strip[4] == 0xff0000ff && strip[5] == 0xffff00ff
+  hue_strip(strip[0..0])     // an empty row is left alone
+}

@@ -1,0 +1,98 @@
+// SplitMix64: Steele, Lea and Flood's generator, as Vigna publishes it.
+//
+// The state is one u64 that steps by the golden-ratio increment, and each
+// output is that state run through a strong bit mixer. It passes BigCrush,
+// any seed is good (zero too), and it is the usual way to seed generators of
+// larger state: four outputs make a xoshiro256 state from one u64.
+//
+// The mixer alone, `mix`, is a fine 64-bit hash of an integer: a table keyed
+// by numbers, or noise keyed by a lattice point, can use it with no state.
+
+def golden = 0x9e3779b97f4a7c15:u64
+
+type SplitMix = (state: u64)
+
+// Moxon's variant 13 of Stafford's mixers: every bit of the result depends
+// on every bit of z, and it is a bijection, so no two inputs collide.
+func mix(z: u64) -> u64 {
+  z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+  z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+  return z ^ (z >> 31)
+}
+
+// The next output, stepping the state on.
+func next(g: *mut SplitMix) -> u64 {
+  g.state += golden
+  return mix(g.state)
+}
+
+// The output n steps ahead, without stepping: the state is a counter, so
+// any place in the stream is one multiplication away.
+func peek(g: *SplitMix, n: u64) -> u64 => mix(g.state + golden * n)
+
+// Fills out with outputs, as a seed for a generator of larger state.
+func fill(g: *mut SplitMix, out: []mut u64) {
+  for &w in out {
+    w.* = g.next()
+  }
+}
+
+test "splitmix64" {
+  data g = mut SplitMix(0)
+
+  test "seed 0 gives the reference outputs" {
+    g.state = 0
+    assert g.next() == 0xe220a8397b1dcdaf
+    assert g.next() == 0x6e789e6aa1b965f4
+    assert g.next() == 0x06c45d188009454f
+  }
+
+  test "peek sees ahead without stepping" {
+    g.state = 0
+    assert g.peek(3) == 0x06c45d188009454f
+    assert g.state == 0
+    let first = g.next()
+    assert g.peek(0) == first
+    assert g.peek(2) == 0x06c45d188009454f
+  }
+
+  test "the same seed gives the same stream" {
+    data a = mut SplitMix(42)
+    data b = mut SplitMix(42)
+    for _ in 100 {
+      assert a.next() == b.next()
+    }
+  }
+
+  test "fill writes consecutive outputs" {
+    data seed = mut [0:u64; 4]
+    g.state = 0
+    g.fill(seed)
+    assert seed[0] == 0xe220a8397b1dcdaf
+    assert seed[2] == 0x06c45d188009454f
+    assert seed[3] != seed[2]
+    let after = g.state
+    g.fill(seed[..0])
+    assert g.state == after
+  }
+
+  test "mix is a bijection that moves zero nowhere and spreads one bit" {
+    assert mix(0) == 0
+    let a = mix(1)
+    let b = mix(2)
+    assert a != b
+    // Flipping one input bit flips about half the output bits.
+    let flipped = popcnt(a ^ b)
+    assert flipped > 16 && flipped < 48
+  }
+
+  test "the outputs are balanced: about half the bits are set" {
+    g.state = 7
+    let ones: u32 = 0
+    for _ in 1000 {
+      ones += popcnt(g.next())
+    }
+    // 64000 bits, mean 32000, standard deviation about 126.
+    assert ones > 31500 && ones < 32500
+  }
+}

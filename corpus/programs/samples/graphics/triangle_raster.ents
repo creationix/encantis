@@ -1,0 +1,190 @@
+// A triangle rasterizer as GPUs do it: edge functions in fixed point, the
+// top-left fill rule, and colours blended across the triangle from its
+// corners (Gouraud shading).
+//
+// The edge function of a → b at p is twice the signed area of a, b, p:
+// positive on one side of the line, negative on the other, zero on it. A
+// pixel is in the triangle when its centre is on the inner side of all three
+// edges. Each edge function is affine, so moving one pixel right or down
+// adds a constant: the inner loop is three additions and three tests.
+//
+// A centre exactly on an edge belongs to the triangle only if that edge is a
+// top edge (flat, with the triangle below it) or a left edge. Two triangles
+// that share an edge then share no pixel, and leave no gap.
+//
+// Coordinates are fixed point with 4 fractional bits, as on most hardware,
+// and edge values are i64, so a canvas of any size that fits in memory can't
+// overflow them.
+
+type Vertex = (x: f32, y: f32, color: u32)
+
+def sub = 16          // subpixel steps in a pixel
+def half = 8          // a pixel's centre, in subpixels
+
+type Fixed = (x: i64, y: i64)
+
+func fixed(v: Vertex) -> Fixed => Fixed(nearest(v.x * 16.0) within i64, nearest(v.y * 16.0) within i64)
+
+func edge(a: Fixed, b: Fixed, p: Fixed) -> i64 => (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
+
+// 0 for a top or left edge, -1 for another, so that `e + bias >= 0` takes a
+// centre on the edge only where the rule wants it. With the corners in the
+// order that makes the area positive (clockwise on a screen, y down), a top
+// edge runs right and a left edge runs up.
+func bias(a: Fixed, b: Fixed) -> i64 => if (a.y == b.y && b.x > a.x) || b.y < a.y { 0 } else { -1 }
+
+func channel(c: u32, shift: u32) -> i64 => (c >> shift) & 0xff
+
+// Whether the triangle covers pixel (px, py): the rule written directly, for
+// checking the rasterizer, which steps the same functions instead.
+export func covers(v0: Vertex, v1: Vertex, v2: Vertex, px: i64, py: i64) -> bool {
+  let (a, b, c) = (fixed(v0), fixed(v1), fixed(v2))
+  let area = edge(a, b, c)
+  return false when area == 0
+  if area < 0 { (b, c) = (c, b) }
+  let p = Fixed(px * sub + half, py * sub + half)
+  return edge(b, c, p) + bias(b, c) >= 0 && edge(c, a, p) + bias(c, a) >= 0 && edge(a, b, p) + bias(a, b) >= 0
+}
+
+export func triangle(comptime w: u32, comptime h: u32, img: *mut [h][w]u32, v0: Vertex, v1: Vertex, v2: Vertex) {
+  let (a, b, c) = (fixed(v0), fixed(v1), fixed(v2))
+  let area = edge(a, b, c)
+  return when area == 0
+  // Each weight belongs to the corner opposite its edge: w0 is 0 on b → c.
+  let (c0, c1, c2) = (v0.color, v1.color, v2.color)
+  if area < 0 {
+    (b, c) = (c, b)
+    (c1, c2) = (c2, c1)
+    area = -area
+  }
+
+  // The pixels whose centres the triangle's bounds take in, on the canvas.
+  func first(lo: i64) -> i64 => max((lo - half + sub - 1) / sub, 0)
+  let x0 = first(min(min(a.x, b.x), c.x))
+  let y0 = first(min(min(a.y, b.y), c.y))
+  let x1 = min((max(max(a.x, b.x), c.x) - half) / sub + 1, w as i64)
+  let y1 = min((max(max(a.y, b.y), c.y) - half) / sub + 1, h as i64)
+  return when x0 >= x1 || y0 >= y1
+
+  let start = Fixed(x0 * sub + half, y0 * sub + half)
+  let row0 = edge(b, c, start) + bias(b, c)
+  let row1 = edge(c, a, start) + bias(c, a)
+  let row2 = edge(a, b, start) + bias(a, b)
+  for j in (y1 - y0) to u32 {
+    let (e0, e1, e2) = (row0, row1, row2)
+    let y = (y0 + j as i64) to u32
+    for i in (x1 - x0) to u32 {
+      if e0 >= 0 && e1 >= 0 && e2 >= 0 {
+        // The biases come back off, so the weights sum to the area exactly.
+        let (w0, w1, w2) = (e0 - bias(b, c), e1 - bias(c, a), e2 - bias(a, b))
+        func mix(shift: u32) -> u32 =>
+          ((w0 * channel(c0, shift) + w1 * channel(c1, shift) + w2 * channel(c2, shift) + area / 2) / area) to u32 << shift
+        let x = (x0 + i as i64) to u32
+        if x < w && y < h {
+          img[y][x] = 0xff000000 | mix(16) | mix(8) | mix(0)
+        }
+      }
+      e0 -= (c.y - b.y) * sub
+      e1 -= (a.y - c.y) * sub
+      e2 -= (b.y - a.y) * sub
+    }
+    row0 += (c.x - b.x) * sub
+    row1 += (a.x - c.x) * sub
+    row2 += (b.x - a.x) * sub
+  }
+}
+
+test "triangles" {
+  data img = mut [[0:u32; 24]; 20]
+
+  func clear() { img[..] = [0; 24] }
+  func count(c: u32) -> (n: u32) {
+    n = 0
+    for &row in img {
+      for p in row {
+        if p == c { n += 1 }
+      }
+    }
+  }
+
+  def white = 0xffffffff
+
+  test "the rasterizer draws exactly the pixels the rule covers" {
+    data tris = [
+      [Vertex(1.0, 1.0, white), Vertex(20.0, 3.0, white), Vertex(6.0, 18.0, white)],
+      [Vertex(23.5, 0.2, white), Vertex(0.3, 10.7, white), Vertex(12.25, 19.9, white)],
+      [Vertex(-5.0, -5.0, white), Vertex(30.0, 2.0, white), Vertex(4.0, 40.0, white)],
+      [Vertex(3.0, 3.0, white), Vertex(3.0, 15.0, white), Vertex(15.0, 3.0, white)],
+      [Vertex(10.5, 2.5, white), Vertex(11.5, 2.5, white), Vertex(11.0, 3.5, white)],
+    ]
+    for &t in tris {
+      clear()
+      triangle(img, t[0], t[1], t[2])
+      for y, &row in img {
+        for x, p in row {
+          assert (p == white) == covers(t[0], t[1], t[2], x, y)
+        }
+      }
+    }
+  }
+
+  test "both windings draw the same pixels" {
+    let (a, b, c) = (Vertex(2.0, 2.0, white), Vertex(21.0, 6.0, white), Vertex(8.0, 17.0, white))
+    clear()
+    triangle(img, a, b, c)
+    let n = count(white)
+    clear()
+    triangle(img, a, c, b)
+    assert count(white) == n
+    assert n > 100
+  }
+
+  test "two triangles of a quad share no pixel and leave no gap" {
+    // corners on pixel centres and off them: the shared diagonal has
+    // centres on it either way
+    data quads = [
+      [Vertex(2.5, 2.5, 0), Vertex(18.5, 2.5, 0), Vertex(18.5, 14.5, 0), Vertex(2.5, 14.5, 0)],
+      [Vertex(2.0, 2.0, 0), Vertex(18.0, 2.0, 0), Vertex(18.0, 18.0, 0), Vertex(2.0, 18.0, 0)],
+      [Vertex(1.3, 4.1, 0), Vertex(17.9, 1.2, 0), Vertex(22.6, 16.4, 0), Vertex(3.4, 19.7, 0)],
+    ]
+    for &q in quads {
+      for y in 20 {
+        for x in 24 {
+          let first = covers(q[0], q[1], q[2], x, y)
+          let second = covers(q[0], q[2], q[3], x, y)
+          assert !(first && second)
+        }
+      }
+    }
+    clear()
+    let q = &quads[1]
+    triangle(img, q[0], q[1], q[2])
+    triangle(img, q[0], q[2], q[3])
+    assert count(0xff000000) == 16 * 16    // centres from 2.5 to 17.5
+  }
+
+  test "corners keep their colours and the middle blends them" {
+    clear()
+    let r = Vertex(0.5, 0.5, 0xffff0000)
+    let g = Vertex(16.5, 0.5, 0xff00ff00)
+    let b = Vertex(0.5, 16.5, 0xff0000ff)
+    triangle(img, r, g, b)
+    assert img[0][0] == 0xffff0000       // the pixel centre at a corner
+    assert img[0][8] == 0xff808000       // halfway along the top edge
+    assert img[8][0] == 0xff800080       // and the left edge
+    // The other two corners' centres are on the long edge, which is
+    // neither top nor left, so they are out; next to them, 15/16 of the way
+    assert img[0][16] == 0 && img[16][0] == 0
+    assert img[0][15] == 0xff10ef00
+    assert img[15][0] == 0xff1000ef
+  }
+
+  test "flat and off-canvas triangles draw nothing" {
+    clear()
+    triangle(img, Vertex(1.0, 1.0, white), Vertex(10.0, 10.0, white), Vertex(5.0, 5.0, white))
+    triangle(img, Vertex(1.0, 1.0, white), Vertex(1.0, 1.0, white), Vertex(1.0, 1.0, white))
+    triangle(img, Vertex(-20.0, 1.0, white), Vertex(-5.0, 3.0, white), Vertex(-9.0, 15.0, white))
+    triangle(img, Vertex(30.0, 30.0, white), Vertex(40.0, 30.0, white), Vertex(30.0, 40.0, white))
+    assert count(white) == 0
+  }
+}

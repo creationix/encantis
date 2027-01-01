@@ -1,0 +1,137 @@
+// A set of the numbers below n with constant-time add, remove, test and
+// clear, and a walk over its members that touches only the members (Briggs
+// and Torczon's sparse set). `dense` holds the members in its first `count`
+// slots; `sparse[x]` is where x would be in dense. Clearing only sets count
+// to 0, so the arrays may hold anything: a member is only a member where
+// the two agree.
+//
+// Both arrays hold u32#n, and count is a u32#(n + 1), so every index the
+// set computes is proven below n by its type and none is checked at run
+// time; only a caller's x, a plain u32, is compared with n once.
+
+func Sparse(comptime n: u32) -> type =>
+  (count: u32#(n + 1), dense: *mut [n]u32#n, sparse: *mut [n]u32#n)
+
+func has(comptime n: u32, s: *Sparse(n), x: u32) -> bool {
+  return false when x >= n
+  let i = s.sparse[x]
+  return i < s.count && s.dense[i] == x
+}
+
+// Adds x. False where it was a member already or is not below n.
+func add(comptime n: u32, s: *mut Sparse(n), x: u32) -> bool {
+  return false when x >= n || s.has(x)
+  let i = s.count
+  if i < n {                                // x is new and below n, so there is room
+    s.dense[i] = x
+    s.sparse[x] = i
+    s.count = i + 1
+  }
+  return true
+}
+
+// Removes x, moving the last member into its place. False where it was not
+// a member.
+func remove(comptime n: u32, s: *mut Sparse(n), x: u32) -> bool {
+  return false when x >= n || !s.has(x)
+  let i = s.sparse[x]
+  let count = s.count
+  if count > 0 {
+    let last = s.dense[count - 1]
+    s.dense[i] = last
+    s.sparse[last] = i
+    s.count = count - 1
+  }
+  return true
+}
+
+func clear(comptime n: u32, s: *mut Sparse(n)) {
+  s.count = 0
+}
+
+func members(comptime n: u32, s: *Sparse(n)) -> []u32#n => s.dense[..s.count]
+
+// The cells of a 4x4 grid reachable from `start` through open cells, by a
+// breadth-first walk whose frontier and visited cells are sparse sets.
+data open: *[4][4]bool = [
+  [true, true, false, true],
+  [false, true, false, true],
+  [true, true, true, false],
+  [true, false, false, false],
+]
+data seen_dense: *mut [16]u32#16 = mut [0; 16]
+data seen_sparse: *mut [16]u32#16 = mut [0; 16]
+data seen: *mut Sparse(16) = mut (0, seen_dense, seen_sparse)
+
+func visit(row: u32#4, col: u32#4) {
+  if open[row][col] { seen.add(row * 4 + col) }
+}
+
+func reach(start: u32#16) -> (n: u32) {
+  seen.clear()
+  seen.add(start)
+  // The members grow behind the walk as it adds: walk them by index. count
+  // is at most 16, so `at < seen.count` makes at a u32#16.
+  let at: u32 = 0
+  while at < seen.count {
+    let cell = seen.dense[at]
+    at += 1
+    let (row, col) = (cell / 4, cell % 4)   // a u32#4 each
+    if row > 0 { visit(row - 1, col) }
+    if row < 3 { visit(row + 1, col) }
+    if col > 0 { visit(row, col - 1) }
+    if col < 3 { visit(row, col + 1) }
+  }
+  n = seen.count
+}
+
+data d8: *mut [8]u32#8 = mut [0; 8]
+data s8: *mut [8]u32#8 = mut [0; 8]
+data small: *mut Sparse(8) = mut (0, d8, s8)
+
+test "add, has and remove" {
+  small.clear()
+  assert small.add(3)
+  assert small.add(7)
+  assert small.add(0)
+  assert !small.add(3)                      // already in
+  assert !small.add(8)                      // not below n
+  assert small.has(3) && small.has(0) && !small.has(5) && !small.has(1000)
+  assert small.remove(3)
+  assert !small.remove(3)
+  assert !small.has(3) && small.has(7) && small.has(0)
+  assert small.members().len == 2
+}
+
+test "clearing is instant, and stale slots are not members" {
+  small.clear()
+  for x in 8 { small.add(x) }
+  assert small.count == 8
+  small.clear()
+  for x in 8 { assert !small.has(x) }       // the arrays still hold all 8
+  assert small.add(5)
+  assert small.has(5) && !small.has(0)
+}
+
+test "members are walked in the order added, until one is removed" {
+  small.clear()
+  small.add(6)
+  small.add(2)
+  small.add(4)
+  let m = small.members()
+  assert (m[0] ?? 9) == 6 && (m[1] ?? 9) == 2 && (m[2] ?? 9) == 4
+  small.remove(6)                           // 4 moves into its place
+  let after = small.members()
+  assert (after[0] ?? 9) == 4 && (after[1] ?? 9) == 2 && after.len == 2
+  let total: u32 = 0
+  for x in small.members() { total += x }
+  assert total == 6
+}
+
+test "a walk over a grid" {
+  assert reach(0) == 7                      // every open cell but the right column's
+  assert reach(3) == 2                      // the right column's two, cut off
+  assert seen.has(7) && !seen.has(0)
+  assert reach(12) == 7
+  assert seen.has(10) && !seen.has(3)
+}

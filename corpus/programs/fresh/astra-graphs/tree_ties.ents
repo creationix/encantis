@@ -1,0 +1,73 @@
+// How many minimum spanning trees are there? For small multigraphs,
+// branch on whether to take each edge. Roll back each successful union
+// as we leave its branch so siblings see exactly the same forest.
+type Vertex = u32#12
+type Edge = (a: Vertex, b: Vertex, cost: i16)
+type Node = (parent: Vertex, size: u32)
+type Best = (cost: i32, ways: u32)
+
+data nodes = mut [Node(0, 0); 12]
+
+// No path compression here. Only two fields change per union.
+func root(v: Vertex) -> Vertex {
+  while nodes[v].parent != v { v = nodes[v].parent }
+  return v
+}
+
+func undo(big: Vertex, small: Vertex) {
+  nodes[big].size -= nodes[small].size
+  nodes[small].parent = small
+}
+
+// ways == 0 denotes an impossible branch. Zero and negative tree costs
+// are both legitimate, and parallel edge choices count separately.
+func combine(a: Best, b: Best) -> Best {
+  return b when a.ways == 0
+  return a when b.ways == 0 || a.cost < b.cost
+  return b when b.cost < a.cost
+  return Best(a.cost, a.ways + b.ways)
+}
+
+func explore(edges: []Edge, at: u32, need: u32) -> Best {
+  return Best(0, 1) when need == 0
+  return Best(0, 0) when at >= edges.len
+  return Best(0, 0) when edges.len - at < need
+  let e = edges[at]
+  let skip = explore(edges, at + 1, need)
+  let a: Vertex = root(e.a)
+  let b: Vertex = root(e.b)
+  return skip when a == b
+  if nodes[a].size < nodes[b].size { (a, b) = (b, a) }
+  nodes[b].parent = a
+  nodes[a].size += nodes[b].size
+  defer undo(a, b)
+  let take = explore(edges, at + 1, need - 1)
+  if take.ways != 0 { take.cost += e.cost }
+  return skip.combine(take)
+}
+
+// At most 2^24 subsets, so even the number of ties fits in u32.
+// Vertices are numbered from zero. A singleton has one empty tree.
+export func minimum(n: u32, edges: []Edge) -> Best {
+  assert n > 0 && n <= nodes.len && edges.len <= 24
+  for e in edges { assert e.a < n && e.b < n }
+  for i, &node in nodes { node.* = Node(i, 1) }
+  return explore(edges, 0, n - 1)
+}
+
+test "all sixteen spanning trees of the complete graph on four vertices tie" {
+  data edges = [Edge(0, 1, 2), Edge(0, 2, 2), Edge(0, 3, 2),
+    Edge(1, 2, 2), Edge(1, 3, 2), Edge(2, 3, 2)]
+  let best = minimum(4, edges)
+  assert best.cost == 6 && best.ways == 16
+  for i, node in nodes { assert node.parent == i && node.size == 1 }
+}
+
+test "parallel bargains, a negative loop and a costly alternative" {
+  data edges = [Edge(0, 1, -4), Edge(1, 0, -4), Edge(0, 0, -12), Edge(1, 2, 1), Edge(0, 2, 2)]
+  let best = minimum(3, edges)
+  assert best.cost == -3 && best.ways == 2
+  let disconnected = minimum(4, edges)
+  assert disconnected.ways == 0 && disconnected.cost == 0
+  assert minimum(1, &[]).ways == 1
+}

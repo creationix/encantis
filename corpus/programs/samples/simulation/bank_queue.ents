@@ -1,0 +1,188 @@
+// A bank with a single line and several tellers. Customers arrive in order,
+// each wanting some minutes of service; the one at the head of the line goes
+// to whichever teller frees up first. This is the multi-server FIFO queue,
+// and it needs no event list: since the line is first come, first served,
+// each customer's start is the later of their arrival and the moment the
+// earliest teller is free.
+//
+// The line itself is tracked only to report how long it got: the starts of
+// the customers still waiting are kept in a ring, oldest first, and the
+// ring drops those who have reached a teller by the time the next arrives.
+// Starts never go down in a FIFO line, so the oldest always leave first.
+
+type Customer = (arrive: u32, service: u32)
+type Outcome = (start: u32, wait: u32, teller: u32)
+type Stats = (served: u32, total_wait: u64, longest_wait: u32, longest_line: u32, busy: u64, closed: u32)
+
+// The most customers the line can hold at once. A day with a longer line
+// traps, and says that the bank needs a bigger lobby.
+def lobby = 64
+
+// The starts of those waiting, a ring of `lobby` slots.
+data waiting = mut [0:u32; lobby]
+
+// Runs a day: `customers` in order of arrival. The outcome of each is
+// written to `outcomes`, as many as it has room for, so an empty slice asks
+// for the totals alone. `free_at` holds, for each teller, the minute they
+// are next free: its length is the number of tellers, and it is reset to 0
+// for the opening.
+func simulate(comptime tellers: u32, free_at: *mut [tellers]u32, customers: []Customer, outcomes: []mut Outcome) -> (stats: Stats) {
+  free_at[..] = 0
+  let head: u32#lobby = 0
+  let count: u32#(lobby + 1) = 0
+  stats = Stats(0, 0, 0, 0, 0, 0)
+
+  for i, c in customers {
+    // Those whose turn came before this arrival have left the line.
+    while count > 0 && waiting[head] <= c.arrive {
+      head = (head + 1) % lobby
+      count -= 1
+    }
+    let (teller, ready) = earliest(tellers, free_at)
+    let start = max(ready, c.arrive)
+    let wait = start - c.arrive
+    if wait > 0 {
+      assert count < lobby
+      waiting[(head + count) % lobby] = start
+      count += 1
+    }
+    free_at[teller] = start + c.service
+    if let o = &outcomes[i] {
+      o.* = Outcome(start, wait, teller)
+    }
+    stats.served += 1
+    stats.total_wait += wait
+    stats.longest_wait = max(stats.longest_wait, wait)
+    stats.longest_line = max(stats.longest_line, count)
+    stats.busy += c.service
+    stats.closed = max(stats.closed, start + c.service)
+  }
+}
+
+// The teller who is free soonest, and when; the lowest numbered one wins a
+// tie, so a quiet bank always sends people to teller 0.
+func earliest(comptime n: u32, free_at: *[n]u32) -> (teller: u32#n, at: u32) {
+  teller = 0
+  at = free_at[0]
+  for k, t in free_at {
+    if t < at {
+      teller = k
+      at = t
+    }
+  }
+}
+
+// The average wait in minutes.
+func mean_wait(s: Stats) -> f64 => if s.served == 0 { 0.0 } else { s.total_wait to f64 / s.served to f64 }
+
+// The share of the tellers' time, from opening to the last customer's
+// leaving, that they spent serving.
+func utilisation(s: Stats, tellers: u32) -> f64 {
+  return 0.0 when s.closed == 0
+  return s.busy to f64 / (s.closed to f64 * tellers to f64)
+}
+
+// A day of arrivals, drawn from a small xorshift generator: gaps between
+// arrivals from 0 to 2 * gap minutes, and service from 1 to 2 * work
+// minutes, so that the means are about `gap` and `work`.
+func generate(day: []mut Customer, seed: u32, gap: u32, work: u32) {
+  let x = if seed == 0 { 1 } else { seed }
+  func draw(n: u32) -> u32 {
+    x ^= x << 13
+    x ^= x >> 17
+    x ^= x << 5
+    return x % n
+  }
+  let clock: u32 = 0
+  for &c in day {
+    clock += draw(2 * gap + 1)
+    c.* = Customer(clock, 1 + draw(2 * work))
+  }
+}
+
+test "bank queue" {
+  data out = mut [Outcome(0, 0, 0); 256]
+  data one = mut [0:u32; 1]
+  data two = mut [0:u32; 2]
+  data three = mut [0:u32; 3]
+  data four = mut [0:u32; 4]
+
+  test "nobody waits when customers come further apart than service" {
+    let day = &[Customer(0, 3), Customer(5, 3), Customer(10, 3)]
+    let s = simulate(one, day, out)
+    assert s.served == 3
+    assert s.total_wait == 0
+    assert s.longest_line == 0
+    assert s.closed == 13
+    assert out[2].start == 10
+  }
+
+  test "one teller: everyone waits for the one before" {
+    // All three arrive together and take 4 minutes each.
+    let day = &[Customer(0, 4), Customer(0, 4), Customer(0, 4)]
+    let s = simulate(one, day, out)
+    assert out[0].wait == 0 && out[1].wait == 4 && out[2].wait == 8
+    assert s.total_wait == 12
+    assert s.longest_wait == 8
+    assert s.longest_line == 2
+    assert s.closed == 12
+    assert utilisation(s, 1) == 1.0
+  }
+
+  test "two tellers share the same crowd" {
+    let day = &[Customer(0, 4), Customer(0, 4), Customer(0, 4)]
+    let s = simulate(two, day, out)
+    assert out[0].teller == 0 && out[1].teller == 1 && out[2].teller == 0
+    assert out[2].start == 4
+    assert s.total_wait == 4
+    assert s.longest_line == 1
+    assert s.closed == 8
+    assert utilisation(s, 2) == 0.75
+  }
+
+  test "the customer goes to whichever teller frees first" {
+    // Teller 0 is held by a long job; the third customer takes teller 1.
+    let day = &[Customer(0, 10), Customer(1, 2), Customer(2, 2)]
+    let s = simulate(two, day, out)
+    assert out[1].teller == 1 && out[1].start == 1
+    assert out[2].teller == 1 && out[2].start == 3
+    assert s.total_wait == 1
+    assert mean_wait(s) == 1.0 / 3.0
+  }
+
+  test "the line empties as people reach a teller" {
+    // Four arrive at 0 for a lone teller; a fifth comes at 7, by when the
+    // first three have started, so the line holds one ahead of her.
+    let day = &[Customer(0, 3), Customer(0, 3), Customer(0, 3), Customer(0, 3), Customer(7, 1)]
+    let s = simulate(one, day, out)
+    assert s.longest_line == 3
+    assert out[4].start == 12
+    assert out[4].wait == 5
+  }
+
+  test "an empty day" {
+    let s = simulate(three, &[], out)
+    assert s.served == 0
+    assert mean_wait(s) == 0.0
+    assert utilisation(s, 3) == 0.0
+  }
+
+  test "more tellers never make the wait longer" {
+    data day = mut [Customer(0, 0); 200]
+    // About one arrival each 6 minutes, each wanting about 4.5: one teller
+    // keeps up, but only just.
+    generate(day, 2024, 6, 4)
+    for k in 199 {
+      assert day[k].arrive <= day[k + 1].arrive
+    }
+    let a = simulate(one, day, &[])
+    let b = simulate(two, day, &[])
+    let d = simulate(four, day, out)
+    assert out[199].start >= day[199].arrive
+    assert a.total_wait > b.total_wait
+    assert b.total_wait >= d.total_wait
+    assert a.busy == b.busy && b.busy == d.busy
+    assert utilisation(a, 1) > utilisation(b, 2)
+    assert d.longest_line < a.longest_line
+  }
+}

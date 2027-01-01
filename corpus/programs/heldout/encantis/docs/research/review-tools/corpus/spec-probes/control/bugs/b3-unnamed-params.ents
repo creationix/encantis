@@ -1,0 +1,4 @@
+func double i32 -> i32 => 2
+func two(u32, n: u32) -> u32 => n
+export func f() -> i32 => double(5)
+export func g() -> u32 => two(1, 2)

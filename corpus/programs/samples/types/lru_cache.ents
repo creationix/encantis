@@ -1,0 +1,178 @@
+// A least-recently-used cache of at most n entries, for any key and value.
+// The key's hash and equality are part of the type, Lru(n, K, V, hash, eq),
+// as a hash table's are. Two structures share the entries:
+//
+// - a hash index, open addressing over 2n buckets, each a ?*mut Entry, to
+//   find a key's entry;
+// - a doubly linked list through the entries, newest first, so the entry to
+//   evict is always the tail.
+//
+// The entries live in a fixed array, and an evicted entry's place is
+// reused, so the cache never allocates after it is made.
+
+func Entry(comptime K: type, comptime V: type) -> type =>
+  (key: K, val: V, newer: ?*mut Entry(K, V), older: ?*mut Entry(K, V))
+
+func Lru(comptime n: u32, comptime K: type, comptime V: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> type =>
+  (entries: *mut [n]Entry(K, V), buckets: *mut [n * 2]?*mut Entry(K, V),
+    used: u32#(n + 1), newest: ?*mut Entry(K, V), oldest: ?*mut Entry(K, V))
+
+// The bucket of k: where its entry is, or the empty bucket where it would
+// go. There are twice as many buckets as entries, so one is always empty.
+func bucket(comptime n: u32, comptime K: type, comptime V: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool,
+  c: *Lru(n, K, V, hash, eq), k: K) -> u32#(n * 2) {
+  let i: u32#(n * 2) = hash(k) % (n * 2)
+  loop {
+    if let e = c.buckets[i] {
+      return i when eq(e.key, k)
+    } else {
+      return i
+    }
+    i = (i + 1) % (n * 2)
+  }
+}
+
+// Takes e out of the recency list.
+func unlink(comptime n: u32, comptime K: type, comptime V: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool,
+  c: *mut Lru(n, K, V, hash, eq), e: *mut Entry(K, V)) {
+  if let a = e.newer { a.older = e.older } else { c.newest = e.older }
+  if let b = e.older { b.newer = e.newer } else { c.oldest = e.newer }
+  e.newer = none
+  e.older = none
+}
+
+// Puts e at the front of the recency list.
+func to_front(comptime n: u32, comptime K: type, comptime V: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool,
+  c: *mut Lru(n, K, V, hash, eq), e: *mut Entry(K, V)) {
+  e.older = c.newest
+  e.newer = none
+  if let old = c.newest { old.newer = e } else { c.oldest = e }
+  c.newest = e
+}
+
+// Removes the bucket at i, moving later entries of its run back so that
+// every key can still be found from its home bucket.
+func vacate(comptime n: u32, comptime K: type, comptime V: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool,
+  c: *mut Lru(n, K, V, hash, eq), i: u32#(n * 2)) {
+  c.buckets[i] = none
+  let hole: u32#(n * 2) = i
+  let j: u32#(n * 2) = (i + 1) % (n * 2)
+  while let e = c.buckets[j] {
+    let home = hash(e.key) % (n * 2)
+    // e moves into the hole unless its home lies after the hole, up to j
+    let stays = if hole <= j { hole < home && home <= j } else { hole < home || home <= j }
+    if !stays {
+      c.buckets[hole] = e
+      c.buckets[j] = none
+      hole = j
+    }
+    j = (j + 1) % (n * 2)
+  }
+}
+
+// The value of k, which becomes the newest entry; none where k is not
+// cached.
+func get(comptime n: u32, comptime K: type, comptime V: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool,
+  c: *mut Lru(n, K, V, hash, eq), k: K) -> ?*mut V {
+  if let e = c.buckets[c.bucket(k)] {
+    c.unlink(e)
+    c.to_front(e)
+    return &e.val
+  }
+  return none
+}
+
+// Sets k to v, as the newest entry. Where the cache is full and k is new,
+// the oldest entry is evicted to make room. True where one was.
+func put(comptime n: u32, comptime K: type, comptime V: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool,
+  c: *mut Lru(n, K, V, hash, eq), k: K, v: V) -> (evicted: bool) {
+  evicted = false
+  if let e = c.get(k) {
+    e.* = v
+    return
+  }
+  let slot: *mut Entry(K, V)
+  let used = c.used
+  if used < n {
+    slot = &c.entries[used]
+    c.used = used + 1
+  } elif let old = c.oldest {
+    c.unlink(old)
+    c.vacate(c.bucket(old.key))
+    slot = old
+    evicted = true
+  } else {
+    assert false                            // n is 0: nothing can be cached
+  }
+  slot.key = k
+  slot.val = v
+  c.buckets[c.bucket(k)] = slot
+  c.to_front(slot)
+}
+
+func hash_u32(k: u32) -> u32 {
+  let h = (k ^ (k >> 16)) * 0x45d9f3b
+  return h ^ (h >> 16)
+}
+func eq_u32(a: u32, b: u32) -> bool => a == b
+
+// Every key hashes to one bucket: the worst case for the index.
+func hash_same(k: u32) -> u32 => 7
+
+type Cache = Lru(3, u32, i64, hash_u32, eq_u32)
+
+data entries3: *mut [3]Entry(u32, i64) = mut [(key: 0, val: 0, newer: none, older: none); 3]
+data buckets3: *mut [6]?*mut Entry(u32, i64) = mut [none; 6]
+data cache: *mut Cache = mut (entries3, buckets3, 0, none, none)
+
+data entries4: *mut [4]Entry(u32, u8) = mut [(key: 0, val: 0, newer: none, older: none); 4]
+data buckets4: *mut [8]?*mut Entry(u32, u8) = mut [none; 8]
+data clash: *mut Lru(4, u32, u8, hash_same, eq_u32) = mut (entries4, buckets4, 0, none, none)
+
+// The keys from newest to oldest, packed one per decimal digit.
+func order(c: *Cache) -> (digits: u32) {
+  digits = 0
+  let at = c.newest
+  while let e = at {
+    digits = digits * 10 + e.key
+    at = e.older
+  }
+}
+
+test "the oldest entry is evicted, and a read makes an entry new" {
+  assert !cache.put(1, 100)
+  assert !cache.put(2, 200)
+  assert !cache.put(3, 300)
+  assert order(cache) == 321
+  assert cache.get(1) != none
+  assert order(cache) == 132
+  assert cache.put(4, 400)                  // evicts 2, the oldest
+  assert order(cache) == 413
+  assert cache.get(2) == none
+  if let v = cache.get(3) { assert v.* == 300 } else { assert false }
+  assert order(cache) == 341
+}
+
+test "putting a cached key replaces its value and evicts nothing" {
+  assert !cache.put(1, -1)
+  assert order(cache) == 134
+  if let v = cache.get(1) {
+    assert v.* == -1
+    v.* *= 5                                // changed in place
+  }
+  if let v = cache.get(1) { assert v.* == -5 } else { assert false }
+}
+
+test "keys that all collide are still found, through evictions" {
+  for k in 10 {
+    clash.put(k, k as u8)
+    assert clash.get(k) != none
+  }
+  // only the last four are left, each found past the others in the run
+  for k in 6 {
+    assert clash.get(k) == none
+  }
+  for k in 4 {
+    if let v = clash.get(6 + k) { assert v.* == 6 + k } else { assert false }
+  }
+}

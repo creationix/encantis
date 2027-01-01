@@ -1,0 +1,195 @@
+// PackBits, the run-length coding of MacPaint, TIFF and ILBM: a header byte
+// read as a signed count, then data.
+//
+//   0 to 127      the next n + 1 bytes are copied as they are
+//   -1 to -127    the next byte is repeated 1 - n times (2 to 128)
+//   -128          nothing: a header to skip
+//
+// The encoder writes a run of three or more equal bytes as a repeat and
+// everything else as literals. A run of two costs two bytes either way, and
+// splitting a literal stretch for it costs a header, so two stay literal.
+
+export memory
+
+// The longest repeat and the longest literal stretch one header covers
+def max_run = 128
+
+// What packing n bytes can take at worst: all literals, a header per 128.
+export func max_packed_len(n: u32) -> u32 => n + (n + max_run - 1) / max_run
+
+// How many times the byte at the start of s repeats, up to max_run.
+func run_at(s: []u8) -> u32 {
+  let first = s[0] ?? 0
+  let n: u32 = 0
+  for b in s {
+    break when b != first || n == max_run
+    n += 1
+  }
+  return n
+}
+
+// Packs input into out, which max_packed_len(input.len) bytes always hold,
+// and gives the length packed, or none when out was too short.
+export func pack(input: []u8, out: []mut u8) -> ?[]u8 {
+  let at: u32 = 0
+  let i: u32 = 0
+
+  // Appends one byte; false when out is full
+  func emit(b: u8) -> bool {
+    if let p = &out[at] {
+      p.* = b
+      at += 1
+      return true
+    }
+    return false
+  }
+
+  // The start of the literal stretch not yet written, if any
+  let lit_start: u32 = 0
+
+  // Writes input[lit_start..i] as literal stretches of up to 128
+  func flush_literals() -> bool {
+    while lit_start < i {
+      let n = min(i - lit_start, max_run)
+      return false when !emit((n - 1) as u8)
+      for b in input[lit_start..lit_start + n] ?? "" {
+        return false when !emit(b)
+      }
+      lit_start += n
+    }
+    return true
+  }
+
+  while i < input.len {
+    let rest = input[i..] ?? ""
+    let run = run_at(rest)
+    if run >= 3 {
+      return none when !flush_literals()
+      return none when !emit((257 - run) as u8)    // -(run - 1) as a byte
+      return none when !emit(rest[0] ?? 0)
+      i += run
+      lit_start = i
+    } else {
+      i += 1
+    }
+  }
+  return none when !flush_literals()
+  return out[..at]
+}
+
+enum Unpacked {
+  Ok(len: u32)
+  // A header promised bytes the input does not have
+  Truncated(at: u32)
+  // The output has no room for what the input describes
+  NoRoom
+}
+
+export func unpack(input: []u8, out: []mut u8) -> Unpacked {
+  let i: u32 = 0
+  let at: u32 = 0
+  while i < input.len {
+    let header = (input[i] ?? 0) as i8
+    let start = i
+    i += 1
+    if header >= 0 {
+      let n = header as u32 + 1
+      let src = input[i..i + n]
+      return Truncated(start) when src == none
+      let dst = out[at..at + n]
+      return NoRoom when dst == none
+      dst[..] = src
+      i += n
+      at += n
+    } elif header != -128 {
+      let n = (1 - header as i32) as u32    // in i8, 1 - -127 would wrap
+      if let b = input[i] {
+        let dst = out[at..at + n]
+        return NoRoom when dst == none
+        dst[..] = b
+      } else {
+        return Truncated(start)
+      }
+      i += 1
+      at += n
+    }
+  }
+  return Ok(at)
+}
+
+test "packbits" {
+  data packed = mut [0:u8; 1100]
+  data plain = mut [0:u8; 1024]
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  // Whether input packs and unpacks back to itself
+  func round_trip(input: []u8) -> bool {
+    let p = pack(input, packed)
+    return false when p == none || p.len > max_packed_len(input.len)
+    if let Ok(len) = unpack(p, plain) {
+      return same(plain[..len] ?? "", input)
+    }
+    return false
+  }
+
+  // Apple's example from Technical Note TN1023
+  data apple_plain = x"aa aa aa 80 00 2a aa aa aa aa 80 00 2a 22 aa aa aa aa aa aa aa aa aa aa"
+  data apple_packed = x"fe aa 02 80 00 2a fd aa 03 80 00 2a 22 f7 aa"
+
+  test "Apple's example packs and unpacks as published" {
+    assert same(pack(apple_plain, packed) ?? "", apple_packed)
+    assert if let Ok(len) = unpack(apple_packed, plain) { same(plain[..len] ?? "", apple_plain) } else { false }
+  }
+
+  test "runs of two stay literal" {
+    assert same(pack("aabcc", packed) ?? "", "\x04aabcc")
+  }
+
+  test "long runs split at 128" {
+    data zeros = mut [0:u8; 300]
+    // 128 + 128 + 44: three repeats
+    assert same(pack(zeros, packed) ?? "", x"81 00 81 00 d5 00")
+    assert round_trip(zeros)
+  }
+
+  test "long literal stretches split at 128" {
+    data ramp = mut [0:u8; 200]
+    for i in ramp.len { ramp[i] = i as u8 }
+    let p = pack(ramp, packed) ?? ""
+    assert p.len == 202
+    assert p[0] == 127 && p[129] == 71
+    assert round_trip(ramp)
+  }
+
+  test "edge cases round-trip" {
+    assert round_trip("")
+    assert round_trip("x")
+    assert round_trip("xx")
+    assert round_trip("xxx")
+    assert round_trip("abcabcabc")
+    assert round_trip("aaab")
+    assert round_trip("baaa")
+  }
+
+  test "the no-op header is skipped" {
+    assert if let Ok(len) = unpack(x"80 01 41 42 80", plain) { same(plain[..len] ?? "", "AB") } else { false }
+  }
+
+  test "bad input is refused" {
+    assert if let Truncated(at) = unpack(x"02 41 42", plain) { at == 0 } else { false }
+    assert if let Truncated(at) = unpack(x"00 41 fe", plain) { at == 2 } else { false }
+    assert if let NoRoom = unpack(x"81 00", plain[..127]) { true } else { false }
+  }
+
+  test "too small an output is none" {
+    assert pack(apple_plain, packed[..14]) == none
+    assert pack(apple_plain, packed[..15]) != none
+  }
+}

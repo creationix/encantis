@@ -1,0 +1,183 @@
+// UTF-8 and UTF-16, the two encodings a wasm module meets: its own strings
+// are UTF-8, and JavaScript's are UTF-16. A host that hands over a JS string
+// as its code units gets UTF-8 back from from_utf16, and utf16_len says how
+// long a UTF-8 string is in JavaScript's .length without converting it.
+
+// What from_utf16 and to_utf16 return when the output is too short
+def failed = 0xFFFFFFFF:u32
+
+def replacement = 0xFFFD
+
+// The UTF-8 bytes of cp, at the start of out: how many there are, or 0 when
+// out is too short. A cp that is no Unicode scalar value (a surrogate, or
+// past U+10FFFF) is written as U+FFFD.
+export func encode(cp: u32, out: []mut u8) -> u32 {
+  if cp > 0x10FFFF || (cp >= 0xD800 && cp < 0xE000) { cp = replacement }
+  let n: u32 = if cp < 0x80 { 1 } elif cp < 0x800 { 2 } elif cp < 0x10000 { 3 } else { 4 }
+  return 0 when n > out.len
+  // n fits, so the bytes go through the pointer unchecked
+  let o = out.ptr
+  if n == 1 {
+    o[0] = cp as u8
+  } elif n == 2 {
+    o[0] = (0xC0 | cp >> 6) as u8
+    o[1] = (0x80 | cp & 0x3F) as u8
+  } elif n == 3 {
+    o[0] = (0xE0 | cp >> 12) as u8
+    o[1] = (0x80 | (cp >> 6) & 0x3F) as u8
+    o[2] = (0x80 | cp & 0x3F) as u8
+  } else {
+    o[0] = (0xF0 | cp >> 18) as u8
+    o[1] = (0x80 | (cp >> 12) & 0x3F) as u8
+    o[2] = (0x80 | (cp >> 6) & 0x3F) as u8
+    o[3] = (0x80 | cp & 0x3F) as u8
+  }
+  return n
+}
+
+func is_high(u: u16) -> bool => u >= 0xD800 && u < 0xDC00
+func is_low(u: u16) -> bool => u >= 0xDC00 && u < 0xE000
+
+// UTF-16 code units to UTF-8 in out: the bytes written, or `failed`. A
+// surrogate without its pair, which JavaScript strings may hold, becomes
+// U+FFFD, as TextEncoder makes it.
+export func from_utf16(units: []u16, out: []mut u8) -> (written: u32) {
+  written = 0
+  let i: u32 = 0
+  while let u = units[i] {
+    i += 1
+    let cp: u32 = u
+    if is_high(u) {
+      let next = units[i] ?? 0
+      if is_low(next) {
+        cp = 0x10000 + ((cp - 0xD800) << 10) + (next - 0xDC00)
+        i += 1
+      }
+      // else a lone high surrogate: encode writes U+FFFD for it
+    }
+    let n = encode(cp, out[written..] ?? [])
+    return failed when n == 0
+    written += n
+  }
+}
+
+// The number of UTF-16 code units the valid UTF-8 text s takes: one for each
+// codepoint, and two for each past U+FFFF, which is each 4-byte sequence. Only
+// the lead bytes need looking at.
+export func utf16_len(s: []u8) -> (units: u32) {
+  units = 0
+  for b in s {
+    if b & 0xC0 != 0x80 { units += 1 }    // not a continuation byte
+    if b >= 0xF0 { units += 1 }           // the lead of 4 bytes: a surrogate pair
+  }
+}
+
+// The valid UTF-8 text s as UTF-16 code units in out: how many, or `failed`.
+// Validate s first: a malformed sequence here gives garbage, not a trap.
+export func to_utf16(s: []u8, out: []mut u16) -> (written: u32) {
+  written = 0
+  let i: u32 = 0
+  while let b = s[i] {
+    // the length from the lead, and the lead's bits of the codepoint
+    let n: u32 = if b < 0x80 { 1 } elif b < 0xE0 { 2 } elif b < 0xF0 { 3 } else { 4 }
+    let cp: u32 = if n == 1 { b } elif n == 2 { b & 0x1F } elif n == 3 { b & 0x0F } else { b & 0x07 }
+    for k in n - 1 {
+      cp = (cp << 6) | ((s[i + 1 + k] ?? 0) & 0x3F)
+    }
+    i += n
+    if cp < 0x10000 {
+      let p = if let p = &out[written] { p } else { return failed }
+      p.* = cp as u16
+      written += 1
+    } else {
+      let pair = out[written..] ?? []
+      return failed when pair.len < 2
+      cp -= 0x10000
+      pair[0] = (0xD800 + (cp >> 10)) as u16
+      pair[1] = (0xDC00 + (cp & 0x3FF)) as u16
+      written += 2
+    }
+  }
+}
+
+test "utf-16" {
+  data bytes = mut [0:u8; 32]
+  data units = mut [0:u16; 16]
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    let other = b[..a.len]
+    for i, c in a {
+      return false when c != other[i]
+    }
+    return true
+  }
+
+  // The UTF-8 that cp encodes to
+  func utf8(cp: u32) -> []u8 => bytes[..encode(cp, bytes)] ?? ""
+
+  test "encoding a codepoint" {
+    assert same(utf8('A'), "A")
+    assert same(utf8(0xE9), "é")
+    assert same(utf8(0x20AC), "€")
+    assert same(utf8(0x1F600), "😀")
+    assert same(utf8(0x10FFFF), x"F48FBFBF")
+    assert same(utf8(0), x"00")
+  }
+
+  test "what is no scalar value becomes U+FFFD" {
+    assert same(utf8(0xD800), "\xEF\xBF\xBD")
+    assert same(utf8(0x110000), "\xEF\xBF\xBD")
+  }
+
+  test "encoding into too little room writes nothing" {
+    assert encode(0x20AC, bytes[..2]) == 0
+    assert encode(0x20AC, bytes[..3]) == 3
+    assert encode('x', bytes[..0]) == 0
+  }
+
+  test "from UTF-16" {
+    // "hé€😀": the emoji is the pair D83D DE00
+    let n = from_utf16(&[0x68, 0xE9, 0x20AC, 0xD83D, 0xDE00], bytes)
+    assert same(bytes[..n] ?? "", "hé€😀")
+    assert from_utf16(&[], bytes) == 0
+  }
+
+  test "a lone surrogate becomes U+FFFD" {
+    let n = from_utf16(&[0xD83D, 0x41], bytes)
+    assert same(bytes[..n] ?? "", "\xEF\xBF\xBDA")
+  }
+
+  test "a low surrogate first is lone too" {
+    let n = from_utf16(&[0xDE00, 0xD83D], bytes)
+    assert n == 6
+  }
+
+  test "from UTF-16 into too little room fails" {
+    assert from_utf16(&[0x20AC, 0x20AC], bytes[..5]) == failed
+    assert from_utf16(&[0x20AC, 0x20AC], bytes[..6]) == 6
+  }
+
+  test "JavaScript's length" {
+    assert utf16_len("") == 0
+    assert utf16_len("abc") == 3
+    assert utf16_len("é€") == 2
+    assert utf16_len("😀") == 2
+    assert utf16_len("a😀b") == 4
+  }
+
+  test "to UTF-16 and back" {
+    let s = "a😀é€"
+    let n = to_utf16(s, units)
+    assert n == utf16_len(s)
+    assert units[0] == 'a' && units[1] == 0xD83D && units[2] == 0xDE00
+    assert units[3] == 0xE9 && units[4] == 0x20AC
+    let m = from_utf16(units[..n] ?? &[], bytes)
+    assert same(bytes[..m] ?? "", s)
+  }
+
+  test "to UTF-16 into too little room fails" {
+    assert to_utf16("ab😀", units[..3]) == failed     // the pair needs 2 of the 3
+    assert to_utf16("ab😀", units[..4]) == 4
+  }
+}

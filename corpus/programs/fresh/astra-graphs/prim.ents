@@ -1,0 +1,74 @@
+// Plan cable runs between sites. Prim's algorithm needs just one incoming
+// edge per site even when every pair is a candidate. The cost function
+// must be symmetric. A negative quote means that run is unavailable.
+func Choice(comptime n: u32) -> type => (from: u32#n, cost: i32, taken: bool)
+
+// Restart at the first unserved site when no cable crosses the cut.
+// Each tree root points to itself. Every other site names its supplier.
+export func wire(comptime n: u32, comptime T: type, sites: *[n]T, plan: *mut [n]Choice(n), comptime quote: (T, T) -> i32) -> (total: u64, trees: u32) {
+  total = 0
+  trees = 0
+  for i, &edge in plan { edge.* = Choice(n)(i, -1, false) }
+
+  for _ in n {
+    let best: u32#n = 0
+    let price: i32 = -1
+    let found = false
+    for i, edge in plan {
+      continue when edge.taken
+      if !found || (edge.cost >= 0 && (price < 0 || edge.cost < price)) {
+        best = i
+        price = edge.cost
+        found = true
+      }
+    }
+
+    let chosen = &plan[best]
+    chosen.taken = true
+    if price < 0 {
+      chosen.cost = 0
+      trees += 1
+    } else {
+      total += price as u32
+    }
+
+    for i, &edge in plan {
+      continue when edge.taken
+      let cost = quote(sites[best], sites[i])
+      if cost >= 0 && (edge.cost < 0 || cost < edge.cost) {
+        edge.cost = cost
+        edge.from = best
+      }
+    }
+  }
+}
+
+type Site = (x: i16, y: i16)
+
+func streets(a: Site, b: Site) -> i32 => abs(a.x as i32 - b.x) + abs(a.y as i32 - b.y)
+
+func short_runs(a: Site, b: Site) -> i32 {
+  let length = a.streets(b)
+  return if length <= 5 { length } else { -1 }
+}
+
+test "connect the distant site through its nearest neighbour" {
+  data sites = [Site(0, 0), Site(9, 0), Site(2, 1), Site(3, 0)]
+  data plan: *mut [4]Choice(4) = mut [(0, 0, false); 4]
+  let result = wire(sites, plan, streets)
+  assert result.total == 11 && result.trees == 1
+  assert plan[0].from == 0 && plan[1].from == 3
+  assert plan[2].from == 0 && plan[3].from == 2
+
+  let split = wire(sites, plan, short_runs)
+  assert split.total == 5 && split.trees == 2
+  assert plan[1].from == 1 && plan[1].cost == 0
+}
+
+test "coincident sites and the full coordinate range" {
+  data sites = [Site(-32768, 0), Site(-32768, 0), Site(32767, 0)]
+  data plan: *mut [3]Choice(3) = mut [(0, 0, false); 3]
+  assert wire(sites, plan, streets).total == 65535
+  assert plan[1].cost == 0
+  assert wire(sites, plan, short_runs).trees == 2
+}

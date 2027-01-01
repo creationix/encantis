@@ -1,0 +1,287 @@
+// Sudoku by constraint propagation and search.
+//
+// The candidates of a cell are a 16-bit mask, one bit a digit. Removing a
+// digit from a cell follows its consequences at once: a cell left with one
+// digit has it for good, so that digit leaves every cell of its row, column
+// and box; and in each of those units, a digit with one cell left to go in
+// goes there, which removes the others from that cell. Either step can
+// trigger the other until nothing more follows. Only when that stalls does
+// the search guess: it takes the cell with the fewest candidates and tries
+// each, on a copy of the candidates taken from a bump stack and given back
+// with defer.
+//
+// The units are not tabulated. The j-th cell of the i-th unit of a cell is
+// worked out from the cell's own index, with arithmetic whose ranges the
+// checker follows, so every index into the 81 candidates is proven.
+//
+// A host writes 81 characters with load_puzzle, a digit or a dot for each
+// cell in reading order, calls solve_grid, and reads the digits with
+// digit_at.
+
+enum Result { Solved, Stuck, Impossible }
+
+data puzzle = mut [0:u8; 81]          // 1 to 9 where given, 0 where empty
+data cand = mut [0x1FF:u16; 81]       // the candidates of each cell, one bit a digit
+
+data arena = mut [0:u8; 16384]
+global top: u32 = 0
+
+// How many removals and guesses the last solve made.
+global steps: u32 = 0
+global guesses: u32 = 0
+
+// The j-th cell of the i-th unit of c: its row, its column or its box.
+func unit_cell(c: u32#81, i: u32#3, j: u32#9) -> u32#81 {
+  let row = c / 9
+  let col = c % 9
+  return if i == 0 {
+    row * 9 + j
+  } elif i == 1 {
+    j * 9 + col
+  } else {
+    ((row / 3) * 3 + j / 3) * 9 + (col / 3) * 3 + j % 3
+  }
+}
+
+// Removes digit d from every cell of the units of c but c itself. False when
+// that proves the position impossible.
+func eliminate_from_peers(c: u32#81, d: u32#9) -> bool {
+  for i in 3 {
+    for j in 9 {
+      let p = unit_cell(c, i, j)
+      return false when p != c && !eliminate(p, d)
+    }
+  }
+  return true
+}
+
+// Where digit d can still go in unit i of c: how many cells, and which one
+// when there is exactly one.
+func places(c: u32#81, i: u32#3, d: u32#9) -> (count: u32, spot: u32#81) {
+  count = 0
+  spot = 0
+  for j in 9 {
+    let p = unit_cell(c, i, j)
+    if cand[p] & (1:u16 << d) != 0 {
+      count += 1
+      spot = p
+    }
+  }
+}
+
+// Removes digit d from the candidates of c, and follows what that implies.
+func eliminate(c: u32#81, d: u32#9) -> bool {
+  let bit = 1:u16 << d
+  return true when cand[c] & bit == 0
+  cand[c] &= ~bit
+  let left = cand[c]
+  return false when left == 0                    // nothing left for this cell
+  steps += 1
+  // One digit left: it is this cell's, so no peer can hold it.
+  if popcnt(left) == 1 {
+    return false when !eliminate_from_peers(c, ctz(left) as u32#9)
+  }
+  // And d has a place fewer in each unit of c: where it has one place left,
+  // it goes there.
+  for i in 3 {
+    let (n, spot) = places(c, i, d)
+    return false when n == 0
+    if n == 1 {
+      return false when !assign(spot, d)
+    }
+  }
+  return true
+}
+
+// Makes digit d the digit of c: every other digit is removed from it.
+func assign(c: u32#81, d: u32#9) -> bool {
+  for e in 9 {
+    return false when e != d && !eliminate(c, e)
+  }
+  return true
+}
+
+// Reads 81 characters, a digit or anything else for empty, in reading order.
+func load(text: []u8) -> bool {
+  return false when text.len < 81
+  for c in 81 {
+    let ch = text[c] ?? '.'
+    puzzle[c] = if ch >= '1' && ch <= '9' { ch - '0' } else { 0 }
+  }
+  return true
+}
+
+func mark() -> u32 => (arena as u32) + top
+
+func reset(scope: u32) { top = scope - (arena as u32) }
+
+// n bytes from the bump stack, aligned to 8.
+func alloc(n: u32) -> u32 {
+  top = (top + 7) & ~7:u32
+  assert n <= arena.len - top
+  let p = mark()
+  top += n
+  return p
+}
+
+// Starts every cell with all nine digits and assigns each given, which
+// propagates it through the units. False where the givens already disagree.
+func start() -> bool {
+  cand[..] = 0x1FF
+  for c in 81 {
+    let given = puzzle[c]
+    if given != 0 {
+      assert given <= 9
+      return false when !assign(c, given - 1)
+    }
+  }
+  return true
+}
+
+// Tries each candidate of the cell with the fewest, on a copy of the
+// candidates that is put back before the next.
+func search() -> bool {
+  let best: u32#81 = 0
+  let fewest: u32 = 10
+  for c in 81 {
+    let n = popcnt(cand[c])
+    if n >= 2 && n < fewest {
+      fewest = n
+      best = c
+    }
+  }
+  return true when fewest == 10                // every cell has its digit
+  let scope = mark()
+  defer reset(scope)
+  let saved = alloc(sizeof([81]u16)) as *mut [81]u16
+  saved[..] = cand[..]
+  for d in 9 {
+    continue when cand[best] & (1:u16 << d) == 0
+    guesses += 1
+    if assign(best, d) && search() {
+      return true
+    }
+    cand[..] = saved[..]
+  }
+  return false
+}
+
+// Solves the loaded puzzle. A solved grid is in cand, one bit a cell.
+func solve() -> Result {
+  steps = 0
+  guesses = 0
+  return Impossible when !start()
+  return Solved when search()
+  return Stuck
+}
+
+// Whether every cell has one digit and every unit has all nine.
+func consistent() -> bool {
+  for c in 81 {
+    return false when popcnt(cand[c]) != 1
+  }
+  for c in 81 {
+    for i in 3 {
+      let seen: u16 = 0
+      for j in 9 {
+        seen |= cand[unit_cell(c, i, j)]
+      }
+      return false when seen != 0x1FF
+    }
+  }
+  return true
+}
+
+// Whether each given is still where it was.
+func keeps_givens() -> bool {
+  for c in 81 {
+    let given = puzzle[c]
+    if given != 0 {
+      assert given <= 9
+      return false when cand[c] != (1:u16 << (given - 1))
+    }
+  }
+  return true
+}
+
+export func load_puzzle(text: []u8) -> bool => load(text)
+
+export func solve_grid() -> u32 {
+  let result = solve()
+  return if let Solved = result { 0 } elif let Stuck = result { 1 } else { 2 }
+}
+
+export func digit_at(c: u32) -> u8 => ctz(cand[c] ?? 1) + 1
+
+export func grid_ptr() -> u32 => puzzle as u32
+
+test "the units of a cell" {
+  // The middle of the top-left box: its row, its column and its box.
+  assert unit_cell(10, 0, 3) == 12 && unit_cell(10, 1, 3) == 28
+  assert unit_cell(10, 2, 0) == 0 && unit_cell(10, 2, 4) == 10 && unit_cell(10, 2, 8) == 20
+  // A corner, and the centre.
+  assert unit_cell(0, 1, 8) == 72 && unit_cell(80, 0, 0) == 72
+  assert unit_cell(40, 2, 0) == 30 && unit_cell(40, 2, 8) == 50
+  assert unit_cell(76, 2, 2) == 59 && unit_cell(76, 1, 0) == 4
+}
+
+test "an easy puzzle falls to propagation alone" {
+  assert load(&[
+    "53..7....", "6..195...", ".98....6.",
+    "8...6...3", "4..8.3..1", "7...2...6",
+    ".6....28.", "...419..5", "....8..79",
+  ])
+  assert solve() == Solved
+  assert guesses == 0
+  // Every cell ends with one digit of nine: 81 times 8 removals.
+  assert steps == 81 * 8
+  assert consistent() && keeps_givens()
+  let rows: *[9][9]u8 = &[
+    "534678912", "672195348", "198342567",
+    "859761423", "426853791", "713924856",
+    "961537284", "287419635", "345286179",
+  ]
+  for c in 81 {
+    assert digit_at(c) == rows[c / 9][c % 9] - '0'
+  }
+}
+
+test "a hard puzzle needs a guess or two" {
+  assert load(&[
+    "8........", "..36.....", ".7..9.2..",
+    ".5...7...", "....457..", "...1...3.",
+    "..1....68", "..85...1.", ".9....4..",
+  ])
+  assert solve() == Solved
+  assert guesses > 0 && steps > 81 * 8
+  assert consistent() && keeps_givens()
+  let last = "796318452"                                   // the bottom row
+  for j in 9 {
+    assert digit_at(72 + j) == (last[j] ?? 0) - '0'
+  }
+}
+
+test "a contradiction is found, and an empty puzzle is solved" {
+  assert load(&["55.......", ".........", ".........", ".........", ".........", ".........", ".........", ".........", "........."])
+  assert solve() == Impossible
+  // Eight rows that agree force the last: a 9 in its last cell cannot be.
+  assert load(&[
+    "123456789", "456789123", "789123456",
+    "234567891", "567891234", "891234567",
+    "345678912", "678912345", "........9",
+  ])
+  assert solve() == Impossible
+  assert load(&[
+    ".........", ".........", ".........",
+    ".........", ".........", ".........",
+    ".........", ".........", ".........",
+  ])
+  // Nothing propagates from an empty grid: the first digit is a guess. Each
+  // guess here happens to be kept, so nothing is undone.
+  assert solve() == Solved
+  assert consistent()
+  assert keeps_givens()
+  assert guesses > 0 && steps >= 81 * 8
+  assert !load("") && !load("12")
+  assert solve_grid() == 0 && top == 0
+}

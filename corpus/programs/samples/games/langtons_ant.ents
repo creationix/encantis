@@ -1,0 +1,139 @@
+// Langton's ant, and its generalisation to more colours.
+//
+// An ant walks on a grid of coloured cells. At each step it turns by the rule
+// for the colour under it, moves the cell on to the next colour, and steps
+// forward. The rule is a string with one letter per colour: 'R' turns right,
+// 'L' left. Langton's own ant is "RL": right on white, left on black. Simple
+// as that is, it wanders chaotically for about ten thousand steps and then,
+// always, starts building a diagonal "highway" forever.
+//
+// The grid is a torus of n by n cells. The ant's position has the type
+// u32#n, so each move is a remainder by n and every cell it reads or writes
+// needs no bounds check.
+//
+// Every step can be undone, as the rule is a bijection: step back, turn the
+// colour back, and undo the turn. `unstep` does that, and the tests use it
+// to walk the ant all the way home.
+
+// Headings, clockwise: 0 north (up, y decreasing), 1 east, 2 south, 3 west.
+func Ant(comptime n: u32) -> type => (x: u32#n, y: u32#n, heading: u32#4, steps: u32)
+
+func turn(heading: u32#4, letter: u8) -> u32#4 =>
+  if letter == 'R' { (heading + 1) % 4 } else { (heading + 3) % 4 }
+
+func unturn(heading: u32#4, letter: u8) -> u32#4 =>
+  if letter == 'R' { (heading + 3) % 4 } else { (heading + 1) % 4 }
+
+// One cell in the direction of heading, round the torus.
+func ahead(comptime n: u32, x: u32#n, y: u32#n, heading: u32#4) -> (u32#n, u32#n) =>
+  if heading == 0 {
+    (x, (y + n - 1) % n)
+  } elif heading == 1 {
+    ((x + 1) % n, y)
+  } elif heading == 2 {
+    (x, (y + 1) % n)
+  } else {
+    ((x + n - 1) % n, y)
+  }
+
+// Moves the ant one step under `rule`, of at most 256 colours.
+func step(comptime n: u32, ant: *mut Ant(n), grid: *mut [n][n]u8, rule: []u8) {
+  let cell = &grid[ant.y][ant.x]
+  let colour = cell.*
+  let letter = rule[colour] ?? 'R'
+  ant.heading = turn(ant.heading, letter)
+  cell.* = if colour + 1 < rule.len { colour + 1 } else { 0 }
+  let (x, y) = ahead(n, ant.x, ant.y, ant.heading)
+  ant.x = x
+  ant.y = y
+  ant.steps += 1
+}
+
+// Takes back the last step.
+func unstep(comptime n: u32, ant: *mut Ant(n), grid: *mut [n][n]u8, rule: []u8) {
+  // Facing the way it came, one step forward is one step back.
+  let (x, y) = ahead(n, ant.x, ant.y, (ant.heading + 2) % 4)
+  ant.x = x
+  ant.y = y
+  let cell = &grid[y][x]
+  cell.* = if cell.* == 0 { (rule.len - 1) as u8 } else { cell.* -1 }
+  ant.heading = unturn(ant.heading, rule[cell.*] ?? 'R')
+  ant.steps -= 1
+}
+
+// How many cells are not the first colour.
+func coloured(comptime n: u32, grid: *[n][n]u8) -> (count: u32) {
+  count = 0
+  for &row in grid {
+    for c in row {
+      if c != 0 { count += 1 }
+    }
+  }
+}
+
+test "langton" {
+  def n = 128
+  data grid = mut [[0:u8; n]; n]
+  data ant: *mut Ant(n) = mut (64, 64, 0, 0)
+
+  func reset() {
+    grid[..] = [0; n]
+    ant.* = Ant(n)(64, 64, 0, 0)
+  }
+
+  test "turns go round" {
+    assert turn(0, 'R') == 1 && turn(3, 'R') == 0
+    assert turn(0, 'L') == 3 && turn(2, 'L') == 1
+    for h in 4 {
+      assert unturn(turn(h, 'L'), 'L') == h
+      assert unturn(turn(h, 'R'), 'R') == h
+    }
+  }
+
+  test "the first steps draw a square, then the ant turns left on it" {
+    reset()
+    for _ in 4 { ant.step(grid, "RL") }
+    assert coloured(grid) == 4
+    assert grid[64][64] == 1 && grid[64][65] == 1 && grid[65][64] == 1 && grid[65][65] == 1
+    assert ant.x == 64 && ant.y == 64 && ant.heading == 0
+    ant.step(grid, "RL")
+    assert coloured(grid) == 3 && ant.x == 63 && ant.heading == 3
+  }
+
+  test "the ant builds a highway" {
+    reset()
+    for _ in 11000 { ant.step(grid, "RL") }
+    // On the highway the same 104 steps repeat, each time two cells along
+    // a diagonal.
+    let (x, y) = (ant.x, ant.y)
+    let before = coloured(grid)
+    for _ in 104 { ant.step(grid, "RL") }
+    let dx = (ant.x + n - x) % n
+    let dy = (ant.y + n - y) % n
+    assert (dx == 2 || dx == n - 2) && (dy == 2 || dy == n - 2)
+    assert coloured(grid) == before + 12
+  }
+
+  test "every step can be taken back" {
+    for rule in &["RL", "LLRR", "RLR", "LRRRRRLLR"] {
+      reset()
+      for _ in 3000 { ant.step(grid, rule) }
+      assert ant.steps == 3000 && coloured(grid) > 0
+      for _ in 3000 { ant.unstep(grid, rule) }
+      assert ant.x == 64 && ant.y == 64 && ant.heading == 0
+      assert coloured(grid) == 0
+    }
+  }
+}
+
+test "the ant wraps round a small torus" {
+  data small = mut [[0:u8; 4]; 4]
+  data ant: *mut Ant(4) = mut (0, 0, 0, 0)
+  ant.step(small, "RL")              // right, to the east: x 1
+  assert ant.x == 1 && ant.y == 0
+  ant.step(small, "RL")              // right, to the south: y 1
+  ant.step(small, "RL")              // right, to the west: x 0
+  ant.step(small, "RL")              // right, to the north: y 0
+  ant.step(small, "RL")              // a black cell: left, to the west
+  assert ant.x == 3 && ant.y == 0        // past the edge and round
+}

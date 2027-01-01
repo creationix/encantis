@@ -1,0 +1,125 @@
+// A bank with k tellers and one line: customers are served first come,
+// first served, each by the teller that comes free first. How long do they
+// wait, how long does the line get, and how busy are the tellers? The usual
+// question is how many tellers a given stream of customers needs.
+//
+// With one line served in order, no event queue is needed: customer i starts
+// at the later of its arrival and the moment the first teller comes free,
+// and the starts come in order. The line a customer finds is the customers
+// before it that haven't started yet, counted with a second index that only
+// moves forward.
+//
+// The tellers are a comptime count, so their table is proven in range and
+// each count is its own copy of the simulation.
+
+type Customer = (arrival: u32, service: u32)
+
+type Stats = (total_wait: u64, longest_wait: u32, longest_line: u32, busy: u64, end: u32)
+
+data starts = mut [0:u32; 4096]
+
+// Serves the customers, in order of arrival, with k tellers. `free_at` is the
+// tellers' table: each one's time of coming free.
+func serve(comptime k: u32, customers: []Customer, free_at: *mut [k]u32) -> (stats: Stats) {
+  assert customers.len <= starts.len
+  stats = Stats(0, 0, 0, 0, 0)
+  free_at[..] = 0
+  let waiting_from: u32 = 0                    // the first customer not yet started
+  for i, c in customers {
+    // The teller that comes free first.
+    let t: u32#k = 0
+    for j in k {
+      if free_at[j] < free_at[t] { t = j }
+    }
+    let start = max(c.arrival, free_at[t])
+    free_at[t] = start + c.service
+    // i is below starts.len by the assert: the % changes nothing, and
+    // proves the index.
+    starts[i % starts.len] = start
+    let wait = start - c.arrival
+    stats.total_wait += wait
+    stats.longest_wait = max(stats.longest_wait, wait)
+    stats.busy += c.service
+    stats.end = max(stats.end, start + c.service)
+    // Those before i still waiting when i arrives: their starts are after
+    // its arrival, and starts only go up, so skip those that have started.
+    while waiting_from < i && starts[waiting_from % starts.len] <= c.arrival {
+      waiting_from += 1
+    }
+    stats.longest_line = max(stats.longest_line, i - waiting_from)
+  }
+}
+
+// The tellers' share of the time, in percent, that they were serving.
+func utilization(comptime k: u32, s: Stats) -> u32 => if s.end == 0 { 0 } else { (s.busy * 100 / (s.end as u64 * k)) to u32 }
+
+// A stream of customers: gaps between arrivals from 1 to 2 * gap - 1, and
+// services from 1 to 2 * service - 1, so the means are gap and service.
+func stream(out: []mut Customer, gap: u32, service: u32, seed: u32) {
+  let t: u32 = 0
+  let x = seed
+  func roll(mean: u32) -> u32 {
+    x = x * 1664525 + 1013904223
+    return 1 + (x >> 8) % (2 * mean - 1)
+  }
+  for &c in out {
+    t += roll(gap)
+    c.* = Customer(t, roll(service))
+  }
+}
+
+test "one teller, by hand" {
+  data free_at = mut [0:u32; 1]
+  let s = serve(&[Customer(0, 5), Customer(1, 3), Customer(2, 1)], free_at)
+  // Starts at 0, 5 and 8: waits of 0, 4 and 6.
+  assert s.total_wait == 10 && s.longest_wait == 6
+  assert s.longest_line == 1                   // the last finds one waiting
+  assert s.end == 9 && s.busy == 9
+  assert utilization(1, s) == 100
+}
+
+test "a second teller takes whoever is next" {
+  data free_at = mut [0:u32; 2]
+  let s = serve(&[Customer(0, 5), Customer(1, 3), Customer(2, 1)], free_at)
+  // The second teller serves 1 from 1 to 4, then 2 from 4 to 5.
+  assert s.total_wait == 2 && s.longest_wait == 2
+  assert s.end == 5 && starts[2] == 4
+}
+
+test "a line builds when customers come faster than one teller serves" {
+  data free_at = mut [0:u32; 1]
+  data cs = mut [Customer(0, 0); 5]
+  for i, &c in cs {
+    c.* = Customer(i, 3)                       // one a tick, 3 ticks each
+  }
+  let s = serve(cs, free_at)
+  // Starts at 0, 3, 6, 9 and 12: the last, arriving at 4, finds the two
+  // before it waiting, the one before those having started at 3.
+  assert s.longest_line == 2
+  assert s.longest_wait == 8                   // it starts at 12, arrived at 4
+  assert s.end == 15
+}
+
+test "more tellers, less waiting" {
+  data cs = mut [Customer(0, 0); 2000]
+  stream(cs, 10, 18, 99)                       // 1.8 tellers' worth of work
+  data one = mut [0:u32; 1]
+  data two = mut [0:u32; 2]
+  data three = mut [0:u32; 3]
+  let s1 = serve(cs, one)
+  let s2 = serve(cs, two)
+  let s3 = serve(cs, three)
+  assert s1.total_wait > s2.total_wait && s2.total_wait > s3.total_wait
+  assert s1.longest_line > s3.longest_line
+  // One teller can't keep up: after the first arrival it never rests.
+  assert utilization(1, s1) >= 99
+  let u2 = utilization(2, s2)
+  assert u2 > 80 && u2 < 100
+  assert utilization(3, s3) < u2
+}
+
+test "no customers" {
+  data free_at = mut [0:u32; 4]
+  let s = serve(&[], free_at)
+  assert s.total_wait == 0 && s.end == 0 && utilization(4, s) == 0
+}

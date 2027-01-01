@@ -1,0 +1,195 @@
+// A least-recently-used cache of 8 entries, from u32 keys to u64 values,
+// built from records that point at one another in memory. Each node is on
+// two lists at once: the recency list, doubly linked so a node can leave it
+// from anywhere in constant time, newest at the front; and the chain of its
+// hash bucket, singly linked, for finding a key. When the cache is full, the
+// node at the back of the recency list is the one reused.
+
+type Node = (
+  key: u32,
+  value: u64,
+  newer: ?*mut Node,
+  older: ?*mut Node,
+  chain: ?*mut Node
+)
+
+def capacity = 8
+def buckets = 16
+
+data nodes = mut [Node(0, 0, none, none, none); capacity]
+data table: *mut [buckets]?*mut Node = mut [none; buckets]
+global newest: ?*mut Node = none
+global oldest: ?*mut Node = none
+global count: u32 = 0
+global misses: u32 = 0
+
+func bucket(key: u32) -> u32#16 => (key * 0x9E3779B1) >> 28
+
+func clear() {
+  table[..] = none
+  newest = none
+  oldest = none
+  count = 0
+  misses = 0
+}
+
+// Takes n off the recency list.
+func detach(n: *mut Node) {
+  if let a = n.newer { a.older = n.older } else { newest = n.older }
+  if let b = n.older { b.newer = n.newer } else { oldest = n.newer }
+}
+
+// Puts n at the front of the recency list.
+func push_front(n: *mut Node) {
+  n.newer = none
+  n.older = newest
+  if let a = newest { a.newer = n } else { oldest = n }
+  newest = n
+}
+
+// Takes n out of its bucket's chain.
+func unchain(n: *mut Node) {
+  let b = bucket(n.key)
+  let at = table[b]
+  if at == n {
+    table[b] = n.chain
+    return
+  }
+  while let x = at {
+    if x.chain == n {
+      x.chain = n.chain
+      return
+    }
+    at = x.chain
+  }
+}
+
+func find(key: u32) -> ?*mut Node {
+  let at = table[bucket(key)]
+  while let n = at {
+    return n when n.key == key
+    at = n.chain
+  }
+  return none
+}
+
+// The value for key, which becomes the most recently used; none on a miss.
+func get(key: u32) -> ?*mut u64 {
+  if let n = find(key) {
+    detach(n)
+    push_front(n)
+    return &n.value
+  }
+  misses += 1
+  return none
+}
+
+// Sets key's value, making it the most recently used. When the key is new
+// and the cache full, the least recently used entry makes way.
+func put(key: u32, value: u64) {
+  if let n = find(key) {
+    n.value = value
+    detach(n)
+    push_front(n)
+    return
+  }
+  let n: *mut Node
+  let used = count
+  if used < capacity {
+    n = &nodes[used]                         // a node never used yet
+    count += 1
+  } else {
+    let victim = oldest
+    assert victim != none                    // a full cache has an oldest
+    detach(victim)
+    unchain(victim)
+    n = victim
+  }
+  let b = bucket(key)
+  n.* = Node(key, value, none, none, table[b])
+  table[b] = n
+  push_front(n)
+}
+
+// The keys from newest to oldest, into out. How many.
+func keys(out: *mut [capacity]u32) -> (n: u32) {
+  n = 0
+  let at = newest
+  while let x = at {
+    if n < capacity { out[n] = x.key }
+    n += 1
+    at = x.older
+  }
+}
+
+data listed = mut [0:u32; 8]
+
+func order_is(expected: []u32) -> bool {
+  return false when keys(listed) != expected.len
+  for i, k in expected {
+    return false when (listed[i] ?? 0) != k
+  }
+  return true
+}
+
+test "put and get" {
+  clear()
+  put(1, 100)
+  put(2, 200)
+  if let v = get(1) { assert v.* == 100 } else { assert false }
+  assert get(3) == none && misses == 1
+  if let v = get(2) { v.* += 1 }
+  if let v = get(2) { assert v.* == 201 } else { assert false }
+}
+
+test "use moves a key to the front" {
+  clear()
+  for k in 4 { put(k, k as u64) }
+  assert order_is(&[3, 2, 1, 0])
+  get(1)
+  assert order_is(&[1, 3, 2, 0])
+  put(0, 50)                                 // an update is a use
+  assert order_is(&[0, 1, 3, 2])
+}
+
+test "a full cache drops the least recently used" {
+  clear()
+  for k in capacity { put(k + 10, k as u64) }
+  get(10)                                    // 10 is now the newest; 11 the oldest
+  put(99, 9)
+  assert get(11) == none
+  assert get(10) != none && get(99) != none
+  assert count == capacity
+  put(98, 8)                                 // 12 goes next
+  assert get(12) == none && get(13) != none
+}
+
+test "keys that share a bucket are all found, and leave it cleanly" {
+  clear()
+  // Find keys of one bucket by search
+  data same = mut [0:u32; 8]
+  let found: u32 = 0
+  let k: u32 = 0
+  while found < 8 {
+    if bucket(k) == bucket(0) {
+      same[found % 8] = k
+      found += 1
+    }
+    k += 1
+  }
+  for i in 8 { put(same[i], i as u64) }
+  for i in 8 {
+    if let v = get(same[i]) { assert v.* == i as u64 } else { assert false }
+  }
+  put(12345, 1)                              // evicts same[0], from the middle of the chain
+  assert get(same[0]) == none
+  for i in 7 { assert get(same[i + 1]) != none }
+}
+
+test "with one entry used over and over, nothing else is lost" {
+  clear()
+  for k in capacity { put(k, 0) }
+  for _ in 100 { get(5) }
+  put(5, 1)
+  assert count == capacity && keys(listed) == capacity
+}

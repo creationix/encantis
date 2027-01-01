@@ -1,0 +1,157 @@
+// Reference-counted byte buffers with copy on write. Several owners can
+// share one buffer; each retain adds an owner and each release drops one,
+// and the last release gives the block back. An append changes a buffer in
+// place only when its caller is the sole owner and it has room; otherwise it
+// copies into a new block, so no other owner ever sees a change.
+//
+// The buffers live in 16 blocks of 64 bytes: a 12-byte header, then the
+// bytes. Which blocks are free is one u32 with a bit per block, so taking
+// one is a count of trailing zeros and freeing one is an or.
+
+type Header = (refs: u32, len: u32, block: u32)
+
+def block_size = 64:u32
+def blocks = 16
+def room = block_size - sizeof(Header)
+
+data pool = mut [0:u8; 1024]
+global free_mask: u32 = 0xFFFF
+
+func blocks_free() -> u32 => popcnt(free_mask)
+
+func data_of(b: *mut Header) -> [*]mut u8 => (b as [*]mut u8) + sizeof(Header)
+
+// A buffer holding a copy of s, with one owner; none when s doesn't fit in a
+// block or every block is in use.
+func make(s: []u8) -> ?*mut Header {
+  return none when s.len > room || free_mask == 0
+  let i: u32 = ctz(free_mask)
+  free_mask &= free_mask - 1                    // clears the lowest set bit, i's
+  let b = ((pool as [*]mut u8) + i * block_size) as *mut Header
+  b.* = Header(1, s.len, i)
+  let d = data_of(b)
+  d[..s.len] = s
+  return b
+}
+
+func retain(b: *mut Header) -> *mut Header {
+  b.refs += 1
+  return b
+}
+
+func release(b: *mut Header) {
+  assert b.refs > 0
+  b.refs -= 1
+  if b.refs == 0 { free_mask |= 1:u32 << b.block }
+}
+
+func bytes(b: *Header) -> []u8 => ((b as [*]u8) + sizeof(Header))[..b.len]
+
+// b with s added at the end. The caller gives up its share of b and owns the
+// result, which is b itself when b was its alone and had room, or a new
+// buffer. none, with b unchanged and still the caller's, when the result
+// doesn't fit or no block is free.
+func append(b: *mut Header, s: []u8) -> ?*mut Header {
+  return none when s.len > room - b.len
+  if b.refs == 1 {
+    add_bytes(b, s)
+    return b
+  }
+  let copy = make(bytes(b))
+  if let c = copy {
+    add_bytes(c, s)
+    release(b)
+  }
+  return copy
+}
+
+// Copies s in after b's bytes; the caller has checked that it fits.
+func add_bytes(b: *mut Header, s: []u8) {
+  let d = data_of(b)
+  d[b.len..b.len + s.len] = s
+  b.len += s.len
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, x in a {
+    return false when x != (b[i] ?? 0)
+  }
+  return true
+}
+
+test "a buffer is freed by its last release" {
+  let a = make("shared")
+  assert a != none
+  assert blocks_free() == 15
+  let b = retain(a)
+  release(a)
+  assert blocks_free() == 15                    // b still holds it
+  assert same(bytes(b), "shared")
+  release(b)
+  assert blocks_free() == 16
+}
+
+test "the sole owner appends in place" {
+  let a = make("hello")
+  assert a != none
+  let grown = append(a, ", world")
+  assert grown == a
+  assert same(bytes(a), "hello, world")
+  release(a)
+}
+
+test "a shared buffer is copied, and the other owner sees no change" {
+  let a = make("abc")
+  assert a != none
+  let other = retain(a)
+  let mine = append(a, "def")
+  assert mine != none && mine != a
+  assert same(bytes(mine), "abcdef")
+  assert same(bytes(other), "abc") && other.refs == 1
+  assert blocks_free() == 14
+  release(mine)
+  release(other)
+  assert blocks_free() == 16
+}
+
+test "freed blocks are taken again lowest first" {
+  let a = make("a")
+  let b = make("b")
+  let c = make("c")
+  assert a != none && b != none && c != none
+  assert b.block == 1
+  release(b)
+  let d = make("d")
+  assert d != none
+  assert d == b                                  // block 1 again
+  release(a)
+  release(c)
+  release(d)
+}
+
+test "what doesn't fit, and a full pool" {
+  data big = [7:u8; 52]
+  let a = make(big)
+  assert a != none && a.len == room
+  assert append(a, "x") == none
+  assert a.len == room && a.refs == 1            // unchanged, still ours
+  release(a)
+  data too_big = [7:u8; 53]
+  assert make(too_big) == none
+  data held = mut [0:u32; 16]
+  for i in blocks {
+    let p = make("x")
+    assert p != none
+    held[i] = p as u32
+  }
+  assert make("") == none
+  // A shared buffer can't be copied with no block free: append says none
+  let first = held[0] as *mut Header
+  retain(first)
+  assert append(first, "y") == none
+  assert first.refs == 2
+  release(first)
+  for i in blocks { release(held[i] as *mut Header) }
+  assert blocks_free() == 16
+}

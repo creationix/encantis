@@ -1,0 +1,198 @@
+// Fuzzy finding, as a file picker or a command palette does it.
+//
+// A query matches a candidate when its bytes appear in the candidate in
+// order, with anything between them: "fzf" matches "fuzzy_finder". Of the
+// candidates that match, the ones a person meant tend to have the query's
+// bytes at the starts of words and next to each other, so a match is scored:
+//
+//   each byte matched        +16
+//   at the start, or after / _ - . or a space, or a lower-to-upper step
+//                            +8 more (+12 at the very start)
+//   right after the last matched byte
+//                            +8 more
+//   each byte skipped inside the match
+//                            -1
+//
+// The match is found as fzf's first algorithm does: forward for the first
+// place the whole query fits, then backward from its end for the latest
+// start, which gives the tightest match ending there. Bytes compare without
+// case unless the query has an upper-case letter ("smart case").
+
+def bonus_match = 16
+def bonus_boundary = 8
+def bonus_first = 12
+def bonus_next = 8
+def penalty_gap = 1
+
+func lower(c: u8) -> u8 => if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+
+func is_upper(c: u8) -> bool => c >= 'A' && c <= 'Z'
+
+func is_lower(c: u8) -> bool => c >= 'a' && c <= 'z'
+
+func has_upper(s: []u8) -> bool {
+  for c in s {
+    return true when is_upper(c)
+  }
+  return false
+}
+
+func is_separator(c: u8) -> bool => c == '/' || c == '_' || c == '-' || c == '.' || c == ' '
+
+// Whether the byte at i of s starts a word.
+func at_boundary(s: []u8, i: u32) -> bool {
+  return true when i == 0
+  let before = s[i - 1] ?? ' '
+  let here = s[i] ?? 0
+  return is_separator(before) || is_lower(before) && is_upper(here)
+}
+
+type Match = (score: i32, start: u32, end: u32, marks: u64)
+
+// How query matches candidate: its score, the range of the candidate it
+// spans, and a bit for each matched byte among the first 64. found is false
+// when the query doesn't match; an empty query matches with a score of 0.
+export func fuzzy_match(query: []u8, candidate: []u8) -> (found: bool, m: Match) {
+  let exact = has_upper(query)
+  func same(q: u8, c: u8) -> bool => if exact { q == c } else { lower(q) == lower(c) }
+  m = Match(0, 0, 0, 0)
+  return (true, m) when query.len == 0
+  // Forward: where the whole query first fits.
+  let k: u32 = 0
+  let end: u32 = 0
+  for i, c in candidate {
+    if same(query[k] ?? 0, c) {
+      k += 1
+      if k == query.len {
+        end = i + 1
+        break
+      }
+    }
+  }
+  return (false, m) when k < query.len
+  // Backward from that end: the latest start of a match ending there.
+  let start = end
+  let left = query.len
+  while left > 0 && start > 0 {
+    start -= 1
+    if same(query[left - 1] ?? 0, candidate[start] ?? 0) { left -= 1 }
+  }
+  // Forward again over [start, end), matching as early as possible, scoring.
+  let score: i32 = 0
+  let marks: u64 = 0
+  let q: u32 = 0
+  let last: i32 = -2
+  for i in end - start {
+    let at = start + i
+    let c = candidate[at] ?? 0
+    if q < query.len && same(query[q] ?? 0, c) {
+      score += bonus_match
+      if at == 0 {
+        score += bonus_first
+      } elif at_boundary(candidate, at) {
+        score += bonus_boundary
+      }
+      if last == at as i32 - 1 { score += bonus_next }
+      if at < 64 { marks |= 1:u64 << at }
+      last = at as i32
+      q += 1
+    } else {
+      score -= penalty_gap
+    }
+  }
+  return (true, Match(score, start, end, marks))
+}
+
+// The score alone: -1 for no match.
+export func score(query: []u8, candidate: []u8) -> i32 {
+  let (found:, m:) = fuzzy_match(query, candidate)
+  return if found { m.score } else { -1 }
+}
+
+data scores = mut [0:i32; 256]
+
+// Writes the indexes of the candidates that match query into order, best
+// first, the shorter first among equal scores and then the earlier; gives
+// how many match. There may be at most 256 candidates, and order has room
+// for them all.
+export func rank(query: []u8, candidates: [][]u8, order: []mut u32) -> (n: u32) {
+  let count = candidates.len
+  assert count <= scores.len && count <= order.len
+  func better(a: u32, b: u32) -> bool {
+    let (sa, sb) = (scores[a] ?? 0, scores[b] ?? 0)
+    return sa > sb when sa != sb
+    let (la, lb) = ((candidates[a] ?? "").len, (candidates[b] ?? "").len)
+    return la < lb when la != lb
+    return a < b
+  }
+  n = 0
+  for i in count {
+    let s = score(query, candidates[i])
+    scores[i] = s
+    continue when s < 0
+    // Insertion: move worse ones up to make room.
+    let j = n
+    while j > 0 && better(i, order[j - 1] ?? 0) {
+      if let slot = &order[j] { slot.* = order[j - 1] ?? 0 }
+      j -= 1
+    }
+    if let slot = &order[j] { slot.* = i }
+    n += 1
+  }
+}
+
+test "what matches" {
+  assert score("fzf", "fuzzy_finder") > 0
+  assert score("abc", "a_b_c") > 0
+  assert score("abc", "acb") < 0
+  assert score("", "anything") == 0
+  assert score("x", "") < 0
+  assert score("longer", "long") < 0
+}
+
+test "smart case" {
+  assert score("readme", "README.md") > 0
+  assert score("README", "README.md") > 0
+  assert score("README", "readme.md") < 0
+  assert score("Rm", "readme") < 0
+}
+
+test "the span and the marks" {
+  let (found:, m:) = fuzzy_match("abc", "xxaxxabcxx")
+  assert found
+  // The first full match ends at 8; the latest start for it is 5.
+  assert m.start == 5 && m.end == 8
+  assert m.marks == 0b11100000
+  let (m: m2) = fuzzy_match("fb", "foo/bar")
+  assert m2.marks == 0b10001
+}
+
+test "scores prefer boundaries and runs" {
+  assert score("fb", "foo_bar") > score("fb", "foobar")
+  assert score("fb", "fooBar") > score("fb", "foobar")
+  assert score("abc", "abc") > score("abc", "a_b_c")
+  assert score("abc", "xabc") < score("abc", "abcx")
+  // start 16+12, then two runs of 16+8, and no gaps
+  assert score("abc", "abcdef") == 28 + 24 + 24
+  // boundaries: 'f' first (28), 'b' after '_' with a gap of two (16+8-2)
+  assert score("fb", "foo_bar") == 28 + 24 - 3
+}
+
+test "ranking candidates" {
+  data order = mut [0:u32; 8]
+  let files: [][]u8 = &[
+    "src/main.ents",
+    "docs/manual.md",
+    "src/mesh/anim.ents",
+    "readme.md",
+    "tests/main_test.ents",
+  ]
+  let n = rank("main", files, order)
+  assert n == 3
+  assert order[0] == 0          // "main" whole after a /
+  assert order[1] == 4          // the same, in a longer path
+  assert order[2] == 2          // scattered across words
+  assert rank("zzz", files, order) == 0
+  assert rank("", files, order) == 5
+  assert order[0] == 3          // all score 0: the shortest first
+}

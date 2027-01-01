@@ -1,0 +1,136 @@
+// Glob patterns, as a shell matches file names:
+//
+//   ?       any one byte            *      any run of bytes, empty too
+//   [abc]   one of a, b or c        [a-z]  a range      [!...] none of them
+//   \c      c itself
+//
+// A glob is the simplest pattern language worth interpreting, and the
+// matcher shows the trick that keeps it fast: on a mismatch it goes back
+// only to the most recent `*`, and lets that star swallow one more byte.
+// An earlier star never needs to be retried, because whatever a later star
+// would skip it could skip just as well. So the work is at most the
+// pattern's length times the text's, and there is no recursion at all.
+
+// The class at the start of p, which starts with '[': whether c is in it,
+// and the class's length. A length of 0 means the class never closes, and
+// the '[' is then an ordinary byte.
+func class(p: []u8, c: u8) -> (hit: bool, len: u32) {
+  let i: u32 = 1
+  let negate = (p[i] ?? 0) == '!'
+  if negate { i += 1 }
+  hit = false
+  let first = true
+  while let b = p[i] {
+    // A ']' first in the class is a member, not its end.
+    if b == ']' && !first { return (hit != negate, i + 1) }
+    first = false
+    let lo = b
+    if b == '\\' {
+      i += 1
+      lo = p[i] ?? 0
+    }
+    let hi = lo
+    if (p[i + 1] ?? 0) == '-' && (p[i + 2] ?? ']') != ']' {
+      hi = p[i + 2] ?? 0
+      i += 2
+    }
+    if c >= lo && c <= hi { hit = true }
+    i += 1
+  }
+  return (false, 0)
+}
+
+// Whether the pattern's element at p[0] matches the byte c, and how many
+// bytes of the pattern it was.
+func one(p: []u8, c: u8) -> (hit: bool, len: u32) {
+  let first = p[0] ?? 0
+  if first == '?' { return (true, 1) }
+  if first == '[' {
+    (hit, len) = class(p, c)
+    return when len > 0
+  }
+  if first == '\\' && p.len > 1 { return ((p[1] ?? 0) == c, 2) }
+  return (first == c, 1)
+}
+
+export func glob(pattern: []u8, text: []u8) -> bool {
+  let p: u32 = 0
+  let t: u32 = 0
+  // Where to go back to: just past the last star, and the text it was at.
+  let star_p: u32 = 0
+  let star_t: u32 = 0
+  let have_star = false
+  while t < text.len {
+    let rest = pattern[p..] ?? ""
+    if (rest[0] ?? 0) == '*' {
+      p += 1
+      star_p = p
+      star_t = t
+      have_star = true
+      continue
+    }
+    if rest.len > 0 {
+      let (hit, len) = one(rest, text[t] ?? 0)
+      if hit {
+        p += len
+        t += 1
+        continue
+      }
+    }
+    // A mismatch: the last star takes one more byte, or nothing can match.
+    return false when !have_star
+    star_t += 1
+    p = star_p
+    t = star_t
+  }
+  // The text is used up; what is left of the pattern must be stars.
+  while (pattern[p] ?? 0) == '*' { p += 1 }
+  return p == pattern.len
+}
+
+test "glob" {
+  test "literals and ?" {
+    assert glob("abc", "abc")
+    assert !glob("abc", "abd")
+    assert !glob("abc", "ab")
+    assert !glob("ab", "abc")
+    assert glob("a?c", "abc")
+    assert !glob("a?c", "ac")
+    assert glob("", "")
+    assert !glob("", "a")
+  }
+
+  test "stars" {
+    assert glob("*", "")
+    assert glob("*", "anything")
+    assert glob("*.txt", "notes.txt")
+    assert !glob("*.txt", "notes.txt.bak")
+    assert glob("a*b*c", "aXXbYYc")
+    assert glob("a*b*c", "abc")
+    assert !glob("a*b*c", "acb")
+    assert glob("**x**", "x")
+    assert glob("*a*a*a*", "banana and a half")
+    assert !glob("*a*a*a*b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+  }
+
+  test "classes" {
+    assert glob("[abc]", "b")
+    assert !glob("[abc]", "d")
+    assert glob("file[0-9].log", "file7.log")
+    assert !glob("file[0-9].log", "fileA.log")
+    assert glob("[!0-9]*", "x123")
+    assert !glob("[!0-9]*", "1xy")
+    assert glob("[]]", "]")
+    assert glob("[a-]", "-")
+    assert glob("[\\]x]", "]")
+    // A class that never closes is a plain '['
+    assert glob("[ab", "[ab")
+  }
+
+  test "escapes" {
+    assert glob("\\*", "*")
+    assert !glob("\\*", "x")
+    assert glob("what\\?", "what?")
+    assert glob("a\\[b]", "a[b]")
+  }
+}

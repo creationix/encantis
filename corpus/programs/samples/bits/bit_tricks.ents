@@ -1,0 +1,177 @@
+// The small tricks a word of bits allows, most of them from "Hacker's
+// Delight": each is a handful of operations with no branch and no loop. Those
+// that work the same at any width are generic over the integer types, and
+// compiled once for each type a caller uses.
+
+// Whether x is a power of two: it has exactly one bit set, so clearing its
+// lowest set bit leaves nothing.
+func is_pow2(comptime T: int, x: T) -> bool => x != 0 && x & (x - 1) == 0
+
+// The lowest set bit of x alone: -x is ~x + 1, whose carry stops at that bit.
+func lowest_set(comptime T: int, x: T) -> T => x & -x
+
+// x with its lowest set bit cleared.
+func clear_lowest(comptime T: int, x: T) -> T => x & (x - 1)
+
+// The lowest clear bit of x alone.
+func lowest_clear(comptime T: int, x: T) -> T => ~x & (x + 1)
+
+// x with every bit below its lowest set bit set too: 0b101000 to 0b101111.
+func fill_below_lowest(comptime T: int, x: T) -> T => x | (x - 1)
+
+// x with every bit below its highest set bit set: the mask that covers x.
+func smear_right(x: u32) -> u32 {
+  x |= x >> 1
+  x |= x >> 2
+  x |= x >> 4
+  x |= x >> 8
+  x |= x >> 16
+  return x
+}
+
+// The smallest power of two at least x, or 0 where that doesn't fit a u32.
+// 0 gives 1.
+func next_pow2(x: u32) -> u32 {
+  return 1 when x == 0
+  return smear_right(x - 1) + 1
+}
+
+// The same, with clz: the number of bits x - 1 needs.
+func next_pow2_clz(x: u32) -> u32 {
+  return 1 when x <= 1
+  let bits = 32 - clz(x - 1)
+  return 0 when bits == 32
+  return 1:u32 << bits
+}
+
+// The largest power of two at most x; 0 gives 0.
+func prev_pow2(x: u32) -> u32 => x & ~(smear_right(x) >> 1)
+
+// floor(log2(x)) and ceil(log2(x)), for x above 0.
+func log2_floor(x: u32) -> u8 {
+  assert x != 0
+  return 31 - clz(x)
+}
+
+func log2_ceil(x: u32) -> u8 {
+  assert x != 0
+  return 32 - clz(x - 1) when x > 1
+  return 0
+}
+
+// x rounded up to a multiple of align, a power of two given when compiled.
+func align_up(comptime align: u32, x: u32) -> u32 => (x + (align - 1)) & ~(align - 1)
+
+// The low `bits` bits of x read as a signed number of that width: xor flips
+// the sign bit, and subtracting it back borrows through every bit above.
+func sign_extend(x: u32, bits: u32) -> i32 {
+  let m = 1:u32 << (bits - 1)
+  let low = x & ((m << 1) - 1)
+  return ((low ^ m) - m) as i32
+}
+
+// The average of a and b, rounded down, without the overflow of (a + b) / 2:
+// the bits they share, plus half the bits where they differ.
+func average(comptime T: int, a: T, b: T) -> T => (a & b) + ((a ^ b) >> 1)
+
+// Branchless absolute value and minimum, for the record: the builtins are
+// the same few instructions, and say what they mean.
+func abs_bits(x: i32) -> u32 {
+  let sign = x >> 31        // all 1s when x is negative
+  return ((x ^ sign) - sign) as u32
+}
+
+func min_bits(a: i32, b: i32) -> i32 {
+  let lt = -((a < b) as i32)      // all 1s when a < b
+  return b ^ ((a ^ b) & lt)
+}
+
+// Whether adding a and b overflows an i32: both had the same sign and the
+// sum has the other.
+func add_overflows(a: i32, b: i32) -> bool => ((a ^ (a + b)) & (b ^ (a + b))) < 0
+
+// Whether x and y have different signs.
+func opposite_signs(x: i32, y: i32) -> bool => (x ^ y) < 0
+
+test "bit tricks" {
+  test "powers of two" {
+    assert is_pow2(1:u32) && is_pow2(64:u8) && is_pow2(0x80000000:u32)
+    assert !is_pow2(0:u32) && !is_pow2(6:u16) && !is_pow2(0xffffffff:u32)
+    assert is_pow2(1:u64 << 63)
+    assert is_pow2(-128:i8)       // the sign bit alone
+  }
+
+  test "the lowest bits" {
+    assert lowest_set(0b101000:u32) == 0b1000
+    assert lowest_set(0:u32) == 0
+    assert lowest_set(0x80:u8) == 0x80
+    assert clear_lowest(0b101000:u32) == 0b100000
+    assert lowest_clear(0b100111:u32) == 0b1000
+    assert lowest_clear(0xff:u8) == 0
+    assert fill_below_lowest(0b101000:u16) == 0b101111
+  }
+
+  test "rounding to powers of two" {
+    data cases = [(0:u32, 1:u32, 0:u32), (1, 1, 1), (2, 2, 2), (3, 4, 2), (5, 8, 4), (1000, 1024, 512), (0x80000000, 0x80000000, 0x80000000), (0x80000001, 0, 0x80000000)]
+    for c in cases {
+      let (x, up, down) = c
+      assert next_pow2(x) == up
+      assert next_pow2_clz(x) == up
+      assert prev_pow2(x) == down
+    }
+    assert smear_right(0x00100400) == 0x001fffff
+  }
+
+  test "logarithms" {
+    assert log2_floor(1) == 0 && log2_ceil(1) == 0
+    assert log2_floor(2) == 1 && log2_ceil(2) == 1
+    assert log2_floor(3) == 1 && log2_ceil(3) == 2
+    assert log2_floor(1024) == 10 && log2_ceil(1025) == 11
+    assert log2_floor(0xffffffff) == 31 && log2_ceil(0xffffffff) == 32
+  }
+
+  test "alignment" {
+    assert align_up(8, 0) == 0
+    assert align_up(8, 1) == 8
+    assert align_up(8, 8) == 8
+    assert align_up(8, 9) == 16
+    assert align_up(4096, 4097) == 8192
+    assert align_up(1, 77) == 77
+  }
+
+  test "sign extension" {
+    assert sign_extend(0xf, 4) == -1
+    assert sign_extend(0x7, 4) == 7
+    assert sign_extend(0x8, 4) == -8
+    assert sign_extend(0xff80, 8) == -128       // the bits above are ignored
+    assert sign_extend(0x80000000, 32) == -2147483648
+    assert sign_extend(1, 1) == -1
+  }
+
+  test "average without overflow" {
+    assert average(0xffffffff:u32, 0xfffffffd) == 0xfffffffe
+    assert average(255:u8, 253) == 254
+    assert average(3:u32, 4) == 3
+    assert average(-3:i32, -5) == -4
+    assert average(-1:i32, 0) == -1        // rounds down, toward minus infinity
+  }
+
+  test "branchless arithmetic matches the builtins" {
+    data xs = [0:i32, 1, -1, 7, -7, 2147483647, -2147483647, -2147483648]
+    for a in xs {
+      assert abs_bits(a) == abs(a) as u32
+      for b in xs {
+        assert min_bits(a, b) == min(a, b)
+        assert opposite_signs(a, b) == ((a < 0) != (b < 0))
+      }
+    }
+  }
+
+  test "signed overflow" {
+    assert add_overflows(2147483647, 1)
+    assert add_overflows(-2147483648, -1)
+    assert !add_overflows(2147483647, -1)
+    assert !add_overflows(-5, 3)
+    assert !add_overflows(0, 0)
+  }
+}

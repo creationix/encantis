@@ -1,0 +1,194 @@
+// Dice for tabletop games: notation like "3d6+2", rolling it, and the exact
+// odds of every total.
+//
+// "NdS+K" is N dice of S sides, plus K (or minus, with '-'). N may be left
+// out for one die, and so may the modifier: "d20", "2d8", "4d6-1". The odds
+// are counted, not sampled: the number of ways to roll each total is built up
+// one die at a time, a convolution, in u64s, which hold the 6^24 ways of
+// 24 six-sided dice with room to spare.
+
+type Dice = (count: u32, sides: u32, bonus: i32)
+
+enum Parsed {
+  Ok(dice: Dice)
+  NoD                  // no 'd' where one was expected
+  BadNumber(at: u32)   // a number is missing or too big at this byte
+  Trailing(at: u32)    // something after the end of the notation
+}
+
+def max_count = 24
+def max_sides = 100
+def max_total = max_count * max_sides
+
+// A decimal number at the start of s, below `limit`: its value, and how many
+// bytes it took (0 when there is no digit, or the number reaches limit).
+func number(s: []u8, limit: u32) -> (value: u32, used: u32) {
+  (value, used) = (0, 0)
+  for c in s {
+    break when c < '0' || c > '9'
+    value = value * 10 + (c - '0')
+    used += 1
+    return (0, 0) when value >= limit
+  }
+}
+
+func parse(s: []u8) -> Parsed {
+  let at: u32 = 0
+  let (count, used) = number(s, max_count + 1)
+  if used == 0 {
+    let first = s[0] ?? 0
+    return BadNumber(0) when first >= '0' && first <= '9'   // too many dice
+    count = 1                                               // "d20" is one die
+  }
+  at += used
+  return NoD when (s[at] ?? 0) != 'd'
+  at += 1
+  let (sides, n) = number(s[at..] ?? "", max_sides + 1)
+  return BadNumber(at) when n == 0 || sides < 2 || count == 0
+  at += n
+  let bonus: i32 = 0
+  let sign = s[at] ?? 0
+  if sign == '+' || sign == '-' {
+    at += 1
+    let (k, m) = number(s[at..] ?? "", 1000)
+    return BadNumber(at) when m == 0
+    at += m
+    bonus = if sign == '-' { -(k as i32) } else { k as i32 }
+  }
+  return Trailing(at) when at != s.len
+  return Ok(Dice(count, sides, bonus))
+}
+
+func lowest(d: Dice) -> i32 => d.count as i32 + d.bonus
+func highest(d: Dice) -> i32 => (d.count * d.sides) as i32 + d.bonus
+
+// The mean total, times two so that it's a whole number: each die averages
+// (sides + 1) / 2.
+func twice_mean(d: Dice) -> i32 => (d.count * (d.sides + 1)) as i32 + 2 * d.bonus
+
+// Fills ways[t] with the number of ways the dice (without the bonus) can
+// total t, for t from 0 to count * sides, and gives that many plus one, the
+// part of `ways` it used. `scratch` holds each round's sums.
+func distribution(d: Dice, ways: *mut [max_total + 1]u64, scratch: *mut [max_total + 1]u64) -> (used: u32) {
+  ways[..] = 0
+  ways[0] = 1
+  used = 1                        // totals 0 to used - 1 may be nonzero
+  for _ in d.count {
+    scratch[..] = 0
+    for t in used {
+      let n = ways[t] ?? 0
+      continue when n == 0
+      for face in d.sides {
+        if let s = &scratch[t + face + 1] { s.* += n }
+      }
+    }
+    ways[..] = scratch.*
+    used += d.sides
+  }
+}
+
+// The total of one roll, each die drawn from `rand`: a comptime function, so
+// a test can roll with a counter and a game with a real generator.
+func roll(d: Dice, comptime rand: (u32) -> u32) -> (total: i32) {
+  total = d.bonus
+  for _ in d.count {
+    total += (rand(d.sides) + 1) as i32
+  }
+}
+
+global seed: u32 = 0x2545f491
+
+// A number below n, from xorshift32. Slightly biased for large n, which
+// no die is.
+func xorshift_below(n: u32) -> u32 {
+  seed ^= seed << 13
+  seed ^= seed >> 17
+  seed ^= seed << 5
+  return seed % n
+}
+
+// Every die rolls its highest face.
+func always_max(n: u32) -> u32 => n - 1
+
+func dice_of(p: Parsed) -> Dice => if let Ok(dice) = p { dice } else { Dice(0, 0, 0) }
+
+test "parsing" {
+  let d = parse("3d6+2").dice_of()
+  assert d.count == 3 && d.sides == 6 && d.bonus == 2
+  let e = parse("d20").dice_of()
+  assert e.count == 1 && e.sides == 20 && e.bonus == 0
+  assert parse("4d6-1").dice_of().bonus == -1
+  assert parse("2d100").dice_of().sides == 100
+}
+
+test "parse errors say what and where" {
+  assert if let NoD = parse("5") { true } else { false }
+  assert if let NoD = parse("5+2") { true } else { false }
+  assert if let BadNumber(at) = parse("36") { at == 0 } else { false }
+  assert if let NoD = parse("") { true } else { false }
+  assert if let BadNumber(at) = parse("3d") { at == 2 } else { false }
+  assert if let BadNumber(at) = parse("3d1") { at == 2 } else { false }      // a one-sided die
+  assert if let BadNumber(at) = parse("3d101") { at == 2 } else { false }    // too many sides
+  assert if let BadNumber(at) = parse("0d6") { at == 2 } else { false }
+  assert if let BadNumber(at) = parse("25d6") { at == 0 } else { false }     // too many dice
+  assert if let NoD = parse("x") { true } else { false }
+  assert if let BadNumber(at) = parse("2d6+") { at == 4 } else { false }
+  assert if let Trailing(at) = parse("2d6x") { at == 3 } else { false }
+}
+
+test "ranges and means" {
+  let d = parse("3d6+2").dice_of()
+  assert d.lowest() == 5 && d.highest() == 20
+  assert d.twice_mean() == 25            // 12.5
+  assert parse("d20").dice_of().twice_mean() == 21
+}
+
+test "distribution" {
+  data ways = mut [0:u64; max_total + 1]
+  data scratch = mut [0:u64; max_total + 1]
+
+  test "two dice make seven most often" {
+    let used = distribution(parse("2d6").dice_of(), ways, scratch)
+    assert used == 13
+    assert ways[2] == 1 && ways[7] == 6 && ways[12] == 1 && ways[1] == 0
+    let total: u64 = 0
+    for n in ways { total += n }
+    assert total == 36
+  }
+
+  test "three dice: 27 ways to make ten" {
+    distribution(parse("3d6").dice_of(), ways, scratch)
+    assert ways[10] == 27 && ways[11] == 27 && ways[3] == 1 && ways[18] == 1
+  }
+
+  test "four dice: 146 ways to make fourteen" {
+    distribution(parse("4d6").dice_of(), ways, scratch)
+    assert ways[14] == 146
+  }
+
+  test "the most dice of the most sides add up" {
+    let used = distribution(parse("24d100").dice_of(), ways, scratch)
+    assert used == max_total + 1
+    assert ways[24] == 1 && ways[2400] == 1 && ways[25] == 24
+    // Symmetric about the middle.
+    assert ways[1000] == ways[1424]
+  }
+
+  test "a die of two sides is a coin: the binomial coefficients" {
+    distribution(parse("10d2").dice_of(), ways, scratch)
+    data row = [1:u64, 10, 45, 120, 210, 252, 210, 120, 45, 10, 1]
+    for k, n in row { assert ways[10 + k] == n }
+  }
+}
+
+test "rolls" {
+  assert roll(parse("3d6+2").dice_of(), always_max) == 20
+  let d = parse("2d6").dice_of()
+  let sum: i32 = 0
+  for _ in 6000 {
+    let r = roll(d, xorshift_below)
+    assert r >= 2 && r <= 12
+    sum += r
+  }
+  assert abs(sum - 42000) < 600        // the mean of 2d6 is 7
+}

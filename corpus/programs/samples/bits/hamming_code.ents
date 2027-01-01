@@ -1,0 +1,157 @@
+// The extended Hamming(8,4) code, SECDED: four data bits sent as a byte that
+// survives any one flipped bit and reveals any two. Memory with ECC does the
+// same, with more bits at once.
+//
+// The byte's bits 0 to 6 are the positions 1 to 7 of the classic Hamming(7,4)
+// code. The parity bits sit at the powers of two, positions 1, 2 and 4, and
+// each makes even the parity of the positions that have its bit in their
+// number. After one flip the three parities, read as a number, are the
+// position that flipped: the syndrome. Bit 7 is the parity of all the others,
+// which tells one flip (odd) from two (even).
+
+// The positions each parity bit covers, as masks of the byte.
+def cover_1 = 0b01010101:u8     // positions 1, 3, 5, 7
+def cover_2 = 0b01100110:u8     // positions 2, 3, 6, 7
+def cover_4 = 0b01111000:u8     // positions 4, 5, 6, 7
+
+enum Decoded {
+  Clean(value: u8)
+  Corrected(value: u8, bit: u8)
+  Uncorrectable
+}
+
+inline func parity(x: u8) -> u8 => popcnt(x) & 1
+
+// The four data bits go to positions 3, 5, 6 and 7: bits 2, 4, 5 and 6.
+func place_data(d: u8) -> u8 => (d & 1) << 2 | (d & 0b1110) << 3
+
+func data_of(code: u8) -> u8 => (code >> 2) & 1 | (code >> 3) & 0b1110
+
+func syndrome(code: u8) -> u8 => parity(code & cover_1) | parity(code & cover_2) << 1 | parity(code & cover_4) << 2
+
+// The byte that carries the low four bits of d.
+func encode(d: u8) -> u8 {
+  let code = place_data(d & 0xf)
+  // With the parity bits still 0, the syndrome's bits are exactly the
+  // parities they must cancel, and each goes at its own position.
+  let s = syndrome(code)
+  code |= (s & 1) | (s & 2) | (s & 4) << 1
+  return code | parity(code) << 7
+}
+
+func decode(code: u8) -> Decoded {
+  let s = syndrome(code)
+  let odd = parity(code) == 1
+  if !odd {
+    return if s == 0 { Clean(data_of(code)) } else { Uncorrectable }
+  }
+  // One flip: at position s, or, when s is 0, the overall parity bit itself.
+  let bit: u8 = if s == 0 { 7 } else { s - 1 }
+  return Corrected(data_of(code ^ 1:u8 << bit), bit)
+}
+
+// Encodes bytes, two code bytes for each: the low nibble first.
+func encode_bytes(input: []u8, out: []mut u8) {
+  assert out.len == input.len * 2
+  for i, b in input {
+    out.ptr[2 * i] = encode(b)
+    out.ptr[2 * i + 1] = encode(b >> 4)
+  }
+}
+
+// What a decoded byte gives a stream: its four bits, the flips corrected,
+// and whether it had any bits to give.
+func nibble(d: Decoded) -> (bits: u8, fixed: u32, good: bool) {
+  if let Clean(value) = d {
+    return (value, 0, true)
+  } elif let Corrected(value:) = d {
+    return (value, 1, true)
+  } elif let Uncorrectable = d {
+    return (0, 0, false)
+  }
+}
+
+// Decodes code bytes in pairs, correcting what it can: how many flips it
+// corrected, and whether every byte could be read.
+func decode_bytes(code: []u8, out: []mut u8) -> (corrected: u32, ok: bool) {
+  assert code.len == out.len * 2
+  corrected = 0
+  ok = true
+  for i in out.len {
+    let lo = nibble(decode(code.ptr[2 * i]))
+    let hi = nibble(decode(code.ptr[2 * i + 1]))
+    ok = ok && lo.good && hi.good
+    corrected += lo.fixed + hi.fixed
+    out.ptr[i] = lo.bits | hi.bits << 4
+  }
+}
+
+test "hamming codes" {
+  // The data of a result, or 0xff where there is none.
+  func data_in(d: Decoded) -> u8 => if let Clean(value) = d { value } elif let Corrected(value:) = d { value } else { 0xff }
+
+  test "every code word decodes clean" {
+    for d in 16 {
+      let code = encode(d as u8)
+      assert popcnt(code) % 2 == 0
+      assert syndrome(code) == 0
+      assert if let Clean(value) = decode(code) { value == d } else { false }
+    }
+    assert encode(0) == 0
+    assert encode(0xf) == 0xff
+  }
+
+  test "code words are at least four flips apart" {
+    for a in 16 {
+      for b in 16 {
+        if a != b {
+          assert popcnt(encode(a as u8) ^ encode(b as u8)) >= 4
+        }
+      }
+    }
+  }
+
+  test "any one flip is corrected, and found" {
+    for d in 16 {
+      let code = encode(d as u8)
+      for bit in 8 {
+        let got = decode(code ^ 1:u8 << bit)
+        assert if let Corrected(value, at) = got { value == d && at == bit } else { false }
+      }
+    }
+  }
+
+  test "any two flips are detected" {
+    for d in 16 {
+      let code = encode(d as u8)
+      for i in 8 {
+        for j in i {
+          let bad = code ^ 1:u8 << i ^ 1:u8 << j
+          assert if let Uncorrectable = decode(bad) { true } else { false }
+          assert data_in(decode(bad)) == 0xff
+        }
+      }
+    }
+  }
+
+  test "bytes through a noisy line" {
+    data message = "Hamming!"
+    data code = mut [0:u8; 16]
+    data back = mut [0:u8; 8]
+    encode_bytes(message, code)
+    // One flip in each of five code bytes.
+    code[0] ^= 0x01
+    code[3] ^= 0x80
+    code[6] ^= 0x10
+    code[9] ^= 0x04
+    code[15] ^= 0x40
+    let (corrected, ok) = decode_bytes(code, back)
+    assert ok && corrected == 5
+    for i, b in message {
+      assert back[i] == b
+    }
+    // A second flip in one byte is beyond repair, and said to be.
+    code[9] ^= 0x02
+    assert !decode_bytes(code, back).ok
+  }
+}

@@ -1,0 +1,233 @@
+// Aho-Corasick: every occurrence of any of many patterns, in one pass.
+//
+// The patterns go into a trie. Each node then gets a failure link: the node
+// of the longest proper suffix of its string that is also in the trie, found
+// breadth first, as a node's suffix is shallower than it. Filling each
+// missing edge from the failure node's edge makes the trie a complete
+// automaton, so scanning is one table lookup per byte of text. A node's
+// output link points to the nearest node on its failure chain where a
+// pattern ends, so the matches at a position are found without walking the
+// whole chain.
+//
+// Uses: finding keywords in a stream, counting each word of a list, and
+// blanking out a list of words, all below. The automaton lives in fixed
+// tables of at most `most_nodes` nodes and `most_patterns` patterns.
+
+def most_nodes = 256
+def most_patterns = 32
+
+// A node's index: the root is 0, and no edge of the trie leads back to it, so
+// an edge of 0 in the trie is no edge.
+type Id = u16#most_nodes
+
+type Node = (
+  fail: Id,
+  out: Id,                 // nearest node on the failure chain that ends a pattern; 0 for none
+  ends: i32                // the pattern that ends here, or -1
+)
+
+data edges: *mut [most_nodes][256]Id = mut [[0; 256]; most_nodes]
+data nodes = mut [Node(0, 0, -1); most_nodes]
+data lengths = mut [0:u32; most_patterns]
+global node_count: u32 = 1
+global pattern_count: u32 = 0
+
+// A new node with no edges, or 0 when the tables are full: the root is
+// never a new node.
+func new_node() -> Id {
+  let n = node_count
+  return 0 when n >= most_nodes
+  edges[n][..] = 0
+  nodes[n] = Node(0, 0, -1)
+  node_count += 1
+  return n
+}
+
+// Builds the automaton for patterns: false where they need more nodes than
+// there are, or there are too many of them. An empty pattern is ignored. A
+// pattern given twice is reported under its first index.
+export func build(patterns: [][]u8) -> bool {
+  let count = patterns.len
+  return false when count > most_patterns
+  node_count = 1
+  pattern_count = count
+  edges[0][..] = 0
+  nodes[0] = Node(0, 0, -1)
+  for k in count {
+    let p = patterns[k]
+    lengths[k] = p.len
+    let at: Id = 0
+    for c in p {
+      let next: Id = edges[at][c]
+      if next == 0 {
+        next = new_node()
+        return false when next == 0
+        edges[at][c] = next
+      }
+      at = next
+    }
+    if p.len > 0 && nodes[at].ends < 0 { nodes[at].ends = k as i32 }
+  }
+  link()
+  return true
+}
+
+data queue: *mut [most_nodes]Id = mut [0; most_nodes]
+
+// Sets the failure and output links, breadth first, and fills in every
+// missing edge.
+func link() {
+  let (head, tail) = (0:u32, 0:u32)
+  // The root's children fail to the root; its missing edges loop to it.
+  for c in 256 {
+    let child = edges[0][c]
+    if child != 0 {
+      nodes[child].fail = 0
+      queue[tail % most_nodes] = child
+      tail += 1
+    }
+  }
+  while head < tail {
+    let at = queue[head % most_nodes]
+    head += 1
+    let fail = nodes[at].fail
+    for c in 256 {
+      let child = edges[at][c]
+      if child == 0 {
+        edges[at][c] = edges[fail][c]
+        continue
+      }
+      let f = edges[fail][c]
+      nodes[child].fail = f
+      nodes[child].out = if nodes[f].ends >= 0 { f } else { nodes[f].out }
+      queue[tail % most_nodes] = child
+      tail += 1
+    }
+  }
+}
+
+type Hit = (end: u32, pattern: u32)
+
+// Calls `found` for each match in text, in order of where they end (and,
+// of those ending together, longest first): the index just past its end,
+// and which pattern it is.
+func scan(text: []u8, comptime found: (Hit) -> ()) {
+  let at: Id = 0
+  for i, c in text {
+    at = edges[at][c]
+    let hit: Id = if nodes[at].ends >= 0 { at } else { nodes[at].out }
+    while hit != 0 {
+      found(Hit(i + 1, nodes[hit].ends as u32))
+      hit = nodes[hit].out
+    }
+  }
+}
+
+// --- The uses ---
+
+data hits = mut [Hit(0, 0); 64]
+global hit_count: u32 = 0
+
+func keep(h: Hit) {
+  if let slot = &hits[hit_count] { slot.* = h }
+  hit_count += 1
+}
+
+// Every match in text, into hits, and how many there are (of which hits
+// keeps the first 64).
+export func find_all(text: []u8) -> u32 {
+  hit_count = 0
+  scan(text, keep)
+  return hit_count
+}
+
+data tallies = mut [0:u32; most_patterns]
+
+func tally(h: Hit) {
+  if let t = &tallies[h.pattern] { t.* += 1 }
+}
+
+// How many times each pattern occurs in text, into tallies.
+export func count_each(text: []u8) {
+  tallies[..] = 0
+  scan(text, tally)
+}
+
+// Overwrites every byte of text that is part of a match with '*'. At each
+// position only the longest match ending there matters, as it covers the
+// shorter ones; it is blanked back from its end. The bytes blanked have been
+// read already, so the scan goes on over the text as it was.
+export func censor(text: []mut u8) {
+  let at: Id = 0
+  for j, c in text {
+    at = edges[at][c]
+    let hit: Id = if nodes[at].ends >= 0 { at } else { nodes[at].out }
+    let longest: u32 = 0
+    while hit != 0 {
+      longest = max(longest, lengths[nodes[hit].ends as u32] ?? 0)
+      hit = nodes[hit].out
+    }
+    if longest > 0 {
+      if let span = text[j + 1 - longest..j + 1] { span[..] = '*' }
+    }
+  }
+}
+
+test "the trie and its links" {
+  assert build(&["he", "she", "his", "hers"])
+  assert node_count == 10                  // root, h e r s, s h e, i s
+  let h = edges[0]['h']
+  let sh = edges[edges[0]['s']]['h']
+  assert nodes[sh].fail == h               // "sh" fails to "h"
+  let she = edges[sh]['e']
+  assert nodes[she].ends == 1
+  assert nodes[nodes[she].out].ends == 0   // and "she" outputs "he" too
+  assert edges[h]['z'] == 0                // a missing edge goes back to the root
+}
+
+test "every match" {
+  assert build(&["he", "she", "his", "hers"])
+  assert find_all("ushers") == 3
+  // she and he end at 4, hers at 6
+  assert hits[0].end == 4 && hits[0].pattern == 1
+  assert hits[1].end == 4 && hits[1].pattern == 0
+  assert hits[2].end == 6 && hits[2].pattern == 3
+  assert find_all("") == 0
+  assert find_all("xyz") == 0
+  assert find_all("hishe") == 3            // his, she, he
+}
+
+test "overlapping and nested patterns" {
+  assert build(&["a", "aa", "aaa"])
+  assert find_all("aaaa") == 9             // 4 a, 3 aa, 2 aaa
+  count_each("aaaa")
+  assert tallies[0] == 4 && tallies[1] == 3 && tallies[2] == 2
+}
+
+test "counting words" {
+  assert build(&["cat", "at", "dog"])
+  count_each("the cat sat on the dog's mat")
+  assert tallies[0] == 1
+  assert tallies[1] == 3
+  assert tallies[2] == 1
+}
+
+test "censoring" {
+  assert build(&["darn", "heck", "ck"])
+  data line = mut "what the heck, darn it"
+  censor(line)
+  let want = "what the ****, **** it"
+  for i, c in want { assert line[i] == c }
+  data clean = mut "nothing here"
+  censor(clean)
+  assert clean[0] == 'n' && clean[11] == 'e'
+}
+
+test "limits" {
+  assert build(&[])
+  assert find_all("anything") == 0
+  assert build(&["", "ab"])                // the empty pattern is ignored
+  assert find_all("abab") == 2
+  let long = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"
+  assert !build(&[long, "ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMNOPQRSTUVWXYZ", "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890"])
+}

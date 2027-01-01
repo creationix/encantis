@@ -1,0 +1,120 @@
+// Two sliding-window rate limiters: "at most n requests in any `span`".
+//
+// The log is exact. It keeps the times of the last n requests it allowed, in
+// a ring of n: a new one is allowed when there have been fewer than n, or
+// when the oldest of the n is a whole span ago, and then takes its place.
+// Its memory is n timestamps, and n is in the type.
+//
+// The counter is approximate and keeps two numbers: the requests of this
+// fixed window and of the one before, and weighs the one before by how much
+// of it the sliding window still overlaps. It is what large services use
+// when n timestamps per client is too much.
+
+func Log(comptime n: u32) -> type => (head: u32#n, count: u32#(n + 1), span: u64, stamps: *mut [n]u64)
+
+// Allows a request at `now` if fewer than n were allowed in the span before it.
+func allow(comptime n: u32, log: *mut Log(n), now: u64) -> bool {
+  let count = log.count
+  if count < n {
+    log.stamps[(log.head + count) % n] = now
+    log.count = count + 1                      // at most n: a u32#(n + 1)
+    return true
+  }
+  let oldest = log.stamps[log.head]
+  return false when now - oldest < log.span
+  log.stamps[log.head] = now
+  log.head = (log.head + 1) % n
+  return true
+}
+
+// How long from `now` until a request would be allowed: 0 if it would be now.
+func wait(comptime n: u32, log: *Log(n), now: u64) -> u64 {
+  return 0 when log.count < n
+  let free_at = log.stamps[log.head] + log.span
+  return if free_at > now { free_at - now } else { 0 }
+}
+
+type Counter = (limit: u32, span: u64, start: u64, current: u32, previous: u32)
+
+// Moves the counter's fixed windows forward to the one holding `now`.
+func roll(c: Counter, now: u64) -> Counter {
+  let windows = (now - c.start) / c.span
+  return c when windows == 0
+  // One window on, this window becomes the previous one; further on, both
+  // are empty.
+  let previous = if windows == 1 { c.current } else { 0 }
+  return Counter(c.limit, c.span, c.start + windows * c.span, 0, previous)
+}
+
+// Allows a request at `now` if the estimate of requests in the span before
+// it is below the limit. The estimate, previous * (span - into) / span +
+// current, is compared multiplied through by span, in integers.
+func admit(c: *mut Counter, now: u64) -> bool {
+  let r = c.*.roll(now)
+  let into = now - r.start
+  let weighed = r.previous * (r.span - into) + r.current * r.span
+  let ok = weighed < r.limit * r.span
+  if ok { r.current += 1 }
+  c.* = r
+  return ok
+}
+
+test "the log allows n in any span, exactly" {
+  data stamps = mut [0:u64; 3]
+  data log: *mut Log(3) = mut (0, 0, 1000, stamps)
+  assert log.allow(0) && log.allow(10) && log.allow(500)
+  assert !log.allow(999)                       // 3 in the last 1000 already
+  assert log.wait(999) == 1
+  assert log.allow(1000)                       // the one at 0 has left the span
+  assert !log.allow(1005)
+  assert log.allow(1010)
+  assert log.wait(1010) == 490                 // the one at 500 leaves at 1500
+  assert !log.allow(1499)
+  assert log.allow(1500)
+}
+
+test "a refused request isn't logged" {
+  data stamps = mut [0:u64; 1]
+  data log: *mut Log(1) = mut (0, 0, 10, stamps)
+  assert log.allow(100)
+  for t in 10 {
+    assert !log.allow(100 + t)
+  }
+  assert log.allow(110)
+}
+
+test "a log of a capacity that is no power of two wraps in its ring" {
+  data stamps = mut [0:u64; 5]
+  data log: *mut Log(5) = mut (0, 0, 100, stamps)
+  let allowed: u32 = 0
+  // One request every 10 ticks for 1000 ticks: 5 per 100, so half get in.
+  for i in 100 {
+    if log.allow(i * 10) { allowed += 1 }
+  }
+  assert allowed == 50
+  assert log.count == 5
+}
+
+test "the counter weighs the window before by its overlap" {
+  data c = mut Counter(10, 60, 0, 0, 0)
+  for _ in 10 {
+    assert c.admit(30)
+  }
+  assert !c.admit(59)                          // 10 in this window
+  // At 90, half of the last window is still in the span: 10 * 30 / 60 = 5
+  // counted, so 5 more may go.
+  for _ in 5 {
+    assert c.admit(90)
+  }
+  assert !c.admit(90)
+  assert c.current == 5 && c.previous == 10
+  // At 120, a new window: the previous (5 in it) counts in full at first.
+  assert c.admit(120) && c.previous == 5 && c.current == 1
+}
+
+test "a long gap clears both windows" {
+  data c = mut Counter(2, 10, 0, 0, 0)
+  assert c.admit(0) && c.admit(1) && !c.admit(2)
+  assert c.admit(25) && c.admit(25)
+  assert c.previous == 0 && c.start == 20
+}

@@ -1,0 +1,117 @@
+// SipHash, by Aumasson and Bernstein: a keyed hash of bytes to 64 bits.
+//
+// A hash table keyed with a secret SipHash key resists hash flooding: whoever
+// sends the keys can't choose ones that collide without knowing the secret.
+// SipHash-c-d makes c rounds for each 8-byte word of input and d to finish.
+// SipHash-2-4 is the one of the paper; SipHash-1-3 is a faster one that
+// Rust's and Python's hash tables use. Here both are instances of one
+// function, with the round counts given at compile time.
+
+export memory
+
+// The four 64-bit words of the state, held in registers
+type Sip = (v0: u64, v1: u64, v2: u64, v3: u64)
+
+// One SipRound: additions, rotations and xors, the ARX of the paper
+func round(s: Sip) -> Sip {
+  let (v0:, v1:, v2:, v3:) = s
+  v0 += v1
+  v1 = (v1 <<< 13) ^ v0
+  v0 <<<= 32
+  v2 += v3
+  v3 = (v3 <<< 16) ^ v2
+  v0 += v3
+  v3 = (v3 <<< 21) ^ v0
+  v2 += v1
+  v1 = (v1 <<< 17) ^ v2
+  v2 <<<= 32
+  return Sip(v0, v1, v2, v3)
+}
+
+func rounds(comptime n: u32, s: Sip) -> Sip {
+  for _ in n { s = round(s) }
+  return s
+}
+
+// Mixes one 8-byte word m into the state with c rounds
+func absorb(comptime c: u32, s: Sip, m: u64) -> Sip {
+  s.v3 ^= m
+  s = rounds(c, s)
+  s.v0 ^= m
+  return s
+}
+
+// SipHash-c-d of msg under the 16-byte key
+func siphash(comptime c: u32, comptime d: u32, key: *[16]u8, msg: []u8) -> u64 {
+  let k0 = key.u64[0]
+  let k1 = key.u64[1]
+  // "somepseudorandomlygeneratedbytes", as the paper's constants
+  let s = Sip(k0 ^ 0x736f6d6570736575, k1 ^ 0x646f72616e646f6d, k0 ^ 0x6c7967656e657261, k1 ^ 0x7465646279746573)
+
+  for m in msg.u64 {
+    s = absorb(c, s, m)
+  }
+
+  // The last word: the 0 to 7 bytes after the whole words, little-endian,
+  // with the low byte of the length in its top byte
+  let rest = msg.len & 7
+  let tail = msg.ptr + (msg.len - rest)
+  let last = (msg.len to u64) << 56
+  for i in rest {
+    last |= tail[i]:u64 << (i * 8)
+  }
+  s = absorb(c, s, last)
+
+  s.v2 ^= 0xff
+  s = rounds(d, s)
+  return s.v0 ^ s.v1 ^ s.v2 ^ s.v3
+}
+
+export func siphash24(key: *[16]u8, msg: []u8) -> u64 => siphash(2, 4, key, msg)
+export func siphash13(key: *[16]u8, msg: []u8) -> u64 => siphash(1, 3, key, msg)
+
+test "siphash" {
+  // The key of the paper's test vectors, the bytes 0 to 15, and a message
+  // of the bytes 0 to n - 1 for the vector of length n
+  data key = x"000102030405060708090a0b0c0d0e0f"
+  data counting = x"000102030405060708090a0b0c0d0e0f 101112131415161718191a1b1c1d1e1f 202122232425262728292a2b2c2d2e2f 303132333435363738393a3b3c3d3e3f"
+
+  test "SipHash-2-4 of the reference vectors" {
+    assert siphash24(key, "") == 0x726fdb47dd0e0e31
+    assert siphash24(key, counting[..1]) == 0x74f839c593dc67fd
+    assert siphash24(key, counting[..8]) == 0x93f5f5799a932462
+    assert siphash24(key, counting[..15]) == 0xa129ca6149be45e5
+    assert siphash24(key, counting[..63]) == 0x958a324ceb064572
+  }
+
+  test "the key changes the hash" {
+    data other = x"010102030405060708090a0b0c0d0e0f"
+    assert siphash24(other, "hello") != siphash24(key, "hello")
+    assert siphash13(other, "hello") != siphash13(key, "hello")
+  }
+
+  test "the length is part of the hash" {
+    // Trailing zero bytes would be lost without the length in the last word
+    assert siphash24(key, x"00") != siphash24(key, x"0000")
+    assert siphash13(key, x"00") != siphash13(key, "")
+  }
+
+  test "the round counts make different hashes" {
+    for n in 64 {
+      let msg = counting[..n]
+      assert siphash13(key, msg) != siphash24(key, msg)
+    }
+  }
+
+  test "every message length gives a different hash" {
+    data seen = mut [0:u64; 64]
+    for n in 64 {
+      seen[n] = siphash24(key, counting[..n])
+    }
+    for i in 64 {
+      for j in i {
+        assert seen[i] != seen[j]
+      }
+    }
+  }
+}

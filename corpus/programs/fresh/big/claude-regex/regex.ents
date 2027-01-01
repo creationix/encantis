@@ -1,0 +1,1860 @@
+// A regular-expression engine that never backtracks.
+//
+// A pattern goes through three stages:
+//
+//   1. parse: the pattern's bytes become a syntax tree, nodes in a table
+//      indexed by NodeId. Errors are reported with the byte they are at.
+//   2. emit: the tree becomes a Thompson NFA, states in a table indexed by
+//      StateId. Each state names the states it goes on to, and the tree is
+//      emitted from its end backwards, so every arrow points at a state that
+//      already exists and nothing is patched afterwards. A counted repetition,
+//      x{2,4}, is its body emitted once for each copy.
+//   3. search: a Pike VM runs every thread of the NFA in step over the text,
+//      one byte at a time. Threads are kept in priority order, and a state
+//      reached a second time in one step is dropped, as the thread that got
+//      there first outranks it. So a search takes at most (text length + 1)
+//      times (number of states) steps, whatever the pattern: (a*)*b on a
+//      thousand a's is as quick as ab is.
+//
+// The syntax, byte by byte (no Unicode):
+//
+//   a          a literal byte; \. \* \\ and any other escaped punctuation too
+//   .          any byte but \n
+//   [a-z_]     a class; [^...] its complement; ] first, or - first or last,
+//              stands for itself
+//   \d \w \s   digits, word bytes [0-9A-Za-z_], spaces [\t\n\f\r ];
+//              \D \W \S their complements, in classes too
+//   \n \t \r \f \v \a \xHH   control bytes and a byte in hex
+//   ^ $        the start and the end of the text
+//   \b \B      a word boundary, and a place that is not one
+//   (x)        a capture group, numbered by its ( from 1; (?:x) captures not
+//   (?i)       ASCII letters match either case from here to the end of the
+//              group it is in; (?i:x) within x alone
+//   x|y        either, x first
+//   x* x+ x?   repetition, as much as it can; x*? x+? x?? as little
+//   x{n} x{n,} x{n,m}   counted repetition, with ? after it lazy; n, m <= 1000
+//
+// Matches are leftmost-first, as in Perl, RE2 and Go: of the matches that
+// start leftmost, the one the pattern prefers, reading alternatives left to
+// right and repetitions greedy or lazy as written.
+//
+// Memory is tables of fixed size. The states and byte classes of every
+// compiled regex share one pool, which reset() empties. A table's index is a
+// brand of a ranged u32, so every index into it is proven by its type.
+
+// ---- Capacities ----
+
+def max_nodes = 8192        // syntax-tree nodes of one pattern
+def max_states = 4096       // NFA states, shared by every compiled regex
+def max_classes = 512       // byte classes, shared the same way
+def max_groups = 16         // capture groups, group 0 being the whole match
+def max_count = 1000        // the largest bound a {n,m} may have
+def max_depth = 64          // groups nested in groups
+def max_work = max_states + 1
+
+def unbounded = 0xffffffff  // the upper bound of x*, x+ and x{n,}
+def unset = 0xffffffff      // a capture position that was never reached
+
+type NodeId = brand u32#max_nodes
+type StateId = brand u32#max_states
+type ClassId = brand u32#max_classes
+type Group = brand u32#max_groups
+
+// Where a group matched, from start up to end; both unset when it didn't.
+type Span = (start: u32, end: u32)
+
+// The spans of every group of a match, group 0 the whole match.
+type Caps = [Group]Span
+
+// ---- Byte sets ----
+//
+// A class is a set of the 256 bytes: bit c & 63 of word c >> 6. c >> 6 of a
+// u8 is below 4, so no index here is checked.
+
+type ByteSet = [4]u64
+
+data classes: *mut [ClassId]ByteSet = mut [[0:u64; 4]; max_classes]
+global class_count: u32#(max_classes + 1) = 0
+
+data digit_bytes: *ByteSet = [0x03ff000000000000, 0, 0, 0]
+data word_bytes: *ByteSet = [0x03ff000000000000, 0x07fffffe87fffffe, 0, 0]
+data space_bytes: *ByteSet = [0x0000000100003600, 0, 0, 0]
+
+func has_byte(bits: *ByteSet, c: u8) -> bool => (bits[c >> 6] >> (c & 63)) & 1 == 1
+
+func add_byte(bits: *mut ByteSet, c: u8) {
+  bits[c >> 6] |= 1:u64 << (c & 63)
+}
+
+// Adds lo to hi, both included.
+func add_range(bits: *mut ByteSet, lo: u8, hi: u8) {
+  let c = lo
+  loop {
+    bits.add_byte(c)
+    break when c >= hi
+    c += 1
+  }
+}
+
+// Adds every byte of named, or every byte not in it.
+func add_named(bits: *mut ByteSet, named: *ByteSet, negate: bool) {
+  for i in 4 {
+    bits[i] |= if negate { ~named[i] } else { named[i] }
+  }
+}
+
+func invert(bits: *mut ByteSet) {
+  for i in 4 {
+    bits[i] = ~bits[i]
+  }
+}
+
+// Adds the other case of each ASCII letter it holds.
+func fold_cases(bits: *mut ByteSet) {
+  for k in 26 {
+    let upper: u8 = 'A' + k
+    let lower: u8 = 'a' + k
+    if bits.has_byte(upper) || bits.has_byte(lower) {
+      bits.add_byte(upper)
+      bits.add_byte(lower)
+    }
+  }
+}
+
+func is_letter(c: u8) -> bool => (c | 0x20) >= 'a' && (c | 0x20) <= 'z'
+
+// The set an escape letter names, \d \w \s or a capital of one; none for
+// any other letter.
+func named_set(letter: u8) -> ?*ByteSet {
+  let lower = letter | 0x20
+  return if lower == 'd' { digit_bytes } elif lower == 'w' { word_bytes } elif lower == 's' { space_bytes } else { none }
+}
+
+func is_word(c: u8) -> bool => word_bytes.has_byte(c)
+
+// The bytes of a class.
+func bits(id: ClassId) -> *mut ByteSet => &classes[id]
+
+// A fresh, empty class, and false when the table is full.
+func new_class() -> (id: ClassId, ok: bool) {
+  let n = class_count
+  return (0, false) when n >= max_classes
+  class_count = n + 1
+  id = n as ClassId
+  classes[id][..] = 0
+  return (id, true)
+}
+
+// ---- The syntax tree ----
+
+enum Anchor { TextStart, TextEnd, WordBoundary, NotWordBoundary }
+
+enum Node {
+  Empty                                 // matches the empty string
+  Literal(u8)
+  AnyByte                               // any byte but \n
+  InClass(ClassId)
+  Assertion(Anchor)
+  Concat(first: NodeId, second: NodeId)
+  Alternate(first: NodeId, second: NodeId)
+  Capture(group: Group, body: NodeId)
+  Repeat(body: NodeId, least: u32, most: u32, greedy: bool)  // most may be unbounded
+}
+
+data nodes: *mut [NodeId]Node = mut [Empty; max_nodes]
+global node_count: u32#(max_nodes + 1) = 0
+
+// ---- Parsing ----
+
+enum Error {
+  MissingParen      // a ( with no ), at the (
+  UnexpectedParen   // a ) with no (, at the )
+  BadGroup          // (? not followed by :, i: or i), at the (
+  MissingBracket    // a [ with no ], at the [
+  BadRange          // a range whose ends are backwards, or a set, at its start
+  BadEscape         // an unknown escape, or \ at the end, at the \
+  NothingToRepeat   // a quantifier with nothing before it, at the quantifier
+  RepeatedRepeat    // a quantifier right after another, at the second
+  BadCount          // a {} that isn't {n}, {n,} or {n,m} with n <= m, at the {
+  CountTooLarge     // a bound above max_count, at the {
+  TooManyGroups     // more than max_groups - 1 capture groups, at the (
+  TooDeep           // groups nested past max_depth, at the (
+  TooBig            // more nodes, classes or states than there is room for, at 0
+}
+
+// What a parse gives: a tree, or the first error and where it is.
+enum Parsed { Tree(NodeId), Fail(error: Error, at: u32) }
+
+// Where the parser is in the pattern, how many groups it has numbered, how
+// deep in groups it is, and whether letters match either case there.
+type Parser = (src: []u8, at: u32, groups: u32#(max_groups + 1), depth: u32, fold: bool)
+
+data parser: *mut Parser = mut Parser("", 0, 1, 0, false)
+
+func fail(p: *Parser, error: Error) -> Parsed => Fail(error, p.at)
+
+// n as a new node of the tree.
+func tree(n: Node) -> Parsed {
+  let i = node_count
+  return Fail(TooBig, 0) when i >= max_nodes
+  let id = i as NodeId
+  nodes[id] = n
+  node_count = i + 1
+  return Tree(id)
+}
+
+func more(p: *Parser) -> bool => p.at < p.src.len
+
+// The byte at the parser, 0 at the end: a test against it is false there for
+// every byte the syntax gives a meaning to.
+func peek(p: *Parser) -> u8 => p.src[p.at] ?? 0
+
+// Steps over c when it is next.
+func eat(p: *mut Parser, c: u8) -> bool {
+  return false when !p.more() || p.peek() != c
+  p.at += 1
+  return true
+}
+
+func is_quantifier(c: u8) -> bool => c == '*' || c == '+' || c == '?' || c == '{'
+
+func is_hex(c: u8) -> bool => c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+
+func hex_value(c: u8) -> u8 => if c <= '9' { c - '0' } else { (c | 0x20) - 'a' + 10 }
+
+func is_alnum(c: u8) -> bool => c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+
+// The byte an escape stands for, with the parser just after the \; false
+// for an escape that is no byte. Consumes what it reads.
+func parse_escaped_byte(p: *mut Parser) -> (byte: u8, ok: bool) {
+  return (0, false) when !p.more()
+  let c = p.peek()
+  p.at += 1
+  if c == 'n' { return ('\n', true) }
+  elif c == 't' { return ('\t', true) }
+  elif c == 'r' { return ('\r', true) }
+  elif c == 'f' { return (12, true) }
+  elif c == 'v' { return (11, true) }
+  elif c == 'a' { return (7, true) }
+  elif c == 'x' {
+    let hi = p.peek()
+    return (0, false) when !is_hex(hi)
+    p.at += 1
+    let lo = p.peek()
+    return (0, false) when !is_hex(lo)
+    p.at += 1
+    return (hex_value(hi) * 16 + hex_value(lo), true)
+  }
+  // Any punctuation stands for itself; a letter or a digit not named above
+  // is kept free for a meaning it may have later.
+  return (c, c < 128 && !is_alnum(c))
+}
+
+// A decimal number: its value, held at max_count + 1 once past it so it
+// can't wrap, and how many digits it had.
+func parse_number(p: *mut Parser) -> (value: u32, digits: u32) {
+  value = 0
+  digits = 0
+  while let c = p.src[p.at] {
+    break when c < '0' || c > '9'
+    value = min(value * 10 + (c - '0'), max_count + 1)
+    digits += 1
+    p.at += 1
+  }
+}
+
+// What reading one item of a class did.
+enum Item { Added, Wrong(error: Error, at: u32) }
+
+// One item of a class, with the parser at it: a byte, a range or a named
+// set, added to bits.
+func parse_class_item(p: *mut Parser, bits: *mut ByteSet) -> Item {
+  let start = p.at
+  let lo = p.peek()
+  p.at += 1
+  if lo == '\\' {
+    let letter = p.peek()
+    if let named = named_set(letter) {
+      p.at += 1
+      bits.add_named(named, letter < 'a')
+      return Added
+    }
+    let (byte:, ok:) = p.parse_escaped_byte()
+    return Wrong(BadEscape, start) when !ok
+    lo = byte
+  }
+  // A - makes a range, but for one just before the ] that closes the class.
+  if p.peek() != '-' || (p.src[p.at + 1] ?? ']') == ']' {
+    bits.add_byte(lo)
+    return Added
+  }
+  p.at += 1
+  let hi = p.peek()
+  p.at += 1
+  if hi == '\\' {
+    // a byte may end a range, a set may not: [a-\x7f], but not [a-\d]
+    let (byte:, ok:) = p.parse_escaped_byte()
+    return Wrong(BadRange, start) when !ok
+    hi = byte
+  }
+  return Wrong(BadRange, start) when hi < lo
+  bits.add_range(lo, hi)
+  return Added
+}
+
+// A class, with the parser just after its [.
+func parse_class(p: *mut Parser) -> Parsed {
+  let open = p.at - 1
+  let (id:, ok:) = new_class()
+  return Fail(TooBig, 0) when !ok
+  let bits = id.bits()
+  let negate = p.eat('^')
+  let first = true
+  loop {
+    return Fail(MissingBracket, open) when !p.more()
+    break when p.peek() == ']' && !first
+    first = false
+    if let Wrong(error, at) = p.parse_class_item(bits) {
+      return Fail(error, at)
+    }
+  }
+  p.at += 1
+  if p.fold { bits.fold_cases() }  // before inverting: (?i)[^a] holds neither a
+  if negate { bits.invert() }
+  return tree(InClass(id))
+}
+
+// A byte as a node. Where letters match either case, a letter is a class
+// of its two cases.
+func literal(p: *Parser, c: u8) -> Parsed {
+  return tree(Literal(c)) when !p.fold || !is_letter(c)
+  let (id:, ok:) = new_class()
+  return Fail(TooBig, 0) when !ok
+  let bits = id.bits()
+  bits.add_byte(c)
+  bits.fold_cases()
+  return tree(InClass(id))
+}
+
+// A class of one named set, \d or \W, say, as a node.
+func named_class(named: *ByteSet, negate: bool) -> Parsed {
+  let (id:, ok:) = new_class()
+  return Fail(TooBig, 0) when !ok
+  id.bits().add_named(named, negate)
+  return tree(InClass(id))
+}
+
+// An escape outside a class, with the parser just after the \.
+func parse_escape(p: *mut Parser) -> Parsed {
+  let start = p.at - 1
+  let c = p.peek()
+  if c == 'b' || c == 'B' {
+    p.at += 1
+    return tree(Assertion(if c == 'b' { WordBoundary } else { NotWordBoundary }))
+  }
+  if let named = named_set(c) {
+    p.at += 1
+    return named_class(named, c < 'a')
+  }
+  let (byte:, ok:) = p.parse_escaped_byte()
+  return Fail(BadEscape, start) when !ok
+  return p.literal(byte)
+}
+
+// A group, with the parser just after its (.
+func parse_group(p: *mut Parser) -> Parsed {
+  let open = p.at - 1
+  return Fail(TooDeep, open) when p.depth >= max_depth
+  // Whatever the group sets, folding is as it was once the group ends.
+  let outside = p.fold
+  let capture = true
+  if p.eat('?') {
+    if p.eat('i') {
+      p.fold = true
+      // (?i) alone holds for the rest of the group around it: it is a group
+      // of nothing, and folding stays set until that group ends
+      return tree(Empty) when p.eat(')')
+    }
+    return Fail(BadGroup, open) when !p.eat(':')
+    capture = false
+  }
+  // Groups are numbered by their (, so the number is taken before the body.
+  let group: Group = 0
+  if capture {
+    let n = p.groups
+    return Fail(TooManyGroups, open) when n >= max_groups
+    group = n as Group
+    p.groups = n + 1
+  }
+  p.depth += 1
+  let inner = p.parse_alt()
+  p.depth -= 1
+  p.fold = outside
+  let body = if let Tree(n) = inner { n } else { return inner }
+  return Fail(MissingParen, open) when !p.eat(')')
+  return if capture { tree(Capture(group, body)) } else { inner }
+}
+
+// One atom: a byte, a class, a group, an anchor or an escape. The parser is
+// at a byte that is neither | nor ).
+func parse_atom(p: *mut Parser) -> Parsed {
+  let c = p.peek()
+  return p.fail(NothingToRepeat) when is_quantifier(c)
+  p.at += 1
+  return if c == '(' {
+    p.parse_group()
+  } elif c == '[' {
+    p.parse_class()
+  } elif c == '\\' {
+    p.parse_escape()
+  } elif c == '.' {
+    tree(AnyByte)
+  } elif c == '^' {
+    tree(Assertion(TextStart))
+  } elif c == '$' {
+    tree(Assertion(TextEnd))
+  } else {
+    p.literal(c)
+  }
+}
+
+// The repetition a quantifier makes of body, with the parser at the
+// quantifier.
+func parse_quantifier(p: *mut Parser, body: NodeId) -> Parsed {
+  let start = p.at
+  let c = p.peek()
+  p.at += 1
+  let least: u32 = 0
+  let most: u32 = unbounded
+  if c == '+' {
+    least = 1
+  } elif c == '?' {
+    most = 1
+  } elif c == '{' {
+    let (value: lo, digits:) = p.parse_number()
+    return Fail(BadCount, start) when digits == 0
+    least = lo
+    most = lo
+    if p.eat(',') {
+      let (value: hi, digits: more) = p.parse_number()
+      most = if more == 0 { unbounded } else { hi }
+    }
+    return Fail(BadCount, start) when !p.eat('}')
+    return Fail(CountTooLarge, start) when least > max_count || most != unbounded && most > max_count
+    return Fail(BadCount, start) when most < least
+  }
+  let greedy = !p.eat('?')
+  return p.fail(RepeatedRepeat) when is_quantifier(p.peek())
+  return tree(Repeat(body, least, most, greedy))
+}
+
+// An atom and the quantifier after it, if there is one.
+func parse_repeat(p: *mut Parser) -> Parsed {
+  let atom = p.parse_atom()
+  let body = if let Tree(n) = atom { n } else { return atom }
+  return atom when !is_quantifier(p.peek())
+  return p.parse_quantifier(body)
+}
+
+// A run of repeats up to a |, a ) or the end, each joined to the ones before
+// it: a long run leans left, Concat(Concat(a, b), c).
+func parse_concat(p: *mut Parser) -> Parsed {
+  let joined: NodeId = 0
+  let any = false
+  while let c = p.src[p.at] {
+    break when c == '|' || c == ')'
+    let part = p.parse_repeat()
+    let piece = if let Tree(n) = part { n } else { return part }
+    if any {
+      let both = tree(Concat(joined, piece))
+      joined = if let Tree(n) = both { n } else { return both }
+    } else {
+      joined = piece
+      any = true
+    }
+  }
+  return if any { Tree(joined) } else { tree(Empty) }
+}
+
+// Concatenations separated by |.
+func parse_alt(p: *mut Parser) -> Parsed {
+  let first = p.parse_concat()
+  let left = if let Tree(n) = first { n } else { return first }
+  while p.eat('|') {
+    let next = p.parse_concat()
+    let right = if let Tree(n) = next { n } else { return next }
+    let both = tree(Alternate(left, right))
+    left = if let Tree(n) = both { n } else { return both }
+  }
+  return Tree(left)
+}
+
+// The tree of a whole pattern. It replaces the tree before it: the node table
+// holds one pattern at a time. Classes it makes are kept, for the states that
+// will use them.
+export func parse(pattern: []u8) -> Parsed {
+  node_count = 0
+  parser.* = Parser(pattern, 0, 1, 0, false)
+  let result = parser.parse_alt()
+  if let Fail = result { return result }
+  // parse_alt stops early only at a ) that no ( opened
+  return parser.fail(UnexpectedParen) when parser.more()
+  return result
+}
+
+// ---- The NFA ----
+
+enum State {
+  Match                                   // the whole pattern has matched
+  Byte(c: u8, next: StateId)
+  Class(class_id: ClassId, next: StateId)
+  Any(next: StateId)                      // any byte but \n
+  Split(first: StateId, second: StateId)  // both, first preferred
+  Save(group: Group, end: bool, next: StateId)
+  Assert(anchor: Anchor, next: StateId)
+}
+
+data states: *mut [StateId]State = mut [Match; max_states]
+global state_count: u32#(max_states + 1) = 0
+
+// The bound of a size: at it, a pattern is too big whatever else it holds,
+// and no sum or product of two sizes can wrap.
+def size_limit = max_states + 1
+
+// How many states emitting node makes, or size_limit when that is more than
+// the pool has.
+func size(node: NodeId) -> u64 {
+  let n = nodes[node]
+  return if let Concat(first, second) = n {
+    // a long concatenation leans left: walk down its spine in a loop, so a
+    // long pattern takes no deep stack
+    let total = size(second)
+    let at = first
+    while let Concat(a, b) = nodes[at] {
+      total = min(total + size(b), size_limit)
+      at = a
+    }
+    min(total + size(at), size_limit)
+  } elif let Alternate(first, second) = n {
+    min(1 + size(first) + size(second), size_limit)
+  } elif let Capture(body:) = n {
+    min(2 + size(body), size_limit)
+  } elif let Repeat(body, least, most, _) = n {
+    repeat_size(size(body), least, most)
+  } elif let Empty = n {
+    0
+  } else {
+    1
+  }
+}
+
+// The states of a repetition of a body of b states: a copy of the body for
+// each time it must match, and a copy and a split for each time it may.
+func repeat_size(b: u64, least: u32, most: u32) -> u64 {
+  if most == unbounded {
+    // x* is (x+)?, a split more
+    let front: u64 = if least == 0 { 1 } else { 0 }
+    return min(max(least, 1) * b + 1 + front, size_limit)
+  }
+  return min(least * b + (most - least) * (b + 1), size_limit)
+}
+
+func new_state(s: State) -> StateId {
+  let n = state_count
+  assert n < max_states              // compile has made room before emitting
+  let id = n as StateId
+  states[id] = s
+  state_count = n + 1
+  return id
+}
+
+func choice(preferred: StateId, other: StateId, greedy: bool) -> State =>
+  if greedy { Split(preferred, other) } else { Split(other, preferred) }
+
+// The states of node, which go on to next once it has matched; the result is
+// the state it is entered at.
+func emit(node: NodeId, next: StateId) -> StateId {
+  let n = nodes[node]
+  return if let Concat(first, second) = n {
+    // the spine again: its last part is emitted first, as it is entered last
+    let then = emit(second, next)
+    let at = first
+    while let Concat(a, b) = nodes[at] {
+      then = emit(b, then)
+      at = a
+    }
+    emit(at, then)
+  } elif let Alternate(first, second) = n {
+    let a = emit(first, next)
+    new_state(Split(a, emit(second, next)))
+  } elif let Capture(group, body) = n {
+    let close = new_state(Save(group, true, next))
+    new_state(Save(group, false, emit(body, close)))
+  } elif let Repeat(body, least, most, greedy) = n {
+    emit_repeat(body, least, most, greedy, next)
+  } elif let Literal(c) = n {
+    new_state(Byte(c, next))
+  } elif let AnyByte = n {
+    new_state(Any(next))
+  } elif let InClass(class_id) = n {
+    new_state(Class(class_id, next))
+  } elif let Assertion(anchor) = n {
+    new_state(Assert(anchor, next))
+  } elif let Empty = n {
+    next
+  }
+}
+
+// x{least,most}: least copies of x in a row, then either a loop or
+// most - least optional copies, each of which gives up to next.
+func emit_repeat(body: NodeId, least: u32, most: u32, greedy: bool, next: StateId) -> StateId {
+  let entry = next
+  if most == unbounded {
+    // x+ is body, then a split that goes round again or on. x* is (x+)?, a
+    // split in front, not the loop's own split entered first: when x can
+    // match empty, as in (|a)*, a thread through the empty way must meet
+    // the loop's split for the first time there, so that it can leave by it
+    // ahead of the threads that read a byte (Go's golang.org/issue/46123).
+    let turn = new_state(Match)      // a place for the split, written below
+    let again = emit(body, turn)
+    states[turn] = choice(again, next, greedy)
+    entry = if least == 0 { new_state(choice(again, next, greedy)) } else { again }
+    for _ in max(least, 1) - 1 {
+      entry = emit(body, entry)
+    }
+  } else {
+    for _ in most - least {
+      entry = new_state(choice(emit(body, entry), next, greedy))
+    }
+    for _ in least {
+      entry = emit(body, entry)
+    }
+  }
+  return entry
+}
+
+// A compiled pattern: the state it starts at, how many states it took, and
+// how many groups it has, group 0 included.
+type Regex = (start: StateId, size: u32, groups: u32#(max_groups + 1))
+
+enum Compiled { Ready(Regex), Invalid(error: Error, at: u32) }
+
+// The regex a pattern describes, or the first error in it.
+export func compile(pattern: []u8) -> Compiled {
+  let classes_before = class_count
+  func invalid(error: Error, at: u32) -> Compiled {
+    class_count = classes_before
+    return Invalid(error, at)
+  }
+  let parsed = parse(pattern)
+  let root = if let Tree(n) = parsed { n } elif let Fail(error, at) = parsed { return invalid(error, at) }
+  // Group 0 is the whole match, saved as any other group is.
+  let whole = if let Tree(n) = tree(Capture(0, root)) { n } else { return invalid(TooBig, 0) }
+  let room = max_states - state_count
+  return invalid(TooBig, 0) when size(whole) + 1 > room
+  let first = state_count
+  let done = new_state(Match)
+  let start = emit(whole, done)
+  return Ready(Regex(start, state_count - first, parser.groups))
+}
+
+// A host writes a pattern or a text here, passes a slice of it to compile or
+// search, and reads the captures search writes to out.
+export memory
+
+data host_bytes = mut [0:u8; 65536]
+
+export func host_buffer() -> []mut u8 => host_bytes
+
+// Frees every compiled regex: their states and classes.
+export func reset() {
+  state_count = 0
+  class_count = 0
+}
+
+// ---- Searching ----
+
+// A list of threads, in priority order: the state each is at, and its
+// captures. slot makes it a sparse set of states, so whether a state is in
+// it is one test, and emptying it is setting len to 0.
+type Threads = (
+  len: u32#(max_states + 1),
+  ids: *mut [max_states]StateId,
+  caps: *mut [max_states]Caps,
+  slot: *mut [StateId]u32
+)
+
+data ids_a: *mut [max_states]StateId = mut [0; max_states]
+data ids_b: *mut [max_states]StateId = mut [0; max_states]
+data caps_a: *mut [max_states]Caps = mut [[Span(0, 0); max_groups]; max_states]
+data caps_b: *mut [max_states]Caps = mut [[Span(0, 0); max_groups]; max_states]
+data slot_a: *mut [StateId]u32 = mut [0; max_states]
+data slot_b: *mut [StateId]u32 = mut [0; max_states]
+data threads_a: *mut Threads = mut Threads(0, ids_a, caps_a, slot_a)
+data threads_b: *mut Threads = mut Threads(0, ids_b, caps_b, slot_b)
+
+// States entered by every search, a measure of its work.
+global steps: u64 = 0
+
+func contains(t: *Threads, s: StateId) -> bool {
+  let i = t.slot[s]
+  return i < t.len && t.ids[i] == s
+}
+
+// Adds s, which isn't in the list, at the end: its place.
+func insert(t: *mut Threads, s: StateId) -> u32#max_states {
+  let i = t.len
+  assert i < max_states              // a state is in a list once at most
+  t.ids[i] = s
+  t.slot[s] = i
+  t.len = i + 1
+  steps += 1
+  return i
+}
+
+// Whether an anchor holds at pos of text.
+func satisfied(anchor: Anchor, text: []u8, pos: u32) -> bool =>
+  if let TextStart = anchor {
+    pos == 0
+  } elif let TextEnd = anchor {
+    pos == text.len
+  } elif let WordBoundary = anchor {
+    at_boundary(text, pos)
+  } elif let NotWordBoundary = anchor {
+    !at_boundary(text, pos)
+  }
+
+// Whether a word byte is on one side of pos and not on the other; the ends of
+// the text count as non-word.
+func at_boundary(text: []u8, pos: u32) -> bool {
+  let before = pos > 0 && is_word(text[pos - 1] ?? 0)
+  return before != is_word(text[pos] ?? 0)
+}
+
+// The work of a closure: a state to enter, or a capture to put back once
+// every thread through the Save that changed it has been added.
+enum Work { Visit(StateId), Restore(group: Group, span: Span) }
+
+data work: *mut [max_work]Work = mut [Visit(0); max_work]
+
+// Adds the thread at s to list, following its empty moves (splits, saves and
+// anchors that hold) to the states that read a byte or match, each with its
+// captures. A state already in the list is skipped: the thread there
+// already outranks this one. caps are this thread's captures, changed while
+// it runs and put back before it returns.
+func add_thread(list: *mut Threads, s: StateId, text: []u8, pos: u32, caps: *mut Caps) {
+  let depth: u32#(max_work + 1) = 0
+  func push(w: Work) {
+    assert depth < max_work          // each push is for a state entered once
+    work[depth] = w
+    depth += 1
+  }
+  push(Visit(s))
+  while depth > 0 {
+    let top = depth - 1
+    depth = top
+    let item = work[top]
+    if let Restore(group, span) = item {
+      caps[group] = span
+      continue
+    }
+    let at = if let Visit(id) = item { id } else { continue }
+    loop {
+      break when list.contains(at)
+      let i = list.insert(at)
+      let state = states[at]
+      if let Split(first, second) = state {
+        push(Visit(second))            // after first and all that it leads to
+        at = first
+      } elif let Save(group, end, next) = state {
+        push(Restore(group, caps[group]))
+        if end { caps[group].end = pos } else { caps[group].start = pos }
+        at = next
+      } elif let Assert(anchor, next) = state {
+        break when !satisfied(anchor, text, pos)
+        at = next
+      } else {
+        list.caps[i] = caps.*
+        break
+      }
+    }
+  }
+}
+
+// Where a state that reads a byte goes on c, and whether it takes c.
+func on_byte(state: State, c: u8) -> (next: StateId, takes: bool) =>
+  if let Byte(b, next) = state {
+    (next, b == c)
+  } elif let Class(class_id, next) = state {
+    (next, class_id.bits().has_byte(c))
+  } elif let Any(next) = state {
+    (next, c != '\n')
+  } else {
+    (0, false)
+  }
+
+data fresh: *mut Caps = mut [Span(0, 0); max_groups]
+
+// The leftmost-first match of re in text that starts at from or after, its
+// groups written to out. False, with out as it was, when there is none.
+export func search(re: Regex, text: []u8, from: u32, out: *mut Caps) -> bool {
+  return false when from > text.len
+  let now = threads_a
+  let later = threads_b
+  now.len = 0
+  let found = false
+  let pos = from
+  loop {
+    // A thread starting here ranks below every thread already running, and
+    // none is needed once a match is found: it could only start later.
+    if !found {
+      fresh[..] = Span(unset, unset)
+      add_thread(now, re.start, text, pos, fresh)
+    }
+    break when now.len == 0
+    later.len = 0
+    for i in now.len {
+      let state = states[now.ids[i]]
+      if let Match = state {
+        out.* = now.caps[i]
+        found = true
+        break                          // the threads below this one lose to it
+      }
+      if let c = text[pos] {
+        let (next:, takes:) = state.on_byte(c)
+        if takes { add_thread(later, next, text, pos + 1, &now.caps[i]) }
+      }
+    }
+    break when pos >= text.len
+    pos += 1
+    (now, later) = (later, now)
+  }
+  return found
+}
+
+data spare: *mut Caps = mut [Span(0, 0); max_groups]
+
+// Whether re matches anywhere in text.
+export func is_match(re: Regex, text: []u8) -> bool => re.search(text, 0, spare)
+
+// The text a group matched, none when it took no part in the match.
+func group_text(caps: *Caps, text: []u8, group: Group) -> ?[]u8 {
+  let span = caps[group]
+  return none when span.start == unset
+  return text[span.start..span.end]
+}
+
+// Where a scan of all the matches in a text has got to: where to search on
+// from, and where the last match ended.
+type Cursor = (at: u32, last_end: u32)
+
+func first_cursor() -> Cursor => Cursor(0, unset)
+
+// The next match after the cursor, into out, and the cursor past it. As in Go
+// and Perl, an empty match moves the search on a byte, and an empty match
+// where the last match ended is not one.
+func next_match(re: Regex, text: []u8, from: Cursor, out: *mut Caps) -> (cursor: Cursor, found: bool) {
+  let at = from.at
+  let last = from.last_end
+  while at <= text.len {
+    break when !re.search(text, at, out)
+    let m = out[0]
+    let empty = m.end == at
+    let next_at = if empty { at + 1 } else { m.end }
+    if empty && m.start == last {
+      (at, last) = (next_at, m.end)
+      continue
+    }
+    return (Cursor(next_at, m.end), true)
+  }
+  return (Cursor(text.len + 1, unset), false)
+}
+
+// How many matches a scan of text finds.
+export func count_matches(re: Regex, text: []u8) -> (count: u32) {
+  count = 0
+  let cursor = first_cursor()
+  loop {
+    let (cursor: after, found:) = re.next_match(text, cursor, spare)
+    break when !found
+    count += 1
+    cursor = after
+  }
+}
+
+// text with each match of re replaced by template, written to out. In the
+// template $0 to $9 stand for what those groups matched (nothing for a group
+// that took no part), and $$ for a $. none when out has no room for it.
+func replace_all(re: Regex, text: []u8, template: []u8, out: []mut u8) -> ?[]u8 {
+  let used: u32 = 0
+  func put(bytes: []u8) -> bool {
+    let place = if let d = out[used..used + bytes.len] { d } else { return false }
+    place[..] = bytes
+    used += bytes.len
+    return true
+  }
+  let copied: u32 = 0                 // text before this is in out already
+  let cursor = first_cursor()
+  loop {
+    let (cursor: after, found:) = re.next_match(text, cursor, spare)
+    break when !found
+    let m = spare[0]
+    return none when !put(text[copied..m.start] ?? "")
+    let k: u32 = 0
+    while let c = template[k] {
+      k += 1
+      let d = template[k] ?? 0
+      if c != '$' || !(d == '$' || d >= '0' && d <= '9') {
+        return none when !put(template[k - 1..k] ?? "")
+        continue
+      }
+      k += 1
+      if d == '$' {
+        return none when !put("$")
+        continue
+      }
+      let g: u32 = d - '0'
+      if g < re.groups {
+        return none when !put(spare.group_text(text, g as Group) ?? "")
+      }
+    }
+    copied = m.end
+    cursor = after
+  }
+  return none when !put(text[copied..] ?? "")
+  return out[..used]
+}
+
+// ---- Tests ----
+
+test "the engine" {
+  data caps: *mut Caps = mut [Span(0, 0); max_groups]
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  // The regex of a pattern that is valid, in an empty pool.
+  func must(pattern: []u8) -> Regex {
+    reset()
+    if let Ready(re) = compile(pattern) { return re }
+    assert false
+    return Regex(0, 0, 0)
+  }
+
+  // Whether compiling pattern fails with error at the byte at.
+  func fails(pattern: []u8, error: Error, at: u32) -> bool {
+    reset()
+    if let Invalid(e, where) = compile(pattern) { return e == error && where == at }
+    return false
+  }
+
+  // Whether every match a scan of text finds has the spans given, a start
+  // and an end for each group of each match in turn, unset for a group that
+  // took no part.
+  func scan_is(pattern: []u8, text: []u8, spans: []u32) -> bool {
+    let re = must(pattern)
+    let k: u32 = 0
+    let cursor = first_cursor()
+    loop {
+      let (cursor: after, found:) = re.next_match(text, cursor, caps)
+      break when !found
+      for g in re.groups {
+        let s = caps[g as Group]
+        let want = if let w = spans[k..k + 2] { w } else { return false }
+        return false when s.start != (want[0] ?? 0) || s.end != (want[1] ?? 0)
+        k += 2
+      }
+      cursor = after
+    }
+    return k == spans.len
+  }
+
+  test "byte sets" {
+    data cell: *mut ByteSet = mut [0:u64; 4]
+
+    test "the named sets hold the bytes their definitions say" {
+      for i in 256 {
+        let c: u8 = i
+        assert digit_bytes.has_byte(c) == (c >= '0' && c <= '9')
+        assert word_bytes.has_byte(c) == (is_alnum(c) || c == '_')
+        assert is_word(c) == word_bytes.has_byte(c)
+        assert space_bytes.has_byte(c) == (c == ' ' || c == '\t' || c == '\n' || c == 12 || c == '\r')
+      }
+    }
+
+    test "ranges, inversion and named sets" {
+      cell.add_range(0, 255)
+      for i in 256 {
+        assert cell.has_byte(i)
+      }
+      cell.invert()
+      for i in 256 {
+        assert !cell.has_byte(i)
+      }
+      cell.add_range('x', 'x')
+      assert cell.has_byte('x') && !cell.has_byte('w') && !cell.has_byte('y')
+      cell.add_named(digit_bytes, true)
+      assert cell.has_byte('x') && cell.has_byte(0) && cell.has_byte(255) && !cell.has_byte('5')
+      cell.add_named(digit_bytes, false)
+      assert cell.has_byte('5')
+    }
+
+    test "folding adds the other case of letters, and of nothing else" {
+      cell[..] = 0
+      cell.add_range('Y', 'b')                 // Y Z [ \ ] ^ _ ` a b
+      cell.fold_cases()
+      for i in 256 {
+        let c: u8 = i
+        let lower = c | 0x20
+        let expected = c >= 'Y' && c <= 'b' || is_letter(c) && (lower == 'a' || lower == 'b' || lower == 'y' || lower == 'z')
+        assert cell.has_byte(c) == expected
+      }
+      assert is_letter('a') && is_letter('Z') && !is_letter('@') && !is_letter('[') && !is_letter('`') && !is_letter('{')
+    }
+
+    test "escape letters name the sets" {
+      assert (named_set('d') ?? space_bytes) == digit_bytes
+      assert (named_set('W') ?? space_bytes) == word_bytes
+      assert (named_set('s') ?? digit_bytes) == space_bytes
+      assert named_set('q') == none && named_set('D' - 1) == none
+    }
+
+    test "the class table gives out fresh classes until it is full" {
+      reset()
+      let (id: a) = new_class()
+      a.bits().add_byte('z')
+      reset()
+      let (id: b, ok:) = new_class()
+      assert ok && b == a && !b.bits().has_byte('z')
+      for _ in max_classes - 1 {
+        assert new_class().ok
+      }
+      assert !new_class().ok
+      reset()
+    }
+  }
+
+  test "parsing" {
+    data shown = mut [0:u8; 1024]
+    data shown_len = mut 0:u32
+
+    func put(s: []u8) {
+      for c in s {
+        let n = shown_len.*
+        if n < shown.len {
+          shown[n] = c
+          shown_len.* = n + 1
+        }
+      }
+    }
+
+    data hex_digits = "0123456789abcdef"
+
+    func put_byte(c: u8) {
+      if c > ' ' && c < 0x7f {
+        put(&[c])
+      } else {
+        put("\\x")
+        put(&[hex_digits[c >> 4], hex_digits[c & 15]])
+      }
+    }
+
+    func put_number(n: u32) {
+      if n == unbounded {
+        put("inf")
+        return
+      }
+      if n >= 10 { put_number(n / 10) }
+      put(&['0' + n % 10])
+    }
+
+    // A class as the runs of bytes it holds.
+    func put_class(bits: *ByteSet) {
+      put("[")
+      let c: u32 = 0
+      while c < 256 {
+        if !bits.has_byte(c as u8) {
+          c += 1
+          continue
+        }
+        let end = c
+        while end < 255 && bits.has_byte((end + 1) as u8) { end += 1 }
+        put_byte(c as u8)
+        if end > c + 1 { put("-") }
+        if end > c { put_byte(end as u8) }
+        c = end + 1
+      }
+      put("]")
+    }
+
+    func anchor_name(a: Anchor) -> []u8 =>
+      if let TextStart = a { "^" } elif let TextEnd = a { "$" } elif let WordBoundary = a { "\\b" } elif let NotWordBoundary = a { "\\B" }
+
+    // The tree as an s-expression.
+    func show(node: NodeId) {
+      let n = nodes[node]
+      if let Empty = n {
+        put("()")
+      } elif let Literal(c) = n {
+        put_byte(c)
+      } elif let AnyByte = n {
+        put("any")
+      } elif let InClass(id) = n {
+        put_class(id.bits())
+      } elif let Assertion(a) = n {
+        put(anchor_name(a))
+      } elif let Concat(first, second) = n {
+        put("(cat ")
+        show(first)
+        put(" ")
+        show(second)
+        put(")")
+      } elif let Alternate(first, second) = n {
+        put("(alt ")
+        show(first)
+        put(" ")
+        show(second)
+        put(")")
+      } elif let Capture(group, body) = n {
+        put("(cap")
+        put_number(group as u32)
+        put(" ")
+        show(body)
+        put(")")
+      } elif let Repeat(body, least, most, greedy) = n {
+        put(if greedy { "(rep " } else { "(lazy " })
+        put_number(least)
+        put(" ")
+        put_number(most)
+        put(" ")
+        show(body)
+        put(")")
+      }
+    }
+
+    // The tree of a pattern, or "error".
+    func shown_as(pattern: []u8, expected: []u8) -> bool {
+      shown_len.* = 0
+      reset()
+      if let Tree(root) = parse(pattern) { show(root) } else { put("error") }
+      return same(shown[..shown_len.*] ?? "", expected)
+    }
+
+    test "concatenation leans left, and alternation does too" {
+      assert shown_as("", "()")
+      assert shown_as("abc", "(cat (cat a b) c)")
+      assert shown_as("ab|c|", "(alt (alt (cat a b) c) ())")
+      assert shown_as("|", "(alt () ())")
+      assert shown_as("a(b|)c", "(cat (cat a (cap1 (alt b ()))) c)")
+    }
+
+    test "groups are numbered by their (" {
+      assert shown_as("((a)(?:b)(c))", "(cap1 (cat (cat (cap2 a) b) (cap3 c)))")
+      assert shown_as("()", "(cap1 ())")
+      assert shown_as("(?:)", "()")
+    }
+
+    test "quantifiers" {
+      assert shown_as("a*b+c?", "(cat (cat (rep 0 inf a) (rep 1 inf b)) (rep 0 1 c))")
+      assert shown_as("a*?b+?c??", "(cat (cat (lazy 0 inf a) (lazy 1 inf b)) (lazy 0 1 c))")
+      assert shown_as("a{3}b{2,}c{0,5}?", "(cat (cat (rep 3 3 a) (rep 2 inf b)) (lazy 0 5 c))")
+      assert shown_as("(ab){1000}", "(rep 1000 1000 (cap1 (cat a b)))")
+      assert shown_as("^*", "(rep 0 inf ^)")
+    }
+
+    test "anchors, the dot and escapes" {
+      assert shown_as("^\\b\\B$", "(cat (cat (cat ^ \\b) \\B) $)")
+      assert shown_as(".\\.", "(cat any .)")
+      assert shown_as("\\x41\\x7e\\n\\t\\r\\f\\v\\a", "(cat (cat (cat (cat (cat (cat (cat A ~) \\x0a) \\x09) \\x0d) \\x0c) \\x0b) \\x07)")
+      assert shown_as("\\\\\\*\\_\\`\\{", "(cat (cat (cat (cat \\ *) _) `) {)")
+      assert shown_as("\xE9", "\\xe9")
+      assert shown_as("\\x4A\\xaB", "(cat J \\xab)")
+    }
+
+    test "(?i) folds the case of letters to the end of its group" {
+      assert shown_as("(?i)aB1", "(cat (cat (cat () [Aa]) [Bb]) 1)")
+      assert shown_as("a(?i:b)c", "(cat (cat a [Bb]) c)")
+      assert shown_as("(a(?i)b)c", "(cat (cap1 (cat (cat a ()) [Bb])) c)")
+      assert shown_as("(?i:(a)b)c", "(cat (cat (cap1 [Aa]) [Bb]) c)")
+      assert shown_as("(?i)[a-cX_]", "(cat () [A-CX_a-cx])")
+      assert shown_as("(?i)[^a]", "(cat () [\\x00-@B-`b-\\xff])")
+      assert shown_as("(?i)\\x41\\d", "(cat (cat () [Aa]) [0-9])")
+    }
+
+    test "classes" {
+      assert shown_as("[a-cx]", "[a-cx]")
+      assert shown_as("[]a]", "[]a]")
+      assert shown_as("[^]a]", "[\\x00-\\^-`b-\\xff]")
+      assert shown_as("[a-]", "[-a]")
+      assert shown_as("[-a]", "[-a]")
+      assert shown_as("[a\\-z]", "[-az]")
+      assert shown_as("[\\d_]", "[0-9_]")
+      assert shown_as("[\\D\\d]", "[\\x00-\\xff]")
+      assert shown_as("[^\\x00-\\x2f\\x3a-\\xff]", "[0-9]")
+      assert shown_as("[\\x61-\\x63]", "[a-c]")
+      assert shown_as("[.*+?(){}|^$]", "[$(-+.?^{-}]")
+      assert shown_as("\\w\\S", "(cat [0-9A-Z_a-z] [\\x00-\\x08\\x0b\\x0e-\\x1f!-\\xff])")
+      assert shown_as("\\s\\D", "(cat [\\x09\\x0a\\x0c\\x0d\\x20] [\\x00-/:-\\xff])")
+    }
+
+    test "each error, and where it is" {
+      assert fails("(ab", MissingParen, 0)
+      assert fails("a(b(c)", MissingParen, 1)
+      assert fails("ab)", UnexpectedParen, 2)
+      assert fails("a|)", UnexpectedParen, 2)
+      assert fails("(?x)a", BadGroup, 0)
+      assert fails("x(?", BadGroup, 1)
+      assert fails("(?i", BadGroup, 0)
+      assert fails("a(?is)", BadGroup, 1)
+      assert fails("[ab", MissingBracket, 0)
+      assert fails("x[]", MissingBracket, 1)
+      assert fails("[^]", MissingBracket, 0)
+      assert fails("[a-", MissingBracket, 0)
+      assert fails("a[z-a]", BadRange, 2)
+      assert fails("[a-\\d]", BadRange, 1)
+      assert fails("\\q", BadEscape, 0)
+      assert fails("ab\\", BadEscape, 2)
+      assert fails("\\x4g", BadEscape, 0)
+      assert fails("\\x4", BadEscape, 0)
+      assert fails("\\xg4", BadEscape, 0)
+      assert fails("\\\xE9", BadEscape, 0)
+      assert fails("[\\q]", BadEscape, 1)
+      assert fails("*a", NothingToRepeat, 0)
+      assert fails("a|+", NothingToRepeat, 2)
+      assert fails("(?:?)", NothingToRepeat, 3)
+      assert fails("{2}", NothingToRepeat, 0)
+      assert fails("a**", RepeatedRepeat, 2)
+      assert fails("a+?+", RepeatedRepeat, 3)
+      assert fails("a{2}{3}", RepeatedRepeat, 4)
+      assert fails("a{", BadCount, 1)
+      assert fails("a{}", BadCount, 1)
+      assert fails("a{,3}", BadCount, 1)
+      assert fails("a{3,2}", BadCount, 1)
+      assert fails("a{2", BadCount, 1)
+      assert fails("a{2,3", BadCount, 1)
+      assert fails("a{x}", BadCount, 1)
+      assert fails("a{1001}", CountTooLarge, 1)
+      assert fails("a{0,1001}", CountTooLarge, 1)
+      assert fails("a{99999999999}", CountTooLarge, 1)
+    }
+
+    test "the first error is the one reported" {
+      assert fails("(a{2,1}", BadCount, 2)
+      assert fails("[z-a](", BadRange, 1)
+    }
+  }
+
+  test "limits" {
+    data many = mut [0:u8; 4097]
+    data nest = mut [0:u8; 400]
+
+    test "a bound of 1000 is the largest" {
+      assert must("a{1000}").size == 1003
+      assert must("a{0,1000}").size == 2003
+      assert must("a{1000,}").size == 1004
+    }
+
+    test "fifteen capture groups, and no more" {
+      assert must("()()()()()()()()()()()()()()()").groups == 16
+      assert fails("()()()()()()()()()()()()()()()()", TooManyGroups, 30)
+      assert must("()()()()()()()()()()()()()()()(?:)").groups == 16
+    }
+
+    // n groups (?: nested round an a
+    func nested(n: u32) -> []u8 {
+      let k: u32 = 0
+      for _ in n {
+        if let r = nest[k..k + 3] { r[..] = "(?:" }
+        k += 3
+      }
+      if let p = &nest[k] { p.* = 'a' }
+      k += 1
+      for _ in n {
+        if let p = &nest[k] { p.* = ')' }
+        k += 1
+      }
+      return nest[..k] ?? ""
+    }
+
+    test "groups nest 64 deep, and no deeper" {
+      assert must(nested(64)).size == 4
+      assert fails(nested(65), TooDeep, 192)
+    }
+
+    test "the state pool holds exactly max_states" {
+      let re = must("(?:a{1000}){4}a{93}")
+      assert re.size == max_states && state_count == max_states
+      assert fails("(?:a{1000}){4}a{94}", TooBig, 0)
+      reset()
+      assert must("(?:a{1000}){4}a{93}").size == max_states
+      // full: nothing more compiles until reset
+      if let Invalid(error, _) = compile("a") { assert error == TooBig } else { assert false }
+      reset()
+      assert must("a").size == 4
+    }
+
+    test "the node table holds a pattern of 4096 literals, but no more" {
+      many[..] = 'a'
+      assert if let Tree(_) = parse(many[..4096]) { true } else { false }
+      assert if let Fail(error, at) = parse(many) { error == TooBig && at == 0 } else { false }
+      assert fails(many[..4096], TooBig, 0)      // but its states do not fit
+      // 4096 literals and a * are all the nodes there are, with none left
+      // for group 0
+      many[4096] = '*'
+      assert if let Tree(_) = parse(many[..4097]) { true } else { false }
+      assert fails(many[..4097], TooBig, 0)
+    }
+
+    test "a size too big to count is held, not wrapped" {
+      assert fails("(?:(?:(?:(?:a{1000}){1000}){1000}){1000}){1000}", TooBig, 0)
+      assert fails("(?:(?:(?:(?:a{1000,}){1000,}){1000,}){1000,}){1000,}", TooBig, 0)
+    }
+
+    test "a failed compile gives back the classes it took" {
+      reset()
+      let before = class_count
+      assert fails("[ab][cd](", MissingParen, 8)
+      assert class_count == before
+    }
+
+    test "the class table holds max_classes classes" {
+      for i in max_classes + 1 {
+        if let r = many[i * 3..i * 3 + 3] { r[..] = "[a]" }
+      }
+      assert must(many[..3 * max_classes]).size == max_classes + 3
+      assert fails(many[..3 * max_classes + 3], TooBig, 0)
+      // a class is taken at its [, so the table runs out before a ] is missed
+      assert fails(many[..3 * max_classes + 2], TooBig, 0)
+      assert fails(many[..3 * max_classes - 1], MissingBracket, 3 * max_classes - 3)
+      // \d and a folded letter take a class each too
+      many[3 * max_classes..3 * max_classes + 2] = "\\d"
+      assert fails(many[..3 * max_classes + 2], TooBig, 0)
+      many[3 * max_classes..3 * max_classes + 5] = "(?i)a"
+      assert fails(many[..3 * max_classes + 5], TooBig, 0)
+      assert must(many[3 * max_classes..3 * max_classes + 5]).size == 4
+    }
+  }
+
+  test "compiling" {
+    test "a pattern's states, in the order emit makes them" {
+      let re = must("ab")
+      assert re.size == 5
+      assert if let Match = states[0] { true } else { false }
+      assert if let Save(group, end, next) = states[1] { group == 0 && end && next == 0 } else { false }
+      assert if let Byte(c, next) = states[2] { c == 'b' && next == 1 } else { false }
+      assert if let Byte(c, next) = states[3] { c == 'a' && next == 2 } else { false }
+      assert if let Save(group, end, next) = states[4] { group == 0 && !end && next == 3 } else { false }
+      assert re.start == 4
+    }
+
+    test "a lazy split prefers to go on" {
+      let re = must("a??")
+      // Match, Save end, Byte a, Split, Save start
+      assert if let Split(first, second) = states[3] { first == 1 && second == 2 } else { false }
+      let greedy = must("a?")
+      assert if let Split(first, second) = states[3] { first == 2 && second == 1 } else { false }
+      assert re.size == greedy.size
+    }
+
+    test "size counts what emit makes" {
+      data patterns: [][]u8 = [
+        "", "a", "a|b", "(a)", "a*", "a+", "a?", "a{3}", "a{2,5}", "a{2,}", "a{0}", "a{0,}",
+        "(a|bc)*d", "(?:x{2,3}y?)+", "\\b^$.[a-z]", "((a*)*)*", "(?:a{2}){3,4}?",
+      ]
+      for p in patterns {
+        reset()
+        let root = if let Tree(n) = parse(p) { n } else { 0 }
+        let predicted = size(root) + 3           // group 0's two saves, and Match
+        let re = must(p)
+        assert re.size == predicted && state_count == predicted
+      }
+    }
+
+    test "a pattern from the host's buffer" {
+      let buffer = host_buffer()
+      assert buffer.len == 65536
+      if let head = buffer[..4] {
+        head[..] = "b+c?"
+        let re = must(head)
+        assert re.search("abbc", 0, caps) && caps[0].start == 1 && caps[0].end == 4
+      } else {
+        assert false
+      }
+    }
+
+    test "compiled regexes share the pool, each whole" {
+      reset()
+      let a = if let Ready(re) = compile("a+") { re } else { Regex(0, 0, 0) }
+      let b = if let Ready(re) = compile("b+") { re } else { Regex(0, 0, 0) }
+      assert a.size + b.size == state_count
+      assert a.search("xaab", 0, caps) && caps[0].start == 1 && caps[0].end == 3
+      assert b.search("xaab", 0, caps) && caps[0].start == 3 && caps[0].end == 4
+    }
+  }
+
+  test "searching" {
+    // Go's regexp find_test.go, the entries in this syntax: every match of
+    // each, with every group's span.
+    def no = unset
+    data go_cases: [](pattern: []u8, text: []u8, spans: []u32) = [
+      ("", "", &[0, 0]),
+      ("^abcdefg", "abcdefg", &[0, 7]),
+      ("a+", "baaab", &[1, 4]),
+      ("abcd..", "abcdef", &[0, 6]),
+      ("a", "a", &[0, 1]),
+      ("x", "y", &[]),
+      ("b", "abc", &[1, 2]),
+      (".", "a", &[0, 1]),
+      (".*", "abcdef", &[0, 6]),
+      ("^", "abcde", &[0, 0]),
+      ("$", "abcde", &[5, 5]),
+      ("^abcd$", "abcd", &[0, 4]),
+      ("^bcd'", "abcdef", &[]),
+      ("^abcd$", "abcde", &[]),
+      ("a*", "baaab", &[0, 0, 1, 4, 5, 5]),
+      ("[a-z]+", "abcd", &[0, 4]),
+      ("[^a-z]+", "ab1234cd", &[2, 6]),
+      ("[a\\-\\]z]+", "az]-bcz", &[0, 4, 6, 7]),
+      ("[^\\n]+", "abcd\n", &[0, 4]),
+      ("()", "", &[0, 0, 0, 0]),
+      ("(a)", "a", &[0, 1, 0, 1]),
+      ("(.*)", "", &[0, 0, 0, 0]),
+      ("(.*)", "abcd", &[0, 4, 0, 4]),
+      ("(..)(..)", "abcd", &[0, 4, 0, 2, 2, 4]),
+      ("(([^xyz]*)(d))", "abcd", &[0, 4, 0, 4, 0, 3, 3, 4]),
+      ("((a|b|c)*(d))", "abcd", &[0, 4, 0, 4, 2, 3, 3, 4]),
+      ("(((a|b|c)*)(d))", "abcd", &[0, 4, 0, 4, 0, 3, 2, 3, 3, 4]),
+      ("\\a\\f\\n\\r\\t\\v", "\x07\x0c\n\r\t\x0b", &[0, 6]),
+      ("[\\a\\f\\n\\r\\t\\v]+", "\x07\x0c\n\r\t\x0b", &[0, 6]),
+      ("(.*).*", "ab", &[0, 2, 0, 2]),
+      ("[.]", ".", &[0, 1]),
+      ("/$", "/abc/", &[4, 5]),
+      ("/$", "/abc", &[]),
+      (".", "abc", &[0, 1, 1, 2, 2, 3]),
+      ("(.)", "abc", &[0, 1, 0, 1, 1, 2, 1, 2, 2, 3, 2, 3]),
+      (".(.)", "abcd", &[0, 2, 1, 2, 2, 4, 3, 4]),
+      ("ab*", "abbaab", &[0, 3, 3, 4, 4, 6]),
+      ("a(b*)", "abbaab", &[0, 3, 1, 3, 3, 4, 4, 4, 4, 6, 5, 6]),
+      ("ab$", "cab", &[1, 3]),
+      ("axxb$", "axxcb", &[]),
+      ("data", "daXY data", &[5, 9]),
+      ("da(.)a$", "daXY data", &[5, 9, 7, 8]),
+      ("zx+", "zzx", &[1, 3]),
+      ("ab$", "abcab", &[3, 5]),
+      ("(aa)*$", "a", &[1, 1, no, no]),
+      ("(?:.|(?:.a))", "", &[]),
+      ("(?:A(?:A|a))", "Aa", &[0, 2]),
+      ("(?:A|(?:A|a))", "a", &[0, 1]),
+      ("(a){0}", "", &[0, 0, no, no]),
+      ("(?:(?:^).)", "\n", &[]),
+      ("\\b", "x", &[0, 0, 1, 1]),
+      ("\\b", "xx", &[0, 0, 2, 2]),
+      ("\\b", "x y", &[0, 0, 1, 1, 2, 2, 3, 3]),
+      ("\\b", "xx yy", &[0, 0, 2, 2, 3, 3, 5, 5]),
+      ("\\B", "x", &[]),
+      ("\\B", "xx", &[1, 1]),
+      ("\\B", "x y", &[]),
+      ("\\B", "xx yy", &[1, 1, 4, 4]),
+      ("(|a)*", "aa", &[0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2]),
+      ("[^\\S\\s]", "abcd", &[]),
+      ("[^\\D\\d]", "abcd", &[]),
+      ("(?i)\\W", "x", &[]),
+      ("(?i)\\W", "k", &[]),
+      ("(?i)\\W", "s", &[]),
+      ("\\!\\\"\\#\\$\\%\\&\\'\\(\\)\\*\\+\\,\\-\\.\\/\\:\\;\\<\\=\\>\\?\\@\\[\\\\\\]\\^\\_\\{\\|\\}\\~", "!\"#$%&'()*+,-./:;<=>?@[\\]^_{|}~", &[0, 31]),
+      ("[\\!\\\"\\#\\$\\%\\&\\'\\(\\)\\*\\+\\,\\-\\.\\/\\:\\;\\<\\=\\>\\?\\@\\[\\\\\\]\\^\\_\\{\\|\\}\\~]+", "!\"#$%&'()*+,-./:;<=>?@[\\]^_{|}~", &[0, 31]),
+      ("\\`", "`", &[0, 1]),
+      ("[\\`]+", "`", &[0, 1]),
+    ]
+
+    // And more, for what Go's table leaves out: leftmost-first choices,
+    // laziness, counts, classes and bytes.
+    data more_cases: [](pattern: []u8, text: []u8, spans: []u32) = [
+      ("(a|ab)(c|bcd)(d*)", "abcd", &[0, 4, 0, 1, 1, 4, 4, 4]),
+      ("a+?", "aaa", &[0, 1, 1, 2, 2, 3]),
+      ("a*?", "aa", &[0, 0, 1, 1, 2, 2]),
+      ("a??b", "ab", &[0, 2]),
+      ("<.+>", "<a><b>", &[0, 6]),
+      ("<.+?>", "<a><b>", &[0, 3, 3, 6]),
+      ("a{2,3}", "aaaaaaa", &[0, 3, 3, 6]),
+      ("a{2,3}?", "aaaaa", &[0, 2, 2, 4]),
+      ("a{2}", "aaaaa", &[0, 2, 2, 4]),
+      ("a{2,}", "aaaaa", &[0, 5]),
+      ("a{2,}?", "aaaaa", &[0, 2, 2, 4]),
+      ("(a){2}", "aa", &[0, 2, 1, 2]),
+      ("(?:(a)|b){2}", "ab", &[0, 2, 0, 1]),
+      ("(a)|b", "b", &[0, 1, no, no]),
+      ("(a*)+", "b", &[0, 0, 0, 0, 1, 1, 1, 1]),
+      ("(a*)*", "b", &[0, 0, 0, 0, 1, 1, 1, 1]),
+      ("(a|b)*c", "ababc", &[0, 5, 3, 4]),
+      ("(\\w+)@(\\w+)\\.com", "mail bob@example.com now", &[5, 20, 5, 8, 9, 16]),
+      ("^\\d{3}-\\d{4}$", "555-1234", &[0, 8]),
+      ("^\\d{3}-\\d{4}$", "555-12345", &[]),
+      ("\\bcat\\b", "concat cat catalog", &[7, 10]),
+      ("a.c", "a\nc abc", &[4, 7]),
+      ("a[^b]c", "a\nc", &[0, 3]),
+      ("[\\x00-\\x1f]", "a\x00b", &[1, 2]),
+      ("\xE9", "caf\xE9", &[3, 4]),
+      (".", "\xC3\xA9", &[0, 1, 1, 2]),
+      ("\\W+", "ab, cd!", &[2, 4, 6, 7]),
+      ("\\S+", " ab  c ", &[1, 3, 5, 6]),
+      ("\\D+", "12ab3", &[2, 4]),
+      ("x*", "abc", &[0, 0, 1, 1, 2, 2, 3, 3]),
+      ("(?:)", "ab", &[0, 0, 1, 1, 2, 2]),
+      ("^$", "", &[0, 0]),
+      ("^$", "a", &[]),
+      ("$a", "a", &[]),
+      ("a^", "a", &[]),
+      ("(^a|b$)+", "ab", &[0, 2, 1, 2]),
+      ("(?i)hello", "say HeLLo", &[4, 9]),
+      ("a(?i:b)c", "aBc abC", &[0, 3]),
+      ("(?i)[^a]", "aAb", &[2, 3]),
+      ("(a(?i)b)B", "aBB ab", &[0, 3, 0, 2]),
+      ("((((((((((((((((a)))))))))))))))", "a", &[]),
+    ]
+
+    func all_pass(cases: [](pattern: []u8, text: []u8, spans: []u32)) -> bool {
+      for &c in cases {
+        return false when !scan_is(c.pattern, c.text, c.spans)
+      }
+      return true
+    }
+
+    test "the cases of Go's regexp" {
+      assert all_pass(go_cases)
+    }
+
+    test "more known answers" {
+      for i, &c in more_cases {
+        // The last pattern has 16 groups: one too many.
+        if i + 1 == more_cases.len {
+          assert fails(c.pattern, TooManyGroups, 15)
+        } else {
+          assert scan_is(c.pattern, c.text, c.spans)
+        }
+      }
+    }
+
+    test "a search from a place in the text" {
+      let re = must("a")
+      assert re.search("abcabc", 1, caps) && caps[0].start == 3
+      assert re.search("abcabc", 3, caps) && caps[0].start == 3
+      assert !re.search("abcabc", 4, caps)
+      assert !re.search("abc", 4, caps)
+      let empty = must("")
+      assert empty.search("abc", 3, caps) && caps[0].start == 3 && caps[0].end == 3
+      let anchored = must("^a")
+      assert anchored.search("aa", 0, caps)
+      assert !anchored.search("aa", 1, caps)
+      // \b looks at the byte before from
+      let word = must("\\bb")
+      assert !word.search("ab", 1, caps)
+      assert word.search("a b", 1, caps) && caps[0].start == 2
+    }
+
+    test "a failed search leaves out as it was" {
+      let re = must("(x)")
+      caps[0] = Span(7, 9)
+      assert !re.search("abc", 0, caps)
+      assert caps[0].start == 7 && caps[0].end == 9
+    }
+
+    test "is_match and group_text" {
+      let re = must("(\\d+)(x)?(y?)")
+      assert re.is_match("ab12c")
+      assert !re.is_match("abc")
+      assert re.search("ab12c", 0, caps)
+      assert same(caps.group_text("ab12c", 0) ?? "", "12")
+      assert same(caps.group_text("ab12c", 1) ?? "", "12")
+      assert caps.group_text("ab12c", 2) == none        // took no part
+      let y = caps.group_text("ab12c", 3)
+      assert y != none && (y ?? "?").len == 0           // took part, matching nothing
+    }
+  }
+
+  test "scanning and replacing" {
+    data out = mut [0:u8; 64]
+
+    func replaced(pattern: []u8, text: []u8, template: []u8, expected: []u8) -> bool {
+      let re = must(pattern)
+      let result = if let r = re.replace_all(text, template, out) { r } else { return false }
+      return same(result, expected)
+    }
+
+    test "count_matches" {
+      assert must("\\w+").count_matches("the quick brown fox") == 4
+      assert must("x").count_matches("") == 0
+      assert must("").count_matches("abc") == 4
+      assert must("a*").count_matches("baaab") == 3
+    }
+
+    test "the cursor moves past empty matches" {
+      let re = must("a*")
+      let (cursor: c1, found: f1) = re.next_match("baaab", first_cursor(), caps)
+      assert f1 && caps[0].start == 0 && caps[0].end == 0 && c1.at == 1 && c1.last_end == 0
+      let (cursor: c2, found: f2) = re.next_match("baaab", c1, caps)
+      assert f2 && caps[0].start == 1 && caps[0].end == 4 && c2.at == 4
+      let (cursor: c3, found: f3) = re.next_match("baaab", c2, caps)
+      assert f3 && caps[0].start == 5 && c3.at == 6
+      let (found: f4) = re.next_match("baaab", c3, caps)
+      assert !f4
+    }
+
+    test "replace_all" {
+      assert replaced("a(b*)", "abbaab", "<$1>", "<bb><><b>")
+      assert replaced("\\s+", "a  b\t\tc", " ", "a b c")
+      assert replaced("x*", "abc", "-", "-a-b-c-")
+      assert replaced("(\\w+)@(\\w+)", "me@home, you@work", "$2 at $1", "home at me, work at you")
+      assert replaced("b", "abc", "$$", "a$c")
+      assert replaced("(b)", "abc", "[$9$0]", "a[b]c")           // $9: no such group
+      assert replaced("(b)|(z)", "abc", "[$2]", "a[]c")           // $2 took no part
+      assert replaced("b", "abc", "$x$", "a$x$c")
+      assert replaced("q", "abc", "-", "abc")
+      assert replaced("", "", "-", "-")
+    }
+
+    test "replace_all gives none when out is too small" {
+      let re = must("a")
+      assert re.replace_all("aaaa", "0123456789abcdefghij", out) == none
+      assert re.replace_all("bbbb", "", out[..3] ?? out) == none
+      assert re.replace_all("bbb", "", out[..3] ?? out) != none
+    }
+  }
+
+  test "no pattern takes more than linear time" {
+    data long = mut [0:u8; 2000]
+
+    // Searches the first n bytes of long, and checks the work done against
+    // the bound: (n + 1) steps of at most every state.
+    func linear(pattern: []u8, n: u32) -> bool {
+      let re = must(pattern)
+      let text = long[..n] ?? []
+      steps = 0
+      let found = re.search(text, 0, caps)
+      assert steps <= (n as u64 + 1) * re.size
+      return found
+    }
+
+    test "patterns that take a backtracker exponential time" {
+      long[..] = 'a'
+      assert !linear("(a*)*b", 2000)
+      assert !linear("(a|a)*b", 2000)
+      assert !linear("(a+)+b", 2000)
+      assert !linear("(a|aa)*c", 2000)
+      assert !linear("(.*)*x", 2000)
+      assert !linear("(?:a*)*(?:a*)*(?:a*)*b", 2000)
+      // Cox's a?^n a^n: 2^30 ways for a backtracker
+      assert linear("(?:a?){30}a{30}", 30) && caps[0].end == 30
+      assert linear("(a+)+$", 2000) && caps[0].end == 2000 && caps[1].start == 0
+    }
+
+    test "a long text" {
+      long[..] = 'x'
+      long[1990..1996] = "needle"
+      assert linear("ne+dle", 2000) && caps[0].start == 1990
+      assert linear("\\w+\\s", 2000) == false
+    }
+  }
+
+  test "random patterns agree with two simpler matchers" {
+    // 1. A backtracker over the same states: it tries each split's first
+    //    arm first and takes the first way to Match, which is what
+    //    leftmost-first means. seen drops a (state, place) tried before,
+    //    which can only fail again, so it ends, even on empty loops.
+    // 2. A model of the tree alone: the set of places each node can end at
+    //    from a start, with no states and no priorities. The engine's match
+    //    must start at the first place the model can match from and end at
+    //    one of its ends.
+
+    data seen: *mut [StateId]u64 = mut [0; max_states]
+    data bt_caps: *mut Caps = mut [Span(0, 0); max_groups]
+    data bt_out: *mut Caps = mut [Span(0, 0); max_groups]
+
+    func backtrack(s: StateId, text: []u8, pos: u32) -> bool {
+      let bit = 1:u64 << (pos & 63)
+      return false when seen[s] & bit != 0
+      seen[s] |= bit
+      let state = states[s]
+      if let Match = state {
+        bt_out.* = bt_caps.*
+        return true
+      } elif let Split(first, second) = state {
+        return backtrack(first, text, pos) || backtrack(second, text, pos)
+      } elif let Save(group, end, next) = state {
+        let old = bt_caps[group]
+        if end { bt_caps[group].end = pos } else { bt_caps[group].start = pos }
+        return true when backtrack(next, text, pos)
+        bt_caps[group] = old
+        return false
+      } elif let Assert(anchor, next) = state {
+        return satisfied(anchor, text, pos) && backtrack(next, text, pos)
+      }
+      let c = if let c = text[pos] { c } else { return false }
+      let (next:, takes:) = state.on_byte(c)
+      return takes && backtrack(next, text, pos + 1)
+    }
+
+    func bt_search(re: Regex, text: []u8) -> bool {
+      // A (state, place) that failed from one start fails from every other,
+      // so seen is cleared once.
+      seen[..] = 0
+      for start in text.len + 1 {
+        bt_caps[..] = Span(unset, unset)
+        return true when backtrack(re.start, text, start)
+      }
+      return false
+    }
+
+    // Whether a node that reads one byte takes the byte at pos.
+    func reads(n: Node, text: []u8, pos: u32) -> bool {
+      let c = if let c = text[pos] { c } else { return false }
+      return if let Literal(l) = n { c == l } elif let AnyByte = n { c != '\n' } elif let InClass(id) = n { id.bits().has_byte(c) } else { false }
+    }
+
+    // The places node can end at, matched from start: bit p for place p.
+    func ends(node: NodeId, text: []u8, start: u32) -> u64 {
+      let here = 1:u64 << start
+      let n = nodes[node]
+      if let Empty = n {
+        return here
+      } elif let Assertion(anchor) = n {
+        return if satisfied(anchor, text, start) { here } else { 0 }
+      } elif let Concat(first, second) = n {
+        let middle = ends(first, text, start)
+        let out: u64 = 0
+        for p in text.len + 1 {
+          if (middle >> p) & 1 == 1 { out |= ends(second, text, p) }
+        }
+        return out
+      } elif let Alternate(first, second) = n {
+        return ends(first, text, start) | ends(second, text, start)
+      } elif let Capture(body:) = n {
+        return ends(body, text, start)
+      } elif let Repeat(body, least, most, _) = n {
+        // after k times round, reach; total gathers the k from least to most
+        let reach = here
+        let total: u64 = 0
+        let k: u32 = 0
+        loop {
+          if k >= least {
+            break when reach & ~total == 0         // nothing new: nor will there be
+            total |= reach
+          }
+          break when k == most || reach == 0
+          let next: u64 = 0
+          for p in text.len + 1 {
+            if (reach >> p) & 1 == 1 { next |= ends(body, text, p) }
+          }
+          reach = next
+          k += 1
+        }
+        return total
+      }
+      return if reads(n, text, start) { here << 1 } else { 0 }
+    }
+
+    data seed = mut 0x2545f491:u32
+    func random(n: u32) -> u32 {
+      let x = seed.*
+      x ^= x << 13
+      x ^= x >> 17
+      x ^= x << 5
+      seed.* = x
+      return x % n
+    }
+
+    data pattern = mut [0:u8; 400]
+    data pattern_len = mut 0:u32
+    data groups_made = mut 0:u32
+    func put(s: []u8) {
+      for c in s {
+        let n = pattern_len.*
+        if n < pattern.len {
+          pattern[n] = c
+          pattern_len.* = n + 1
+        }
+      }
+    }
+
+    data atoms: [][]u8 = ["a", "b", "a", "b", "A", ".", "[ab]", "[^a]", "\\w", "\\W", "^", "$", "\\b", "\\B", "[a-]", "(?:)", "(?i)"]
+    data quantifiers: [][]u8 = ["*", "+", "?", "*?", "+?", "??", "{2}", "{0,2}", "{1,}", "{1,2}?", "{0}", "{2,}?"]
+
+    // An alternation of up to two concatenations, of up to three pieces.
+    func generate(depth: u32) {
+      let alternatives: u32 = if random(4) == 0 { 2 } else { 1 }
+      for k in alternatives {
+        if k > 0 { put("|") }
+        for _ in random(4) {
+          if depth > 0 && random(3) == 0 {
+            let capture = groups_made.* < max_groups - 1 && random(3) != 0
+            if capture {
+              groups_made.* += 1
+              put("(")
+            } else {
+              put(if random(2) == 0 { "(?:" } else { "(?i:" })
+            }
+            generate(depth - 1)
+            put(")")
+          } else {
+            put(atoms[random(atoms.len)] ?? "a")
+          }
+          if random(3) == 0 { put(quantifiers[random(quantifiers.len)] ?? "*") }
+        }
+      }
+    }
+
+    data subject = mut [0:u8; 12]
+    data alphabet = "ab-\naA"
+
+    test "over many patterns and texts" {
+      let checked: u32 = 0
+      for _ in 600 {
+        pattern_len.* = 0
+        groups_made.* = 0
+        generate(2)
+        let p = pattern[..pattern_len.*] ?? []
+        continue when p.len == pattern.len      // cut short: not a whole pattern
+        reset()
+        let root = if let Tree(n) = parse(p) { n } else { 0 }
+        assert if let Tree(_) = parse(p) { true } else { false }
+        let re = if let Ready(r) = compile(p) { r } else { continue }
+        assert re.size == size(root) + 3
+        for _ in 8 {
+          let n = random(subject.len + 1)
+          for i in subject.len {
+            subject[i] = alphabet[random(alphabet.len)] ?? 'a'
+          }
+          let text = subject[..n] ?? []
+          steps = 0
+          let found = re.search(text, 0, caps)
+          assert steps <= (text.len as u64 + 1) * re.size
+          assert found == bt_search(re, text)
+          let first: u32 = unset
+          for s in text.len + 1 {
+            if ends(root, text, s) != 0 {
+              first = s
+              break
+            }
+          }
+          assert found == (first != unset)
+          if found {
+            assert caps[0].start == first
+            assert (ends(root, text, first) >> caps[0].end) & 1 == 1
+            for g in re.groups {
+              let mine = caps[g as Group]
+              let theirs = bt_out[g as Group]
+              assert mine.start == theirs.start && mine.end == theirs.end
+            }
+          }
+          checked += 1
+        }
+      }
+      assert checked > 4000
+    }
+  }
+}

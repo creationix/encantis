@@ -1,0 +1,116 @@
+// A savings account that accrues interest daily and credits it monthly.
+//
+// A day's interest on a small balance is a fraction of a cent. Rounding it
+// each day would lose or invent money a cent at a time; instead the account
+// keeps what it has accrued exactly, in units of 1/3650000 of a cent (a
+// cent's share of a basis point over a 365-day year), and credits whole
+// cents at the end of the month. The fraction left over stays accrued for
+// the next month, so over any number of months nothing is lost to rounding.
+
+def day_units = 3650000:u64 // accrual units in a cent: 10000 basis points times 365 days
+
+type Account = (balance: u64, accrued: u64, rate_bp: u32, credited: u64)
+
+data month_days = [31:u32, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+// One day's interest on the balance at the end of the day.
+export func accrue(a: *mut Account) {
+  a.accrued += a.balance * a.rate_bp
+}
+
+// Credits the whole cents accrued, keeping the fraction. Gives the cents.
+export func credit(a: *mut Account) -> (cents: u64) {
+  cents = a.accrued / day_units
+  a.accrued %= day_units
+  a.balance += cents
+  a.credited += cents
+}
+
+export func deposit(a: *mut Account, cents: u64) {
+  a.balance += cents
+}
+
+// Takes cents out if they're there.
+export func withdraw(a: *mut Account, cents: u64) -> bool {
+  return false when cents > a.balance
+  a.balance -= cents
+  return true
+}
+
+// A year of months with no deposits or withdrawals, credited each month.
+export func year_monthly(a: *mut Account) {
+  for days in month_days {
+    for _ in days { accrue(a) }
+    credit(a)
+  }
+}
+
+// The same year credited once, at its end: simple interest.
+export func year_once(a: *mut Account) {
+  for _ in 365 { accrue(a) }
+  credit(a)
+}
+
+// The rate a year of monthly crediting really pays, in basis points: the
+// annual percentage yield, for a rate in basis points.
+export func apy_bp(rate_bp: u32) -> u32 {
+  let r = rate_bp to f64 / 120000.0
+  let growth: f64 = 1.0
+  for _ in 12 { growth *= 1.0 + r }
+  return nearest((growth - 1.0) * 10000.0) to u32
+}
+
+test "a month's interest, and the fraction carried" {
+  data a = mut Account(100000, 0, 500, 0) // $1,000 at 5%
+  for _ in 30 { accrue(a) }
+  // 1000 * 5% * 30 / 365 = $4.1096
+  assert credit(a) == 410
+  assert a.balance == 100410
+  assert a.accrued == 3500000 // 0.96 of a cent, kept
+  // Nothing new accrued: nothing to credit yet.
+  assert credit(a) == 0
+  accrue(a)
+  assert credit(a) == 14     // the carried 0.96 and a day's 13.75
+}
+
+test "simple interest for a year is exact" {
+  data a = mut Account(100000, 0, 500, 0)
+  year_once(a)
+  assert a.balance == 105000 && a.accrued == 0
+}
+
+test "crediting monthly compounds" {
+  data a = mut Account(100000, 0, 500, 0)
+  year_monthly(a)
+  // A little more than simple interest: about 5.12%.
+  assert a.balance > 105000 && a.balance < 105130
+  assert a.credited == a.balance - 100000
+  assert apy_bp(500) == 512
+  assert apy_bp(0) == 0
+  assert apy_bp(1200) == 1268
+}
+
+test "no fraction of a cent is lost over many months" {
+  // 7 cents at 1% earns 0.0019 cents a day: no month credits a cent, but the
+  // accrual adds up.
+  data a = mut Account(7, 0, 100, 0)
+  for _ in 20 { year_monthly(a) }
+  // 20 years of 0.07 cents a year is 1.4 cents: one credited, 0.4 still accrued.
+  assert a.credited == 1
+  assert a.accrued > 0 && a.accrued < day_units
+}
+
+test "deposits and withdrawals" {
+  data a = mut Account(0, 0, 400, 0)
+  deposit(a, 50000)
+  assert !withdraw(a, 50001)
+  assert withdraw(a, 20000)
+  assert a.balance == 30000
+  for _ in 10 { accrue(a) }
+  deposit(a, 70000)
+  for _ in 20 { accrue(a) }
+  // 300 * 4% * 10 / 365 + 1000 * 4% * 20 / 365 = 0.3288 + 2.1918
+  assert credit(a) == 252
+  assert withdraw(a, a.balance)
+  assert a.balance == 0
+}

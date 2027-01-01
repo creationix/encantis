@@ -1,0 +1,142 @@
+// Debouncing and throttling: two ways to run an action at most so often
+// while the events that ask for it come in bursts (keys typed, a window
+// resized, a file saved over and over).
+//
+// A debounce runs the action once the events have stopped for `quiet`
+// ticks, and, with `longest` set, at least every `longest` ticks during a
+// burst that doesn't stop, so a steady stream isn't put off for ever. A
+// throttle runs it at once on the first event and then at most every
+// `interval` ticks, with one more run at the end for events it held back.
+//
+// Each is a small struct held in registers: a function takes the state and
+// the time and gives back the new state beside whether to run now.
+
+type Debounce = (quiet: u32, longest: u32, due: u32, first: u32, pending: bool)
+
+func debounce(quiet: u32, longest: u32) -> Debounce => Debounce(quiet, longest, 0, 0, false)
+
+// An event at `now` puts the run off to `quiet` ticks from now.
+func bounce(d: Debounce, now: u32) -> Debounce {
+  let first = if d.pending { d.first } else { now }
+  return Debounce(d.quiet, d.longest, now + d.quiet, first, true)
+}
+
+// Whether to run at `now`.
+func settle(d: Debounce, now: u32) -> (next: Debounce, run: bool) {
+  next = d
+  run = false
+  return when !d.pending
+  let limit = if d.longest > 0 { min(d.due, d.first + d.longest) } else { d.due }
+  if now >= limit {
+    next.pending = false
+    run = true
+  }
+}
+
+type Throttle = (interval: u32, last: u32, ran: bool, held: bool)
+
+func throttle(interval: u32) -> Throttle => Throttle(interval, 0, false, false)
+
+// An event at `now`: runs at once if the interval since the last run has
+// passed, and otherwise is held for the trailing run.
+func hit(t: Throttle, now: u32) -> (next: Throttle, run: bool) {
+  next = t
+  run = !t.ran || now - t.last >= t.interval
+  if run {
+    next.last = now
+    next.ran = true
+    next.held = false
+  } else {
+    next.held = true
+  }
+}
+
+// The trailing run: whether a held event runs at `now`.
+func trail(t: Throttle, now: u32) -> (next: Throttle, run: bool) {
+  next = t
+  run = t.held && now - t.last >= t.interval
+  if run {
+    next.last = now
+    next.held = false
+  }
+}
+
+// Plays events (a 1 at each tick with one) through a debounce and gives the
+// ticks it ran at.
+func play_debounce(d: Debounce, events: []u8, runs: []mut u32) -> (count: u32) {
+  count = 0
+  for now, e in events {
+    if e != 0 { d = d.bounce(now) }
+    let (next:, run:) = d.settle(now)
+    d = next
+    if run {
+      if let slot = &runs[count] { slot.* = now }
+      count += 1
+    }
+  }
+}
+
+func play_throttle(t: Throttle, events: []u8, runs: []mut u32) -> (count: u32) {
+  count = 0
+  for now, e in events {
+    let run = false
+    if e != 0 {
+      (t, run) = t.hit(now)
+    } else {
+      (t, run) = t.trail(now)
+    }
+    if run {
+      if let slot = &runs[count] { slot.* = now }
+      count += 1
+    }
+  }
+}
+
+test "a burst is debounced to one run, after the quiet" {
+  data runs = mut [0:u32; 4]
+  let n = play_debounce(debounce(3, 0), "\x01\x01\x01\x00\x01\x00\x00\x00\x00\x00", runs)
+  assert n == 1 && runs[0] == 7                // the last event at 4, quiet to 7
+}
+
+test "two bursts far apart run twice" {
+  data runs = mut [0:u32; 4]
+  let n = play_debounce(debounce(2, 0), "\x01\x01\x00\x00\x00\x00\x01\x00\x00\x00", runs)
+  assert n == 2 && runs[0] == 3 && runs[1] == 8
+}
+
+test "a steady stream still runs every `longest` ticks" {
+  data events = mut [1:u8; 20]
+  data runs = mut [0:u32; 8]
+  assert play_debounce(debounce(3, 0), events, runs) == 0      // never quiet
+  let n = play_debounce(debounce(3, 5), events, runs)
+  assert n == 3
+  assert runs[0] == 5 && runs[1] == 11 && runs[2] == 17
+}
+
+test "a throttle runs at once, then at most every interval, then trails" {
+  data events = mut [1:u8; 10]
+  data runs = mut [0:u32; 8]
+  let n = play_throttle(throttle(4), events, runs)
+  assert n == 3
+  assert runs[0] == 0 && runs[1] == 4 && runs[2] == 8
+  // Events up to 5, then quiet: the held event at 5 runs at 8.
+  let m = play_throttle(throttle(4), "\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00", runs)
+  assert m == 3 && runs[2] == 8
+}
+
+test "a lone event runs once, with nothing to trail" {
+  data runs = mut [0:u32; 4]
+  let n = play_throttle(throttle(5), "\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00", runs)
+  assert n == 1 && runs[0] == 2
+}
+
+test "the state is plain values" {
+  let d = debounce(10, 0).bounce(5)
+  assert d.due == 15 && d.first == 5 && d.pending
+  assert !d.settle(14).run && d.settle(15).run
+  assert !d.settle(15).next.pending
+  let t = throttle(3)
+  let (next:, run:) = t.hit(100)
+  assert run && next.last == 100
+  assert !next.hit(101).run && next.hit(101).next.held
+}

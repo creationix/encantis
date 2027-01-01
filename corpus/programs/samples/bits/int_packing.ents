@@ -1,0 +1,179 @@
+// Three ways to store integers in fewer bytes than their type takes, each a
+// matter of bits:
+//
+// - zigzag: a signed number to an unsigned one whose size follows the
+//   magnitude, so -1 is 1 and not 0xffffffff (protobuf's sint);
+// - LEB128 varints: 7 bits to a byte, the top bit saying more follow
+//   (protobuf, wasm itself);
+// - frame-of-reference bit packing: a block of numbers stored as their
+//   differences from the smallest, each in just the bits the largest
+//   difference needs (Parquet, Lucene). The width is found by or-ing the
+//   differences together and counting leading zeros.
+
+// Zigzag: 0, -1, 1, -2, 2 ... become 0, 1, 2, 3, 4 ...
+func zigzag(n: i64) -> u64 => (n << 1) as u64 ^ (n >> 63) as u64
+
+func unzigzag(z: u64) -> i64 => (z >> 1) as i64 ^ -((z & 1) as i64)
+
+// The bytes LEB128 takes for x: one per 7 bits it needs, and at least one.
+func varint_size(x: u64) -> u32 => (64 - clz(x | 1) + 6) / 7
+
+// Writes x as a varint at the start of out. Gives the bytes written, or
+// none when out is too short.
+func put_varint(out: []mut u8, x: u64) -> ?[]mut u8 {
+  if let bytes = out[..varint_size(x)] {
+    for &b in bytes {
+      let more: u8 = if x > 0x7f { 0x80 } else { 0 }
+      b.* = (x & 0x7f) to u8 | more
+      x >>= 7
+    }
+    return bytes
+  }
+  return none
+}
+
+// The varint at the start of bytes, and how many bytes it took: 0 bytes
+// when it is cut short or longer than ten bytes, which no u64 needs.
+func get_varint(bytes: []u8) -> (value: u64, used: u32) {
+  value = 0
+  for i, b in bytes {
+    return (0, 0) when i >= 10
+    value |= ((b & 0x7f) as u64) << (7 * i)
+    return (value, i + 1) when b & 0x80 == 0
+  }
+  return (0, 0)
+}
+
+// The bits needed to hold every value of xs less base.
+func width_needed(xs: []u32, base: u32) -> u32 {
+  let all: u32 = 0
+  for x in xs {
+    all |= x - base
+  }
+  return 32 - clz(all)
+}
+
+type Block = (base: u32, width: u32, count: u32)
+
+// Packs xs as differences from their smallest into words, width bits each,
+// low bits first; a difference may run across two words. Gives the header
+// the unpacker needs, and the words used.
+func pack(xs: []u32, words: []mut u32) -> (block: Block, used: u32) {
+  let base = xs[0] ?? 0
+  for x in xs {
+    base = min(base, x)
+  }
+  let width = width_needed(xs, base)
+  block = Block(base, width, xs.len)
+  used = (xs.len * width + 31) / 32
+  assert used <= words.len
+  words[..used] = 0
+  let p = words.ptr
+  let bit: u32 = 0
+  for x in xs {
+    let d = (x - base) as u64 << (bit % 32)
+    p[bit / 32] |= d to u32
+    if bit % 32 + width > 32 {
+      p[bit / 32 + 1] |= (d >> 32) to u32
+    }
+    bit += width
+  }
+}
+
+// The i-th number of a packed block.
+func unpack_one(words: []u32, block: Block, i: u32) -> u32 {
+  return block.base when block.width == 0
+  let bit = i * block.width
+  let lo = (words[bit / 32] ?? 0) as u64
+  let hi = (words[bit / 32 + 1] ?? 0) as u64
+  let both = (hi << 32 | lo) >> (bit % 32)
+  return block.base + (both to u32 & (~0:u32 >> (32 - block.width)))
+}
+
+test "integer packing" {
+  test "zigzag" {
+    assert zigzag(0) == 0 && zigzag(-1) == 1 && zigzag(1) == 2 && zigzag(-2) == 3
+    assert zigzag(2147483647) == 4294967294
+    assert zigzag(-9223372036854775808) == 0xffffffffffffffff
+    data ns = [0:i64, 1, -1, 63, -64, 64, 1000000, -1000000, 9223372036854775807, -9223372036854775808]
+    for n in ns {
+      assert unzigzag(zigzag(n)) == n
+    }
+  }
+
+  test "varint sizes" {
+    assert varint_size(0) == 1
+    assert varint_size(127) == 1
+    assert varint_size(128) == 2
+    assert varint_size(16383) == 2
+    assert varint_size(16384) == 3
+    assert varint_size(0xffffffff) == 5
+    assert varint_size(0xffffffffffffffff) == 10
+  }
+
+  test "varints, written and read" {
+    data buf = mut [0:u8; 10]
+    let one = put_varint(buf, 300) ?? buf[..0]
+    assert one.len == 2 && buf[0] == 0xac && buf[1] == 0x02
+    assert get_varint(one).value == 300
+    data values = [0:u64, 1, 127, 128, 255, 624485, 0xffffffff, 0x123456789abcdef0, 0xffffffffffffffff]
+    for v in values {
+      let bytes = put_varint(buf, v) ?? buf[..0]
+      assert bytes.len == varint_size(v)
+      let (got, used) = get_varint(bytes)
+      assert got == v && used == bytes.len
+    }
+  }
+
+  test "varints that don't fit or don't end" {
+    data short = mut [0:u8; 2]
+    assert put_varint(short, 1:u64 << 20) == none
+    assert get_varint(&[0x80, 0x80]).used == 0
+    assert get_varint(&[]).used == 0
+    assert get_varint(&[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]).used == 0
+    // Bytes after the end are left for the next one.
+    assert get_varint(&[0x05, 0x06]).used == 1
+  }
+
+  test "signed numbers through zigzag and varints" {
+    data buf = mut [0:u8; 10]
+    assert (put_varint(buf, zigzag(-1)) ?? buf[..0]).len == 1
+    assert (put_varint(buf, zigzag(-64)) ?? buf[..0]).len == 1
+    assert (put_varint(buf, zigzag(-65)) ?? buf[..0]).len == 2
+    assert unzigzag(get_varint(buf).value) == -65
+  }
+
+  test "packed blocks" {
+    data words = mut [0:u32; 16]
+    data xs = [1000:u32, 1003, 1001, 1017, 1000, 1030, 1002, 1031, 1009, 1010]
+    let (block, used) = pack(xs, words)
+    assert block.base == 1000 && block.width == 5 && block.count == 10
+    assert used == 2                       // 50 bits
+    for i, x in xs {
+      assert unpack_one(words, block, i) == x
+    }
+  }
+
+  test "widths from 0 to 32 bits, across word boundaries" {
+    data words = mut [0:u32; 40]
+    data same = [7:u32, 7, 7]
+    let (flat, none_used) = pack(same, words)
+    assert flat.width == 0 && none_used == 0
+    assert unpack_one(words, flat, 2) == 7
+    data wide = [0:u32, 0xffffffff, 0x80000000, 1]
+    let (block, used) = pack(wide, words)
+    assert block.width == 32 && used == 4
+    for i, x in wide {
+      assert unpack_one(words, block, i) == x
+    }
+    data odd = mut [0:u32; 33]
+    for i in 33 {
+      odd[i] = i * 0x0f0f0f0 % 0x1fffffff
+    }
+    let (b29, _) = pack(odd, words)
+    assert b29.width <= 29
+    for i, x in odd {
+      assert unpack_one(words, b29, i) == x
+    }
+  }
+}

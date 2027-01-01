@@ -1,0 +1,119 @@
+// Differences between dates in years, months and days, as people count
+// them: ages, tenancies, "2 years, 3 months and 4 days".
+//
+// Months have no fixed length, so this arithmetic is not exact the way days
+// are. One month after 31 January is the last day of February, not 3 March:
+// adding months keeps the day of the month where it can, and clamps it to
+// the month's last day where it can't. The difference is then the largest
+// number of whole months that can be added to the earlier date without
+// passing the later one, and the days left over.
+//
+// Someone born on 29 February turns a year older on 28 February of a common
+// year here, as clamping gives; some laws say 1 March instead.
+
+type Date = (year: i32, month: u32, day: u32)
+type Span = (years: u32, months: u32, days: u32)
+
+data month_days = [31:u32, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+func is_leap(year: i32) -> bool => year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+
+export func days_in_month(year: i32, month: u32) -> u32 {
+  return 29 when month == 2 && is_leap(year)
+  return month_days[month - 1] ?? 0
+}
+
+// Months since the start of year 0, the month of January 0 being 0
+func month_index(d: Date) -> i64 => d.year as i64 * 12 + d.month - 1
+
+// Days since 1970-01-01 (Hinnant's days_from_civil)
+func day_number(d: Date) -> i64 {
+  let y: i64 = if d.month <= 2 { d.year - 1 } else { d.year }
+  let era = if y >= 0 { y / 400 } else { (y - 399) / 400 }
+  let year_of_era = y - era * 400
+  let m: i64 = d.month
+  let day_of_year = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d.day - 1
+  return era * 146097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year - 719468
+}
+
+func before(a: Date, b: Date) -> bool =>
+  a.year < b.year || a.year == b.year && (a.month < b.month || a.month == b.month && a.day < b.day)
+
+// n months after d (before it for a negative n), the day clamped to the
+// length of the month it lands in
+export func add_months(d: Date, n: i64) -> Date {
+  let index = month_index(d) + n
+  let r = index % 12
+  let month0 = if r < 0 { r + 12 } else { r }
+  let year = ((index - month0) / 12) to i32
+  let month = (month0 + 1) to u32
+  return Date(year, month, min(d.day, days_in_month(year, month)))
+}
+
+export func add_years(d: Date, n: i32) -> Date => add_months(d, n as i64 * 12)
+
+// The span from a to b, with a not after b: whole years, whole months, and
+// the days that are left
+export func span_between(a: Date, b: Date) -> Span {
+  assert !before(b, a)
+  // A first guess from the months, one too many when b's day is earlier
+  let months = month_index(b) - month_index(a)
+  if before(b, add_months(a, months)) { months -= 1 }
+  let days = day_number(b) - day_number(add_months(a, months))
+  return Span((months / 12) to u32, (months % 12) to u32, days to u32)
+}
+
+// Age in whole years on a day, for someone born on birth
+export func age_on(birth: Date, on: Date) -> u32 => span_between(birth, on).years
+
+func is(d: Date, year: i32, month: u32, day: u32) -> bool => d.year == year && d.month == month && d.day == day
+func spans(s: Span, years: u32, months: u32, days: u32) -> bool => s.years == years && s.months == months && s.days == days
+
+test "adding months clamps the day" {
+  assert is(add_months(Date(2026, 1, 31), 1), 2026, 2, 28)
+  assert is(add_months(Date(2024, 1, 31), 1), 2024, 2, 29)
+  assert is(add_months(Date(2026, 1, 31), 2), 2026, 3, 31)
+  assert is(add_months(Date(2026, 3, 31), -1), 2026, 2, 28)
+  assert is(add_months(Date(2026, 12, 15), 1), 2027, 1, 15)
+  assert is(add_months(Date(2026, 1, 15), -13), 2024, 12, 15)
+  assert is(add_months(Date(2026, 5, 31), 0), 2026, 5, 31)
+  assert is(add_years(Date(2024, 2, 29), 1), 2025, 2, 28)
+  assert is(add_years(Date(2024, 2, 29), 4), 2028, 2, 29)
+  assert is(add_months(Date(0, 1, 1), -1), -1, 12, 1)
+}
+
+test "spans between dates" {
+  assert spans(span_between(Date(2026, 12, 31), Date(2026, 12, 31)), 0, 0, 0)
+  assert spans(span_between(Date(2024, 9, 14), Date(2026, 12, 31)), 2, 3, 17)
+  assert spans(span_between(Date(2026, 1, 31), Date(2026, 2, 28)), 0, 1, 0)
+  assert spans(span_between(Date(2026, 1, 31), Date(2026, 3, 1)), 0, 1, 1)
+  assert spans(span_between(Date(2026, 1, 30), Date(2026, 3, 1)), 0, 1, 1)
+  assert spans(span_between(Date(2026, 3, 15), Date(2026, 4, 14)), 0, 0, 30)
+  assert spans(span_between(Date(1969, 7, 20), Date(2026, 12, 31)), 57, 5, 11)
+}
+
+test "ages" {
+  let born = Date(1990, 6, 15)
+  assert age_on(born, Date(2026, 6, 14)) == 35
+  assert age_on(born, Date(2026, 6, 15)) == 36
+  assert age_on(born, born) == 0
+  let leapling = Date(2004, 2, 29)
+  assert age_on(leapling, Date(2026, 2, 27)) == 21
+  assert age_on(leapling, Date(2026, 2, 28)) == 22
+  assert age_on(leapling, Date(2028, 2, 28)) == 23
+  assert age_on(leapling, Date(2028, 2, 29)) == 24
+}
+
+test "a span added back to its start gives its end" {
+  let a = Date(2019, 1, 31)
+  for k in 900 {
+    let b = Date(2019 + (k / 360) as i32, k / 30 % 12 + 1, k % 28 + 1)
+    continue when before(b, a)
+    let s = span_between(a, b)
+    let whole = add_months(a, s.years as i64 * 12 + s.months)
+    assert day_number(whole) + s.days == day_number(b)
+    assert s.months < 12
+    // and a whole month more would pass b
+    assert before(b, add_months(a, s.years as i64 * 12 + s.months + 1))
+  }
+}

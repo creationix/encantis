@@ -1,0 +1,195 @@
+// Ordered dithering: grey levels on a display that has fewer of them, by
+// comparing each pixel with a threshold that varies over a small tile.
+//
+// The thresholds are the Bayer matrix, which spreads them so that every
+// level lights its pixels as evenly as a grid allows. Its value at (x, y) is
+// built two bits at a time from the low bits of x and y up: each 2 × 2 step
+// orders its corners 0, 2 / 3, 1, so neighbours are always far apart in
+// the order. A tile n pixels a side has n² thresholds, and n² + 1 levels of
+// grey.
+//
+// The tile is computed once, into memory, and the dithering functions take
+// it as a `*[n][n]u8`: n comes from its type, and a pixel's threshold is
+// tile[y % n][x % n], one load with no check.
+//
+// Unlike error diffusion, each pixel is decided alone: a dithered animation
+// doesn't shimmer, and a row can be dithered without the one above it.
+
+// The Bayer threshold at (x, y) in a tile 2^bits wide, 0 to 4^bits - 1.
+export func bayer(bits: u32, x: u32, y: u32) -> (v: u32) {
+  v = 0
+  for k in bits {
+    let (xk, yk) = ((x >> k) & 1, (y >> k) & 1)
+    // The lowest bits pick the coarsest quadrant: they are worth the most.
+    v |= ((xk ^ yk) << 1 | yk) << (2 * (bits - 1 - k))
+  }
+}
+
+// Fills a tile with the Bayer matrix of its size, which is a power of two
+// up to 16, so that every threshold fits a byte.
+export func make_tile(comptime n: u32, tile: *mut [n][n]u8) {
+  assert n <= 16 && popcnt(n) == 1
+  let bits = ctz(n)
+  for y, &row in tile {
+    for x, &t in row { t.* = bayer(bits, x, y) as u8 }
+  }
+}
+
+// Whether a pixel of grey p (0 to 255) is lit at threshold t of a tile of
+// n · n: p / 255 > (t + ½) / n², in integers.
+func lit(comptime n: u32, p: u32, t: u32) -> bool => p * (n * n * 2) > (2 * t + 1) * 255
+
+// Dithers to one bit a pixel, packed eight pixels to a byte with the
+// leftmost in the top bit, as monochrome displays and PBM files want them.
+export func dither_1bit(comptime n: u32, comptime w: u32, comptime h: u32, tile: *[n][n]u8, src: *[h][w]u8, dst: *mut [h][(w + 7) / 8]u8) {
+  for y, &row in src {
+    let thresholds = &tile[y % n]
+    let out = &dst[y]
+    out[..] = 0
+    for x, p in row {
+      if lit(n, p, thresholds[x % n]) {
+        out[x / 8] |= 0x80:u8 >> (x % 8)
+      }
+    }
+  }
+}
+
+// Reduces each pixel to one of `levels` greys, spread evenly from 0 to 255,
+// dithering between the two nearest: posterizing without banding.
+export func dither_levels(comptime n: u32, comptime w: u32, comptime h: u32, tile: *[n][n]u8, img: *mut [h][w]u8, levels: u32) {
+  assert levels >= 2 && levels <= 256
+  let steps = levels - 1
+  for y, &row in img {
+    let thresholds = &tile[y % n]
+    for x, &p in row {
+      let q = p.* *steps
+      // the level below, and the one above for the share of pixels that
+      // the remainder says
+      let level = q / 255 + if lit(n, q % 255, thresholds[x % n]) { 1 } else { 0 }
+      p.* = ((level * 255 + steps / 2) / steps) as u8
+    }
+  }
+}
+
+test "ordered dithering" {
+  data tile2 = mut [[0:u8; 2]; 2]
+  data tile4 = mut [[0:u8; 4]; 4]
+  data tile8 = mut [[0:u8; 8]; 8]
+  func setup() {
+    make_tile(tile2)
+    make_tile(tile4)
+    make_tile(tile8)
+  }
+
+  data grey = mut [[0:u8; 16]; 8]
+  data mono = mut [[0:u8; 2]; 8]
+
+  func lit_count() -> (n: u32) {
+    n = 0
+    for &row in mono {
+      for b in row { n += popcnt(b) }
+    }
+  }
+
+  test "the 2 × 2 and 4 × 4 matrices" {
+    setup()
+    assert tile2[0][0] == 0 && tile2[0][1] == 2 && tile2[1][0] == 3 && tile2[1][1] == 1
+    data known = [
+      [0:u8, 8, 2, 10],
+      [12, 4, 14, 6],
+      [3, 11, 1, 9],
+      [15, 7, 13, 5],
+    ]
+    for y, &row in known {
+      for x, t in row {
+        assert tile4[y][x] == t
+      }
+    }
+  }
+
+  test "the 8 × 8 matrix has each threshold once, and tiles" {
+    setup()
+    data seen = mut [false; 64]
+    for y, &row in tile8 {
+      for x, t in row {
+        assert !seen[t % 64]
+        seen[t % 64] = true
+        assert t < 64
+        assert bayer(3, x + 8, y + 16) == t
+      }
+    }
+  }
+
+  test "black stays black, white stays white, and half grey is half lit" {
+    setup()
+    grey[..] = [0; 16]
+    dither_1bit(tile4, grey, mono)
+    assert lit_count() == 0
+    grey[..] = [255; 16]
+    dither_1bit(tile4, grey, mono)
+    assert lit_count() == 128
+    grey[..] = [128; 16]
+    dither_1bit(tile4, grey, mono)
+    assert lit_count() == 64
+    // a checkerboard, by the matrix's first step
+    assert mono[0][0] == 0b10101010 && mono[1][0] == 0b01010101
+  }
+
+  test "each of the 17 levels of a 4 × 4 tile lights its share" {
+    setup()
+    for k in 17 {
+      let v = (k * 255 + 8) / 16
+      grey[..] = [v as u8; 16]
+      dither_1bit(tile4, grey, mono)
+      assert lit_count() == k * 8      // k of every 16 pixels, over 128
+    }
+  }
+
+  test "a brighter grey never turns a pixel off" {
+    setup()
+    data darker = mut [[0:u8; 2]; 8]
+    grey[..] = [0; 16]
+    dither_1bit(tile8, grey, darker)
+    for v in 255 {
+      grey[..] = [(v + 1) as u8; 16]
+      dither_1bit(tile8, grey, mono)
+      for y, &row in mono {
+        for i, b in row {
+          assert darker[y][i] & ~b == 0
+        }
+      }
+      darker[..] = mono.*
+    }
+    assert lit_count() == 128
+  }
+
+  test "an odd width packs into whole bytes" {
+    setup()
+    data narrow = [[200:u8; 11]; 4]
+    data packed = mut [[0xff:u8; 2]; 4]
+    dither_1bit(tile2, narrow, packed)
+    for &row in packed {
+      assert row[1] & 0x1f == 0     // the five bits past the 11th pixel are clear
+    }
+  }
+
+  test "levels" {
+    setup()
+    for &row in grey {
+      for x, &p in row { p.* = (x * 16) as u8 }
+    }
+    dither_levels(tile4, grey, 4)
+    for &row in grey {
+      for p in row {
+        assert p == 0 || p == 85 || p == 170 || p == 255
+      }
+    }
+    // the levels themselves are kept exactly
+    grey[..] = [170; 16]
+    dither_levels(tile4, grey, 4)
+    assert grey[3][5] == 170
+    grey[..] = [77; 16]
+    dither_levels(tile4, grey, 256)
+    assert grey[0][0] == 77 && grey[7][15] == 77
+  }
+}

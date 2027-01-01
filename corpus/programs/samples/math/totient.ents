@@ -1,0 +1,177 @@
+// Multiplicative functions for every n below a limit, from one linear
+// sieve: the smallest prime factor, Euler's totient phi and the Möbius mu.
+// From the smallest factors any n factors in a few steps, which gives the
+// number and the sum of its divisors.
+//
+// The linear sieve (Gries and Misra) reaches each composite exactly once,
+// as i * p for p its smallest prime factor, and fills in phi and mu there
+// from i's values: multiplying by a prime p that divides i already
+// multiplies phi by p and makes mu 0; a new prime multiplies phi by p - 1
+// and flips mu's sign.
+
+def limit = 100000
+def max_primes = 9592                 // the number of primes below 10^5
+
+type N = u32#limit
+
+data spf = mut [0:u32; limit]         // smallest prime factor; 0 for 0 and 1
+data phi_of = mut [0:u32; limit]
+data mu_of = mut [0:i8; limit]
+data primes = mut [0:u32; max_primes]
+global prime_count: u32#(max_primes + 1) = 0
+
+func sieve() {
+  return when prime_count > 0
+  phi_of[1] = 1
+  mu_of[1] = 1
+  let count: u32#(max_primes + 1) = 0
+  for i in limit {
+    continue when i < 2
+    if spf[i] == 0 {
+      // Nothing smaller divided i: a prime.
+      spf[i] = i
+      phi_of[i] = i - 1
+      mu_of[i] = -1
+      assert count < max_primes
+      primes[count] = i
+      count = count + 1
+    }
+    for p in primes[..count] {
+      break when p > spf[i]
+      let j = i * p
+      break when j >= limit
+      spf[j] = p
+      if p == spf[i] {
+        phi_of[j] = phi_of[i] * p
+        mu_of[j] = 0
+      } else {
+        phi_of[j] = phi_of[i] * (p - 1)
+        mu_of[j] = -mu_of[i]
+      }
+    }
+  }
+  prime_count = count
+}
+
+func phi(n: N) -> u32 {
+  sieve()
+  return phi_of[n]
+}
+
+func mu(n: N) -> i32 {
+  sieve()
+  return mu_of[n]
+}
+
+// The number of divisors of n and their sum, from its factorization:
+// a prime power p^e contributes e + 1 divisors summing to 1 + p + ... + p^e.
+// Every number divides 0, so n must be above it.
+func divisors(n: N) -> (count: u32, sum: u64) {
+  assert n > 0
+  sieve()
+  count = 1
+  sum = 1
+  let m: u32 = n
+  while m > 1 {
+    let p = spf[m % limit]            // m divides n: the remainder is m itself
+    let e: u32 = 0
+    let power_sum: u64 = 1
+    let power: u64 = 1
+    while m % p == 0 {
+      m /= p
+      e += 1
+      power *= p
+      power_sum += power
+    }
+    count *= e + 1
+    sum *= power_sum
+  }
+}
+
+// The Mertens function: mu(1) + ... + mu(n).
+func mertens(n: N) -> (total: i32) {
+  sieve()
+  total = 0
+  for k in n + 1 {
+    total += mu_of[k]
+  }
+}
+
+// The sum of the proper divisors of n: those below n itself.
+func aliquot(n: N) -> u64 => divisors(n).sum - n
+
+func gcd(a: u32, b: u32) -> u32 {
+  while b != 0 { (a, b) = (b, a % b) }
+  return a
+}
+
+test "the first values" {
+  for n, want in &[0:u32, 1, 1, 2, 2, 4, 2, 6, 4, 6, 4] {
+    if n > 0 { assert phi(n) == want }
+  }
+  for n, want in &[0:i32, 1, -1, -1, 0, -1, 1, -1, 0, 0, 1] {
+    if n > 0 { assert mu(n) == want }
+  }
+  assert prime_count == max_primes
+  assert primes[max_primes - 1] == 99991
+}
+
+test "phi counts the numbers coprime to n" {
+  for n in 300 {
+    continue when n == 0
+    let count: u32 = 0
+    for k in n { if gcd(k + 1, n) == 1 { count += 1 } }
+    assert phi(n) == count
+  }
+}
+
+test "summing over divisors" {
+  // Gauss: the phis of the divisors of n add up to n; the mus to 0,
+  // except for n = 1.
+  for n in 2000 {
+    continue when n == 0
+    let phi_sum: u32 = 0
+    let mu_sum: i32 = 0
+    for d in n + 1 {
+      if d > 0 && n % d == 0 {
+        phi_sum += phi(d)
+        mu_sum += mu(d)
+      }
+    }
+    assert phi_sum == n
+    assert mu_sum == if n == 1 { 1 } else { 0 }
+  }
+}
+
+test "divisor counts and sums" {
+  let (c, s) = divisors(12)
+  assert c == 6 && s == 28
+  assert divisors(1).count == 1 && divisors(1).sum == 1
+  assert divisors(97).count == 2
+  assert divisors(83160).count == 128          // the most of any n below 10^5
+  assert divisors(65536).count == 17
+}
+
+test "perfect and amicable numbers" {
+  let perfect: u32 = 0
+  for n in limit {
+    if n > 1 && aliquot(n) == n { perfect += 1 }
+  }
+  assert perfect == 4                          // 6, 28, 496 and 8128
+  assert aliquot(220) == 284 && aliquot(284) == 220
+  // The sum of the amicable numbers below 10000 (Project Euler 21).
+  let total: u64 = 0
+  for n in 10000 {
+    continue when n < 2
+    let m = aliquot(n)
+    if m != n && m > 0 && m < limit && aliquot((m to u32) % limit) == n { total += n }
+  }
+  assert total == 31626
+}
+
+test "the Mertens function" {
+  assert mertens(1) == 1
+  assert mertens(10) == -1
+  assert mertens(100) == 1
+  assert mertens(1000) == 2
+}

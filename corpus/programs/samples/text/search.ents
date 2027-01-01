@@ -1,0 +1,154 @@
+// Finding a substring: a plain scan for short needles, and Boyer-Moore-
+// Horspool for a needle searched for again and again, which skips ahead by up
+// to its whole length at each mismatch. Both give byte offsets, and both work
+// on UTF-8 as they stand: a valid needle can only match at a codepoint's start.
+
+// Whether s holds needle at offset at.
+func matches_at(s: []u8, at: u32, needle: []u8) -> bool {
+  let part = if let p = s[at..at + needle.len] { p } else { return false }
+  for i, c in needle {
+    return false when c != (part[i] ?? 0)
+  }
+  return true
+}
+
+// The offset of the first needle in s, or s.len when there is none. An empty
+// needle is found at 0.
+export func find(s: []u8, needle: []u8) -> u32 {
+  return s.len when needle.len > s.len
+  let first = needle[0] ?? 0
+  for at in s.len - needle.len + 1 {
+    // most offsets fail on their first byte: test it before the call
+    continue when (s[at] ?? 0) != first && needle.len > 0
+    return at when matches_at(s, at, needle)
+  }
+  return s.len
+}
+
+// The offset of the last needle in s, or s.len when there is none.
+export func find_last(s: []u8, needle: []u8) -> u32 {
+  return s.len when needle.len > s.len
+  let at = s.len - needle.len + 1
+  while at > 0 {
+    at -= 1
+    return at when matches_at(s, at, needle)
+  }
+  return s.len
+}
+
+export func contains(s: []u8, needle: []u8) -> bool => find(s, needle) < s.len || needle.len == 0
+
+// A needle made ready for Horspool's search: for each byte, how far the
+// needle may move on when that byte is under its last position. The table is
+// the caller's, so a Finder is three numbers in registers.
+type Finder = (needle: []u8, skip: *[256]u32)
+
+export func prepare(table: *mut [256]u32, needle: []u8) -> Finder {
+  // a byte not in the needle lets it move past entirely
+  table[..] = needle.len
+  // a byte in it moves the needle to line up its last place before the end
+  let n = needle.len
+  for i, c in needle {
+    if i + 1 < n { table[c] = n - 1 - i }
+  }
+  return Finder(needle, table)
+}
+
+// The offset of the first needle in s at or after from, or s.len.
+export func next(f: Finder, s: []u8, from: u32) -> u32 {
+  return s.len when from > s.len     // and at + n below can't wrap
+  let n = f.needle.len
+  return from when n == 0
+  let at = from
+  while at + n <= s.len {
+    // compare from the end, where the table's byte is
+    let last = s[at + n - 1] ?? 0
+    if last == (f.needle[n - 1] ?? 0) && matches_at(s, at, f.needle) {
+      return at
+    }
+    at += f.skip[last]
+  }
+  return s.len
+}
+
+// The number of needles in s that don't overlap.
+export func count(f: Finder, s: []u8) -> (found: u32) {
+  found = 0
+  return when f.needle.len == 0
+  let at = f.next(s, 0)
+  while at < s.len {
+    found += 1
+    at = f.next(s, at + f.needle.len)
+  }
+}
+
+test "a plain scan" {
+  assert find("hello world", "world") == 6
+  assert find("hello world", "o") == 4
+  assert find("hello world", "hello world") == 0
+  assert find("hello", "hello world") == 5
+  assert find("hello", "xyz") == 5
+  assert find("aaab", "aab") == 1
+  assert find("", "") == 0
+  assert find("abc", "") == 0
+  assert find("na\xC3\xAFve", "ï") == 2
+}
+
+test "from the end" {
+  assert find_last("abcabc", "abc") == 3
+  assert find_last("abcabc", "c") == 5
+  assert find_last("abcabc", "x") == 6
+  assert find_last("ab", "abc") == 2
+  assert find_last("abc", "") == 3
+}
+
+test "contains" {
+  assert contains("haystack", "st")
+  assert !contains("haystack", "ts")
+  assert contains("", "")
+  assert contains("a", "")
+  assert !contains("", "a")
+}
+
+test "horspool" {
+  data table = mut [0:u32; 256]
+
+  test "the table" {
+    let f = prepare(table, "abcab")
+    assert f.skip['a'] == 1 && f.skip['b'] == 3 && f.skip['c'] == 2
+    assert f.skip['z'] == 5
+  }
+
+  test "finds what the plain scan finds" {
+    let text = "the quick brown fox jumps over the lazy dog"
+    for word in &["the", "fox", "dog", "lazy dog", "cat", "o", "the quick brown fox jumps over the lazy dog!"] {
+      let f = prepare(table, word)
+      assert f.next(text, 0) == find(text, word)
+    }
+  }
+
+  test "from an offset" {
+    let f = prepare(table, "an")
+    let s = "banana bandana"
+    assert f.next(s, 0) == 1
+    assert f.next(s, 2) == 3
+    assert f.next(s, 4) == 8
+    assert f.next(s, 13) == s.len
+    assert f.next(s, 99) == s.len
+  }
+
+  test "counting, without overlaps" {
+    let f = prepare(table, "aa")
+    assert f.count("aaaa") == 2
+    assert f.count("aaa") == 1
+    assert f.count("") == 0
+    let g = prepare(table, "an")
+    assert g.count("banana bandana") == 4
+  }
+
+  test "an empty needle" {
+    let f = prepare(table, "")
+    assert f.next("abc", 1) == 1
+    assert f.count("abc") == 0
+  }
+}

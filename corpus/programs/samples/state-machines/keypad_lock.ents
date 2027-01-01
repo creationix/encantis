@@ -1,0 +1,189 @@
+// The controller of a door's keypad lock. Four digits and Enter open it for
+// a few seconds; three wrong codes in a row shut the keypad for a minute.
+// While the door is open, * starts setting a new code, which must be typed
+// twice, the same both times, before it replaces the old one.
+//
+// The digits typed so far live in memory, counted by a ranged integer: the
+// count is a u32#(digits + 1), so storing the next digit needs one
+// comparison with `digits` and then no bounds check at all.
+
+def digits = 4
+def open_ms = 5000:u64
+def lockout_ms = 60000:u64
+def tries = 3
+
+enum Mode {
+  Locked
+  Open(until: u64)
+  Shut(until: u64)      // too many wrong codes: every key is ignored
+  NewCode               // typing the new code the first time
+  Confirm               // and the second
+}
+
+enum Key { Digit(u8), Enter, Clear, Star }
+
+enum Signal { Click, Unlocked, Wrong, Shutdown, Ignored, Saved, Mismatch, Relocked }
+
+type Lock = (mode: Mode, typed: u32#(digits + 1), wrong: u32)
+
+data lock: *mut Lock = mut (Locked, 0, 0)
+data code = mut [1:u8, 2, 3, 4]
+data typed = mut [0:u8; digits]
+data first_try = mut [0:u8; digits]
+
+// Whether the digits typed are exactly those of `want`.
+func matches(want: *[digits]u8) -> bool {
+  return false when lock.typed != digits
+  for i, d in typed {
+    return false when d != want[i]
+  }
+  return true
+}
+
+// Lets time pass: an open door locks itself again, a shut keypad opens.
+export func expire(now: u64) -> Signal {
+  let mode = lock.mode
+  if let Open(until) = mode {
+    if now >= until {
+      lock.mode = Locked
+      return Relocked
+    }
+  } elif let Shut(until) = mode {
+    if now >= until { lock.mode = Locked }
+  }
+  return Ignored
+}
+
+func forget() {
+  lock.typed = 0
+}
+
+// Enter: what the typed digits do depends on the mode. They are forgotten
+// whatever they did.
+func enter(now: u64) -> Signal {
+  let mode = lock.mode
+  defer forget()
+  if let Locked = mode {
+    if matches(code) {
+      lock.wrong = 0
+      lock.mode = Open(now + open_ms)
+      return Unlocked
+    }
+    lock.wrong += 1
+    if lock.wrong >= tries {
+      lock.wrong = 0
+      lock.mode = Shut(now + lockout_ms)
+      return Shutdown
+    }
+    return Wrong
+  } elif let NewCode = mode {
+    return Wrong when lock.typed != digits
+    first_try[..] = typed
+    lock.mode = Confirm
+    return Click
+  } elif let Confirm = mode {
+    if matches(first_try) {
+      code[..] = first_try
+      lock.mode = Locked
+      return Saved
+    }
+    lock.mode = Locked
+    return Mismatch
+  }
+  return Ignored
+}
+
+// One key, pressed at the time `now`, in ms.
+export func press(key: Key, now: u64) -> Signal {
+  expire(now)
+  let mode = lock.mode
+  if let Shut = mode { return Ignored }
+  if let Digit(d) = key {
+    if let Open = mode { return Ignored }
+    let n = lock.typed
+    return Ignored when n >= digits || d > 9
+    typed[n] = d
+    lock.typed = n + 1
+    return Click
+  } elif let Enter = key {
+    return enter(now)
+  } elif let Clear = key {
+    forget()
+    return Click
+  } elif let Star = key {
+    if let Open = mode {
+      forget()
+      lock.mode = NewCode
+      return Click
+    }
+  }
+  return Ignored
+}
+
+test "the keypad lock" {
+  // Types the digits of `keys` and presses Enter, all at `now`.
+  func try_code(keys: []u8, now: u64) -> Signal {
+    for c in keys { press(Digit(c - '0'), now) }
+    return press(Enter, now)
+  }
+
+  test "the right code opens it, and it locks itself again" {
+    assert try_code("1234", 0) == Unlocked
+    assert if let Open(until) = lock.mode { until == 5000 } else { false }
+    assert press(Digit(1), 100) == Ignored
+    assert expire(4999) == Ignored
+    assert expire(5000) == Relocked
+    assert if let Locked = lock.mode { true } else { false }
+  }
+
+  test "a wrong code, a short one, and a cleared one" {
+    assert try_code("4321", 0) == Wrong
+    assert try_code("123", 0) == Wrong
+    press(Digit(9), 0)
+    assert press(Clear, 0) == Click
+    assert try_code("1234", 0) == Unlocked
+    assert lock.wrong == 0
+    expire(10000)
+  }
+
+  test "a fifth digit and a digit past 9 are ignored" {
+    for c in "1234" { press(Digit(c - '0'), 0) }
+    assert press(Digit(5), 0) == Ignored
+    assert press(Digit(10), 0) == Ignored
+    assert press(Enter, 0) == Unlocked
+    expire(10000)
+  }
+
+  test "three wrong codes shut the keypad for a minute" {
+    assert try_code("0000", 20000) == Wrong
+    assert try_code("0000", 20000) == Wrong
+    assert try_code("0000", 20000) == Shutdown
+    assert try_code("1234", 50000) == Ignored
+    assert try_code("1234", 80000) == Unlocked
+    expire(90000)
+  }
+
+  test "a new code, typed twice" {
+    assert try_code("1234", 100000) == Unlocked
+    assert press(Star, 100000) == Click
+    assert try_code("777", 100000) == Wrong
+    assert try_code("7777", 100000) == Click
+    assert try_code("7777", 100000) == Saved
+    assert try_code("1234", 100000) == Wrong
+    assert try_code("7777", 100000) == Unlocked
+  }
+
+  test "a new code typed differently the second time is not saved" {
+    assert press(Star, 100000) == Click
+    assert try_code("5555", 100000) == Click
+    assert try_code("5556", 100000) == Mismatch
+    assert try_code("7777", 100000) == Unlocked
+    assert code[0] == 7
+  }
+
+  test "star does nothing while locked" {
+    expire(200000)
+    assert press(Star, 200000) == Ignored
+    assert if let Locked = lock.mode { true } else { false }
+  }
+}

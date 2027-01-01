@@ -1,0 +1,200 @@
+// IPv4 addresses and CIDR blocks: "192.168.1.20", "10.0.0.0/8". The kind
+// of parsing an allow list or a firewall rule needs, so it is strict: four
+// decimal parts, each 0 to 255, with no leading zeros (inet_aton would read
+// "010" as octal 8, and a check that disagrees with the system about what
+// an address is can be walked around).
+
+// A block of addresses: those whose first `prefix` bits are network's
+type Cidr = (network: u32, prefix: u32#33)
+
+def bad = 0xFFFFFFFF:u32
+
+// One part of an address at the start of s: its value and how many digits
+// it took; bad where there is none, it is past 255, or has a leading zero
+func octet(s: []u8) -> (value: u32, len: u32) {
+  value = 0
+  len = 0
+  while let c = s[len] {
+    break when c < '0' || c > '9'
+    value = value * 10 + (c - '0')
+    len += 1
+    return (bad, 0) when value > 255 || len > 3
+  }
+  return (bad, 0) when len == 0 || len > 1 && (s[0] ?? 0) == '0'
+}
+
+// The address at the start of s, and how many bytes it took
+func address_prefix(s: []u8) -> (addr: u32, len: u32, ok: bool) {
+  addr = 0
+  len = 0
+  for k in 4 {
+    if k > 0 {
+      return (0, 0, false) when (s[len] ?? 0) != '.'
+      len += 1
+    }
+    let (value, n) = octet(s[len..] ?? "")
+    return (0, 0, false) when value == bad
+    addr = addr << 8 | value
+    len += n
+  }
+  ok = true
+}
+
+// An address, and nothing after it
+export func parse_address(s: []u8) -> (addr: u32, ok: bool) {
+  let (addr: a, len:, ok: good) = address_prefix(s)
+  return (a, good && len == s.len)
+}
+
+// The mask of a prefix length: its first bits set. A shift by 32 is a shift
+// by 0 in wasm, so /0 is its own case.
+export func mask(prefix: u32#33) -> u32 => if prefix == 0 { 0 } else { ~0:u32 << (32 - prefix) }
+
+// A block, "address/length". The address may have bits set past the
+// prefix ("10.1.2.3/8"), as people write a host and its network together;
+// they are cleared. A bare address is a block of one, /32.
+export func parse_cidr(s: []u8) -> (block: Cidr, ok: bool) {
+  block = Cidr(0, 0)
+  let (addr, len, good) = address_prefix(s)
+  return (block, false) when !good
+  let rest = s[len..] ?? ""
+  if rest.len == 0 {
+    return (Cidr(addr, 32), true)
+  }
+  return (block, false) when rest[0] != '/' || rest.len < 2 || rest.len > 3
+  let (value, n) = octet(rest[1..] ?? "")
+  return (block, false) when value > 32 || n + 1 != rest.len
+  return (Cidr(addr & mask(value), value), true)  // value is at most 32 here: a u32#33
+}
+
+// Whether addr is in the block
+export func contains(block: Cidr, addr: u32) -> bool => addr & mask(block.prefix) == block.network
+
+// How many addresses the block holds, 1 to 2^32
+export func size(block: Cidr) -> u64 => 1:u64 << (32 - block.prefix)
+
+// The blocks of RFC 6890 that are not the public internet
+type Special = (block: Cidr, name: []u8)
+
+data special = [
+  Special(Cidr(0x00000000, 8), "this network"),
+  Special(Cidr(0x0A000000, 8), "private"),
+  Special(Cidr(0x64400000, 10), "shared (carrier NAT)"),
+  Special(Cidr(0x7F000000, 8), "loopback"),
+  Special(Cidr(0xA9FE0000, 16), "link-local"),
+  Special(Cidr(0xAC100000, 12), "private"),
+  Special(Cidr(0xC0A80000, 16), "private"),
+  Special(Cidr(0xE0000000, 4), "multicast"),
+  Special(Cidr(0xF0000000, 4), "reserved"),
+]
+
+// What kind of address addr is: the name of the first special block that
+// holds it, or "public"
+export func kind(addr: u32) -> []u8 {
+  for &s in special {
+    return s.name when contains(s.block, addr)
+  }
+  return "public"
+}
+
+// Writes addr in dotted form in out and gives the part it filled
+export func format(addr: u32, out: *mut [15]u8) -> []u8 {
+  let n: u32 = 0
+  for k in 4 {
+    if k > 0 {
+      if let p = &out[n] { p.* = '.' }
+      n += 1
+    }
+    let part = addr >> (24 - 8 * k) & 255
+    let started = false
+    for d in &[100:u32, 10, 1] {
+      let digit = part / d % 10
+      if digit != 0 || started || d == 1 {
+        if let p = &out[n] { p.* = '0' + digit as u8 }
+        n += 1
+        started = true
+      }
+    }
+  }
+  return out[..n] ?? out
+}
+
+test "ipv4" {
+  data text = mut [0:u8; 15]
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  func ip(s: []u8) -> u32 {
+    let (addr, ok) = parse_address(s)
+    assert ok
+    return addr
+  }
+
+  func cidr(s: []u8) -> Cidr {
+    let (block, ok) = parse_cidr(s)
+    assert ok
+    return block
+  }
+
+  test "addresses" {
+    assert ip("0.0.0.0") == 0
+    assert ip("255.255.255.255") == 0xFFFFFFFF
+    assert ip("192.168.1.20") == 0xC0A80114
+    assert ip("10.0.0.1") == 0x0A000001
+  }
+
+  test "what isn't an address" {
+    for s in &["", "1.2.3", "1.2.3.4.5", "256.0.0.1", "1.2.3.-4", "01.2.3.4", "1..3.4", "1.2.3.4 ", " 1.2.3.4", "a.b.c.d", "1.2.3.0004", "4294967297"] {
+      assert !parse_address(s).ok
+    }
+  }
+
+  test "blocks" {
+    let ten = cidr("10.0.0.0/8")
+    assert ten.network == 0x0A000000 && ten.prefix == 8
+    assert contains(ten, ip("10.255.0.1"))
+    assert !contains(ten, ip("11.0.0.1"))
+    let host = cidr("10.1.2.3/8")
+    assert host.network == 0x0A000000
+    let one = cidr("8.8.8.8")
+    assert one.prefix == 32 && contains(one, ip("8.8.8.8")) && !contains(one, ip("8.8.8.9"))
+    let all = cidr("0.0.0.0/0")
+    assert contains(all, ip("203.0.113.9")) && size(all) == 0x100000000
+    assert size(cidr("192.168.0.0/24")) == 256
+    assert mask(0) == 0 && mask(1) == 0x80000000 && mask(32) == 0xFFFFFFFF
+  }
+
+  test "what isn't a block" {
+    for s in &["10.0.0.0/", "10.0.0.0/33", "10.0.0.0/08", "10.0.0.0/8/8", "10.0.0.0/x", "10.0.0/8", "/8"] {
+      assert !parse_cidr(s).ok
+    }
+  }
+
+  test "special blocks" {
+    assert same(kind(ip("10.20.30.40")), "private")
+    assert same(kind(ip("172.16.0.1")), "private")
+    assert same(kind(ip("172.32.0.1")), "public")
+    assert same(kind(ip("192.168.255.255")), "private")
+    assert same(kind(ip("127.0.0.1")), "loopback")
+    assert same(kind(ip("169.254.1.1")), "link-local")
+    assert same(kind(ip("100.64.0.1")), "shared (carrier NAT)")
+    assert same(kind(ip("224.0.0.251")), "multicast")
+    assert same(kind(ip("8.8.8.8")), "public")
+  }
+
+  test "written back" {
+    assert same(format(0, text), "0.0.0.0")
+    assert same(format(0xC0A80114, text), "192.168.1.20")
+    assert same(format(0xFFFFFFFF, text), "255.255.255.255")
+    assert same(format(0x0A00640A, text), "10.0.100.10")
+    for s in &["1.2.3.4", "100.10.1.0", "203.0.113.255"] {
+      assert same(format(ip(s), text), s)
+    }
+  }
+}

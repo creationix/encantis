@@ -1,0 +1,120 @@
+// The controller of a door with a keypad. Its state is an enum whose
+// variants carry what that state needs and nothing else: the digits typed
+// so far only while typing, a countdown only while open or locked out. A
+// transition is a pure function from a state and an event to the next
+// state, so every rule is in one place and is tested without a door.
+
+enum Event {
+  Digit(u8)       // 0 to 9
+  Enter
+  Tick            // a second passes
+  Shut            // the door is pushed closed
+}
+
+enum State {
+  Locked(strikes: u8)
+  Typing(code: u32, count: u8, strikes: u8)
+  Open(left: u16)
+  Lockout(left: u16)
+}
+
+def code_length = 4
+def max_strikes = 3
+def open_seconds = 5
+def lockout_seconds = 30
+
+type Lock = (secret: u32, state: State)
+
+func step(lock: Lock, e: Event) -> State {
+  let s = lock.state
+  if let Locked(strikes) = s {
+    if let Digit(d) = e { return Typing(d, 1, strikes) }
+    return s
+  } elif let Typing(code, count, strikes) = s {
+    if let Digit(d) = e {
+      return s when count == code_length        // extra digits are ignored
+      return Typing(code * 10 + d, count + 1, strikes)
+    } elif let Enter = e {
+      return Open(open_seconds) when count == code_length && code == lock.secret
+      return Lockout(lockout_seconds) when strikes + 1 >= max_strikes
+      return Locked(strikes + 1)
+    }
+    return s
+  } elif let Open(left) = s {
+    if let Tick = e {
+      return Locked(0) when left <= 1
+      return Open(left - 1)
+    }
+    if let Shut = e { return Locked(0) }
+    return s
+  } elif let Lockout(left) = s {
+    if let Tick = e {
+      return Locked(0) when left <= 1
+      return Lockout(left - 1)
+    }
+    return s                                   // the keypad is dead
+  }
+}
+
+// Feeds every event in turn, and gives the state they lead to.
+func run(lock: Lock, events: []Event) -> State {
+  for e in events {
+    lock.state = step(lock, e)
+  }
+  return lock.state
+}
+
+// Keys pressed as text: digits, '#' for Enter, '.' for a Tick, 's' for Shut.
+func press(lock: Lock, keys: []u8) -> State {
+  for k in keys {
+    let e = if k == '#' { Enter } elif k == '.' { Tick } elif k == 's' { Shut } else { Digit(k - '0') }
+    lock.state = step(lock, e)
+  }
+  return lock.state
+}
+
+func is_open(s: State) -> bool => if let Open = s { true } else { false }
+func strikes(s: State) -> u8 => if let Locked(n) = s { n } elif let Typing(strikes:) = s { strikes } else { 0 }
+func countdown(s: State) -> u16 => if let Open(left) = s { left } elif let Lockout(left) = s { left } else { 0 }
+
+test "the right code opens the door" {
+  let lock = Lock(1234, Locked(0))
+  assert is_open(press(lock, "1234#"))
+  let typed = press(lock, "12")
+  assert if let Typing(code, count, _) = typed { code == 12 && count == 2 } else { false }
+}
+
+test "the door closes after its time, or when shut" {
+  let lock = Lock(1234, Locked(0))
+  let s = press(lock, "1234#....")
+  assert is_open(s) && countdown(s) == 1
+  assert if let Locked = press(lock, "1234#.....") { true } else { false }
+  assert if let Locked = press(lock, "1234#s") { true } else { false }
+}
+
+test "wrong codes count strikes, and three lock the keypad out" {
+  let lock = Lock(1234, Locked(0))
+  assert strikes(press(lock, "1111#")) == 1
+  assert strikes(press(lock, "123#")) == 1     // too short is wrong too
+  assert strikes(press(lock, "1111#2")) == 1   // strikes are kept while typing
+  let out = press(lock, "1111#2222#3333#")
+  assert if let Lockout(left) = out { left == lockout_seconds } else { false }
+  // while locked out, even the right code does nothing
+  let still = run(Lock(1234, out), &[Digit(1), Digit(2), Digit(3), Digit(4), Enter, Tick])
+  assert countdown(still) == lockout_seconds - 1
+}
+
+test "a lockout ends, and a success clears the strikes" {
+  let lock = Lock(1234, Lockout(2))
+  assert if let Lockout(left) = step(lock, Tick) { left == 1 } else { false }
+  assert strikes(run(lock, &[Tick, Tick])) == 0
+  let after = press(Lock(1234, Locked(0)), "9999#1234#s")
+  assert if let Locked(n) = after { n == 0 } else { false }
+}
+
+test "extra digits are ignored, and Enter on nothing typed does nothing" {
+  let lock = Lock(1234, Locked(0))
+  assert is_open(press(lock, "123456#"))
+  assert strikes(press(lock, "#")) == 0
+  assert if let Locked = press(lock, ".s") { true } else { false }
+}

@@ -1,0 +1,151 @@
+// Hex dumps, as xxd prints them, and reading hex back into bytes.
+//
+//   00000000: 4865 6c6c 6f2c 2077 6f72 6c64 210a 0001  Hello, world!...
+//
+// Each line is the offset, sixteen bytes as hex in pairs, and the same bytes
+// as text, with a . for each byte that isn't printable ASCII. A short last
+// line is padded, so its text column lines up with the others.
+
+def per_line = 16
+
+// The length of one full line, with its \n: 10 for the offset and ": ", 40
+// for the hex (8 groups of 4 and a space after each), 1 more space, the 16
+// bytes as text and the newline
+def line_len = 10 + 40 + 1 + 16 + 1
+
+data hex = "0123456789abcdef"
+
+// The bytes a dump of n bytes takes.
+export func dump_len(n: u32) -> u32 {
+  let full = n / per_line
+  let left = n % per_line
+  return full * line_len + if left == 0 { 0 } else { 10 + 40 + 1 + left + 1 }
+}
+
+func printable(c: u8) -> bool => c >= 0x20 && c < 0x7F
+
+// One line of the dump: the bytes of row (at most 16) at offset, into line,
+// which is exactly as long as the line it holds.
+func dump_line(line: []mut u8, offset: u32, row: []u8) {
+  let p = line.ptr            // dump_len sized every line: each write is in it
+  for k in 8 {
+    p[k] = hex[(offset >> (28 - 4 * k)) & 15]
+  }
+  p[8] = ':'
+  p[9] = ' '
+  line[10..50] = ' '          // the hex columns, blank where row is short
+  for i, b in row {
+    // two digits each, a space after each pair of bytes
+    let at = 10 + i * 2 + i / 2
+    p[at] = hex[b >> 4]
+    p[at + 1] = hex[b & 15]
+  }
+  p[50] = ' '
+  for i, b in row {
+    p[51 + i] = if printable(b) { b } else { '.' }
+  }
+  p[51 + row.len] = '\n'
+}
+
+// The dump of bytes into out: its length, or 0 when out is too short.
+export func dump(bytes: []u8, out: []mut u8) -> u32 {
+  let n = dump_len(bytes.len)
+  return 0 when n > out.len
+  let at: u32 = 0
+  let offset: u32 = 0
+  while offset < bytes.len {
+    let row = bytes[offset..min(offset + per_line, bytes.len)] ?? ""
+    let size = 52 + row.len
+    dump_line(out[at..at + size] ?? [], offset, row)
+    at += size
+    offset += per_line
+  }
+  return n
+}
+
+func nibble(c: u8) -> u32 =>
+  if c >= '0' && c <= '9' { c - '0' }
+  elif c >= 'a' && c <= 'f' { 10 + (c - 'a') }
+  elif c >= 'A' && c <= 'F' { 10 + (c - 'A') }
+  else { 16 }
+
+// The bytes that hex digits in text write, into out, whitespace between
+// pairs allowed: the bytes written, or none when a character is neither,
+// a pair is split, or out is too short.
+export func from_hex(text: []u8, out: []mut u8) -> ?[]mut u8 {
+  let n: u32 = 0
+  let i: u32 = 0
+  while let c = text[i] {
+    if c == ' ' || c == '\n' || c == '\t' || c == '\r' {
+      i += 1
+      continue
+    }
+    let hi = nibble(c)
+    let lo = nibble(text[i + 1] ?? 0)
+    return none when hi > 15 || lo > 15
+    let p = if let p = &out[n] { p } else { return none }
+    p.* = (hi << 4 | lo) as u8
+    n += 1
+    i += 2
+  }
+  return out[..n]
+}
+
+test "hex dumps" {
+  data out = mut [0:u8; 512]
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  func dumped(bytes: []u8) -> []u8 => out[..dump(bytes, out)] ?? []
+
+  test "a full line" {
+    assert same(dumped("Hello, world!\n\x00\x01"),
+      "00000000: 4865 6c6c 6f2c 2077 6f72 6c64 210a 0001  Hello, world!...\n")
+  }
+
+  test "a short last line is padded" {
+    assert same(dumped("0123456789abcdefXYZ"),
+      "00000000: 3031 3233 3435 3637 3839 6162 6364 6566  0123456789abcdef
+00000010: 5859 5a                                  XYZ\n")
+    assert same(dumped("A"), "00000000: 41                                       A\n")
+  }
+
+  test "nothing" {
+    assert dump("", out) == 0
+    assert dump_len(0) == 0
+  }
+
+  test "lengths" {
+    assert dump_len(16) == line_len
+    assert dump_len(32) == 2 * line_len
+    assert dump_len(17) == line_len + 53
+    assert dump("0123456789abcdef", out[..line_len - 1]) == 0
+    assert dump("0123456789abcdef", out[..line_len]) == line_len
+  }
+
+  test "every byte value has a place" {
+    data all = mut [0:u8; 256]
+    for i in 256 { all[i] = i as u8 }
+    assert dump(all, out) == 0               // 16 lines of 68 don't fit in 512
+    data big = mut [0:u8; 1088]
+    assert dump(all, big) == 16 * line_len
+    assert same(big[..line_len] ?? [],
+      "00000000: 0001 0203 0405 0607 0809 0a0b 0c0d 0e0f  ................\n")
+  }
+
+  test "reading hex" {
+    assert same(from_hex("48 65 6c6c 6f", out) ?? "!", "Hello")
+    assert same(from_hex("", out) ?? "!", "")
+    assert same(from_hex("DEADbeef", out) ?? "!", x"deadbeef")
+    assert from_hex("4", out) == none            // half a pair
+    assert from_hex("4 8", out) == none          // a pair split by a space
+    assert from_hex("zz", out) == none
+    assert from_hex("414243", out[..2]) == none   // no room for the third
+  }
+}

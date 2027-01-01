@@ -1,0 +1,137 @@
+// PCG32: O'Neill's permuted congruential generator, pcg32_random_r of the
+// reference C library (XSH RR 64/32).
+//
+// A 64-bit LCG steps the state, and each 32-bit output is the old state
+// permuted: a xorshift folds the high bits down, and a rotation by the top
+// five bits scrambles the rest. The increment picks one of 2^63 streams, so
+// two generators with the same seed but different sequence numbers never
+// overlap.
+//
+// Because the state is an LCG, it can jump n steps ahead, or back, in
+// log2(n) multiplications: `advance`.
+
+def multiplier = 6364136223846793005:u64
+
+type Pcg32 = (state: u64, inc: u64)
+
+// pcg32_srandom_r: the stream is seq (made odd), and the state is the seed
+// folded in between two steps, so seed 0 is as good as any.
+func seeded(seed: u64, seq: u64) -> Pcg32 {
+  let g = Pcg32(0, (seq << 1) | 1)
+  g.state = g.state * multiplier + g.inc
+  g.state += seed
+  g.state = g.state * multiplier + g.inc
+  return g
+}
+
+// The next 32 bits, from the state before the step.
+func next(g: *mut Pcg32) -> u32 {
+  let old = g.state
+  g.state = old * multiplier + g.inc
+  let xorshifted = (((old >> 18) ^ old) >> 27) to u32
+  let rot = (old >> 59) to u32
+  return xorshifted >>> rot
+}
+
+// A number below bound, with no bias: outputs below 2^32 mod bound are
+// thrown away, so each of the bound values has as many outputs that reach
+// it. At most half are thrown away, when bound is just over 2^31. A bound
+// of 0 traps, as a remainder by 0 does.
+func below(g: *mut Pcg32, bound: u32) -> u32 {
+  let threshold = (0 - bound) % bound
+  loop {
+    let r = g.next()
+    return r % bound when r >= threshold
+  }
+}
+
+// Moves the state delta steps on, as pcg_advance_lcg_64 does: the LCG
+// s -> a*s + c applied n times is s -> A*s + C, and squaring (a, c) doubles
+// the steps, so the bits of delta pick the squarings to compose. Since the
+// state wraps at 2^64, going back n steps is going on 2^64 - n.
+func advance(g: *mut Pcg32, delta: u64) {
+  let (mult, plus) = (multiplier, g.inc)
+  let (acc_mult, acc_plus) = (1:u64, 0:u64)
+  while delta > 0 {
+    if delta & 1 != 0 {
+      acc_mult *= mult
+      acc_plus = acc_plus * mult + plus
+    }
+    plus = (mult + 1) * plus
+    mult *= mult
+    delta >>= 1
+  }
+  g.state = acc_mult * g.state + acc_plus
+}
+
+func back(g: *mut Pcg32, steps: u64) {
+  g.advance(0 - steps)
+}
+
+test "pcg32" {
+  data g = mut Pcg32(0, 0)
+
+  test "seed 42, sequence 54 gives the reference demo's outputs" {
+    g.* = seeded(42, 54)
+    assert g.next() == 0xa15c02b7
+    assert g.next() == 0x7b47f409
+    assert g.next() == 0xba1d3330
+    assert g.next() == 0x83d2f293
+    assert g.next() == 0xbfa4784b
+    assert g.next() == 0xcbed606e
+  }
+
+  test "advance jumps as far as the same number of steps" {
+    g.* = seeded(42, 54)
+    data h = mut Pcg32(0, 0)
+    h.* = g.*
+    for _ in 1000 {
+      g.next()
+    }
+    h.advance(1000)
+    assert h.state == g.state
+    assert h.next() == g.next()
+  }
+
+  test "advancing by zero changes nothing, and back undoes advance" {
+    g.* = seeded(7, 1)
+    let start = g.state
+    g.advance(0)
+    assert g.state == start
+    g.advance(123456789)
+    g.back(123456789)
+    assert g.state == start
+    let first = g.next()
+    g.back(1)
+    assert g.next() == first
+  }
+
+  test "two streams of one seed differ" {
+    g.* = seeded(42, 54)
+    data h = mut Pcg32(0, 0)
+    h.* = seeded(42, 55)
+    let same: u32 = 0
+    for _ in 100 {
+      if g.next() == h.next() { same += 1 }
+    }
+    assert same == 0
+  }
+
+  test "below stays below its bound, and reaches every value" {
+    g.* = seeded(1, 1)
+    data seen = mut [0:u32; 6]
+    for _ in 600 {
+      let r = g.below(6)
+      assert r < 6
+      seen[r % 6] += 1
+    }
+    for n in seen {
+      assert n > 60 && n < 140
+    }
+    for _ in 100 {
+      assert g.below(1) == 0
+    }
+    // The largest bound throws nearly nothing away, and still fits.
+    assert g.below(0xffffffff) < 0xffffffff
+  }
+}

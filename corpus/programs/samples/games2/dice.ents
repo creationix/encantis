@@ -1,0 +1,138 @@
+// Dice for a tabletop-style game: a seeded generator, rolls of NdS+K, and
+// the parser for the notation players type ("3d6+2", "d20", "2d8-1").
+//
+// The generator is xorshift32, held in one global: the same seed replays
+// the same game, which is what a replay or a networked match needs.
+
+global seed: u32 = 0x2545f491
+
+export func reseed(s: u32) {
+  seed = if s == 0 { 0x2545f491 } else { s }   // xorshift never leaves 0
+}
+
+func next() -> u32 {
+  let x = seed
+  x ^= x << 13
+  x ^= x >> 17
+  x ^= x << 5
+  seed = x
+  return x
+}
+
+// A number from 1 to sides, with no bias: draws that fall in the last,
+// incomplete run of `sides` are thrown away and drawn again.
+export func die(sides: u32) -> u32 {
+  assert sides > 0
+  let limit = 0xffffffff - 0xffffffff % sides
+  loop {
+    let r = next()
+    return r % sides + 1 when r < limit
+  }
+}
+
+// A roll as written: count dice of `sides` faces, plus a bonus.
+type Roll = (count: u32, sides: u32, bonus: i32)
+
+export func roll(r: Roll) -> (total: i32) {
+  total = r.bonus
+  for _ in r.count {
+    total += die(r.sides) as i32
+  }
+}
+
+// The least and the most a roll can give.
+func range_of(r: Roll) -> (lo: i32, hi: i32) =>
+  (r.count as i32 + r.bonus, (r.count * r.sides) as i32 + r.bonus)
+
+// Reads a number of decimal digits from the front of s; `digits` is how
+// many it took, 0 when s doesn't start with one.
+func number(s: []u8) -> (value: u32, digits: u32) {
+  value = 0
+  digits = 0
+  for c in s {
+    break when c < '0' || c > '9'
+    value = value * 10 + (c - '0')
+    digits += 1
+  }
+}
+
+// Parses "NdS", "dS", "NdS+K" or "NdS-K". Anything else, or a die of no
+// sides, is none.
+export func parse(s: []u8) -> (roll: Roll, ok: bool) {
+  roll = Roll(0, 0, 0)
+  ok = false
+  let (count, n) = number(s)
+  if n == 0 { count = 1 }
+  let rest = s[n..] ?? ""
+  return when (rest[0] ?? 0) != 'd'
+  rest = rest[1..] ?? ""
+  let (sides, m) = number(rest)
+  return when m == 0 || sides == 0
+  rest = rest[m..] ?? ""
+  let bonus: i32 = 0
+  if rest.len > 0 {
+    let sign = rest[0] ?? 0
+    return when sign != '+' && sign != '-'
+    let (k, digits) = number(rest[1..] ?? "")
+    return when digits == 0 || digits + 1 != rest.len
+    bonus = if sign == '-' { -(k as i32) } else { k as i32 }
+  }
+  return (Roll(count, sides, bonus), true)
+}
+
+test "notation" {
+  let (r, ok) = parse("3d6+2")
+  assert ok && r.count == 3 && r.sides == 6 && r.bonus == 2
+  let (d20, ok20) = parse("d20")
+  assert ok20 && d20.count == 1 && d20.sides == 20 && d20.bonus == 0
+  let (neg, okn) = parse("2d8-1")
+  assert okn && neg.bonus == -1
+}
+
+test "notation that isn't a roll" {
+  assert !parse("").ok
+  assert !parse("3x6").ok
+  assert !parse("3d").ok
+  assert !parse("3d0").ok
+  assert !parse("3d6+").ok
+  assert !parse("3d6*2").ok
+  assert !parse("3d6+2x").ok
+}
+
+test "every roll lies in its range" {
+  reseed(7)
+  let r = Roll(4, 6, -3)
+  let (lo, hi) = range_of(r)
+  assert lo == 1 && hi == 21
+  let seen_lo = false
+  let seen_hi = false
+  for _ in 20000 {
+    let t = roll(r)
+    assert t >= lo && t <= hi
+    if t == lo { seen_lo = true }
+    if t == hi { seen_hi = true }
+  }
+  assert seen_lo && seen_hi
+}
+
+test "a die is fair enough" {
+  reseed(12345)
+  data counts = mut [0:u32; 6]
+  for _ in 60000 {
+    let face = die(6)
+    assert face >= 1 && face <= 6
+    counts[(face - 1) % 6] += 1
+  }
+  for c in counts {
+    assert c > 9500 && c < 10500
+  }
+}
+
+test "the same seed replays the same rolls" {
+  reseed(99)
+  let a = roll(Roll(10, 20, 0))
+  reseed(99)
+  assert roll(Roll(10, 20, 0)) == a
+  reseed(0)
+  assert seed != 0
+}

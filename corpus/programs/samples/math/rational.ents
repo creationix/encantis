@@ -1,0 +1,202 @@
+// Exact fractions of 64-bit integers, their continued fractions, and the
+// best approximation of one by a fraction of bounded denominator (how
+// 355/113 is found for pi).
+//
+// A Q is always in lowest terms with a positive denominator, so two equal
+// fractions have equal fields. Products and sums cancel common factors
+// before they multiply, so they overflow only when the answer would not fit.
+
+type Q = (num: i64, den: i64)
+
+func gcd(a: i64, b: i64) -> i64 {
+  a = abs(a)
+  b = abs(b)
+  while b != 0 { (a, b) = (b, a % b) }
+  return a
+}
+
+// num / den in lowest terms; den must not be 0.
+func q(num: i64, den: i64) -> Q {
+  assert den != 0
+  let g = gcd(num, den)
+  if den < 0 { g = -g }
+  return Q(num / g, den / g)
+}
+
+func int (n: i64) -> Q => Q(n, 1)
+
+func add(a: Q, b: Q) -> Q {
+  // Over the lcm of the denominators, not their product.
+  let g = gcd(a.den, b.den)
+  return q(a.num * (b.den / g) + b.num * (a.den / g), a.den / g * b.den)
+}
+
+func neg(a: Q) -> Q => Q(-a.num, a.den)
+func sub(a: Q, b: Q) -> Q => a.add(b.neg())
+
+func mul(a: Q, b: Q) -> Q {
+  // Each numerator against the other denominator: the result is then in
+  // lowest terms already.
+  let g1 = gcd(a.num, b.den)
+  let g2 = gcd(b.num, a.den)
+  return Q((a.num / g1) * (b.num / g2), (a.den / g2) * (b.den / g1))
+}
+
+func recip(a: Q) -> Q => q(a.den, a.num)
+func div(a: Q, b: Q) -> Q => a.mul(b.recip())
+
+func eq(a: Q, b: Q) -> bool => a.num == b.num && a.den == b.den
+
+// -1, 0 or 1 as a is below, equal to or above b. The cross products are
+// taken in 128 bits, where they cannot overflow; a u128 is unsigned, so
+// the signs are compared first.
+func cmp(a: Q, b: Q) -> i32 {
+  let sa = if a.num < 0 { -1 } elif a.num > 0 { 1 } else { 0 }
+  let sb = if b.num < 0 { -1 } elif b.num > 0 { 1 } else { 0 }
+  return if sa < sb { -1 } else { 1 } when sa != sb
+  return 0 when sa == 0
+  let l = abs(a.num) as u128 * b.den as u128
+  let r = abs(b.num) as u128 * a.den as u128
+  let c = if l < r { -1 } elif l > r { 1 } else { 0 }
+  return if sa < 0 { -c } else { c }
+}
+
+// The largest integer at most a: division rounds toward zero, so a
+// negative fraction with a remainder goes one lower.
+func floor_q(a: Q) -> i64 {
+  let f = a.num / a.den
+  return if a.num % a.den < 0 { f - 1 } else { f }
+}
+
+func to_f64(a: Q) -> f64 => a.num to f64 / a.den to f64
+
+// The terms of the continued fraction of a, written to out; how many were
+// written, which stops at out.len.
+func continued(a: Q, out: []mut i64) -> (n: u32) {
+  n = 0
+  let (h, k) = (a.num, a.den)
+  while k != 0 {
+    let t = floor_q(Q(h, k))
+    if let slot = &out[n] { slot.* = t } else { return }
+    n += 1
+    (h, k) = (k, h - t * k)
+  }
+}
+
+// The fraction a continued fraction stands for, from the last term back.
+func from_continued(terms: []i64) -> Q {
+  let n = terms.len
+  return int (0) when n == 0
+  let r = int (terms[n - 1] ?? 0)
+  for i in n - 1 {
+    r = int (terms[n - 2 - i] ?? 0).add(r.recip())
+  }
+  return r
+}
+
+// The fraction closest to a whose denominator is at most max_den, by the
+// convergents of a's continued fraction and the best semiconvergent past
+// the last one that fits.
+func approximate(a: Q, max_den: i64) -> Q {
+  assert max_den >= 1
+  return a when a.den <= max_den
+  // Work on |a|; the sign comes back at the end.
+  let (n, d) = (abs(a.num), a.den)
+  let (p0, q0, p1, q1) = (0:i64, 1:i64, 1:i64, 0:i64)
+  loop {
+    let t = n / d
+    let q2 = q0 + t * q1
+    break when q2 > max_den
+    (p0, q0, p1, q1) = (p1, q1, p0 + t * p1, q2)
+    (n, d) = (d, n - t * d)
+  }
+  // The last convergent, and the largest semiconvergent that fits.
+  let k = (max_den - q0) / q1
+  let semi = Q(p0 + k * p1, q0 + k * q1)
+  let conv = Q(p1, q1)
+  let x = Q(abs(a.num), a.den)
+  // The closer of the two; the convergent on a tie, as it is simpler.
+  let best = if cmp(abs_q(sub(semi, x)), abs_q(sub(conv, x))) < 0 { semi } else { conv }
+  return if a.num < 0 { best.neg() } else { best }
+}
+
+func abs_q(a: Q) -> Q => Q(abs(a.num), a.den)
+
+test "lowest terms" {
+  assert q(6, 8).eq(Q(3, 4))
+  assert q(3, -6).eq(Q(-1, 2))
+  assert q(-4, -2).eq(int (2))
+  assert q(0, -5).eq(Q(0, 1))
+}
+
+test "arithmetic" {
+  assert q(1, 2).add(q(1, 3)).eq(q(5, 6))
+  assert q(1, 6).add(q(1, 3)).eq(q(1, 2))
+  assert q(1, 2).sub(q(3, 4)).eq(q(-1, 4))
+  assert q(2, 3).mul(q(9, 4)).eq(q(3, 2))
+  assert q(2, 3).div(q(-4, 9)).eq(q(-3, 2))
+  assert q(5, 7).recip().eq(q(7, 5))
+  // 1/1 + 1/2 + ... + 1/20, whose denominators would overflow multiplied out
+  let h = int (0)
+  for i in 20 { h = h.add(q(1, i as i64 + 1)) }
+  assert h.eq(Q(55835135, 15519504))
+}
+
+test "products cancel before they multiply" {
+  let big: i64 = 3037000499                     // its square just fits an i64
+  let a = q(big * 3, 7)
+  let b = q(7, big * 3)
+  assert a.mul(b).eq(int (1))
+  assert q(1, big).add(q(1, big)).eq(q(2, big))
+}
+
+test "comparison" {
+  assert cmp(q(1, 3), q(1, 2)) == -1
+  assert cmp(q(2, 4), q(1, 2)) == 0
+  assert cmp(q(-1, 2), q(-1, 3)) == -1
+  assert cmp(q(-1, 2), q(1, 3)) == -1
+  assert cmp(int (0), q(-1, 9)) == 1
+  // Cross products past 64 bits.
+  assert cmp(q(9223372036854775807, 9223372036854775806), q(9223372036854775806, 9223372036854775805)) == -1
+}
+
+test "floor and conversion" {
+  assert floor_q(q(7, 2)) == 3
+  assert floor_q(q(-7, 2)) == -4
+  assert floor_q(q(-6, 2)) == -3
+  assert to_f64(q(1, 4)) == 0.25
+}
+
+test "continued fractions" {
+  data terms = mut [0:i64; 8]
+  assert continued(q(415, 93), terms) == 4
+  assert terms[0] == 4 && terms[1] == 2 && terms[2] == 6 && terms[3] == 7
+  assert from_continued(terms[..4]).eq(q(415, 93))
+  assert continued(q(-7, 2), terms) == 2
+  assert terms[0] == -4 && terms[1] == 2           // -4 + 1/2
+  assert from_continued(terms[..2]).eq(q(-7, 2))
+  assert continued(q(13, 1), terms[..1]) == 1
+  // Consecutive Fibonacci numbers: all ones, and a 2 to end.
+  assert continued(q(55, 34), terms) == 8
+  for t in terms[..7] { assert t == 1 }
+  assert terms[7] == 2
+  // 89/55 has nine terms: only eight fit.
+  assert continued(q(89, 55), terms) == 8
+  assert terms[7] == 1
+}
+
+test "best approximations" {
+  let pi = q(3141592653589793, 1000000000000000)
+  assert approximate(pi, 10).eq(q(22, 7))
+  assert approximate(pi, 100).eq(q(311, 99))
+  assert approximate(pi, 1000).eq(q(355, 113))
+  // The next term of pi is 292, and a semiconvergent past half of it,
+  // (333 + 264 * 355) / (106 + 264 * 113), beats 355/113.
+  assert approximate(pi, 30000).eq(q(94053, 29938))
+  assert approximate(pi, 29937).eq(q(93698, 29825))
+  assert approximate(pi.neg(), 1000).eq(q(-355, 113))
+  assert approximate(q(1, 3), 5).eq(q(1, 3))
+  assert approximate(q(3, 1000), 10).eq(int (0))
+  assert approximate(q(7, 100), 10).eq(q(1, 10))
+  assert approximate(q(7, 1000), 10).eq(int (0))
+}

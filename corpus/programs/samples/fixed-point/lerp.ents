@@ -1,0 +1,156 @@
+// Interpolation in fixed point: the straight line between two values, the
+// way back from a value to where it lies between two, the S-curves that
+// ease in and out, and the blend of four corners of a grid square.
+//
+// Values and weights are Q16.16 (0x10000 is 1.0). A weight t of 0 gives a,
+// and t of 1 gives b exactly: a - t * a + t * b wouldn't, and a fade that
+// stops one step short of its end is a bug someone sees.
+
+def one = 0x10000
+def half = 0x8000
+
+// Q16.16 product, rounded to the nearest, a half up
+func mul(a: i32, b: i32) -> i32 => ((a as i64 * b + half) >> 16) to i32
+
+// a + (b - a) * t. The difference is taken in i64, so a and b may be any two
+// values, however far apart; the result fits where t is from 0 to 1.
+export func lerp(a: i32, b: i32, t: i32) -> i32 => (a + (((b as i64 - a) * t + half) >> 16)) to i32
+
+// Where x lies from a to b, as a weight: 0 at a, 1 at b, beyond them past
+// the ends. a and b the same gives 0, as any weight would give a.
+export func inv_lerp(a: i32, b: i32, x: i32) -> i32 {
+  let span = b as i64 - a
+  return 0 when span == 0
+  return (((x as i64 - a) << 16) / span) to i32
+}
+
+// x from the range [a0, a1] to the same place in [b0, b1]: a reading of a
+// sensor to a unit, a slider to a volume. Not lerp of inv_lerp: the weight
+// between them has only 16 bits of fraction, and a wide [b0, b1] would
+// magnify its last bit. One division of the whole product, rounded, keeps
+// every bit. The two spans are each below 2^31, as Q16.16 ranges of up to
+// 32768 are, so their product fits an i64.
+export func remap(x: i32, a0: i32, a1: i32, b0: i32, b1: i32) -> i32 {
+  let span = a1 as i64 - a0
+  return b0 when span == 0
+  let num = (x as i64 - a0) * (b1 as i64 - b0)
+  // To the nearest, a half away from zero: division cuts toward zero, so
+  // half of the span is added to num's size first, whatever span's sign
+  let bias = if num < 0 { -abs(span) / 2 } else { abs(span) / 2 }
+  return (b0 + (num + bias) / span) to i32
+}
+
+// The weight of x between the edges, held to [0, 1]
+func weight(e0: i32, e1: i32, x: i32) -> i32 => min(max(inv_lerp(e0, e1, x), 0), one)
+
+// 3t² - 2t³: 0 below e0, 1 above e1, and a curve between them whose
+// slope is 0 at both ends.
+export func smoothstep(e0: i32, e1: i32, x: i32) -> i32 {
+  let t = weight(e0, e1, x)
+  return mul(mul(t, t), 3 * one - 2 * t)
+}
+
+// 6t⁵ - 15t⁴ + 10t³: its second derivative is 0 at the ends too, so a motion
+// along it starts and stops with no jolt. Horner's form, t³(10 + t(6t - 15)).
+export func smootherstep(e0: i32, e1: i32, x: i32) -> i32 {
+  let t = weight(e0, e1, x)
+  let t3 = mul(mul(t, t), t)
+  return mul(t3, 10 * one + mul(t, 6 * t - 15 * one))
+}
+
+// A grid square's four corners, the value at each
+type Corners = (c00: i32, c10: i32, c01: i32, c11: i32)
+
+// The value at (tx, ty) in the square: along x on the top and bottom edges,
+// then along y between them.
+export func bilerp(c: Corners, tx: i32, ty: i32) -> i32 => lerp(lerp(c.c00, c.c10, tx), lerp(c.c01, c.c11, tx), ty)
+
+// a to b by t / 255, rounded to the nearest: the blend of two 8-bit colour
+// channels by an 8-bit alpha. (v + (v >> 8)) >> 8 with 128 added first is
+// v / 255 rounded, for any v up to 255 * 255 + 128, with no division.
+export func blend8(a: u8, b: u8, t: u8) -> u8 {
+  let v: u32 = a as u32 * (255 - t) + b as u32 * t + 128
+  return ((v + (v >> 8)) >> 8) to u8
+}
+
+test "lerp" {
+  assert lerp(0, 100 * one, half) == 50 * one
+  assert lerp(10, 20, 0) == 10
+  assert lerp(10, 20, one) == 20
+  assert lerp(-one, one, one / 4) == -half
+  assert lerp(20, 10, half) == 15
+  // The whole range of an i32, both ways
+  assert lerp(-0x80000000, 0x7fffffff, 0) == -0x80000000
+  assert lerp(-0x80000000, 0x7fffffff, one) == 0x7fffffff
+  assert lerp(0x7fffffff, -0x80000000, one) == -0x80000000
+  assert lerp(-0x80000000, 0x7fffffff, half) == 0
+  // Past the ends
+  assert lerp(0, 10 * one, 2 * one) == 20 * one
+  assert lerp(0, 10 * one, -one) == -10 * one
+}
+
+test "inv_lerp and remap" {
+  assert inv_lerp(0, 10 * one, 5 * one) == half
+  assert inv_lerp(10, 20, 20) == one
+  assert inv_lerp(20, 10, 20) == 0
+  assert inv_lerp(0, 4, 5) == one + one / 4
+  assert inv_lerp(7, 7, 100) == 0
+  assert inv_lerp(-0x80000000, 0x7fffffff, 0x7fffffff) == one
+  // Fahrenheit to Celsius: 32..212 to 0..100
+  let f = remap(98 * one + 6 * one / 10, 32 * one, 212 * one, 0, 100 * one)
+  assert f == 37 * one
+  // A wide output range keeps every bit: 1/3 of the way to 30000
+  assert remap(1, 0, 3, 0, 30000 * one) == 655360000
+  assert remap(2, 0, 3, 0, -30000 * one) == -1310720000
+  assert remap(5, 10, 0, 0, 100) == 50
+  assert remap(212 * one, 32 * one, 212 * one, 0, 100 * one) == 100 * one
+  assert remap(32 * one, 32 * one, 212 * one, 0, 100 * one) == 0
+}
+
+test "the S-curves" {
+  assert smoothstep(0, one, -one) == 0
+  assert smoothstep(0, one, 2 * one) == one
+  assert smoothstep(0, one, 0) == 0
+  assert smoothstep(0, one, one) == one
+  assert smoothstep(0, one, half) == half
+  assert smoothstep(0, 10 * one, 10 * one / 4) == 10240        // 0.15625
+  assert smootherstep(0, one, half) == half
+  assert smootherstep(0, one, one) == one
+  assert smootherstep(0, one, 0) == 0
+  assert smootherstep(0, 4 * one, one) == 6784                  // 0.103516
+  // Each rises all the way, never falling back
+  let last_s = 0
+  let last_ss = 0
+  for k in 257 {
+    let x = (k * 256) as i32
+    let s = smoothstep(0, one, x)
+    let ss = smootherstep(0, one, x)
+    assert s >= last_s && ss >= last_ss
+    last_s = s
+    last_ss = ss
+  }
+}
+
+test "bilerp" {
+  let c = Corners(0, 100 * one, 200 * one, 300 * one)
+  assert bilerp(c, 0, 0) == 0
+  assert bilerp(c, one, 0) == 100 * one
+  assert bilerp(c, 0, one) == 200 * one
+  assert bilerp(c, one, one) == 300 * one
+  assert bilerp(c, half, half) == 150 * one
+  assert bilerp(c, one / 4, 3 * one / 4) == 175 * one
+}
+
+test "blend8 is exact division by 255, rounded" {
+  for a in 256 {
+    for t in 256 {
+      let b = (a * 7 + 13) % 256
+      // The same, by a division: nearest, a half can't occur, 255 is odd
+      let want = ((a * (255 - t) + b * t) * 2 + 255) / 510
+      assert blend8(a to u8, b to u8, t to u8) == want
+    }
+  }
+  assert blend8(0, 255, 255) == 255
+  assert blend8(0, 255, 0) == 0
+  assert blend8(255, 0, 128) == 127                             // 127 / 255 * 255 = 126.99
+}

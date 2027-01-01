@@ -1,0 +1,132 @@
+// An action bar's cooldowns, as in an action RPG: each ability has its own
+// cooldown and mana cost, and using any ability also starts a short global
+// cooldown so abilities can't all fire on one frame.
+//
+// Time is in milliseconds, as integers: the game passes the frame's elapsed
+// time to tick(). The number of abilities is a comptime parameter, so a
+// bar of 4 and a bar of 10 are each their own copy, with every index
+// proven by the bar's size.
+
+def global_cooldown = 500
+
+type Ability = (cost: u32, cooldown: u32)
+
+func Bar(comptime n: u32) -> type => (
+  abilities: [n]Ability,
+  ready_in: [n]u32,       // ms until each can be used again
+  gcd: u32,               // ms until any can be used
+  mana: u32, max_mana: u32,
+  regen: u32,             // mana per second
+  carry: u32              // thousandths of a mana earned but not yet whole
+)
+
+enum Use { Used, OnCooldown, NoMana }
+
+// Tries ability k: it fires only when its own cooldown and the global one
+// are over, and there is mana for it.
+func use(comptime n: u32, bar: *mut Bar(n), k: u32#n) -> Use {
+  return OnCooldown when bar.gcd > 0 || bar.ready_in[k] > 0
+  let a = bar.abilities[k]
+  return NoMana when bar.mana < a.cost
+  bar.mana -= a.cost
+  bar.ready_in[k] = a.cooldown
+  bar.gcd = global_cooldown
+  return Used
+}
+
+// Moves time on by ms: every cooldown runs down, and mana comes back at
+// regen a second, up to the maximum. The part of a mana a frame earns is
+// carried to the next: at 60 frames a second, 5 * 16 / 1000 rounds to
+// nothing, and the bar would never refill.
+func tick(comptime n: u32, bar: *mut Bar(n), ms: u32) {
+  for &r in bar.ready_in {
+    r.* -= min(r.*, ms)
+  }
+  bar.gcd -= min(bar.gcd, ms)
+  let earned = bar.carry + bar.regen * ms
+  bar.carry = earned % 1000
+  bar.mana = min(bar.mana + earned / 1000, bar.max_mana)
+}
+
+// The fraction of ability k's cooldown left, in 1/256ths, for the clock
+// wipe drawn over its icon. The global cooldown shows too, when it is the
+// longer wait.
+func wipe(comptime n: u32, bar: *Bar(n), k: u32#n) -> u32 {
+  let a = bar.abilities[k]
+  let own = if a.cooldown > 0 { bar.ready_in[k] * 256 / a.cooldown } else { 0 }
+  let shared = bar.gcd * 256 / global_cooldown
+  return max(own, shared)
+}
+
+test "a bar of four" {
+  data bar: *mut Bar(4) = mut (
+    [(10, 1000), (30, 6000), (0, 0), (80, 20000)], [0, 0, 0, 0], 0, 100, 100, 5, 0
+  )
+
+  test "an ability starts its own cooldown and the global one" {
+    assert bar.use(0) == Used
+    assert bar.mana == 90
+    assert bar.use(0) == OnCooldown
+    assert bar.use(2) == OnCooldown      // the global cooldown
+    bar.tick(500)
+    assert bar.use(2) == Used             // free, and no cooldown of its own
+    assert bar.use(0) == OnCooldown       // the global cooldown again
+    bar.tick(500)
+    assert bar.use(0) == Used             // 1000 ms since the first use
+  }
+
+  test "mana runs out and comes back" {
+    bar.mana = 80
+    bar.carry = 0
+    bar.tick(1000)
+    assert bar.mana == 85                 // 5 a second for a second
+    assert bar.use(3) == Used
+    bar.tick(500)
+    assert bar.mana == 7                  // 2.5 earned: 2, and half carried
+    assert bar.use(1) == NoMana
+    bar.tick(5000)
+    assert bar.mana == 32                 // 25 and the half: 25.5
+    assert bar.use(1) == Used
+    bar.tick(1000000)
+    assert bar.mana == 100                // never past the maximum
+  }
+
+  test "many short frames refill as one long one" {
+    bar.mana = 0
+    bar.carry = 0
+    for _ in 125 {
+      bar.tick(8)
+    }
+    assert bar.mana == 5
+    for _ in 60 {
+      bar.tick(16)
+    }
+    assert bar.mana == 9                  // 960 ms more: 4.8
+  }
+
+  test "the wipe shows the longer wait" {
+    bar.ready_in[..] = 0
+    bar.gcd = 0
+    bar.mana = 100
+    assert bar.wipe(1) == 0
+    assert bar.use(1) == Used
+    assert bar.wipe(1) == 256
+    assert bar.wipe(0) == 256             // the global cooldown, all of it
+    bar.tick(250)
+    assert bar.wipe(0) == 128
+    bar.tick(2750)
+    assert bar.wipe(1) == 128             // half of 6000 left
+    assert bar.wipe(2) == 0
+  }
+}
+
+test "a bar of one, with no regeneration" {
+  data solo: *mut Bar(1) = mut ([(50, 0)], [0], 0, 100, 100, 0, 0)
+  assert solo.use(0) == Used
+  solo.tick(global_cooldown)
+  assert solo.use(0) == Used
+  solo.tick(global_cooldown)
+  assert solo.use(0) == NoMana
+  solo.tick(60000)
+  assert solo.mana == 0
+}

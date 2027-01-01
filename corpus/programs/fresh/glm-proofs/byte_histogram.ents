@@ -1,0 +1,173 @@
+// A histogram of bytes: how many of each value 0 to 255 a slice of bytes
+// holds, and what that tells.
+//
+//   data counts = mut [0:u32; 256]
+//   "abracadabra".tally(counts)
+//   counts.mode()                  // At('a', 5)
+//   counts.median()                // 'b': the sixth of the eleven bytes
+//   bytes.sort_bytes(counts)       // in place, by counting
+//
+// A byte is below 256 by its type, so `counts[b] += 1` needs no bounds check:
+// a load, an add and a store for each byte, and nothing else. The counts are
+// the caller's: a program that keeps several histograms has several tables,
+// and two calls share nothing.
+
+type Counts = *mut [256]u32
+
+// The peak of a histogram: the byte counted most, and how often, or None
+// when nothing was counted at all.
+enum Peak {
+  None
+  At(value: u8, times: u32)
+}
+
+// Counts each byte of bytes into counts, which is cleared first.
+export func tally(bytes: []u8, counts: Counts) {
+  counts[..] = 0
+  for b in bytes {
+    counts[b] += 1
+  }
+}
+
+// How many bytes were counted.
+export func total(counts: *[256]u32) -> (n: u32) {
+  n = 0
+  for c in counts {
+    n += c
+  }
+}
+
+// How many different byte values were counted.
+export func distinct(counts: *[256]u32) -> (n: u32) {
+  n = 0
+  for c in counts {
+    continue when c == 0
+    n += 1
+  }
+}
+
+// The byte counted most often. Of two counted equally often, the smaller.
+export func mode(counts: *[256]u32) -> Peak {
+  let best: u8 = 0
+  let times: u32 = 0
+  for v in 256 {
+    continue when counts[v] <= times
+    best = v as u8
+    times = counts[v]
+  }
+  return None when times == 0
+  return At(best, times)
+}
+
+// The smallest byte b such that the bytes at most b were counted at least
+// `wanted` times. Traps when fewer than that were counted at all.
+export func threshold(counts: *[256]u32, wanted: u32) -> u8 {
+  assert wanted > 0
+  let seen: u32 = 0
+  for v in 256 {
+    seen += counts[v]
+    return v as u8 when seen >= wanted
+  }
+  assert false
+}
+
+// The lower median: the middle byte of them in order, the smaller of two
+// middles. Traps when nothing was counted.
+export func median(counts: *[256]u32) -> u8 {
+  let n = counts.total()
+  assert n > 0
+  return counts.threshold((n + 1) / 2)
+}
+
+// Sorts bytes in place by counting them: a tally, then each byte written
+// back as often as it was counted, from the smallest up. The tally is of
+// these very bytes, so the writes fill the slice exactly, and go through
+// its pointer with nothing left to check.
+export func sort_bytes(bytes: []mut u8, counts: Counts) {
+  bytes.tally(counts)
+  let dst = bytes.ptr
+  for v in 256 {
+    for _ in counts[v] {
+      dst[0] = v as u8
+      dst += 1
+    }
+  }
+}
+
+test "tally counts every byte" {
+  data counts = mut [0:u32; 256]
+  "abracadabra".tally(counts)
+  assert counts['a'] == 5
+  assert counts['b'] == 2
+  assert counts['r'] == 2
+  assert counts['c'] == 1
+  assert counts['d'] == 1
+  assert counts['z'] == 0
+  assert counts.total() == 11
+  assert counts.distinct() == 5
+}
+
+test "a second tally starts from zero" {
+  data counts = mut [0:u32; 256]
+  "aaa".tally(counts)
+  "z".tally(counts)
+  assert counts['a'] == 0
+  assert counts['z'] == 1
+}
+
+test "the mode, and none for nothing" {
+  data counts = mut [0:u32; 256]
+  assert if let None = counts.mode() { true } else { false }
+  "abracadabra".tally(counts)
+  let peak = counts.mode()
+  assert if let At(value, times) = peak { value == 'a' && times == 5 } else { false }
+  // Counted equally often: the smaller byte.
+  "bbaa".tally(counts)
+  assert if let At(value:) = counts.mode() { value == 'a' } else { false }
+}
+
+test "the median is the middle byte in order" {
+  data counts = mut [0:u32; 256]
+  "abracadabra".tally(counts)      // a a a a a | b | b c d r
+  assert counts.median() == 'b'
+  "zyx".tally(counts)
+  assert counts.median() == 'y'
+  assert counts.threshold(1) == 'x'
+  assert counts.threshold(3) == 'z'
+  x"ff 00 80".tally(counts)
+  assert counts.median() == 0x80
+  assert counts.threshold(3) == 0xff
+}
+
+test "sorted in place by counting" {
+  data counts = mut [0:u32; 256]
+  data text = mut "the quick brown fox"
+  text.sort_bytes(counts)
+  assert text.len == 19
+  assert text[0] == ' ' && text[1] == ' ' && text[2] == ' '
+  assert text[3] == 'b' && text[4] == 'c' && text[5] == 'e' && text[6] == 'f'
+  assert text[7] == 'h' && text[8] == 'i' && text[9] == 'k' && text[10] == 'n'
+  assert text[11] == 'o' && text[12] == 'o' && text[13] == 'q' && text[14] == 'r'
+  assert text[15] == 't' && text[16] == 'u' && text[17] == 'w' && text[18] == 'x'
+  // Counting again from the sorted bytes changes nothing.
+  text.sort_bytes(counts)
+  assert text[3] == 'b' && text[18] == 'x'
+}
+
+test "every byte sorts, and a run of one value stays put" {
+  data counts = mut [0:u32; 256]
+  data all = mut [0:u8; 256]
+  for i, &p in all {
+    p.* = (255 - i) as u8
+  }
+  all.sort_bytes(counts)
+  for i in all.len {
+    assert all[i] == i as u8
+  }
+  data same = mut [7:u8; 5]
+  same.sort_bytes(counts)
+  assert same[0] == 7 && same[4] == 7
+  data empty = mut [0:u8; 0]
+  empty.sort_bytes(counts)
+  assert empty.len == 0
+}

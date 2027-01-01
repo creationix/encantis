@@ -1,0 +1,93 @@
+// Sizes as people write them in configuration: "512", "64KB", "1.5 GiB".
+// KB, MB, GB and TB are powers of 1000, KiB to TiB powers of 1024, as
+// IEC 80000-13 says; the letters are matched in either case ("kb", "Mib"),
+// since people type them so, but 'i' keeps them apart.
+
+type Unit = (name: []u8, bytes: u64)
+
+data units = [
+  Unit("b", 1), Unit("kb", 1000), Unit("mb", 1000000), Unit("gb", 1000000000),
+  Unit("tb", 1000000000000), Unit("kib", 1 << 10), Unit("mib", 1 << 20),
+  Unit("gib", 1 << 30), Unit("tib", 1 << 40),
+]
+
+func lower(c: u8) -> u8 => if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+
+func unit_bytes(name: []u8) -> u64 {
+  return 1 when name.len == 0
+  for &u in units {
+    if u.name.len == name.len {
+      let same = true
+      for i, c in name { same = same && lower(c) == (u.name[i] ?? 0) }
+      return u.bytes when same
+    }
+  }
+  return 0
+}
+
+// The digits s begins with
+func digits(s: []u8) -> []u8 {
+  for i, c in s {
+    return s[..i] when c < '0' || c > '9'
+  }
+  return s
+}
+
+def max = 0xFFFFFFFFFFFFFFFF:u64
+
+// The size in bytes, rounded down; ok is false for text that is no size,
+// or a size past what a u64 holds
+export func parse(s: []u8) -> (bytes: u64, ok: bool) {
+  let whole = digits(s)
+  let rest = s[whole.len..] ?? ""
+  let frac: []u8 = ""
+  if (rest[0] ?? 0) == '.' {
+    frac = digits(rest[1..] ?? "")
+    rest = rest[frac.len + 1..] ?? ""
+  }
+  if (rest[0] ?? 0) == ' ' { rest = rest[1..] ?? "" }
+  let unit = unit_bytes(rest)
+  return (0, false) when whole.len + frac.len == 0 || unit == 0
+
+  let n: u64 = 0
+  for c in whole {
+    let d: u64 = c - '0'
+    return (0, false) when n > (max - d) / 10
+    n = n * 10 + d
+  }
+  return (0, false) when n > max / unit
+  // unit times 0.frac, rounded down, from the last digit back: each step
+  // is below 10 * unit, so none wraps however many digits there are
+  let part: u64 = 0
+  for k in frac.len {
+    let c = frac[frac.len - 1 - k] ?? '0'
+    part = ((c - '0') * unit + part) / 10
+  }
+  return (0, false) when part > max - n * unit
+  return (n * unit + part, true)
+}
+
+test "byte sizes" {
+  func bytes(s: []u8) -> u64 {
+    let (n, ok) = parse(s)
+    assert ok
+    return n
+  }
+
+  assert bytes("0") == 0
+  assert bytes("512") == 512
+  assert bytes("512B") == 512
+  assert bytes("64KB") == 64000
+  assert bytes("64 KiB") == 65536
+  assert bytes("1.5 GiB") == 1610612736
+  assert bytes("1.5gb") == 1500000000
+  assert bytes("0.001 KB") == 1
+  assert bytes("2.5 b") == 2
+  assert bytes("16384 TiB") == 1 << 54
+  assert bytes(".5 KiB") == 512
+  assert bytes("0.99999999999999999999 TiB") == (1 << 40) - 1  // no digit is too many
+  assert bytes("18446744073709551615") == max
+  for bad in &["", "KB", "1.2.3 KB", "12 parsecs", "1  KB", "-1", "20000000 TiB", "1.5x"] {
+    assert !parse(bad).ok
+  }
+}

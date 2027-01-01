@@ -1,0 +1,116 @@
+// Any CRC of 8, 16, 32 or 64 bits, from the parameters Ross Williams'
+// "Painless Guide" and Greg Cook's catalogue give for each: the width, the
+// polynomial, the register's start, whether bits go in low first
+// (reflected), and what is XORed into the result.
+//
+// The width is the register's type, so each model is its own copy of the
+// function with its constants written in. This is the bit-at-a-time form:
+// small, and quick enough for headers and short frames. For bulk data use
+// a table, as crc32.ents does.
+
+export memory
+
+// An unreflected CRC: bits go in high first and the register shifts left,
+// the polynomial as written. Each byte enters at the top of the register.
+func crc_msb(comptime T: int, comptime poly: u64, comptime init: u64, comptime xorout: u64,
+  bytes: []u8) -> (reg: T) {
+  let width = sizeof(T) * 8
+  let top = 1:T << (width - 1)
+  reg = init to T
+  for b in bytes {
+    reg ^= (b as T) << (width - 8)
+    for _ in 8 {
+      reg = if reg & top != 0 { (reg << 1) ^ (poly to T) } else { reg << 1 }
+    }
+  }
+  reg ^= xorout to T
+}
+
+// A reflected CRC: bits go in low first and the register shifts right, the
+// polynomial bit-reversed. Each byte enters at the bottom.
+func crc_lsb(comptime T: int, comptime poly: u64, comptime init: u64, comptime xorout: u64,
+  bytes: []u8) -> (reg: T) {
+  reg = init to T
+  for b in bytes {
+    reg ^= b as T
+    for _ in 8 {
+      reg = if reg & 1 != 0 { (reg >> 1) ^ (poly to T) } else { reg >> 1 }
+    }
+  }
+  reg ^= xorout to T
+}
+
+// The models, named as the catalogue names them
+export func crc8_smbus(b: []u8) -> u8 => crc_msb(u8, 0x07, 0x00, 0x00, b)
+export func crc8_maxim(b: []u8) -> u8 => crc_lsb(u8, 0x8C, 0x00, 0x00, b)
+export func crc16_ibm3740(b: []u8) -> u16 => crc_msb(u16, 0x1021, 0xFFFF, 0x0000, b)
+export func crc16_xmodem(b: []u8) -> u16 => crc_msb(u16, 0x1021, 0x0000, 0x0000, b)
+export func crc16_kermit(b: []u8) -> u16 => crc_lsb(u16, 0x8408, 0x0000, 0x0000, b)
+export func crc16_arc(b: []u8) -> u16 => crc_lsb(u16, 0xA001, 0x0000, 0x0000, b)
+export func crc16_modbus(b: []u8) -> u16 => crc_lsb(u16, 0xA001, 0xFFFF, 0x0000, b)
+export func crc32_bzip2(b: []u8) -> u32 => crc_msb(u32, 0x04C11DB7, 0xFFFFFFFF, 0xFFFFFFFF, b)
+export func crc32_iso_hdlc(b: []u8) -> u32 => crc_lsb(u32, 0xEDB88320, 0xFFFFFFFF, 0xFFFFFFFF, b)
+export func crc64_xz(b: []u8) -> u64 =>
+  crc_lsb(u64, 0xC96C5795D7870F42, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, b)
+
+// Modbus RTU sends its CRC low byte first after the frame. A frame with its
+// CRC appended checks to zero: the residue of a model with no xorout.
+export func modbus_frame_ok(frame: []u8) -> bool => frame.len >= 3 && crc16_modbus(frame) == 0
+
+test "crc models" {
+  // The catalogue's check value of each model is its CRC of these nine bytes
+  data check = "123456789"
+
+  test "8 bits" {
+    assert crc8_smbus(check) == 0xF4
+    assert crc8_maxim(check) == 0xA1
+  }
+
+  test "16 bits" {
+    assert crc16_ibm3740(check) == 0x29B1
+    assert crc16_xmodem(check) == 0x31C3
+    assert crc16_kermit(check) == 0x2189
+    assert crc16_arc(check) == 0xBB3D
+    assert crc16_modbus(check) == 0x4B37
+  }
+
+  test "32 and 64 bits" {
+    assert crc32_bzip2(check) == 0xFC891918
+    assert crc32_iso_hdlc(check) == 0xCBF43926
+    assert crc64_xz(check) == 0x995DC9BBDF1939FA
+  }
+
+  // The catalogue writes every polynomial unreflected
+  test "each reflected polynomial is the catalogue's, bit-reversed" {
+    func reverse(v: u64, width: u32) -> (r: u64) {
+      r = 0
+      for _ in width {
+        r = r << 1 | (v & 1)
+        v >>= 1
+      }
+    }
+    assert reverse(0x31, 8) == 0x8C
+    assert reverse(0x1021, 16) == 0x8408
+    assert reverse(0x8005, 16) == 0xA001
+    assert reverse(0x04C11DB7, 32) == 0xEDB88320
+    assert reverse(0x42F0E1EBA9EA3693, 64) == 0xC96C5795D7870F42
+  }
+
+  test "no bytes leave the start XORed with the end" {
+    assert crc16_ibm3740("") == 0xFFFF
+    assert crc32_iso_hdlc("") == 0
+    assert crc8_smbus("") == 0
+  }
+
+  test "a Modbus frame with its CRC appended checks to zero" {
+    // Read holding registers: device 1, function 3, address 0, count 10
+    data frame = mut [0x01:u8, 0x03, 0x00, 0x00, 0x00, 0x0A, 0, 0]
+    let c = crc16_modbus(frame[..6])
+    assert c == 0xCDC5
+    frame[6] = c as u8
+    frame[7] = (c >> 8) as u8
+    assert modbus_frame_ok(frame)
+    frame[3] ^= 0x10
+    assert !modbus_frame_ok(frame)
+  }
+}

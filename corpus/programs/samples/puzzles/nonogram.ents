@@ -1,0 +1,274 @@
+// Nonograms (paint by numbers): each row and column of a grid has a clue,
+// the lengths of its runs of filled cells in order, and the picture is the
+// grid that fits every clue.
+//
+// What a line knows is two bit masks, the cells known filled and the cells
+// known empty; a cell in neither is unknown. The line solver tries every way
+// to lay the runs along the line that agrees with what is known, and a cell
+// is then settled when every such way fills it, or every way leaves it empty.
+// The grid solver runs it over the rows and columns in turn until a pass
+// settles nothing more. That solves any puzzle a person can without guessing,
+// which is what published nonograms are made to be.
+
+def max_side = 16
+
+type Line = (filled: u32, empty: u32)
+
+func ones(n: u32) -> u32 => if n >= 32 { 0xffffffff } else { (1:u32 << n) - 1 }
+
+// What can be said of a line of n cells with the runs in clue, given what is
+// known already. ok is false where no layout agrees, so the puzzle is wrong.
+export func solve_line(clue: []u8, n: u32, known: Line) -> (line: Line, ok: bool) {
+  let all = ones(n)
+  let can_fill: u32 = 0
+  let can_empty: u32 = 0
+  // The cells the runs from k on need, with a gap after each but the last.
+  func needed(k: u32) -> (total: u32) {
+    total = 0
+    for r in clue[k..] ?? "" { total += r + 1 }
+    if total > 0 { total -= 1 }
+  }
+  // Lays run k and the ones after it from cell start on, the runs before it
+  // having filled the cells of laid.
+  func lay(k: u32, start: u32, laid: u32) {
+    if k >= clue.len {
+      // What's left of the line is empty: it mustn't hold a filled cell.
+      return when known.filled & ~laid != 0
+      can_fill |= laid
+      can_empty |= all & ~laid
+      return
+    }
+    let len = clue[k] ?? 0
+    let room = needed(k)
+    return when start + room > n
+    for shift in n - start - room + 1 {
+      let at = start + shift
+      let run = ones(len) << at
+      // A filled cell passed over before the run can't be covered later.
+      break when known.filled & ones(at) & ~ones(start) != 0
+      continue when run & known.empty != 0
+      // The cell after the run is its gap: it mustn't be filled.
+      continue when at + len < n && known.filled & (1:u32 << (at + len)) != 0
+      lay(k + 1, at + len + 1, laid | run)
+    }
+  }
+  lay(0, 0, 0)
+  return (Line(known.filled, known.empty), false) when can_fill | can_empty == 0
+  line = Line(all & ~can_empty, all & ~can_fill)
+  ok = true
+}
+
+// The clue of a line of n cells whose filled ones are the bits of cells,
+// written into out. The number of runs.
+export func clue_of(cells: u32, n: u32, out: []mut u8) -> (runs: u32) {
+  runs = 0
+  let len: u8 = 0
+  for i in n + 1 {
+    if i < n && cells & (1:u32 << i) != 0 {
+      len += 1
+    } elif len > 0 {
+      if let slot = &out[runs] { slot.* = len }
+      runs += 1
+      len = 0
+    }
+  }
+}
+
+// === The grid ===
+
+// Row r of the picture so far: the bits of its columns.
+data rows = mut [Line(0, 0); max_side]
+
+global width: u32 = 0
+global height: u32 = 0
+
+func column(c: u32) -> (line: Line) {
+  line = Line(0, 0)
+  for r, row in rows[..height] ?? rows[..0] {
+    let bit = 1:u32 << r
+    if row.filled >> c & 1 != 0 { line.filled |= bit }
+    if row.empty >> c & 1 != 0 { line.empty |= bit }
+  }
+}
+
+func set_column(c: u32, line: Line) {
+  for r, &row in rows[..height] ?? rows[..0] {
+    let bit = 1:u32 << c
+    if line.filled >> r & 1 != 0 { row.filled |= bit }
+    if line.empty >> r & 1 != 0 { row.empty |= bit }
+  }
+}
+
+func known(line: Line) -> u32 => popcnt(line.filled | line.empty)
+
+// Solves the puzzle with the clues of each row, top to bottom, and of each
+// column, left to right. solved is false where the clues contradict
+// themselves or line logic leaves cells unknown; the picture is then as far
+// as it got. passes counts the rounds over the whole grid.
+export func solve(row_clues: [][]u8, col_clues: [][]u8) -> (solved: bool, passes: u32) {
+  (height, width) = (row_clues.len, col_clues.len)
+  assert width <= max_side && height <= max_side
+  rows[..] = Line(0, 0)
+  passes = 0
+  loop {
+    passes += 1
+    let progress = false
+    for r, clue in row_clues {
+      if let row = &rows[r] {
+        let (line, ok) = solve_line(clue, width, row.*)
+        return (false, passes) when !ok
+        progress = progress || known(line) > known(row.*)
+        row.* = line
+      }
+    }
+    for c, clue in col_clues {
+      let before = column(c)
+      let (line, ok) = solve_line(clue, height, before)
+      return (false, passes) when !ok
+      progress = progress || known(line) > known(before)
+      set_column(c, line)
+    }
+    break when !progress
+  }
+  solved = true
+  for row in rows[..height] ?? rows[..0] {
+    solved = solved && known(row) == width
+  }
+}
+
+// Row r of the solved picture, as the bits of its filled cells.
+export func picture(r: u32) -> u32 => (rows[r] ?? Line(0, 0)).filled
+
+// === Tests ===
+
+func line_of(text: []u8) -> (line: Line) {
+  // '#' filled, '.' empty, anything else unknown: as a person pencils it in
+  line = Line(0, 0)
+  for i, c in text {
+    let bit = 1:u32 << i
+    if c == '#' { line.filled |= bit } elif c == '.' { line.empty |= bit }
+  }
+}
+
+func is(line: Line, text: []u8) -> bool {
+  let want = line_of(text)
+  return line.filled == want.filled && line.empty == want.empty
+}
+
+test "a run longer than half the line overlaps itself" {
+  let (line, ok) = solve_line(&[7], 10, Line(0, 0))
+  assert ok && is(line, "???####???")
+  assert is(solve_line(&[10], 10, Line(0, 0)).line, "##########")
+  assert is(solve_line(&[], 10, Line(0, 0)).line, "..........")
+  assert is(solve_line(&[3, 1], 5, Line(0, 0)).line, "###.#")
+}
+
+test "what is known already narrows the line" {
+  assert is(solve_line(&[2], 6, line_of("??#???")).line, ".?#?..")
+  assert is(solve_line(&[1, 1], 5, line_of("#????")).line, "#.???")
+  assert is(solve_line(&[3], 6, line_of("?..???")).line, "...###")
+}
+
+test "a line that can't be" {
+  assert !solve_line(&[4], 3, Line(0, 0)).ok
+  assert !solve_line(&[2], 4, line_of("#..#")).ok
+  assert !solve_line(&[1], 3, line_of("#?#")).ok
+}
+
+test "clues of lines" {
+  data out = mut [0:u8; 8]
+  assert clue_of(0b0110111, 7, out) == 2 && out[0] == 3 && out[1] == 2
+  assert clue_of(0, 7, out) == 0
+  assert clue_of(0b1111, 4, out) == 1 && out[0] == 4
+}
+
+test "a small picture" {
+  // A heart:
+  //   .#.#.
+  //   #####
+  //   #####
+  //   .###.
+  //   ..#..
+  let (solved, passes) = solve(&[&[1, 1], &[5], &[5], &[3], &[1]], &[&[2], &[4], &[4], &[4], &[2]])
+  assert solved && passes >= 1
+  assert picture(0) == 0b01010
+  assert picture(1) == 0b11111
+  assert picture(3) == 0b01110
+  assert picture(4) == 0b00100
+}
+
+test "clues made from a picture" {
+  data clue_bytes = mut [0:u8; 128]
+  data row_clues: *mut [8][]u8 = mut [""; 8]
+  data col_clues: *mut [8][]u8 = mut [""; 8]
+  data used = mut 0:u32
+
+  // The clue of a line of 8, kept in clue_bytes.
+  func add(bits: u32) -> []u8 {
+    let out = clue_bytes[used.*..] ?? clue_bytes[..0]
+    let runs = clue_of(bits, 8, out)
+    used.* += runs
+    return out[..runs] ?? ""
+  }
+
+  // Writes the clues of the rows and columns of an 8 by 8 picture.
+  func clues_for(art: *[8]u32) {
+    used.* = 0
+    for r, bits in art {
+      row_clues[r] = add(bits)
+    }
+    for c in 8 {
+      let bits: u32 = 0
+      for r, row in art {
+        if row >> c & 1 != 0 { bits |= 1:u32 << r }
+      }
+      col_clues[c] = add(bits)
+    }
+  }
+
+  test "a house comes back from its clues" {
+    data house: *[8]u32 = [
+      0b00011000,
+      0b00111100,
+      0b01111110,
+      0b11111111,
+      0b01100110,
+      0b01100110,
+      0b01111110,
+      0b01111110,
+    ]
+    clues_for(house)
+    assert col_clues[3].len == 2 && col_clues[3][0] == 4
+    assert solve(row_clues, col_clues).solved
+    for r, bits in house {
+      assert picture(r) == bits
+    }
+  }
+
+  test "a smiley is beyond line logic" {
+    // No run of any of its lines is longer than the room the line has to
+    // spare ([1, 1, 1, 1] in 8 cells can move by one), so no line settles
+    // a cell, and the first pass ends with nothing known.
+    data smiley: *[8]u32 = [
+      0b00111100,
+      0b01000010,
+      0b10100101,
+      0b10000001,
+      0b10100101,
+      0b10011001,
+      0b01000010,
+      0b00111100,
+    ]
+    clues_for(smiley)
+    let (solved, passes) = solve(row_clues, col_clues)
+    assert !solved && passes == 1
+    assert picture(0) == 0
+  }
+}
+
+test "puzzles line logic can't finish" {
+  // Two diagonals fit these clues equally: no line alone can choose.
+  assert !solve(&[&[1], &[1]], &[&[1], &[1]]).solved
+  // And clues that contradict: two filled in total by rows, one by columns.
+  assert !solve(&[&[1], &[1]], &[&[1], &[]]).solved
+}

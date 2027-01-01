@@ -1,0 +1,128 @@
+// Filling in templates: "Hello, {name}!" with name = "Ada" is "Hello, Ada!".
+//
+// A {key} is replaced by its value from a list of variables, {{ and }} are
+// a literal brace, and anything else wrong is reported with where it is, so
+// a message can point at the broken place: a key with no value, a { never
+// closed, a } never opened. Nothing is written past the end of the output.
+
+type Var = (key: []u8, value: []u8)
+
+enum Result {
+  Done(len: u32)      // the bytes written
+  Unknown(at: u32)    // the offset of a {key} with no variable
+  Unclosed(at: u32)   // the offset of a { with no }
+  Stray(at: u32)      // the offset of a } with no {
+  NoRoom              // the output is too short
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  let other = b[..a.len]
+  for i, c in a {
+    return false when c != other[i]
+  }
+  return true
+}
+
+// The variable called key, or none.
+export func find(vars: []Var, key: []u8) -> ?*Var {
+  for &v in vars {
+    return v when same(v.key, key)
+  }
+  return none
+}
+
+// The template filled in from vars, into out.
+export func render(template: []u8, vars: []Var, out: []mut u8) -> Result {
+  let len: u32 = 0
+
+  // Appends s; false when it doesn't fit
+  func emit(s: []u8) -> bool {
+    let room = if let r = out[len..len + s.len] { r } else { return false }
+    room[..] = s
+    len += s.len
+    return true
+  }
+
+  let i: u32 = 0
+  while let c = template[i] {
+    let next = template[i + 1] ?? 0
+    if c == '{' && next == '{' || c == '}' && next == '}' {
+      return NoRoom when !emit(template[i..i + 1] ?? "")
+      i += 2
+    } elif c == '}' {
+      return Stray(i)
+    } elif c == '{' {
+      // the key runs to the next }
+      let body = template[i + 1..] ?? ""
+      let end = body.len
+      for k, b in body {
+        if b == '}' {
+          end = k
+          break
+        }
+      }
+      return Unclosed(i) when end == body.len
+      let key = body[..end] ?? ""
+      let v = if let v = find(vars, key) { v } else { return Unknown(i) }
+      return NoRoom when !emit(v.value)
+      i += end + 2
+    } else {
+      // the plain run up to the next brace, in one copy
+      let run = template[i..] ?? ""
+      let n = run.len
+      for k, b in run {
+        if b == '{' || b == '}' {
+          n = k
+          break
+        }
+      }
+      return NoRoom when !emit(run[..n] ?? run)
+      i += n
+    }
+  }
+  return Done(len)
+}
+
+test "templates" {
+  data out = mut [0:u8; 64]
+  data vars = [Var("name", "Ada"), Var("lang", "Encantis"), Var("n", "3"), Var("empty", "")]
+
+  // What the template renders to, or "<error>"
+  func rendered(t: []u8) -> []u8 {
+    if let Done(len) = render(t, vars, out) { return out[..len] ?? [] }
+    return "<error>"
+  }
+
+  test "substitution" {
+    assert same(rendered("Hello, {name}!"), "Hello, Ada!")
+    assert same(rendered("{name} writes {lang}"), "Ada writes Encantis")
+    assert same(rendered("{n}{n}{n}"), "333")
+    assert same(rendered("[{empty}]"), "[]")
+    assert same(rendered("no keys at all"), "no keys at all")
+    assert same(rendered(""), "")
+  }
+
+  test "literal braces" {
+    assert same(rendered("{{name}}"), "{name}")
+    assert same(rendered("a {{ b }} c"), "a { b } c")
+    assert same(rendered("{{{name}}}"), "{Ada}")
+  }
+
+  test "errors say where" {
+    assert if let Unknown(at) = render("Hi {who}", vars, out) { at == 3 } else { false }
+    assert if let Unclosed(at) = render("x {name", vars, out) { at == 2 } else { false }
+    assert if let Stray(at) = render("a } b", vars, out) { at == 2 } else { false }
+    assert if let Unknown(at) = render("{}", vars, out) { at == 0 } else { false }
+  }
+
+  test "too little room" {
+    assert if let NoRoom = render("Hello, {name}!", vars, out[..10]) { true } else { false }
+    assert if let Done(len) = render("Hello, {name}!", vars, out[..11]) { len == 11 } else { false }
+  }
+
+  test "finding a variable" {
+    assert (find(vars, "lang") ?? &vars[0]).value.len == 8
+    assert find(vars, "nobody") == none
+  }
+}

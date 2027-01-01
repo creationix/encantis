@@ -1,0 +1,265 @@
+// An expression evaluator by Pratt parsing (top-down operator precedence).
+// It reads statements separated by ';', each an expression or an assignment
+// to one of the variables a to z, and gives the value of the last one:
+//
+//   "r = 3; p = 314; p * r ^ 2 / 100"   is 28
+//
+// Each operator has a binding power. `expr(min)` reads an operand, then keeps
+// taking operators whose power is at least `min`, reading each right side with
+// a higher minimum so that equal operators group to the left. `^` reads its
+// right side at its own power instead, so 2 ^ 3 ^ 2 is 2 ^ 9. The value is
+// computed as the parser goes: there is no tree.
+//
+// Comparisons give 1 or 0, and `c ? a : b` chooses, evaluating both sides
+// (they have no effects) and keeping one. Arithmetic wraps as i64 does.
+
+enum Result {
+  Value(i64)
+  Error(at: u32, why: []u8)
+}
+
+data vars = mut [0:i64; 26]
+
+global src: []u8 = ""
+global pos: u32 = 0
+global problem: []u8 = ""
+global problem_at: u32 = 0
+
+// How deep parentheses and unary operators may nest: each level is calls on
+// the engine's stack.
+def max_depth = 100
+
+func is_digit(c: u8) -> bool => c >= '0' && c <= '9'
+func is_lower(c: u8) -> bool => c >= 'a' && c <= 'z'
+
+// The next byte that is not a space, without taking it; 0 at the end.
+func peek() -> u8 {
+  while let c = src[pos] {
+    return c when c != ' '
+    pos += 1
+  }
+  return 0
+}
+
+// Takes the byte at pos when it is c.
+func accept(c: u8) -> bool {
+  return false when peek() != c
+  pos += 1
+  return true
+}
+
+// Records the first problem only; a value of 0 lets the parse unwind.
+func fail(why: []u8) -> i64 {
+  if problem.len == 0 {
+    problem = why
+    problem_at = pos
+  }
+  return 0
+}
+
+// The slot of the variable named c, or none when c is no lower-case letter.
+// The comparisons prove c - 'a' is below 26.
+func variable(c: u8) -> ?*mut i64 => if c >= 'a' && c <= 'z' { &vars[c - 'a'] } else { none }
+
+func power(base: i64, exp: i64) -> (r: i64) {
+  r = 1
+  while exp > 0 {
+    if exp & 1 == 1 { r *= base }
+    base *= base
+    exp >>= 1
+  }
+}
+
+// An operand: a number, a variable, a parenthesised expression, or a unary
+// minus or not before one.
+func prefix(depth: u32) -> i64 {
+  return fail("nested too deeply") when depth > max_depth
+  let c = peek()
+  if is_digit(c) {
+    let n: i64 = 0
+    while let d = src[pos] {
+      break when !is_digit(d)
+      n = n * 10 + (d - '0')
+      pos += 1
+    }
+    return n
+  }
+  if let v = variable(c) {
+    pos += 1
+    return fail("a variable is one letter") when is_lower(peek())
+    return v.*
+  }
+  pos += 1
+  if c == '(' {
+    let v = expr(0, depth + 1)
+    return if accept(')') { v } else { fail("expected )") }
+  }
+  return -prefix(depth + 1) when c == '-'
+  return if prefix(depth + 1) == 0 { 1 } else { 0 } when c == '!'
+  pos -= 1
+  return fail(if c == 0 { "expected an operand, found the end" } else { "expected an operand" })
+}
+
+// The binary operator at pos: its length, its left binding power, and the
+// minimum power of its right side. A power of 0 is no operator.
+type Infix = (len: u32, left: u32, right: u32)
+
+func infix() -> (op: u8, info: Infix) {
+  let c = peek()
+  let d = src[pos + 1] ?? 0
+  if c == '?' { return (c, Infix(1, 1, 0)) }       // right side read separately
+  if c == '|' && d == '|' { return (c, Infix(2, 2, 3)) }
+  if c == '&' && d == '&' { return (c, Infix(2, 3, 4)) }
+  if c == '=' && d == '=' { return (c, Infix(2, 4, 5)) }
+  if c == '!' && d == '=' { return ('n', Infix(2, 4, 5)) }
+  if c == '<' && d == '=' { return ('l', Infix(2, 5, 6)) }
+  if c == '>' && d == '=' { return ('g', Infix(2, 5, 6)) }
+  if c == '<' || c == '>' { return (c, Infix(1, 5, 6)) }
+  if c == '+' || c == '-' { return (c, Infix(1, 6, 7)) }
+  if c == '*' || c == '/' || c == '%' { return (c, Infix(1, 7, 8)) }
+  if c == '^' { return (c, Infix(1, 8, 8)) }       // right associative
+  return (0, Infix(0, 0, 0))
+}
+
+func truth(b: bool) -> i64 => if b { 1 } else { 0 }
+
+func expr(min: u32, depth: u32) -> i64 {
+  let left = prefix(depth)
+  loop {
+    let (op, info) = infix()
+    return left when info.left == 0 || info.left < min || problem.len > 0
+    let at = pos
+    pos += info.len
+    if op == '?' {
+      let yes = expr(0, depth + 1)
+      return fail("expected :") when !accept(':')
+      let no = expr(1, depth + 1)
+      left = if left != 0 { yes } else { no }
+      continue
+    }
+    let right = expr(info.right, depth + 1)
+    if op == '+' { left += right }
+    elif op == '-' { left -= right }
+    elif op == '*' { left *= right }
+    elif op == '/' || op == '%' {
+      if right == 0 {
+        pos = at
+        return fail("division by zero")
+      }
+      left = if op == '/' { left / right } else { left % right }
+    }
+    elif op == '^' { left = if right < 0 { 0 } else { power(left, right) } }
+    elif op == '<' { left = truth(left < right) }
+    elif op == '>' { left = truth(left > right) }
+    elif op == 'l' { left = truth(left <= right) }
+    elif op == 'g' { left = truth(left >= right) }
+    elif op == '=' { left = truth(left == right) }
+    elif op == 'n' { left = truth(left != right) }
+    elif op == '&' { left = truth(left != 0 && right != 0) }
+    elif op == '|' { left = truth(left != 0 || right != 0) }
+  }
+}
+
+// One statement: `x = expr`, or an expression.
+func statement() -> i64 {
+  let c = peek()
+  let at = pos
+  if let target = variable(c) {
+    pos += 1
+    if peek() == '=' && (src[pos + 1] ?? 0) != '=' {
+      pos += 1
+      target.* = expr(0, 0)
+      return target.*
+    }
+    pos = at
+  }
+  return expr(0, 0)
+}
+
+// Runs the statements of text. Variables keep their values between runs.
+export func run(text: []u8) -> Result {
+  src = text
+  pos = 0
+  problem = ""
+  let last: i64 = 0
+  loop {
+    last = statement()
+    return Error(problem_at, problem) when problem.len > 0
+    break when !accept(';')
+  }
+  return Error(pos, "expected an operator or ;") when peek() != 0
+  return Value(last)
+}
+
+// Sets every variable back to 0.
+export func forget() {
+  vars[..] = 0
+}
+
+test "pratt" {
+  func value(text: []u8) -> i64 => if let Value(v) = run(text) { v } else { -424242 }
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a { return false when c != (b[i] ?? 0) }
+    return true
+  }
+  func error(text: []u8, at: u32, why: []u8) -> bool =>
+    if let Error(at: where, why: said) = run(text) { where == at && same(said, why) } else { false }
+
+  test "precedence and grouping" {
+    assert value("1 + 2 * 3") == 7
+    assert value("(1 + 2) * 3") == 9
+    assert value("10 - 4 - 3") == 3
+    assert value("100 / 10 / 5") == 2
+    assert value("2 ^ 3 ^ 2") == 512
+    assert value("-2 ^ 2") == 4
+    assert value("2 * -3") == -6
+    assert value("7 % 4 + 1") == 4
+  }
+
+  test "comparisons and logic give 1 or 0" {
+    assert value("3 < 4") == 1
+    assert value("3 >= 4") == 0
+    assert value("1 + 1 == 2") == 1
+    assert value("2 != 2 || 5 > 4") == 1
+    assert value("1 && 0") == 0
+    assert value("!0 + !7") == 1
+  }
+
+  test "the conditional chooses" {
+    assert value("1 ? 10 : 20") == 10
+    assert value("0 ? 10 : 20") == 20
+    assert value("0 ? 1 : 0 ? 2 : 3") == 3
+    assert value("2 > 1 ? 5 * 2 : 0") == 10
+  }
+
+  test "variables hold their values" {
+    forget()
+    assert error("pi = 3", 1, "a variable is one letter")
+    assert value("r = 3; p = 314; p * r ^ 2 / 100") == 28
+    assert value("r") == 3
+    // An assignment is a statement, not an operator, so it does not chain.
+    assert error("a = b = 0", 6, "expected an operator or ;")
+    assert value("x = 5; x == 5") == 1
+    assert value("y = x * 2; y") == 10
+    forget()
+    assert value("y") == 0
+  }
+
+  test "errors say what and where" {
+    assert error("1 +", 3, "expected an operand, found the end")
+    assert error("(1 + 2", 6, "expected )")
+    assert error("4 / (2 - 2)", 2, "division by zero")
+    assert error("1 ? 2", 5, "expected :")
+    assert error("1 2", 2, "expected an operator or ;")
+    assert error("", 0, "expected an operand, found the end")
+    assert error("3 $ 4", 2, "expected an operator or ;")
+  }
+
+  test "deep nesting is refused, not a crash" {
+    assert value("((((((((((1))))))))))") == 1
+    data deep = mut [0:u8; 300]
+    deep[..] = '('
+    assert error(deep, 101, "nested too deeply")
+  }
+}

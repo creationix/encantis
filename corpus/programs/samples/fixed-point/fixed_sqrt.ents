@@ -1,0 +1,137 @@
+// Square roots in Q16.16 (raw i32 values, 0x10000 is 1.0): the length of a
+// vector, its direction, and 1 / sqrt(x), all in integers.
+//
+// The trick is the scale: the root of a Q32.32 number is a Q16.16 number.
+// Shifting x up by 16 bits before an integer square root gives the Q16.16
+// root of the Q16.16 x, and x * x + y * y of two Q16.16 values already is a
+// Q32.32, whose integer root is the length with no shift at all.
+
+def one = 0x10000
+
+type Vec2 = (x: i32, y: i32)
+
+// The floor of the root of a u64, a bit of the root per pass, and the
+// remainder n - root^2, which says which way to round.
+func root64(n: u64) -> (root: u64, rem: u64) {
+  root = 0
+  rem = n
+  let bit: u64 = 1 << 62
+  while bit > n {
+    bit >>= 2
+  }
+  while bit != 0 {
+    if rem >= root + bit {
+      rem -= root + bit
+      root = (root >> 1) + bit
+    } else {
+      root >>= 1
+    }
+    bit >>= 2
+  }
+}
+
+// The root of n rounded to the nearest: n - r^2 is more than r exactly when
+// n is past (r + 1/2)^2, which no whole n equals.
+func root64_round(n: u64) -> u64 {
+  let (root, rem) = root64(n)
+  return if rem > root { root + 1 } else { root }
+}
+
+// The square root of a Q16.16, rounded to the nearest. The root of anything
+// below 32768 is below 182, so it always fits; a negative x has none, and
+// gives 0.
+export func sqrt_fx(x: i32) -> i32 {
+  return 0 when x <= 0
+  return root64_round(x as u64 << 16) to i32
+}
+
+// The length of (x, y), rounded, or 0x7fffffff where it is too long for a
+// Q16.16. The squares are taken in i64, so nothing overflows first.
+export func hypot_fx(v: Vec2) -> i32 {
+  let x: i64 = v.x
+  let y: i64 = v.y
+  let len = root64_round((x * x + y * y) as u64)
+  return min(len, 0x7fffffff) to i32
+}
+
+// 1 / sqrt(x) for a Q16.16 x above 0, by Newton's method on f(y) = 1/y^2 - x:
+// y' = y * (3 - x * y^2) / 2. Each step doubles the correct bits. With x in
+// [2^e, 2^(e + 1)), the guess 2^-ceil(e / 2) is within a factor of 1.42 of
+// the answer, and five steps take that to the last bit.
+export func rsqrt_fx(x: i32) -> i32 {
+  assert x > 0
+  // x's top bit is bit 16 + e
+  let e = 15 - clz(x) as i32
+  let y: i64 = if e >= 0 { one >> ((e + 1) >> 1) } else { one:i64 << (-e >> 1) }
+  let big: i64 = x
+  for _ in 5 {
+    // x * y first, then times y: y^2 alone would lose the low bits of a
+    // small y, where x * y keeps them
+    let t = 3 * one - ((big * y >> 16) * y >> 16)      // 3 - x * y^2
+    y = y * t >> 17                                     // y * t / 2
+  }
+  return min(y, 0x7fffffff) to i32
+}
+
+// v scaled to length 1: 0 stays 0.
+export func normalize(v: Vec2) -> Vec2 {
+  let len: i64 = hypot_fx(v)
+  return v when len == 0
+  // Each part over the length, rounded: (p * 2^16 + len / 2) / len, with the
+  // half taken toward the sign of p.
+  func part(p: i32) -> i32 {
+    let num = p as i64 << 16
+    let q = if num >= 0 { (num + len / 2) / len } else { (num - len / 2) / len }
+    return q to i32
+  }
+  return Vec2(part(v.x), part(v.y))
+}
+
+test "sqrt_fx" {
+  assert sqrt_fx(0) == 0
+  assert sqrt_fx(-one) == 0
+  assert sqrt_fx(one) == one
+  assert sqrt_fx(4 * one) == 2 * one
+  assert sqrt_fx(one / 4) == one / 2
+  assert sqrt_fx(2 * one) == 92682           // 1.41421 * 65536 = 92681.9
+  assert sqrt_fx(1) == 256                   // sqrt(2^-16) is 2^-8
+  assert sqrt_fx(0x7fffffff) == 11863283     // 181.02, the largest root
+  assert sqrt_fx(3) == 443                   // 443.4: down
+}
+
+test "hypot_fx" {
+  assert hypot_fx(Vec2(3 * one, 4 * one)) == 5 * one
+  assert hypot_fx(Vec2(-3 * one, -4 * one)) == 5 * one
+  assert hypot_fx(Vec2(0, 0)) == 0
+  assert hypot_fx(Vec2(one, one)) == 92682
+  assert hypot_fx(Vec2(0x7fffffff, 0)) == 0x7fffffff
+  assert hypot_fx(Vec2(-0x80000000, 0)) == 0x7fffffff       // 32768: too long
+  assert hypot_fx(Vec2(0x7fffffff, 0x7fffffff)) == 0x7fffffff
+}
+
+test "rsqrt_fx" {
+  // Within 2 of the last bit of the true value, over a wide range
+  func close(x: i32, want: i32) -> bool => abs(rsqrt_fx(x) - want) <= 2
+  assert close(one, one)
+  assert close(4 * one, one / 2)
+  assert close(one / 4, 2 * one)
+  assert close(2 * one, 46341)              // 0.70711
+  assert close(3 * one, 37837)              // 0.57735
+  assert close(100 * one, 6554)             // 0.1
+  assert close(10000 * one, 655)            // 0.01
+  assert close(1, 16777216)                 // 256: 1 / 2^-8
+  assert close(0x7fffffff, 362)             // 0.005524
+  assert close(7 * one + 0x1234, 24645)     // 7.0711 -> 0.37606
+}
+
+test "normalize" {
+  let u = normalize(Vec2(3 * one, 4 * one))
+  assert u.x == 39322 && u.y == 52429       // 0.6 and 0.8, rounded
+  let d = normalize(Vec2(-one, one))
+  assert d.x == -46341 && d.y == 46341
+  let z = normalize(Vec2(0, 0))
+  assert z.x == 0 && z.y == 0
+  let tiny = normalize(Vec2(0, -1))
+  assert tiny.x == 0 && tiny.y == -one
+  assert abs(hypot_fx(normalize(Vec2(12345, -67890))) - one) <= 1
+}

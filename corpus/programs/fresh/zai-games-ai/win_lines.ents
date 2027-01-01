@@ -1,0 +1,200 @@
+// The winning lines of a k-in-a-row game: every run of k cells along a row, a
+// column or either diagonal of a w by h board.
+//
+// How many lines a board has is worked out when the program is compiled, so
+// it is the length of the table's type, Lines(w, h, k): a row of k cells for
+// each line, the cells numbered along the rows of the board. A table lives in
+// memory, in a data cell of the module or wherever a program puts it, and
+// write_lines fills it. The lines are numbered so that each index into the
+// table follows from the ranges of the loop counters alone, and no index is
+// checked: the horizontal lines come first, by row and then start column;
+// then the vertical ones, by column and then start row; then the diagonals
+// that run down and right, and those that run down and left, each by start
+// row and then start column.
+//
+// Boards of up to 64 cells, 8 by 8, are asked about with bitboards, one bit
+// per cell. This module keeps the lines of connect four, a 7 by 6 board with
+// 4 in a row, in a cell a host reads through the exports.
+//
+//   def c4_count = sizeof(Lines(7, 6, 4)) / (4 * sizeof(u16))     // 69
+//   data c4_board: *mut Lines(7, 6, 4) = mut [[0:u16; 4]; c4_count]
+//   write_lines(7, 6, 4, c4_board)
+
+// A row of k cells for each line of a w by h board with k in a row.
+func Lines(comptime w: u32, comptime h: u32, comptime k: u32) -> type =>
+  [h * (w - k + 1) + w * (h - k + 1) + 2 * (w - k + 1) * (h - k + 1)][k]u16
+
+// Fills out with the cells of every line, each from its top cell down.
+func write_lines(comptime w: u32, comptime h: u32, comptime k: u32, out: *mut Lines(w, h, k)) {
+  for r in h {
+    for c in w - k + 1 {
+      for j in k {
+        out[r * (w - k + 1) + c][j] = r * w + c + j
+      }
+    }
+  }
+  for c in w {
+    for r in h - k + 1 {
+      for j in k {
+        out[h * (w - k + 1) + c * (h - k + 1) + r][j] = (r + j) * w + c
+      }
+    }
+  }
+  for r in h - k + 1 {
+    for c in w - k + 1 {
+      for j in k {
+        out[h * (w - k + 1) + w * (h - k + 1) + r * (w - k + 1) + c][j] = (r + j) * w + c + j
+      }
+    }
+  }
+  for r in h - k + 1 {
+    for c in w - k + 1 {
+      for j in k {
+        out[h * (w - k + 1) + w * (h - k + 1) + (w - k + 1) * (h - k + 1) + r * (w - k + 1) + c][j] = (r + j) * w + (k - 1 - j) + c   // the column runs back from k - 1
+      }
+    }
+  }
+}
+
+// Whether mine holds a whole line of the table.
+func won(comptime w: u32, comptime h: u32, comptime k: u32, table: *Lines(w, h, k), mine: u64) -> bool {
+  for &line in table {
+    let have: u32 = 0
+    for cell in line {
+      if mine & (1:u64 << cell) != 0 { have += 1 }
+    }
+    return true when have == k
+  }
+  return false
+}
+
+// The empty cells that complete a line for mine: a line with k - 1 of mine
+// and none of theirs has exactly one, and taking it wins.
+func winning_cells(comptime w: u32, comptime h: u32, comptime k: u32, table: *Lines(w, h, k), mine: u64, theirs: u64) -> (cells: u64) {
+  cells = 0
+  for &line in table {
+    let (have, hole):(u32, u64) = (0, 0)
+    for cell in line {
+      let bit = 1:u64 << cell
+      if mine & bit != 0 {
+        have += 1
+      } elif theirs & bit == 0 {
+        hole = bit
+      }
+    }
+    if have == k - 1 && hole != 0 { cells |= hole }
+  }
+}
+
+// How many lines of the table pass through cell.
+func through(comptime w: u32, comptime h: u32, comptime k: u32, table: *Lines(w, h, k), cell: u16) -> (count: u32) {
+  count = 0
+  for &line in table {
+    for c in line {
+      if c == cell {
+        count += 1
+        break
+      }
+    }
+  }
+}
+
+def c4_count = sizeof(Lines(7, 6, 4)) / (4 * sizeof(u16))
+def ox_count = sizeof(Lines(3, 3, 3)) / (3 * sizeof(u16))
+
+// The lines of connect four, for the exports; and of a noughts-and-crosses
+// board, for the tests.
+data c4_board: *mut Lines(7, 6, 4) = mut [[0:u16; 4]; c4_count]
+data ox_board: *mut Lines(3, 3, 3) = mut [[0:u16; 3]; ox_count]
+
+// A host calls this once, then asks about positions.
+export func init() {
+  write_lines(7, 6, 4, c4_board)
+}
+
+export func c4_won(mine: u64) -> bool => won(7, 6, 4, c4_board, mine)
+
+export func c4_winning_cells(mine: u64, theirs: u64) -> u64 => winning_cells(7, 6, 4, c4_board, mine, theirs)
+
+export func c4_table() -> u32 => c4_board as u32
+
+test "how many lines a board has" {
+  assert c4_count == 69 && ox_count == 8
+  assert sizeof(Lines(7, 6, 4)) == 69 * 4 * 2
+  assert sizeof(Lines(15, 15, 5)) == 572 * 5 * 2      // gomoku
+  assert sizeof(Lines(5, 5, 5)) == 12 * 5 * 2
+  assert sizeof(Lines(8, 8, 4)) == 130 * 4 * 2
+  assert sizeof(Lines(4, 4, 4)) == 10 * 4 * 2          // the rows, the columns and the two long diagonals
+}
+
+test "the lines are numbered by direction" {
+  write_lines(7, 6, 4, c4_board)
+  write_lines(3, 3, 3, ox_board)
+  // Horizontal, from 0 to 23: the last starts in the last column but three.
+  assert c4_board[0][0] == 0 && c4_board[0][3] == 3
+  assert c4_board[23][0] == 38 && c4_board[23][3] == 41
+  // Vertical, from 24 to 44: down each column.
+  assert c4_board[24][0] == 0 && c4_board[24][1] == 7 && c4_board[24][3] == 21
+  assert c4_board[44][0] == 20 && c4_board[44][3] == 41
+  // Down and right, from 45 to 56.
+  assert c4_board[45][0] == 0 && c4_board[45][3] == 24
+  assert c4_board[56][0] == 17 && c4_board[56][3] == 41
+  // Down and left, from 57 to 68: each starts in column 3 at the earliest.
+  assert c4_board[57][0] == 3 && c4_board[57][3] == 21
+  assert c4_board[68][0] == 20 && c4_board[68][1] == 26 && c4_board[68][3] == 38
+  // Noughts and crosses: three rows, three columns and both diagonals.
+  assert ox_board[3][0] == 0 && ox_board[3][2] == 6
+  assert ox_board[5][0] == 2 && ox_board[5][2] == 8
+  assert ox_board[6][0] == 0 && ox_board[6][1] == 4 && ox_board[6][2] == 8
+  assert ox_board[7][0] == 2 && ox_board[7][1] == 4 && ox_board[7][2] == 6
+}
+
+test "a bitboard holds a line or is one cell from one" {
+  // The draw board of tic_tac_toe.ents, X at 0, 1, 5, 6, 7 and O at 2, 3, 4,
+  // 8: a line for neither player.
+  assert !won(3, 3, 3, ox_board, 0b011100011)
+  assert !won(3, 3, 3, ox_board, 0b100011100)
+  assert won(3, 3, 3, ox_board, 0b111) && won(3, 3, 3, ox_board, 0b100010001)
+  assert won(3, 3, 3, ox_board, 0b001010100) && won(3, 3, 3, ox_board, 0b001001001)
+  // Two in the top row: the third cell wins, unless it is taken.
+  assert winning_cells(3, 3, 3, ox_board, 0b011, 0) == 0b100
+  assert winning_cells(3, 3, 3, ox_board, 0b011, 0b100) == 0
+  assert winning_cells(3, 3, 3, ox_board, 0b100000011, 0b010000) == 0b100
+  // Two in each of three lines, the top row and both diagonals through the
+  // centre: any of three cells wins.
+  assert winning_cells(3, 3, 3, ox_board, 0b000010101, 0) == 0b101000010
+  assert winning_cells(3, 3, 3, ox_board, 0, 0) == 0
+}
+
+test "connect four's winning cells" {
+  // Three along the bottom row, 36, 37, 38: the cells either side complete them.
+  let row = (1:u64 << 36) | (1 << 37) | (1 << 38)
+  assert winning_cells(7, 6, 4, c4_board, row, 0) == (1:u64 << 35) | (1 << 39)
+  // Three at the top of the middle column: only the fourth row completes them.
+  let column = (1:u64 << 3) | (1 << 10) | (1 << 17)
+  assert winning_cells(7, 6, 4, c4_board, column, 0) == 1:u64 << 24
+  // Three in the air, 14, 21, 28: the cell above and the cell below each do.
+  let air = (1:u64 << 14) | (1 << 21) | (1 << 28)
+  assert winning_cells(7, 6, 4, c4_board, air, 0) == (1:u64 << 7) | (1 << 35)
+  // A diagonal, 17, 25, 33: 41 completes it, and so does 9, above it. With
+  // the other player at 41, 9 is the one left.
+  let diag = (1:u64 << 17) | (1 << 25) | (1 << 33)
+  assert winning_cells(7, 6, 4, c4_board, diag, 0) == (1:u64 << 9) | (1 << 41)
+  assert winning_cells(7, 6, 4, c4_board, diag, 1:u64 << 41) == 1:u64 << 9
+  assert !won(7, 6, 4, c4_board, diag) && won(7, 6, 4, c4_board, diag | (1:u64 << 41))
+  assert c4_won(diag | (1:u64 << 41))                    // the export reads the same table
+  assert c4_won(diag | (1:u64 << 9))                     // 9, 17, 25, 33 is a line too
+}
+
+test "the cells of the middle column see the most lines" {
+  assert through(7, 6, 4, c4_board, 0) == 3            // a corner
+  assert through(7, 6, 4, c4_board, 3) == 7            // top of the middle column
+  assert through(7, 6, 4, c4_board, 17) == 13          // third row of it
+  assert through(7, 6, 4, c4_board, 24) == 13          // and the fourth
+  let total: u32 = 0
+  for cell in 42 { total += through(7, 6, 4, c4_board, cell) }
+  assert total == 4 * 69                                 // each line has four cells
+  let total_ox: u32 = 0
+  for cell in 9 { total_ox += through(3, 3, 3, ox_board, cell) }
+  assert total_ox == 24 && through(3, 3, 3, ox_board, 4) == 4
+}

@@ -1,0 +1,253 @@
+// Natural numbers of up to 4096 bits, as 32-bit limbs, least significant
+// first: sums, products, division by a small number and decimal output.
+// Enough for 100!, 2^1000, or the first Fibonacci number of 1000 digits.
+//
+// A Big lives in memory and is passed by pointer: its limbs are an array in
+// place in the struct. Its length is a Len, a u32#(cap + 1), so a loop over
+// the limbs in use counts with a u32#cap and reads each limb with no check.
+// The limbs from len up are not kept zero: only the first len are its value.
+
+def cap = 128
+type Len = u32#(cap + 1)
+type Big = (len: Len, d: [cap]u32)
+
+def billion = 1000000000              // nine decimal digits per division
+
+// Appends a most significant limb.
+func push(b: *mut Big, limb: u32) {
+  let n = b.len
+  assert n < cap
+  b.d[n] = limb
+  b.len = n + 1
+}
+
+// Drops leading zero limbs, so that 0 has length 0.
+func trim(b: *mut Big) {
+  let n: Len = b.len
+  while n > 0 {
+    let top = n - 1                   // below cap, since n is above 0
+    return when b.d[top] != 0
+    b.len = top
+    n = top
+  }
+}
+
+func assign(b: *mut Big, v: u64) {
+  b.len = 0
+  while v != 0 {
+    b.push(v to u32)
+    v >>= 32
+  }
+}
+
+func is_zero(b: *Big) -> bool => b.len == 0
+
+// b *= k
+func mul_small(b: *mut Big, k: u32) {
+  if k == 0 {
+    b.len = 0
+    return
+  }
+  let carry: u64 = 0
+  for i in b.len {
+    let t = b.d[i] as u64 * k + carry
+    b.d[i] = t to u32
+    carry = t >> 32
+  }
+  if carry != 0 { b.push(carry to u32) }
+}
+
+// dst += src; the two may be the same.
+func add(dst: *mut Big, src: *Big) {
+  let carry: u64 = 0
+  let n = max(dst.len, src.len)
+  for i in n {
+    let x: u64 = if i < dst.len { dst.d[i] } else { 0 }
+    let y: u64 = if i < src.len { src.d[i] } else { 0 }
+    let t = x + y + carry
+    dst.d[i] = t to u32
+    carry = t >> 32
+  }
+  dst.len = n
+  if carry != 0 { dst.push(carry to u32) }
+}
+
+// dst = a * b, the schoolbook way; dst must be neither.
+func mul(dst: *mut Big, a: *Big, b: *Big) {
+  let n = a.len + b.len
+  assert n <= cap
+  // Row i of the product adds a.d[i] * b at limb i. No row reaches past
+  // limb n, checked above, so the writes go through a pointer to the limbs
+  // that checks nothing.
+  let out = (&dst.d[0]) as [*]mut u32
+  out[..n] = 0
+  for i in a.len {
+    let carry: u64 = 0
+    let x: u64 = a.d[i]
+    for j in b.len {
+      let t = x * b.d[j] + out[i + j] + carry
+      out[i + j] = t to u32
+      carry = t >> 32
+    }
+    out[i + b.len] = carry to u32
+  }
+  dst.len = n
+  dst.trim()
+}
+
+// b /= k, giving the remainder: long division from the top limb down.
+func div_small(b: *mut Big, k: u32) -> u32 {
+  assert k != 0
+  let rem: u64 = 0
+  let n: Len = b.len
+  while n > 0 {
+    let i = n - 1
+    let cur = (rem << 32) | b.d[i]
+    b.d[i] = (cur / k) to u32
+    rem = cur % k
+    n = i
+  }
+  b.trim()
+  return rem to u32
+}
+
+// -1, 0 or 1 as a is below, equal to or above b.
+func cmp(a: *Big, b: *Big) -> i32 {
+  return if a.len < b.len { -1 } else { 1 } when a.len != b.len
+  let n: Len = a.len
+  while n > 0 {
+    let i = n - 1
+    let (x, y) = (a.d[i], b.d[i])
+    return if x < y { -1 } else { 1 } when x != y
+    n = i
+  }
+  return 0
+}
+
+// 4096 bits are at most 1234 decimal digits.
+def max_digits = 1240
+data scratch: *mut Big = mut (0, [0:u32; cap])
+
+// b in decimal, written at the end of buf. Works on a copy of b, which it
+// divides by 10^9 for each nine digits.
+func decimal(b: *Big, buf: *mut [max_digits]u8) -> []u8 {
+  scratch.* = b.*
+  let at: u32 = max_digits
+  loop {
+    let r = scratch.div_small(billion)
+    for _ in 9 {
+      at -= 1
+      // There is room for every digit, so at stays in range: the
+      // remainder proves it.
+      buf[at % max_digits] = '0' + (r % 10) as u8
+      r /= 10
+      break when r == 0 && scratch.is_zero()
+    }
+    break when scratch.is_zero()
+  }
+  return buf[at..] ?? ""
+}
+
+data digits = mut [0:u8; max_digits]
+
+func digit_sum(b: *Big) -> (sum: u32) {
+  sum = 0
+  for c in decimal(b, digits) { sum += c - '0' }
+}
+
+func reads(b: *Big, want: []u8) -> bool {
+  let got = decimal(b, digits)
+  return false when got.len != want.len
+  for i, c in got {
+    return false when (want[i] ?? 0) != c
+  }
+  return true
+}
+
+test "small values" {
+  data a: *mut Big = mut (0, [0:u32; cap])
+  a.assign(0)
+  assert a.is_zero() && reads(a, "0")
+  a.assign(1234567890123)
+  assert a.len == 2 && reads(a, "1234567890123")
+  a.mul_small(0)
+  assert a.is_zero()
+}
+
+test "products past 64 bits" {
+  data a: *mut Big = mut (0, [0:u32; cap])
+  data b: *mut Big = mut (0, [0:u32; cap])
+  data c: *mut Big = mut (0, [0:u32; cap])
+  a.assign(0xFFFFFFFFFFFFFFFF)
+  b.assign(0xFFFFFFFFFFFFFFFF)
+  c.mul(a, b)
+  // (2^64 - 1)^2 = 2^128 - 2^65 + 1
+  assert reads(c, "340282366920938463426481119284349108225")
+  a.assign(1 << 32)
+  b.assign(1 << 32)
+  c.mul(a, b)
+  assert c.len == 3 && reads(c, "18446744073709551616")
+  b.assign(0)
+  c.mul(a, b)
+  assert c.is_zero()
+}
+
+test "doubling by adding to itself" {
+  data a: *mut Big = mut (0, [0:u32; cap])
+  a.assign(0x8000000000000000)
+  a.add(a)
+  assert a.len == 3 && reads(a, "18446744073709551616")
+}
+
+test "the digits of 2^1000" {
+  data a: *mut Big = mut (0, [0:u32; cap])
+  a.assign(1)
+  for _ in 1000 { a.mul_small(2) }
+  assert a.len == 32 && a.d[31] == 0x100
+  assert digit_sum(a) == 1366
+  let text = decimal(a, digits)
+  assert text.len == 302
+  assert (text[0] ?? 0) == '1' && (text[301] ?? 0) == '6'
+}
+
+test "100 factorial" {
+  data a: *mut Big = mut (0, [0:u32; cap])
+  a.assign(1)
+  for i in 100 { a.mul_small(i + 1) }
+  assert digit_sum(a) == 648
+  // 100! ends in 24 zeros: 24 divisions by 10 leave no remainder, the 25th does.
+  for _ in 24 { assert a.div_small(10) == 0 }
+  assert a.div_small(10) != 0
+}
+
+test "the first Fibonacci number with 1000 digits" {
+  data a: *mut Big = mut (0, [0:u32; cap])
+  data b: *mut Big = mut (0, [0:u32; cap])
+  data limit: *mut Big = mut (0, [0:u32; cap])
+  // The smallest number of 1000 digits, 10^999.
+  limit.assign(1)
+  for _ in 999 { limit.mul_small(10) }
+  a.assign(1)                       // F(1)
+  b.assign(1)                       // F(2)
+  // The two leapfrog: each sum replaces the older of them, and n is the
+  // index of the newest.
+  let n: u32 = 2
+  while cmp(b, limit) < 0 {
+    a.add(b)
+    n += 1
+    break when cmp(a, limit) >= 0
+    b.add(a)
+    n += 1
+  }
+  assert n == 4782
+}
+
+test "comparison and division" {
+  data a: *mut Big = mut (0, [0:u32; cap])
+  data b: *mut Big = mut (0, [0:u32; cap])
+  a.assign(1000000000000)
+  b.assign(999999999999)
+  assert cmp(a, b) == 1 && cmp(b, a) == -1 && cmp(a, a) == 0
+  assert a.div_small(7) == 1                 // 10^12 = 3^12 = 1 mod 7
+  assert reads(a, "142857142857")
+}

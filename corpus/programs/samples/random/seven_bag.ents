@@ -1,0 +1,164 @@
+// The "7-bag" piece randomizer of modern falling-block games.
+//
+// Drawing each piece independently at random lets a player wait thirty
+// pieces for the long bar, or get four squares in a row. A bag avoids both:
+// the seven pieces are shuffled and dealt, then the next seven, and so on.
+// Every piece comes once in each run of seven, so the longest wait for any
+// piece is twelve, and no piece comes more than twice in a row.
+//
+// The queue keeps two bags, the one being dealt and the one after it, so a
+// preview of the next seven pieces is always there to show.
+
+enum Piece {
+  I
+  O
+  T
+  S
+  Z
+  J
+  L
+}
+
+data all: *[7]Piece = [I, O, T, S, Z, J, L]
+
+// `at` is where the current bag is dealt from: slots[at..7] are its pieces
+// left, and slots[7..14] the next bag.
+type Queue = (seed: u32, at: u32#7, slots: [14]Piece)
+
+// mulberry32, by Tommy Ettinger: one 32-bit word of state, a Weyl sequence
+// run through a short mixer.
+func next_u32(q: *mut Queue) -> u32 {
+  q.seed += 0x6d2b79f5
+  let z = q.seed
+  z = (z ^ (z >> 15)) * (z | 1)
+  z ^= z + (z ^ (z >> 7)) * (z | 61)
+  return z ^ (z >> 14)
+}
+
+// Below n, for n from 1 to 7. The bias of a plain remainder is below one part
+// in 600 million for so small an n, far below anything a player could see.
+func below(q: *mut Queue, n: u32) -> u32 => q.next_u32() % n
+
+// A fresh shuffled bag into slots[7..14], by Fisher-Yates.
+func refill(q: *mut Queue) {
+  q.slots[7..] = all
+  for k in 6 {
+    let i = 13 - k                       // 13 down to 8
+    let j = 7 + q.below(7 - k)           // 7 up to i
+    let t = q.slots[i]
+    if let other = &q.slots[j] {
+      q.slots[i] = other.*
+      other.* = t
+    }
+  }
+}
+
+// A queue with both bags dealt.
+func start(q: *mut Queue, seed: u32) {
+  q.seed = seed
+  q.at = 0
+  q.refill()
+  q.slots[..7] = q.slots[7..]
+  q.refill()
+}
+
+// The next piece, moving the next bag up when this one is empty.
+func deal(q: *mut Queue) -> Piece {
+  let at = q.at
+  let piece = q.slots[at]
+  if at < 6 {
+    q.at = at + 1
+  } else {
+    q.slots[..7] = q.slots[7..]
+    q.refill()
+    q.at = 0
+  }
+  return piece
+}
+
+// The piece k places after the next one, for k up to 7: the preview.
+func peek(q: *Queue, k: u32#8) -> Piece => q.slots[q.at + k]
+
+// Which of all the piece is.
+func index(p: Piece) -> u32 {
+  for i, x in all {
+    return i when x == p
+  }
+  return 7
+}
+
+test "the 7-bag" {
+  data q = mut Queue(0, 0, [I; 14])
+
+  test "every run of seven holds each piece once" {
+    q.start(2024)
+    data seen = mut [false; 7]
+    for _ in 50 {
+      seen[..] = false
+      for _ in 7 {
+        let i = index(q.deal())
+        assert i < 7
+        if let s = &seen[i] {
+          assert !s.*
+          s.* = true
+        }
+      }
+    }
+  }
+
+  test "the preview shows what will be dealt" {
+    q.start(7)
+    data shown = mut [I; 8]
+    for _ in 20 {
+      for k in 8 {
+        shown[k] = q.peek(k)
+      }
+      for k in 8 {
+        assert q.deal() == shown[k]
+      }
+    }
+  }
+
+  test "no piece waits more than twelve, or comes three times running" {
+    q.start(99)
+    data last = mut [0:u32; 7]
+    let (previous, run) = (q.deal(), 1:u32)
+    for t in 5000 {
+      let p = q.deal()
+      let i = index(p)
+      if let seen = &last[i] {
+        // t + 1 is the index of p among the dealt, after the first.
+        assert t + 1 - seen.* <= 13 || seen.* == 0
+        seen.* = t + 1
+      }
+      run = if p == previous { run + 1 } else { 1 }
+      assert run <= 2
+      previous = p
+    }
+  }
+
+  test "the same seed deals the same game, another seed another" {
+    data a = mut [I; 30]
+    q.start(5)
+    for &x in a { x.* = q.deal() }
+    q.start(5)
+    for x in a { assert q.deal() == x }
+    q.start(6)
+    let differ: u32 = 0
+    for x in a {
+      if q.deal() != x { differ += 1 }
+    }
+    assert differ > 10
+  }
+
+  test "the long bar is dealt as often as any other piece" {
+    q.start(1)
+    data counts = mut [0:u32; 8]
+    for _ in 7000 {
+      if let c = &counts[index(q.deal())] { c.* += 1 }
+    }
+    for i in 7 {
+      assert counts[i] == 1000
+    }
+  }
+}

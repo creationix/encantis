@@ -1,0 +1,175 @@
+// LZ77 as a stream of tokens: each token is either a byte as it is, or a
+// copy of earlier output, some distance back and some length long. This is
+// the parsing stage of DEFLATE and its relatives; how the tokens are then
+// written out in bits is a separate matter (see lzss.ents and huffman.ents).
+//
+// The matcher here is the plain one: for each position, try every earlier
+// position in the window and keep the longest match. It is quadratic, and
+// the clearest statement of what a faster matcher must find.
+
+export memory
+
+def window = 4096
+def min_match = 3
+def max_match = 258
+
+enum Token {
+  Literal(byte: u8)
+  Copy(distance: u16, length: u16)
+}
+
+// The longest match for the bytes at pos among those up to window bytes
+// before it: its distance and its length, a length of 0 for none. A match
+// may run past pos into the bytes it copies, as a run does.
+func longest_match(src: []u8, pos: u32) -> (distance: u32, length: u32) {
+  (distance, length) = (0, 0)
+  let limit = min(src.len - pos, max_match)
+  let start = if pos > window { pos - window } else { 0 }
+  let s = src.ptr
+  for k in pos - start {
+    let cand = start + k
+    let n: u32 = 0
+    while n < limit && s[cand + n] == s[pos + n] {
+      n += 1
+    }
+    // A later candidate of the same length is nearer: prefer it.
+    if n >= length {
+      (distance, length) = (pos - cand, n)
+    }
+  }
+}
+
+// Parses src into tokens and gives how many there are, or none when tokens
+// is too short. Greedy: always take the longest match at hand.
+export func tokenize(src: []u8, tokens: []mut Token) -> ?[]Token {
+  let (pos, count):(u32, u32) = (0, 0)
+  while pos < src.len {
+    let (distance, length) = longest_match(src, pos)
+    let token = if length >= min_match {
+      Copy(distance as u16, length as u16)
+    } else {
+      Literal(src[pos])
+    }
+    if let slot = &tokens[count] { slot.* = token } else { return none }
+    count += 1
+    pos += if length >= min_match { length } else { 1 }
+  }
+  return tokens[..count]
+}
+
+// The number of bytes tokens expand to.
+export func expanded_len(tokens: []Token) -> (total: u32) {
+  total = 0
+  for t in tokens {
+    if let Copy(length:) = t {
+      total += length
+    } else {
+      total += 1
+    }
+  }
+}
+
+// Replays tokens into out and gives the bytes, or none when a copy reaches
+// before the start or out is too short.
+export func expand(tokens: []Token, out: []mut u8) -> ?[]u8 {
+  let used: u32 = 0
+  for t in tokens {
+    if let Literal(byte) = t {
+      if let slot = &out[used] { slot.* = byte } else { return none }
+      used += 1
+    } elif let Copy(distance, length) = t {
+      return none when distance == 0 || distance > used
+      return none when used + length > out.len
+      // Byte by byte, oldest first, so that a copy that overlaps itself
+      // repeats what it has just written: a run of one byte is distance 1.
+      let o = out.ptr
+      for k in length {
+        o[used + k] = o[used + k - distance]
+      }
+      used += length
+    }
+  }
+  return out[..used]
+}
+
+// What the tokens would cost in a simple fixed format: 9 bits for a
+// literal (a flag and the byte), 1 + 12 + 8 for a copy.
+export func coded_bits(tokens: []Token) -> (bits: u32) {
+  bits = 0
+  for t in tokens {
+    bits += if let Literal(_) = t { 9 } else { 21 }
+  }
+}
+
+test "lz77" {
+  data tokens = mut [Literal(0); 512]
+  data out = mut [0:u8; 1024]
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, x in a {
+      return false when x != (b[i] ?? ~x)
+    }
+    return true
+  }
+
+  // The tokens of src, checked to expand back to it.
+  func round_trip(src: []u8) -> []Token {
+    let ts = tokenize(src, tokens) ?? []
+    assert expanded_len(ts) == src.len
+    assert same(expand(ts, out) ?? [], src)
+    return ts
+  }
+
+  // Whether the token at i is the literal b, or the copy d back of n bytes.
+  func literal_at(ts: []Token, i: u32, b: u8) -> bool {
+    if let t = ts[i] {
+      if let Literal(byte) = t { return byte == b }
+    }
+    return false
+  }
+  func copy_at(ts: []Token, i: u32, d: u16, n: u16) -> bool {
+    if let t = ts[i] {
+      if let Copy(distance, length) = t { return distance == d && length == n }
+    }
+    return false
+  }
+
+  test "a repeated word becomes a copy" {
+    let ts = round_trip("abcabcabcx")
+    assert ts.len == 5
+    assert literal_at(ts, 0, 'a') && literal_at(ts, 2, 'c')
+    assert copy_at(ts, 3, 3, 6)     // overlapping itself: 6 bytes from 3 back
+    assert literal_at(ts, 4, 'x')
+  }
+
+  test "a run is one literal and one copy" {
+    let ts = round_trip("aaaaaaaaaaaaaaaaaaaa")
+    assert ts.len == 2
+    assert copy_at(ts, 1, 1, 19)
+  }
+
+  test "text with repeats costs fewer bits" {
+    let text = "the rain in spain stays mainly in the plain, the rain in spain"
+    assert coded_bits(round_trip(text)) < text.len * 8
+  }
+
+  test "no repeats, and nothing" {
+    assert round_trip("abcdefg").len == 7
+    assert round_trip("").len == 0
+  }
+
+  test "a long run is split at the longest match" {
+    data run = mut [0:u8; 600]
+    run[..] = 'z'
+    let ts = round_trip(run)
+    assert ts.len == 1 + 3     // 1, then 258, 258 and 83
+  }
+
+  test "bad copies and short buffers are refused" {
+    assert expand(&[Copy(1, 3)], out) == none
+    assert expand(&[Literal('a'), Copy(2, 3)], out) == none
+    assert expand(&[Literal('a'), Copy(1, 3)], out[..3]) == none
+    assert tokenize("abcdef", tokens[..5]) == none
+  }
+}

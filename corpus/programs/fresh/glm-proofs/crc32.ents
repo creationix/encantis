@@ -1,0 +1,121 @@
+// CRC-32: the checksum of Ethernet frames, ZIP, PNG and gzip (the reflected
+// one, polynomial 0xEDB88320, with the register inverted going in and out).
+//
+//   let sum = "123456789".crc32()         // 0xCBF43926
+//   let part = begin().update(head).update(tail).finish()
+//
+// Each byte is one lookup in a table of 256 entries, indexed by the low byte
+// of the register xored with the byte. That index is a u8, so the lookup is
+// one load and nothing checks it. The table is built once from the
+// polynomial, the first time a crc is asked for: entry b is what eight rounds
+// of it do to the byte b.
+//
+// A crc is usually computed over pieces that arrive one after another, so
+// the register between the pieces is a value of its own, Running. It is a
+// brand of u32: it is not the finished crc (which is that register inverted),
+// and the checker refuses to finish a plain number or to continue a finished
+// crc.
+
+type Running = brand u32
+
+data table = mut [0:u32; 256]
+global built = false
+
+def polynomial = 0xEDB88320:u32
+def ones = 0xffffffff:u32
+
+// Fills the table: entry b is what eight rounds of the polynomial do to b.
+func build() {
+  return when built
+  for b in 256 {
+    let c: u32 = b
+    for _ in 8 {
+      c = (c >> 1) ^ (polynomial * (c & 1))
+    }
+    table[b] = c
+  }
+  built = true
+}
+
+// The register before the first byte.
+export func begin() -> Running => ones as Running
+
+// The register after one byte more: the step of update, on its own for a
+// byte that arrives alone.
+export inline func push(r: Running, b: u8) -> Running {
+  let c = r as u32
+  return (table[(c ^ b) & 0xff] ^ (c >> 8)) as Running
+}
+
+// The register after the bytes of bytes.
+export func update(r: Running, bytes: []u8) -> Running {
+  build()
+  for b in bytes {
+    r = r.push(b)
+  }
+  return r
+}
+
+// The crc of the bytes taken so far.
+export func finish(r: Running) -> u32 => (r as u32) ^ ones
+
+// The crc of all of bytes at once.
+export func crc32(bytes: []u8) -> u32 => begin().update(bytes).finish()
+
+test "the standard check values" {
+  assert "".crc32() == 0
+  assert "123456789".crc32() == 0xCBF43926
+  assert "a".crc32() == 0xE8B7BE43
+  assert "abc".crc32() == 0x352441C2
+  assert "hello".crc32() == 0x3610A686
+  assert "The quick brown fox jumps over the lazy dog".crc32() == 0x414FA339
+}
+
+test "the table is the well-known one" {
+  assert "123456789".crc32() == 0xCBF43926
+  assert built
+  assert table[0] == 0
+  assert table[1] == 0x77073096
+  assert table[2] == 0xEE0E612C
+  assert table[4] == 0x076DC419
+  assert table[255] == 0x2D02EF8D
+}
+
+test "zeros, bytes past ASCII, and a zero inside a string" {
+  assert x"00".crc32() == 0xD202EF8D
+  assert x"ff ff ff ff".crc32() == 0xFFFFFFFF
+  // Four zeros differ from one, and from nothing.
+  let four = x"00 00 00 00".crc32()
+  assert four != x"00".crc32()
+  assert four != "".crc32()
+  // A slice is as long as its length says, zero bytes included.
+  assert "a\x00b".crc32() == x"61 00 62".crc32()
+  assert "a\x00b".crc32() != "a".crc32()
+}
+
+test "pieces give the crc of the whole" {
+  data whole: []u8 = "The quick brown fox jumps over the lazy dog"
+  let head = whole[..19] ?? whole
+  let rest = whole[19..] ?? whole
+  assert head.len == 19 && rest.len == 24
+  let r = begin().update(head).update(rest).finish()
+  assert r == whole.crc32()
+  // One byte at a time, after a first piece that is empty.
+  let c = begin().update("")
+  for b in whole {
+    c = c.push(b)
+  }
+  assert c.finish() == whole.crc32()
+  // Each step is the same as updating by that one byte.
+  let d = begin().update(head)
+  assert d.push(' ').update(rest[1..] ?? rest).finish() == whole.crc32()
+}
+
+test "a byte changes its crc, and so does its place" {
+  let a = x"01 02 03".crc32()
+  let b = x"02 01 03".crc32()
+  let c = x"01 02 04".crc32()
+  assert a != b
+  assert a != c
+  assert b != c
+}

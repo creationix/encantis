@@ -1,0 +1,130 @@
+// The primes below a fixed limit, by the sieve of Eratosthenes.
+//
+// Only odd numbers are kept, one bit each, so the table for 2^20 numbers is
+// 64 KiB of bits in 16 KiB. Bit k stands for the number 2k + 1, and a set
+// bit means composite: fresh memory is zero, so every number starts out
+// prime and the sieve only has to mark.
+
+def limit = 1048576                  // the sieve covers 0 .. limit - 1
+def odds = limit / 2                 // bit k is the number 2k + 1
+def words = odds / 32
+
+data composite = mut [0:u32; words]
+global sieved: bool = false
+
+func mark(k: u32#odds) {
+  composite[k >> 5] |= 1:u32 << (k & 31)
+}
+
+func marked(k: u32#odds) -> bool => (composite[k >> 5] >> (k & 31)) & 1 == 1
+
+// Marks every odd multiple of each odd prime p, from p * p up: smaller
+// multiples have a smaller factor, which marked them already.
+func sieve() {
+  return when sieved
+  mark(0)                            // 1 is not prime
+  let k: u32 = 1
+  loop {
+    let p = 2 * k + 1
+    break when p * p >= limit
+    if !marked(k % odds) {
+      // p * p is odd; stepping by 2p stays on odd numbers, k by p.
+      let m = (p * p) / 2
+      while m < odds {
+        mark(m % odds)
+        m += p
+      }
+    }
+    k += 1
+  }
+  sieved = true
+}
+
+// Whether n is prime, for n below limit.
+func is_prime(n: u32) -> bool {
+  assert n < limit
+  sieve()
+  return n == 2 when n % 2 == 0
+  return !marked((n / 2) % odds)
+}
+
+// How many primes are below n (n at most limit): the prime counting
+// function pi(n - 1).
+func count_below(n: u32) -> (count: u32) {
+  assert n <= limit
+  sieve()
+  count = if n > 2 { 1 } else { 0 }
+  // Bits 0 .. n / 2 - 1 are the odd numbers below n.
+  for k in n / 2 {
+    if !marked(k % odds) { count += 1 }
+  }
+}
+
+// The nth prime, counting from 0 (the 0th is 2), or 0, which is no prime,
+// when it is past the sieve.
+func nth_prime(n: u32) -> u32 {
+  sieve()
+  return 2 when n == 0
+  let seen: u32 = 0
+  for k in odds {
+    if !marked(k) {
+      seen += 1
+      return 2 * k + 1 when seen == n
+    }
+  }
+  return 0
+}
+
+// The primes from lo up to (not including) hi, written into out; the
+// number written, which stops at out.len.
+func primes_between(lo: u32, hi: u32, out: []mut u32) -> (n: u32) {
+  n = 0
+  let x = max(lo, 2)
+  while x < min(hi, limit) && n < out.len {
+    if is_prime(x) {
+      out[n] = x
+      n += 1
+    }
+    x += 1
+  }
+}
+
+test "small primes and non-primes" {
+  assert !is_prime(0)
+  assert !is_prime(1)
+  assert is_prime(2)
+  assert is_prime(3)
+  assert !is_prime(4)
+  assert is_prime(97)
+  assert !is_prime(91)               // 7 * 13
+  assert !is_prime(1046529)          // 1023 * 1023
+  assert is_prime(1048573)           // the largest prime below 2^20
+}
+
+test "the prime counting function" {
+  assert count_below(0) == 0
+  assert count_below(2) == 0
+  assert count_below(3) == 1
+  assert count_below(10) == 4
+  assert count_below(100) == 25
+  assert count_below(1000) == 168
+  assert count_below(limit) == 82025
+}
+
+test "the nth prime" {
+  assert nth_prime(0) == 2
+  assert nth_prime(1) == 3
+  assert nth_prime(9) == 29
+  assert nth_prime(10000) == 104743
+  assert nth_prime(82025) == 0
+}
+
+test "primes in a window" {
+  data out = mut [0:u32; 8]
+  assert primes_between(90, 110, out) == 5
+  assert out[0] == 97 && out[1] == 101 && out[4] == 109
+  // Only as many as fit.
+  assert primes_between(0, 1000, out[..3]) == 3
+  assert out[2] == 5
+  assert primes_between(24, 29, out) == 0
+}

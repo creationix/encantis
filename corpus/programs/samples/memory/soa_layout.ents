@@ -1,0 +1,151 @@
+// Struct of arrays: the same particles laid out two ways. As an array of
+// structs, one particle's fields sit together, which suits code that handles
+// one particle at a time. As a struct of arrays, each field is its own array,
+// so a pass that reads only positions and velocities walks four dense
+// columns and never loads the colours it doesn't use.
+//
+// Swarm(n) holds up to n particles in columns, the live ones first: removing
+// one moves the last into its place, so the columns stay dense. n is a
+// comptime parameter, so every index below len is proven by the type.
+
+type Particle = (x: f32, y: f32, vx: f32, vy: f32, color: u32)
+
+func Swarm(comptime n: u32) -> type => (
+  len: u32#(n + 1),
+  x: [n]f32,
+  y: [n]f32,
+  vx: [n]f32,
+  vy: [n]f32,
+  color: [n]u32
+)
+
+// Adds p at the end; false when the swarm is full.
+func add(comptime n: u32, s: *mut Swarm(n), p: Particle) -> bool {
+  let i = s.len
+  return false when i >= n
+  s.x[i] = p.x
+  s.y[i] = p.y
+  s.vx[i] = p.vx
+  s.vy[i] = p.vy
+  s.color[i] = p.color
+  s.len = i + 1
+  return true
+}
+
+// The particle at i, gathered from the columns.
+func get(comptime n: u32, s: *Swarm(n), i: u32#n) -> Particle =>
+  Particle(s.x[i], s.y[i], s.vx[i], s.vy[i], s.color[i])
+
+// Removes the particle at i by moving the last one into its place.
+func swap_remove(comptime n: u32, s: *mut Swarm(n), i: u32#n) {
+  let last = s.len - 1
+  if i < s.len && last < n {
+    s.x[i] = s.x[last]
+    s.y[i] = s.y[last]
+    s.vx[i] = s.vx[last]
+    s.vy[i] = s.vy[last]
+    s.color[i] = s.color[last]
+    s.len = last
+  }
+}
+
+// Moves every particle by its velocity for dt: four columns, no colours read.
+func integrate(comptime n: u32, s: *mut Swarm(n), dt: f32) {
+  for i in n {
+    break when i >= s.len
+    s.x[i] += s.vx[i] * dt
+    s.y[i] += s.vy[i] * dt
+  }
+}
+
+// Removes the particles that have left the box [0, w) by [0, h). How many.
+func cull(comptime n: u32, s: *mut Swarm(n), w: f32, h: f32) -> (removed: u32) {
+  removed = 0
+  let i: u32 = 0
+  while i < s.len && i < n {
+    let out = s.x[i] < 0.0 || s.x[i] >= w || s.y[i] < 0.0 || s.y[i] >= h
+    if out {
+      s.swap_remove(i)                       // the last one comes to i: look again
+      removed += 1
+    } else {
+      i += 1
+    }
+  }
+}
+
+// Fills the swarm from an array of structs.
+func gather(comptime n: u32, s: *mut Swarm(n), ps: []Particle) {
+  s.len = 0
+  for p in ps {
+    break when !s.add(p)
+  }
+}
+
+// Writes the swarm out as an array of structs. How many it wrote.
+func scatter(comptime n: u32, s: *Swarm(n), out: []mut Particle) -> (count: u32) {
+  count = 0
+  for i in n {
+    break when i >= s.len
+    if let slot = &out[i] { slot.* = s.get(i) } else { return }
+    count += 1
+  }
+}
+
+data swarm_mem = mut [0:u8; sizeof(Swarm(8))]
+global swarm: *mut Swarm(8) = swarm_mem as *mut Swarm(8)
+
+data flock = [
+  Particle(1.0, 1.0, 1.0, 0.0, 0xFF0000),
+  Particle(5.0, 5.0, 0.0, -2.0, 0x00FF00),
+  Particle(9.0, 2.0, 2.0, 0.0, 0x0000FF),
+]
+
+test "the columns lie one after another" {
+  assert sizeof(Swarm(8)) == 4 + 8 * 4 * 5
+  let base = swarm as u32
+  assert (&swarm.x) as u32 == base + 4
+  assert (&swarm.vy) as u32 == base + 4 + 3 * 32
+}
+
+test "gathered from structs and scattered back unchanged" {
+  swarm.gather(flock)
+  assert swarm.len == 3
+  data back = mut [Particle(0.0, 0.0, 0.0, 0.0, 0); 3]
+  assert swarm.scatter(back) == 3
+  for i in 3 {
+    let a = back[i]
+    let b = flock[i]
+    assert a.x == b.x && a.y == b.y && a.vx == b.vx && a.vy == b.vy && a.color == b.color
+  }
+}
+
+test "a pass moves positions and leaves colours alone" {
+  swarm.gather(flock)
+  swarm.integrate(0.5)
+  assert swarm.x[0] == 1.5 && swarm.y[1] == 4.0 && swarm.x[2] == 10.0
+  assert swarm.color[2] == 0x0000FF
+}
+
+test "culling keeps the columns dense" {
+  swarm.gather(flock)
+  swarm.integrate(1.0)                       // x: 2, 5, 11; y: 1, 3, 2
+  assert swarm.cull(10.0, 10.0) == 1         // the third left on the right
+  assert swarm.len == 2
+  swarm.integrate(2.0)                       // y of the second: 3 - 4 = -1
+  assert swarm.cull(10.0, 10.0) == 1
+  assert swarm.len == 1 && swarm.color[0] == 0xFF0000
+  swarm.integrate(100.0)
+  assert swarm.cull(10.0, 10.0) == 1 && swarm.len == 0
+  assert swarm.cull(10.0, 10.0) == 0
+}
+
+test "a full swarm refuses more, and a short out gets what fits" {
+  swarm.len = 0
+  for i in 8 { assert swarm.add(Particle(i to f32, 0.0, 0.0, 0.0, i)) }
+  assert !swarm.add(flock[0])
+  data two = mut [Particle(0.0, 0.0, 0.0, 0.0, 0); 2]
+  assert swarm.scatter(two) == 2
+  assert two[1].x == 1.0
+  swarm.swap_remove(0)
+  assert swarm.len == 7 && swarm.x[0] == 7.0
+}

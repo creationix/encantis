@@ -1,0 +1,235 @@
+// Dijkstra's shunting-yard algorithm: infix expressions to postfix, which a
+// stack machine runs directly.
+//
+//   3 + 4 * 2 / (1 - 5) ^ 2 ^ 3     becomes    3 4 2 * 1 5 - 2 3 ^ ^ / +
+//   max(a, -b) * 2                  becomes    a b neg max/2 2 *
+//
+// Operands go straight to the output. An operator waits on a stack until an
+// operator that binds less tightly (or as tightly, for one that groups to
+// the left) arrives, or a ')' or the end flushes it. A function name waits
+// the same way, below its '(', and counts its arguments by the commas met
+// at its own level, so the output says how many it takes: max/2.
+//
+// A '-' is unary where an operand is expected (at the start, after an
+// operator, a '(' or a ','), and is written `neg` in the output.
+
+enum Pending {
+  Operator(op: u8)          // + - * / ^, or 'n' for unary minus
+  Open(args: u32)           // a '(': the arguments counted so far
+  Function(name: []u8)      // a name waiting for its '('...')'
+}
+
+// A stack of at most n items, its capacity in its type, so each push and
+// pop is proven in range by the length check before it.
+func Stack(comptime n: u32, comptime T: type) -> type => (len: u32#(n + 1), items: *mut [n]T)
+
+func push(comptime n: u32, comptime T: type, s: *mut Stack(n, T), x: T) -> bool {
+  let i = s.len
+  return false when i >= n
+  s.items[i] = x
+  s.len = i + 1
+  return true
+}
+
+// The top item. Traps on an empty stack: callers check len first.
+func top(comptime n: u32, comptime T: type, s: *Stack(n, T)) -> T {
+  let i = s.len
+  assert i > 0
+  return s.items[i - 1]
+}
+
+func drop(comptime n: u32, comptime T: type, s: *mut Stack(n, T)) {
+  let i = s.len
+  if i > 0 { s.len = i - 1 }
+}
+
+// How tightly an operator binds, and whether it groups to the right.
+func precedence(op: u8) -> (binds: u32, right: bool) {
+  if op == '+' || op == '-' { return (1, false) }
+  if op == '*' || op == '/' { return (2, false) }
+  if op == 'n' { return (3, true) }
+  if op == '^' { return (4, true) }
+  return (0, false)
+}
+
+enum Converted {
+  Postfix(len: u32)
+  Error(at: u32, why: []u8)
+}
+
+data slots = mut [Operator(0); 32]
+data pending: *mut Stack(32, Pending) = mut (0, slots)
+
+func is_digit(c: u8) -> bool => c >= '0' && c <= '9'
+func is_alpha(c: u8) -> bool => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_'
+
+// Converts infix to postfix in out, tokens separated by single spaces.
+export func convert(infix: []u8, out: []mut u8) -> Converted {
+  pending.len = 0
+  let written: u32 = 0
+  let full = false
+
+  func put_byte(c: u8) {
+    if let slot = &out[written] { slot.* = c } else { full = true }
+    written += 1
+  }
+  func put(text: []u8) {
+    if written > 0 { put_byte(' ') }
+    for c in text { put_byte(c) }
+  }
+  func put_count(n: u32) {
+    if n >= 10 { put_count(n / 10) }
+    put_byte('0' + n % 10)
+  }
+  // Writes the operator or function on top of the stack, and drops it.
+  func emit_top() {
+    let p = pending.top()
+    if let Operator(op) = p {
+      if op == 'n' { put("neg") } else { put(&[op]) }
+    } elif let Function(name) = p {
+      put(name)
+    }
+    pending.drop()
+  }
+
+  let expect_operand = true
+  let i: u32 = 0
+  while let c = infix[i] {
+    let start = i
+    i += 1
+    if c == ' ' { continue }
+    if is_digit(c) || is_alpha(c) {
+      return Error(start, "expected an operator") when !expect_operand
+      while let d = infix[i] {
+        break when !(is_digit(d) || is_alpha(d))
+        i += 1
+      }
+      let word = infix[start..i] ?? ""
+      if is_alpha(c) && (infix[i] ?? 0) == '(' {
+        return Error(start, "nested too deeply") when !pending.push(Function(word))
+      } else {
+        put(word)
+        expect_operand = false
+      }
+    } elif c == '(' {
+      return Error(start, "expected an operator") when !expect_operand
+      return Error(start, "nested too deeply") when !pending.push(Open(1))
+    } elif c == ')' || c == ',' {
+      // Everything back to the '(' is complete.
+      loop {
+        return Error(start, "unbalanced )") when pending.len == 0
+        break when if let Open(_) = pending.top() { true } else { false }
+        emit_top()
+      }
+      let args: u32 = if let Open(n) = pending.top() { n } else { 0 }
+      if c == ',' {
+        return Error(start, "expected an operand") when expect_operand
+        pending.drop()
+        pending.push(Open(args + 1))
+        expect_operand = true
+        continue
+      }
+      // A ')' right after the '(' of a call is a call with no arguments.
+      // After a comma, though, an operand is missing.
+      let empty = expect_operand
+      return Error(start, "expected an operand") when empty && args > 1
+      pending.drop()
+      if pending.len > 0 {
+        if let Function(name) = pending.top() {
+          put(name)
+          put_byte('/')
+          put_count(if empty { 0 } else { args })
+          pending.drop()
+          expect_operand = false
+          continue
+        }
+      }
+      return Error(start, "expected an operand") when empty
+    } elif c == '+' || c == '-' || c == '*' || c == '/' || c == '^' {
+      let op = c
+      if expect_operand {
+        return Error(start, "expected an operand") when c != '-'
+        op = 'n'
+      }
+      let (binds, right) = precedence(op)
+      // Flush what binds more tightly; a prefix operator has no left operand
+      // to take, so it flushes nothing.
+      while op != 'n' && pending.len > 0 {
+        let flush = if let Operator(other) = pending.top() {
+          let (binds: other_binds) = precedence(other)
+          other_binds > binds || other_binds == binds && !right
+        } else { false }
+        break when !flush
+        emit_top()
+      }
+      return Error(start, "nested too deeply") when !pending.push(Operator(op))
+      expect_operand = true
+    } else {
+      return Error(start, "unexpected character")
+    }
+  }
+  return Error(infix.len, "expected an operand") when expect_operand
+  while pending.len > 0 {
+    let p = pending.top()
+    return Error(infix.len, "unbalanced (") when if let Operator(_) = p { false } else { true }
+    emit_top()
+  }
+  return Error(0, "output too small") when full
+  return Postfix(written)
+}
+
+test "shunting yard" {
+  data out = mut [0:u8; 128]
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a { return false when c != (b[i] ?? 0) }
+    return true
+  }
+  func becomes(infix: []u8, postfix: []u8) -> bool =>
+    if let Postfix(n) = convert(infix, out) { same(out[..n] ?? "", postfix) } else { false }
+  func error(infix: []u8, at: u32, why: []u8) -> bool =>
+    if let Error(at: where, why: said) = convert(infix, out) { where == at && same(said, why) } else { false }
+
+  test "precedence and grouping" {
+    assert becomes("1 + 2 * 3", "1 2 3 * +")
+    assert becomes("(1 + 2) * 3", "1 2 + 3 *")
+    assert becomes("8 - 3 - 2", "8 3 - 2 -")
+    assert becomes("2 ^ 3 ^ 2", "2 3 2 ^ ^")
+    assert becomes("3 + 4 * 2 / (1 - 5) ^ 2 ^ 3", "3 4 2 * 1 5 - 2 3 ^ ^ / +")
+    assert becomes("x", "x")
+    assert becomes("((x))", "x")
+  }
+
+  test "unary minus" {
+    assert becomes("-x", "x neg")
+    assert becomes("2 * -x", "2 x neg *")
+    assert becomes("--x", "x neg neg")
+    assert becomes("-2 ^ 2", "2 2 ^ neg")
+    assert becomes("a - -b", "a b neg -")
+  }
+
+  test "functions count their arguments" {
+    assert becomes("max(a, -b) * 2", "a b neg max/2 2 *")
+    assert becomes("f(g(1), 2 + 3, h())", "1 g/1 2 3 + h/0 f/3")
+    assert becomes("sin(x) ^ 2 + cos(x) ^ 2", "x sin/1 2 ^ x cos/1 2 ^ +")
+    assert becomes("f(((1)))", "1 f/1")
+  }
+
+  test "errors" {
+    assert error("1 +", 3, "expected an operand")
+    assert error("1 2", 2, "expected an operator")
+    assert error("(1 + 2", 6, "unbalanced (")
+    assert error("1 + 2)", 5, "unbalanced )")
+    assert error("f(1,)", 4, "expected an operand")
+    assert error("()", 1, "expected an operand")
+    assert error("*2", 0, "expected an operand")
+    assert error("2 % 3", 2, "unexpected character")
+    assert error("", 0, "expected an operand")
+  }
+
+  test "a small output buffer is reported" {
+    data tiny = mut [0:u8; 4]
+    assert if let Error(why:) = convert("1 + 2 + 3", tiny) { same(why, "output too small") } else { false }
+  }
+}

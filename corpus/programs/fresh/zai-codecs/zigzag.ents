@@ -1,0 +1,282 @@
+// Zigzag: signed numbers laid onto unsigned ones so that the ones near zero
+// stay small, which is what a varint packs best.
+//
+//   n:       0  -1   1  -2   2  -3   3  ...     2^31 - 1  -2^31
+//   zigzag:  0   1   2   3   4   5   6  ...   2^32 - 2   2^32 - 1
+//
+// One formula does both halves, (n << 1) ^ (n >> bits - 1): the arithmetic
+// shift fills with the sign, all ones for a negative n, which turns the
+// doubling into a complement. With a width given at compile time the same
+// function serves an i8, an i32 and an i64, each with its own largest value.
+//
+// A signed varint is a zigzag and then a LEB128 varint of the result. The
+// deltas of a slowly changing sequence are small, so they take few bytes:
+// encode_deltas stores each value as the zigzag varint of its difference
+// from the one before.
+
+def no_room = 0xffffffff:u32          // what encode_deltas gives when out is too short
+def failed = 0xffffffff:u32           // what decode_deltas gives on bad bytes
+
+// The zigzag of n, a number of bits bits from 1 to 64, so a bound of 65. n is
+// taken by its low bits and sign-extended, so that zigzag(8, 128) is that of
+// -8-bit 128: 255.
+func zigzag(comptime bits: u32#65, n: i64) -> u64 {
+  let m = (n << (64 - bits)) >> (64 - bits)
+  return (m as u64 << 1) ^ ((m >> (bits - 1)) as u64)
+}
+
+// The number whose zigzag is z, in bits bits. z is taken by its low bits: in
+// 32 bits, 2^32 is 0 and 2^32 + 1 is 1.
+func unzigzag(comptime bits: u32#65, z: u64) -> i64 {
+  let low = (z << (64 - bits)) >> (64 - bits)
+  return ((low >> 1) as i64) ^ (-((low & 1) as i64))
+}
+
+// The bytes the varint of z, a u64, takes: at most 10, the last holding 1 bit.
+func encoded_len(z: u64) -> (len: u32) {
+  len = 1
+  while z >= 0x80 {
+    z >>= 7
+    len += 1
+  }
+}
+
+// Writes z at the start of out as a varint and gives the bytes after it: none,
+// writing nothing, when out has no room, so a series of them is written by
+// giving each the rest of the last.
+func put(z: u64, out: []mut u8) -> ?[]mut u8 {
+  let len = encoded_len(z)
+  return none when len > out.len
+  let dst = out[..len]
+  for i in dst.len {
+    dst[i] = if z >= 0x80 { (z & 0x7f) as u8 | 0x80 } else { z as u8 }
+    z >>= 7
+  }
+  return out[len..]
+}
+
+// Writes n, an i64, as a zigzag varint.
+func put_signed(n: i64, out: []mut u8) -> ?[]mut u8 => put(zigzag(64, n), out)
+
+// Writes n, an i32, as a zigzag varint: 5 bytes at most, where the i64
+// encoding would take 10 for the same bits.
+func put_i32(n: i32, out: []mut u8) -> ?[]mut u8 => put(zigzag(32, n), out)
+
+// What a byte string holds at its start.
+enum Decoded {
+  Value(value: u64, used: u32)        // the number, and the bytes it took
+  Truncated                           // the last byte says more follow
+  Overflow                            // more than 64 bits, or more than 10 bytes
+}
+
+// The u64 varint at the start of bytes.
+func decode(bytes: []u8) -> Decoded {
+  let value: u64 = 0
+  let shift: u32 = 0
+  for i, b in bytes {
+    // The tenth byte holds the top bit, and is the last: it is 0 or 1
+    return Overflow when shift == 63 && b > 1
+    let bits: u64 = b & 0x7f
+    value |= bits << shift
+    return Value(value, i + 1) when b < 0x80
+    return Overflow when shift == 63
+    shift += 7
+  }
+  return Truncated
+}
+
+// What a byte string holds at its start, as a signed number.
+enum Signed {
+  Number(value: i64, used: u32)
+  Incomplete                           // the last byte says more follow
+  TooBig                               // more than 64 bits, or more than 10 bytes
+}
+
+func decode_signed(bytes: []u8) -> Signed {
+  let d = decode(bytes)
+  return if let Value(z, used) = d {
+    Number(unzigzag(64, z), used)
+  } elif let Truncated = d {
+    Incomplete
+  } elif let Overflow = d {
+    TooBig
+  }
+}
+
+// The values as zigzag varints of their deltas, the first from 0: the bytes
+// written, or no_room with the ones before written.
+func encode_deltas(values: []i64, out: []mut u8) -> (written: u32) {
+  let rest = out
+  let prev: i64 = 0
+  for v in values {
+    let tail = put_signed(v - prev, rest)
+    return no_room when tail == none
+    rest = tail ?? []
+    prev = v
+  }
+  written = out.len - rest.len
+}
+
+// The values that encode_deltas wrote, into out in order: how many there
+// were, or failed on bytes it cannot read or when out has no room.
+func decode_deltas(bytes: []u8, out: []mut i64) -> (count: u32) {
+  count = 0
+  let rest = bytes
+  let prev: i64 = 0
+  while rest.len > 0 {
+    return failed when count >= out.len
+    let next = decode_signed(rest)
+    if let Number(delta, used) = next {
+      prev += delta
+      out[count] = prev
+      count += 1
+      rest = rest[used..] ?? []
+    } elif let Incomplete = next {
+      return failed
+    } elif let TooBig = next {
+      return failed
+    }
+  }
+}
+
+test "zigzag orders the signed numbers by their size" {
+  assert zigzag(32, 0) == 0
+  assert zigzag(32, -1) == 1
+  assert zigzag(32, 1) == 2
+  assert zigzag(32, -2) == 3
+  assert zigzag(32, 2) == 4
+  assert zigzag(32, -3) == 5
+  assert zigzag(32, 2147483647) == 4294967294
+  assert zigzag(32, -2147483648) == 4294967295
+  assert zigzag(64, 9223372036854775807) == 0xfffffffffffffffe
+  assert zigzag(64, -9223372036854775808) == 0xffffffffffffffff
+  assert zigzag(8, 127) == 254
+  assert zigzag(8, -128) == 255
+  assert zigzag(8, 128) == 255                 // the low 8 bits of 128 are -128
+  assert zigzag(1, 0) == 0 && zigzag(1, -1) == 1
+}
+
+test "zigzag" {
+  test "every value of each width comes back" {
+    for k in 4096 {
+      let n = (k * 2654435761) as i64 - 8000000000
+      // A width keeps the low bits of n: the round trip gives those back
+      assert unzigzag(8, zigzag(8, n)) == (n << 56) >> 56
+      assert unzigzag(16, zigzag(16, n)) == (n << 48) >> 48
+      assert unzigzag(32, zigzag(32, n)) == (n << 32) >> 32
+      assert unzigzag(64, zigzag(64, n)) == n
+      assert unzigzag(64, zigzag(64, -n - 1)) == -n - 1
+    }
+    let tiny: i64 = 1
+    assert unzigzag(1, zigzag(1, 0)) == 0 && unzigzag(1, zigzag(1, -tiny)) == -1
+    assert unzigzag(64, zigzag(64, -9223372036854775808)) == -9223372036854775808
+  }
+
+  test "an unsigned value of the width is a signed one, modulo the width" {
+    assert unzigzag(8, 254) == 127 && unzigzag(8, 255) == -128
+    assert unzigzag(32, 4294967295) == -2147483648
+    assert unzigzag(32, 4294967296) == 0        // 2^32 is 0 in 32 bits
+    assert unzigzag(32, 4294967297) == -1       // and 2^32 + 1 is 1
+    assert unzigzag(8, 256) == 0 && unzigzag(8, 510) == 127
+    assert unzigzag(64, 0xffffffffffffffff) == -9223372036854775808
+  }
+
+  data buf = mut [0:u8; 32]
+
+  func is_value(d: Decoded, v: u64, used: u32) -> bool => if let Value(got, took) = d { got == v && took == used } else { false }
+  func is_signed(d: Signed, v: i64, used: u32) -> bool => if let Number(got, took) = d { got == v && took == used } else { false }
+  func is_truncated(d: Decoded) -> bool => if let Truncated = d { true } else { false }
+  func is_overflow(d: Decoded) -> bool => if let Overflow = d { true } else { false }
+  func signed_truncated(d: Signed) -> bool => if let Incomplete = d { true } else { false }
+  func signed_overflow(d: Signed) -> bool => if let TooBig = d { true } else { false }
+
+  // The bytes put wrote before its rest
+  func head(rest: []u8) -> []u8 => buf[..buf.len - rest.len] ?? ""
+
+  test "a u64 takes at most ten bytes" {
+    assert encoded_len(0) == 1
+    assert encoded_len(127) == 1
+    assert encoded_len(128) == 2
+    assert encoded_len(0xffffffff) == 5
+    assert encoded_len(0xffffffffffffffff) == 10
+    let rest = put(0xffffffffffffffff, buf) ?? []
+    assert rest.len == buf.len - 10
+    assert buf[9] == 1
+    for i in 9 {
+      assert buf[i] == 0xff
+    }
+    assert put(1, buf[..0]) == none
+  }
+
+  test "a signed varint is small near zero, on either side of it" {
+    let r0 = put_signed(0, buf) ?? []
+    assert head(r0).len == 1 && buf[0] == 0
+    let _ = put_signed(-1, buf) ?? []
+    assert buf[0] == 1
+    let _ = put_signed(1, buf) ?? []
+    assert buf[0] == 2
+    let _ = put_signed(-2, buf) ?? []
+    assert buf[0] == 3
+    let _ = put_signed(-64, buf) ?? []
+    assert buf[0] == 127
+    let r5 = put_signed(64, buf) ?? []
+    assert buf[0] == 0x80 && buf[1] == 1 && head(r5).len == 2
+    let r6 = put_i32(-2147483648, buf) ?? []
+    assert head(r6).len == 5
+    assert buf[0] == 0xff && buf[1] == 0xff && buf[2] == 0xff && buf[3] == 0xff && buf[4] == 0x0f
+    let r7 = put_i32(2147483647, buf) ?? []
+    assert buf[0] == 0xfe && buf[4] == 0x0f && head(r7).len == 5
+  }
+
+  test "decode reads back what put wrote" {
+    let rest = put_signed(-9223372036854775808, buf) ?? []
+    assert head(rest).len == 10
+    assert is_signed(decode_signed(buf[..10] ?? ""), -9223372036854775808, 10)
+    let r = put(624485, buf) ?? []
+    assert is_value(decode(head(r)), 624485, 3)
+    assert is_signed(decode_signed(x"01"), -1, 1)
+    assert is_signed(decode_signed(x"02"), 1, 1)
+    assert is_signed(decode_signed(x"7f"), -64, 1)
+    assert is_signed(decode_signed(x"8001"), 64, 2)
+    assert is_signed(decode_signed(x"ffffffff0f"), -2147483648, 5)
+    assert is_signed(decode_signed(x"feffffff0f"), 2147483647, 5)
+  }
+
+  test "truncated and overflow" {
+    assert is_truncated(decode(""))
+    assert is_truncated(decode(x"8080"))
+    assert is_overflow(decode(x"8080808080808080 80 02"))     // the tenth byte holds more than a bit
+    assert is_overflow(decode(x"8080808080808080 80 80 01"))  // eleven bytes
+    assert is_value(decode(x"8080808080808080 80 01"), 0x8000000000000000, 10)
+    assert signed_truncated(decode_signed(x"ff"))
+    assert signed_overflow(decode_signed(x"8080808080808080 80 7f"))
+    assert is_signed(decode_signed(x"fe ff ff ff ff ff ff ff ff 01"), 9223372036854775807, 10)   // the largest i64
+    assert is_signed(decode_signed(x"ff ff ff ff ff ff ff ff ff 01"), -9223372036854775808, 10)  // and the least
+  }
+
+  test "deltas of a slowly changing sequence" {
+    let values: []i64 = &[1000, 1001, 1002]
+    let written = encode_deltas(values, buf)
+    assert written == 4
+    assert buf[0] == 0xd0 && buf[1] == 0x0f && buf[2] == 2 && buf[3] == 2
+    data back = mut [0:i64; 8]
+    assert decode_deltas(buf[..written] ?? "", back) == 3
+    assert back[0] == 1000 && back[1] == 1001 && back[2] == 1002
+  }
+
+  test "deltas round trip, and stop on bad bytes or a short output" {
+    let values: []i64 = &[10, 11, 15, 14, 100, -5, -6, 0]
+    let written = encode_deltas(values, buf)
+    assert written == 10                      // six deltas of a byte, two of two
+    data back = mut [0:i64; 8]
+    assert decode_deltas(buf[..written] ?? "", back) == 8
+    for i, v in values {
+      assert (back[i] ?? v - 1) == v
+    }
+    assert decode_deltas(buf[..written] ?? "", back[..7] ?? []) == failed      // eight into seven
+    assert decode_deltas(x"14 02 80", back) == failed                           // ends in a cut varint
+    assert encode_deltas(values, buf[..9] ?? []) == no_room                    // one byte short
+    assert encode_deltas(values, buf[..10] ?? []) == 10
+    assert encode_deltas([], buf) == 0 && decode_deltas("", back) == 0
+  }
+}

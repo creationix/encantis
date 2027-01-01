@@ -1,0 +1,38 @@
+// The first line of an HTTP/1.x response: "HTTP/1.1 404 Not Found".
+
+type Status = (major: u8, minor: u8, code: u16, reason: []u8)
+
+func digit(c: u8) -> u8 => if c >= '0' && c <= '9' { c - '0' } else { 10 }
+
+// The status line, without its CRLF. The code is three digits, 100 to 599;
+// the reason may be empty, and clients must not depend on it anyway.
+export func parse(line: []u8) -> (status: Status, ok: bool) {
+  status = Status(0, 0, 0, "")
+  ok = false
+  return when line.len < 12 || !prefix(line, "HTTP/")
+  // at least 12 bytes: each of the first 12 is read with no check
+  let (major, dot, minor, space) = (digit(line[5]), line[6], digit(line[7]), line[8])
+  return when major > 9 || dot != '.' || minor > 9 || space != ' '
+  let (a, b, c) = (digit(line[9]), digit(line[10]), digit(line[11]))
+  return when a < 1 || a > 5 || b > 9 || c > 9
+  let reason = line[12..] ?? ""
+  return when reason.len > 0 && reason[0] != ' '
+  return (Status(major, minor, a as u16 * 100 + b * 10 + c, reason[1..] ?? ""), true)
+}
+
+func prefix(s: []u8, p: []u8) -> bool {
+  for i, c in p {
+    return false when (s[i] ?? 0) != c
+  }
+  return true
+}
+
+test "status lines" {
+  let (status: s, ok:) = parse("HTTP/1.1 404 Not Found")
+  assert ok && s.major == 1 && s.minor == 1 && s.code == 404 && s.reason.len == 9
+  let (status: bare, ok: bare_ok) = parse("HTTP/1.0 200")
+  assert bare_ok && bare.code == 200 && bare.reason.len == 0
+  for bad in &["HTTP/1.1 99 Low", "HTTP/1.1 600 High", "HTTP/1.1 20x OK", "HTTP/11 200 OK", "http/1.1 200 OK", "HTTP/1.1 200OK", "HTTP/1.1  200 OK", ""] {
+    assert !parse(bad).ok
+  }
+}

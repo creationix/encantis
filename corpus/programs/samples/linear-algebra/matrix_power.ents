@@ -1,0 +1,183 @@
+// Powers of square integer matrices, by repeated squaring: M^e in about
+// 2 log2(e) products instead of e. The entries of A^k for a graph's adjacency
+// matrix A count the walks of length k between two vertices, and the k-th
+// power of [1 1; 1 0] holds the k-th Fibonacci number, so both come out in
+// logarithmic time. Arithmetic wraps at T's width, which makes a u32 or u64
+// matrix compute these modulo 2^32 or 2^64 for free.
+//
+// The matrices' size is known only when the program runs, so their cells
+// come from a bump allocator, and the temporaries a power needs are given
+// back by a defer on every way out.
+
+data space = mut [0:u8; 65536]
+global top: u32 = 0
+
+// n bytes, 8-aligned, zeroed. Traps when space has no room.
+func alloc(n: u32) -> [*]mut u8 {
+  let at = (top + 7) & ~7:u32
+  assert n <= space.len - at
+  top = at + n
+  let p = (space as [*]mut u8) + at
+  p[..n] = 0
+  return p
+}
+
+func release(mark: u32) {
+  top = mark
+}
+
+// An n x n matrix, row-major. Only matrix() makes one, so cells always holds
+// n * n elements and the cell of row i, column j is at i * n + j.
+func Matrix(comptime T: type) -> type => (n: u32, cells: [*]mut T)
+
+func matrix(comptime T: int, n: u32) -> Matrix(T) {
+  assert n <= 0xffff
+  return Matrix(T)(n, alloc(n * n * sizeof(T)) as [*]mut T)
+}
+
+func at(comptime T: int, m: Matrix(T), i: u32, j: u32) -> T {
+  assert i < m.n && j < m.n
+  return m.cells[i * m.n + j]
+}
+
+func put(comptime T: int, m: Matrix(T), i: u32, j: u32, v: T) {
+  assert i < m.n && j < m.n
+  m.cells[i * m.n + j] = v
+}
+
+func set_identity(comptime T: int, m: Matrix(T)) {
+  m.cells[..m.n * m.n] = 0
+  for i in m.n { m.cells[i * m.n + i] = 1 }
+}
+
+func copy(comptime T: int, into: Matrix(T), from: Matrix(T)) {
+  assert into.n == from.n
+  into.cells[..into.n * into.n] = from.cells[..from.n * from.n]
+}
+
+// out = a b. out must not be a or b.
+func mul(comptime T: int, out: Matrix(T), a: Matrix(T), b: Matrix(T)) {
+  let n = out.n
+  assert a.n == n && b.n == n && out.cells != a.cells && out.cells != b.cells
+  for i in n {
+    for j in n {
+      let sum: T = 0
+      for k in n { sum += a.cells[i * n + k] * b.cells[k * n + j] }
+      out.cells[i * n + j] = sum
+    }
+  }
+}
+
+// out = m^e. out may be m.
+func power(comptime T: int, out: Matrix(T), m: Matrix(T), e: u64) {
+  let n = m.n
+  assert out.n == n
+  let mark = top
+  defer release(mark)
+  let base = matrix(T, n)
+  let result = matrix(T, n)
+  let product = matrix(T, n)
+  copy(base, m)
+  set_identity(result)
+  // Each bit of e, lowest first: multiply in the base's current power where
+  // the bit is set, and square the base for the next bit.
+  while e != 0 {
+    if e & 1 == 1 {
+      mul(product, result, base)
+      copy(result, product)
+    }
+    e >>= 1
+    break when e == 0
+    mul(product, base, base)
+    copy(base, product)
+  }
+  copy(out, result)
+}
+
+// The k-th Fibonacci number, from [1 1; 1 0]^k = [F(k+1) F(k); F(k) F(k-1)].
+func fibonacci(k: u64) -> (f: u64) {
+  let mark = top
+  defer release(mark)
+  let q = matrix(u64, 2)
+  put(q, 0, 0, 1)
+  put(q, 0, 1, 1)
+  put(q, 1, 0, 1)
+  power(q, q, k)
+  f = at(q, 0, 1)
+}
+
+test "identity and small powers" {
+  let mark = top
+  defer release(mark)
+  let m = matrix(i32, 2)
+  put(m, 0, 0, 2)
+  put(m, 0, 1, -1)
+  put(m, 1, 1, 3)
+  let p = matrix(i32, 2)
+  power(p, m, 0)
+  assert at(p, 0, 0) == 1 && at(p, 0, 1) == 0 && at(p, 1, 1) == 1
+  power(p, m, 1)
+  assert at(p, 0, 1) == -1
+  // [2 -1; 0 3]^3 = [8 -19; 0 27]
+  power(p, m, 3)
+  assert at(p, 0, 0) == 8 && at(p, 0, 1) == -19 && at(p, 1, 0) == 0 && at(p, 1, 1) == 27
+}
+
+test "Fibonacci numbers" {
+  assert fibonacci(0) == 0
+  assert fibonacci(1) == 1
+  assert fibonacci(2) == 1
+  assert fibonacci(10) == 55
+  assert fibonacci(50) == 12586269025
+  assert fibonacci(93) == 12200160415121876738
+}
+
+test "Fibonacci past 64 bits wraps, as u64 arithmetic does" {
+  // F(94) = F(93) + F(92), computed modulo 2^64.
+  assert fibonacci(94) == fibonacci(93) + fibonacci(92)
+  assert fibonacci(1000) == fibonacci(999) + fibonacci(998)
+}
+
+test "closed walks on a triangle" {
+  let mark = top
+  defer release(mark)
+  // Every vertex joined to the other two. Walks of length k from a vertex
+  // back to itself: (2^k + 2 (-1)^k) / 3.
+  let a = matrix(u32, 3)
+  for i in 3 {
+    for j in 3 {
+      if i != j { put(a, i, j, 1) }
+    }
+  }
+  let w = matrix(u32, 3)
+  power(w, a, 5)
+  assert at(w, 0, 0) == 10
+  assert at(w, 0, 1) == 11
+  power(w, a, 20)
+  assert at(w, 2, 2) == 349526
+}
+
+test "walks on a path graph never reach the far end too soon" {
+  let mark = top
+  defer release(mark)
+  // 0 - 1 - 2 - 3: no walk of length 2 joins 0 and 3, and walks of odd
+  // length never join vertices an even distance apart.
+  let a = matrix(u64, 4)
+  for i in 3 {
+    put(a, i, i + 1, 1)
+    put(a, i + 1, i, 1)
+  }
+  let w = matrix(u64, 4)
+  power(w, a, 2)
+  assert at(w, 0, 3) == 0
+  power(w, a, 3)
+  assert at(w, 0, 3) == 1
+  power(w, a, 7)
+  assert at(w, 0, 2) == 0
+}
+
+test "power gives its temporaries back" {
+  let before = top
+  assert fibonacci(80) == 23416728348467685
+  assert top == before
+}

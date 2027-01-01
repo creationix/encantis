@@ -1,0 +1,157 @@
+// Integer division with a chosen rounding mode. wasm's i32.div_s rounds
+// toward zero and an arithmetic shift rounds down; neither is what a price,
+// a pixel or a fixed-point product wants every time. These give the eight
+// usual modes, for any signs, with no overflow on the way.
+//
+// Every fixed-point reduction is a division by a power of 2, so shr_round is
+// the same choice for a Q16.16 product: shr_round(a * b, 16, HalfEven) is the
+// product rounded as IEEE floats round.
+
+export enum Mode {
+  Floor          // toward minus infinity
+  Ceil           // toward plus infinity
+  Trunc          // toward zero
+  Away           // away from zero
+  HalfUp         // to the nearest, a half toward plus infinity
+  HalfDown       // to the nearest, a half toward minus infinity
+  HalfEven       // to the nearest, a half to the even one (banker's)
+  HalfAway       // to the nearest, a half away from zero (school)
+}
+
+// a / b rounded as m says. b of 0 traps, and so does -2^31 / -1, whose
+// answer doesn't fit, as they do for a / b.
+export func div_round(a: i32, b: i32, m: Mode) -> i32 {
+  let q = a / b
+  let r = a % b
+  return q when r == 0
+  // The exact quotient lies between q and q + step, one further from zero.
+  let negative = (a ^ b) < 0
+  let step: i32 = if negative { -1 } else { 1 }
+  // How the remainder compares with half of b, in u32 so that neither
+  // |b| nor twice |r| can overflow: |r| against |b| - |r|.
+  let ar = abs(r) as u32
+  let rest = abs(b) as u32 - ar
+  let over = ar > rest
+  let tie = ar == rest
+  let up = if let Floor = m {
+    negative
+  } elif let Ceil = m {
+    !negative
+  } elif let Trunc = m {
+    false
+  } elif let Away = m {
+    true
+  } elif let HalfUp = m {
+    over || tie && !negative
+  } elif let HalfDown = m {
+    over || tie && negative
+  } elif let HalfEven = m {
+    over || tie && (q & 1) != 0
+  } elif let HalfAway = m {
+    over || tie
+  }
+  return if up { q + step } else { q }
+}
+
+// x / 2^n rounded as m says, for n from 0 to 31: the reduction of a
+// fixed-point product. It works in i64, so the rounding can't overflow.
+export func shr_round(x: i64, n: u32#32, m: Mode) -> i64 {
+  return x when n == 0
+  let floor = x >> n
+  let rem = x & ((1:i64 << n) - 1)           // at least 0, below 2^n
+  return floor when rem == 0
+  let half: i64 = 1:i64 << (n - 1)
+  let up = if let Floor = m {
+    false
+  } elif let Ceil = m {
+    true
+  } elif let Trunc = m {
+    x < 0
+  } elif let Away = m {
+    x > 0
+  } elif let HalfUp = m {
+    rem >= half
+  } elif let HalfDown = m {
+    rem > half
+  } elif let HalfEven = m {
+    rem > half || rem == half && (floor & 1) != 0
+  } elif let HalfAway = m {
+    rem > half || rem == half && x > 0
+  }
+  return if up { floor + 1 } else { floor }
+}
+
+// x rounded to a multiple of step, above 0: a price to the nickel, a
+// coordinate to the grid.
+export func round_to(x: i32, step: i32, m: Mode) -> i32 => div_round(x, step, m) * step
+
+// A row of the tests: a / b, then the answer in each mode, in the order the
+// modes are declared
+type Case = (a: i32, b: i32, want: [8]i32)
+
+test "the eight modes" {
+  data cases = [
+    Case(7, 2, [3, 4, 3, 4, 4, 3, 4, 4]),          // 3.5
+    Case(-7, 2, [-4, -3, -3, -4, -3, -4, -4, -4]), // -3.5
+    Case(5, 2, [2, 3, 2, 3, 3, 2, 2, 3]),          // 2.5
+    Case(-5, 2, [-3, -2, -2, -3, -2, -3, -2, -3]), // -2.5
+    Case(7, -3, [-3, -2, -2, -3, -2, -2, -2, -2]), // -2.33
+    Case(8, 3, [2, 3, 2, 3, 3, 3, 3, 3]),          // 2.67
+    Case(-8, -3, [2, 3, 2, 3, 3, 3, 3, 3]),        // 2.67
+    Case(6, 3, [2, 2, 2, 2, 2, 2, 2, 2]),          // exact
+    Case(0, -5, [0, 0, 0, 0, 0, 0, 0, 0]),
+    Case(1, 1000, [0, 1, 0, 1, 0, 0, 0, 0]),
+  ]
+  data modes = [Floor, Ceil, Trunc, Away, HalfUp, HalfDown, HalfEven, HalfAway]
+  for &c in cases {
+    for i, m in modes {
+      assert div_round(c.a, c.b, m) == c.want[i]
+      assert shr_round(c.a, 0, m) == c.a
+    }
+  }
+}
+
+test "the far ends" {
+  def lo = -2147483648
+  def hi = 2147483647
+  assert div_round(hi, 2, HalfEven) == 1073741824      // 1073741823.5: even
+  assert div_round(hi, 2, HalfDown) == 1073741823
+  assert div_round(lo, 3, Floor) == -715827883
+  assert div_round(lo, 3, Ceil) == -715827882
+  assert div_round(lo, hi, HalfAway) == -1             // -1.0000000005
+  assert div_round(lo, lo, Floor) == 1
+  assert div_round(hi, lo, HalfUp) == -1               // -0.99999999953
+  assert div_round(1, lo, Floor) == -1
+  assert div_round(1, lo, Trunc) == 0
+}
+
+test "shifts round as divisions by powers of 2" {
+  data modes = [Floor, Ceil, Trunc, Away, HalfUp, HalfDown, HalfEven, HalfAway]
+  // Against div_round, for every mode and many values
+  for m in modes {
+    let x: i32 = -1000
+    while x <= 1000 {
+      assert shr_round(x, 3, m) == div_round(x, 8, m)
+      assert shr_round(x, 1, m) == div_round(x, 2, m)
+      x += 7
+    }
+  }
+  // A Q16.16 product of 1.5 and 1/65536, a half of the last bit
+  let p: i64 = 0x18000
+  assert shr_round(p, 16, HalfEven) == 2
+  assert shr_round(p - 0x10000, 16, HalfEven) == 0     // 0.5: to even 0
+  assert shr_round(-p, 16, HalfAway) == -2
+  assert shr_round(-p, 16, HalfUp) == -1
+  assert shr_round(1:i64 << 40, 31, Trunc) == 512
+  assert shr_round(-1, 31, Trunc) == 0
+  assert shr_round(-1, 31, Floor) == -1
+}
+
+test "round_to" {
+  assert round_to(1234, 5, HalfAway) == 1235
+  assert round_to(1232, 5, HalfAway) == 1230
+  assert round_to(-1232, 5, Floor) == -1235
+  assert round_to(17, 10, Ceil) == 20
+  assert round_to(15, 10, HalfEven) == 20
+  assert round_to(25, 10, HalfEven) == 20
+}

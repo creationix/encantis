@@ -1,0 +1,400 @@
+// Canonical Huffman coding of bytes, as DEFLATE and JPEG use it.
+//
+// Only the length of each byte's code is stored: codes of the same length
+// are consecutive numbers in the order of their bytes, and each length's
+// first code follows from the counts of the shorter ones. So a table of 256
+// lengths, 4 bits each, describes the whole code.
+//
+// The lengths come from Moffat and Katajainen's in-place algorithm, which
+// turns weights sorted in ascending order into code lengths with no tree at
+// all, and are then limited to 15 bits as JPEG limits them.
+//
+// A compressed block is the byte count (4 bytes, little-endian), the 128
+// bytes of lengths, then the codes, most significant bit first.
+
+export memory
+
+def max_bits = 15
+def header_len = 4 + 128
+
+// What each byte value is counted, and then coded, as.
+data freqs = mut [0:u32; 256]
+data lens = mut [0:u8; 256]
+data codes = mut [0:u16; 256]
+
+// The byte values in order of their weight, lightest first, and the weights
+// of the ones used, becoming their code lengths.
+data order = mut [0:u8; 256]
+data work = mut [0:u32; 256]
+
+// How many codes have each length, 0 to 255; after limiting, none is longer
+// than max_bits.
+data per_len = mut [0:u32; 256]
+
+// For decoding: the byte values in the order of their codes.
+data by_code = mut [0:u8; 256]
+
+// An insertion sort, stable: runs of equal keys keep their order.
+func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) {
+  let p = xs.ptr
+  for i, x in xs {
+    let j = i
+    while j > 0 && before(x, p[j - 1]) {
+      p[j] = p[j - 1]
+      j -= 1
+    }
+    p[j] = x
+  }
+}
+
+func lighter(a: u8, b: u8) -> bool => freqs[a] < freqs[b]
+
+// Whether a's code comes before b's: shorter first, then by byte value.
+func code_order(a: u8, b: u8) -> bool => lens[a] < lens[b]
+
+// Turns weights in ascending order into code lengths, in place: the
+// lightest gets the longest. Three passes: pair off into a tree whose
+// parents are indexes into a itself, turn parents into depths, and then
+// count out how many leaves sit at each depth.
+func minimum_redundancy(a: []mut u32) {
+  let n = a.len
+  let w = a.ptr
+  return when n == 0
+  if n == 1 {
+    w[0] = 1     // a lone symbol still needs a code of one bit
+    return
+  }
+
+  w[0] += w[1]
+  let (root, leaf):(u32, u32) = (0, 2)
+  for k in n - 2 {
+    let next = k + 1
+    // Each internal node is the sum of the two lightest of the leaves and
+    // the nodes not yet paired, and takes the place of the first.
+    if leaf >= n || w[root] < w[leaf] {
+      w[next] = w[root]
+      w[root] = next
+      root += 1
+    } else {
+      w[next] = w[leaf]
+      leaf += 1
+    }
+    if leaf >= n || (root < next && w[root] < w[leaf]) {
+      w[next] += w[root]
+      w[root] = next
+      root += 1
+    } else {
+      w[next] += w[leaf]
+      leaf += 1
+    }
+  }
+
+  // The root is at n - 2; each node's depth is its parent's plus one.
+  w[n - 2] = 0
+  for k in n - 2 {
+    let node = n - 3 - k
+    w[node] = w[w[node]] + 1
+  }
+
+  // Every node at a depth takes two places at the next one; what no node
+  // takes is a leaf.
+  let (avail, used, depth):(u32, u32, u32) = (1, 0, 0)
+  let internal = n - 1     // nodes at n - 2 down to 0, walked from the top
+  let next = n             // leaves filled from the end, heaviest first
+  while avail > 0 {
+    while internal > 0 && w[internal - 1] == depth {
+      used += 1
+      internal -= 1
+    }
+    while avail > used {
+      next -= 1
+      w[next] = depth
+      avail -= 1
+    }
+    avail = 2 * used
+    depth += 1
+    used = 0
+  }
+}
+
+// Brings every code down to max_bits, keeping the set of lengths complete:
+// each pair of leaves at a depth too deep is replaced by one leaf a level
+// up, and a shorter leaf is split to make room for the other.
+func limit_lengths() {
+  let bits: u8 = 255
+  while bits > max_bits {
+    if per_len[bits] == 0 {
+      bits -= 1
+      continue
+    }
+    let shorter: u8 = bits - 2
+    while per_len[shorter] == 0 {
+      shorter -= 1
+    }
+    per_len[bits] -= 2
+    per_len[bits - 1] += 1
+    per_len[shorter + 1] += 2
+    per_len[shorter] -= 1
+  }
+}
+
+// Builds the code for the bytes counted in freqs: lens and codes. Gives the
+// number of byte values used.
+func build_code() -> u32 {
+  for s in 256 {
+    order[s] = s as u8
+  }
+  order.sort(lighter)
+
+  // The unused values sort first, with weight 0; the rest become lengths.
+  let unused: u32 = 0
+  for i, s in order {
+    work[i] = freqs[s]
+    if work[i] == 0 { unused += 1 }
+  }
+  if let weights = work[unused..] {
+    weights.minimum_redundancy()
+  }
+
+  // The lengths fall from the lightest to the heaviest. Count them, limit
+  // them, and hand them out again in the same order, longest first. No
+  // length passes 255, as there are at most 256 leaves.
+  per_len[..] = 0
+  for i in 256 {
+    if i >= unused { per_len[work[i] & 255] += 1 }
+  }
+  limit_lengths()
+  lens[..] = 0
+  let bits: u8 = max_bits
+  for i, s in order {
+    continue when i < unused
+    while per_len[bits] == 0 {
+      bits -= 1
+    }
+    lens[s] = bits
+    per_len[bits] -= 1
+  }
+  assign_codes()
+  return 256 - unused
+}
+
+// The canonical codes of the lengths in lens, and by_code for decoding.
+// Gives false when the lengths are more than a code can have.
+func assign_codes() -> bool {
+  for s in 256 {
+    by_code[s] = s as u8
+  }
+  by_code.sort(code_order)
+  let code: u32 = 0
+  let prev: u8 = 0
+  for s in by_code {
+    let len = lens[s]
+    continue when len == 0
+    code <<= len - prev
+    prev = len
+    return false when code >> len != 0
+    codes[s] = code as u16
+    code += 1
+  }
+  return true
+}
+
+// Compresses src into out and gives the compressed bytes, or none when out
+// is too short.
+export func compress(src: []u8, out: []mut u8) -> ?[]u8 {
+  return none when out.len < header_len
+  freqs[..] = 0
+  for b in src {
+    freqs[b] += 1
+  }
+  build_code()
+
+  let p = out.ptr
+  for i in 4 {
+    p[i] = (src.len >> (8 * i)) as u8
+  }
+  for i in 128 {
+    p[4 + i] = (lens[2 * i] << 4) | lens[2 * i + 1]
+  }
+
+  let used: u32 = header_len
+  let (acc, count):(u32, u32) = (0, 0)
+  for b in src {
+    acc = (acc << lens[b]) | codes[b]
+    count += lens[b]
+    while count >= 8 {
+      count -= 8
+      if let slot = &out[used] { slot.* = (acc >> count) as u8 } else { return none }
+      used += 1
+    }
+  }
+  if count > 0 {
+    if let slot = &out[used] { slot.* = (acc << (8 - count)) as u8 } else { return none }
+    used += 1
+  }
+  return out[..used]
+}
+
+// Decompresses src into out and gives the bytes, or none when src is not a
+// block this compress made, or out is too short for it.
+export func decompress(src: []u8, out: []mut u8) -> ?[]u8 {
+  return none when src.len < header_len
+  let p = src.ptr
+  let total = p[0] | (p[1]:u32 << 8) | (p[2]:u32 << 16) | (p[3]:u32 << 24)
+  let dest = if let d = out[..total] { d } else { return none }
+  for i in 128 {
+    let pair = p[4 + i]
+    lens[2 * i] = pair >> 4
+    lens[2 * i + 1] = pair & 15
+  }
+  return none when !assign_codes()
+
+  // How many codes of each length. The unused values, of length 0, come
+  // first in by_code, and the codes' values after them.
+  per_len[..] = 0
+  for s in 256 {
+    per_len[lens[s]] += 1
+  }
+  let unused = per_len[0]
+  per_len[0] = 0
+
+  let at = header_len
+  let (acc, count):(u32, u32) = (0, 0)
+  for &slot in dest {
+    // Canonical decoding: extend the code a bit at a time until it falls
+    // inside the codes of its length.
+    let (code, first, index):(u32, u32, u32) = (0, 0, unused)
+    let len: u32 = 1
+    loop {
+      if count == 0 {
+        acc = if let b = src[at] { b } else { return none }
+        at += 1
+        count = 8
+      }
+      count -= 1
+      code |= (acc >> count) & 1
+      let n = per_len[len & 255]
+      if code - first < n {
+        slot.* = by_code[(index + code - first) & 255]
+        break
+      }
+      index += n
+      first = (first + n) << 1
+      code <<= 1
+      len += 1
+      return none when len > max_bits
+    }
+  }
+  return dest
+}
+
+test "huffman" {
+  data packed = mut [0:u8; 8192]
+  data unpacked = mut [0:u8; 8192]
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, x in a {
+      return false when x != (b[i] ?? ~x)
+    }
+    return true
+  }
+
+  func round_trip(src: []u8) -> u32 {
+    let p = compress(src, packed) ?? []
+    assert p.len >= header_len
+    assert same(decompress(p, unpacked) ?? [], src)
+    return p.len - header_len
+  }
+
+  test "lengths from the in-place algorithm" {
+    data w = mut [1:u32, 1, 2, 3, 5, 8]
+    w.minimum_redundancy()
+    // The Fibonacci weights make the deepest tree there is.
+    assert w[0] == 5 && w[1] == 5 && w[2] == 4 && w[3] == 3 && w[4] == 2 && w[5] == 1
+    data even = mut [4:u32, 4, 4, 4]
+    even.minimum_redundancy()
+    assert even[0] == 2 && even[3] == 2
+  }
+
+  test "codes are canonical" {
+    freqs[..] = 0
+    freqs['a'] = 5
+    freqs['b'] = 2
+    freqs['c'] = 1
+    freqs['d'] = 1
+    assert build_code() == 4
+    assert lens['a'] == 1 && lens['b'] == 2 && lens['c'] == 3 && lens['d'] == 3
+    assert codes['a'] == 0b0 && codes['b'] == 0b10
+    assert codes['c'] == 0b110 && codes['d'] == 0b111
+  }
+
+  test "skewed text shrinks" {
+    let text = "abracadabra, abracadabra, a magic word of old"
+    let bits = round_trip(text)
+    assert bits < text.len / 2 + 2
+  }
+
+  test "one byte value, and none" {
+    assert round_trip("zzzzzzzz") == 1      // eight one-bit codes
+    assert round_trip("") == 0
+  }
+
+  test "every byte value, equally often" {
+    data all = mut [0:u8; 512]
+    for i in 512 {
+      all[i] = i as u8
+    }
+    assert round_trip(all) == 512       // eight bits each
+  }
+
+  test "weights that would need long codes are limited to 15 bits" {
+    // Fibonacci weights make a code as deep as it has symbols, less one.
+    data fib = mut [0:u32; 24]
+    let (a, b):(u32, u32) = (1, 1)
+    for i in 24 {
+      fib[i] = a
+      (a, b) = (b, a + b)
+    }
+    freqs[..] = 0
+    freqs[..24] = fib
+    fib.minimum_redundancy()
+    assert fib[0] == 23
+    assert build_code() == 24
+
+    // The limited codes still fill the space of 15-bit codes exactly.
+    let space: u32 = 0
+    for s in 256 {
+      assert lens[s] <= max_bits
+      if lens[s] > 0 {
+        space += 1:u32 << (max_bits - lens[s])
+      }
+    }
+    assert space == 1 << max_bits
+  }
+
+  test "a block whose code is limited round trips" {
+    // 17 symbols of Fibonacci counts, 4180 bytes: 16 bits deep unlimited.
+    data skew = mut [0:u8; 4180]
+    let (a, b):(u32, u32) = (1, 1)
+    let at: u32 = 0
+    for s in 17 {
+      for _ in a {
+        if let slot = &skew[at] { slot.* = s as u8 }
+        at += 1
+      }
+      (a, b) = (b, a + b)
+    }
+    assert at == skew.len
+    round_trip(skew)
+    assert lens[0] == max_bits && lens[16] == 1
+  }
+
+  test "a damaged or short block is refused" {
+    assert decompress("short", unpacked) == none
+    let p = compress("hello, hello", packed) ?? []
+    assert decompress(p, unpacked[..11]) == none
+    assert decompress(p[..p.len - 1] ?? [], unpacked) == none
+    assert compress("hello", packed[..header_len]) == none
+  }
+}

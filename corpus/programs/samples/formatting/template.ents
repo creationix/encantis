@@ -1,0 +1,238 @@
+// Templates with named placeholders, as messages shown to people are written:
+//
+//   "Hello, {name}! You have {count} new {count?message|messages}."
+//
+//   {key}             the value of key
+//   {key,8}           right-aligned in 8 columns; {key,-8} left-aligned
+//   {key?one|other}   the first text when key is the number 1, else the second
+//   {{ and }}         a brace
+//
+// Names are looked up in a list of bindings, so a translator can move them
+// about in a message, which positional %s and %d can't allow. A name with no
+// binding, or a placeholder that never closes, is written as it stands and
+// counted, so a mistake shows in the output rather than vanishing.
+
+enum Value {
+  Text([]u8)
+  Number(i64)
+}
+
+type Binding = (key: []u8, value: Value)
+
+// A writer over a caller's buffer. What doesn't fit is counted but not
+// written, and text() is then none.
+type Out = (buf: []mut u8, len: u32)
+
+func put(o: *mut Out, b: u8) {
+  if let slot = &o.buf[o.len] { slot.* = b }
+  o.len += 1
+}
+
+func put_all(o: *mut Out, s: []u8) {
+  for b in s { o.put(b) }
+}
+
+func repeat(o: *mut Out, b: u8, n: u32) {
+  for _ in n { o.put(b) }
+}
+
+func text(o: *Out) -> ?[]u8 => o.buf[..o.len]
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+// The binding of key, or none.
+func find(bindings: []Binding, key: []u8) -> ?*Binding {
+  for &b in bindings {
+    return b when same(b.key, key)
+  }
+  return none
+}
+
+// The index of the first c in s at or after i, or s.len.
+func index_of(s: []u8, c: u8, i: u32) -> u32 {
+  while let x = s[i] {
+    return i when x == c
+    i += 1
+  }
+  return s.len
+}
+
+// Room for the digits of the most negative i64 and its sign.
+data number = mut [0:u8; 20]
+
+// The decimal digits of n, with a - before a negative one.
+func decimal(n: i64) -> []u8 {
+  let negative = n < 0
+  let m = if negative { 0 - n as u64 } else { n as u64 }
+  let i: u32#21 = 20
+  while i > 0 {
+    let at = i - 1
+    number[at] = '0' + (m % 10) as u8
+    i = at
+    m /= 10
+    break when m == 0
+  }
+  if negative && i > 0 {
+    let at = i - 1
+    number[at] = '-'
+    i = at
+  }
+  return number[i..]
+}
+
+// The columns s takes: its bytes, less UTF-8 continuation bytes.
+func columns(s: []u8) -> (n: u32) {
+  n = 0
+  for b in s {
+    if b & 0xC0 != 0x80 { n += 1 }
+  }
+}
+
+// A width after a comma: digits, with a - for left alignment. ok is false
+// for anything else.
+func parse_width(s: []u8) -> (width: u32, left: bool, ok: bool) {
+  left = (s[0] ?? 0) == '-'
+  let digits = if left { s[1..] ?? "" } else { s }
+  width = 0
+  ok = digits.len > 0
+  for c in digits {
+    return (0, false, false) when c < '0' || c > '9'
+    width = width * 10 + (c - '0')
+  }
+}
+
+// Writes one placeholder, the text between its braces. Returns false where it
+// names nothing or is malformed, having written nothing.
+func placeholder(o: *mut Out, inside: []u8, bindings: []Binding) -> bool {
+  let comma = index_of(inside, ',', 0)
+  let question = index_of(inside, '?', 0)
+  let key_end = min(comma, question)
+  let key = inside[..key_end] ?? inside
+  let b = find(bindings, key)
+  return false when b == none
+
+  if question < inside.len {
+    // A plural choice: one text when the value is 1, the other otherwise.
+    let choices = inside[question + 1..] ?? ""
+    let bar = index_of(choices, '|', 0)
+    return false when bar == choices.len
+    let one = if let Number(n) = b.value { n == 1 } else { false }
+    o.put_all(if one { choices[..bar] ?? "" } else { choices[bar + 1..] ?? "" })
+    return true
+  }
+
+  let value = b.value
+  let shown = if let Text(s) = value { s } elif let Number(n) = value { decimal(n) }
+  if comma < inside.len {
+    let (width:, left:, ok:) = parse_width(inside[comma + 1..] ?? "")
+    return false when !ok
+    let room = width - min(columns(shown), width)
+    if !left { o.repeat(' ', room) }
+    o.put_all(shown)
+    if left { o.repeat(' ', room) }
+  } else {
+    o.put_all(shown)
+  }
+  return true
+}
+
+// Fills template from bindings into o. Returns how many placeholders could not
+// be filled.
+export func render(o: *mut Out, template: []u8, bindings: []Binding) -> (missing: u32) {
+  missing = 0
+  let i: u32 = 0
+  while let c = template[i] {
+    let next = template[i + 1] ?? 0
+    if (c == '{' && next == '{') || (c == '}' && next == '}') {
+      o.put(c)
+      i += 2
+    } elif c == '{' {
+      let close = index_of(template, '}', i + 1)
+      let inside = template[i + 1..close] ?? ""
+      // The placeholder as written, its } included where it has one.
+      let whole = template[i..min(close + 1, template.len)] ?? ""
+      if close == template.len || !o.placeholder(inside, bindings) {
+        o.put_all(whole)
+        missing += 1
+      }
+      i = close + 1
+    } else {
+      o.put(c)
+      i += 1
+    }
+  }
+}
+
+test "template" {
+  data space = mut [0:u8; 256]
+  data out = mut Out(space, 0)
+  data failures = mut 0:u32
+
+  data inbox = [
+    Binding("name", Text("Ada")),
+    Binding("count", Number(3)),
+    Binding("one", Number(1)),
+    Binding("debt", Number(-1250)),
+    Binding("city", Text("Zürich")),
+  ]
+
+  func filled(template: []u8) -> []u8 {
+    out.len = 0
+    failures.* = out.render(template, inbox)
+    return out.text() ?? "<too long>"
+  }
+
+  test "names" {
+    assert same(filled("Hello, {name}!"), "Hello, Ada!")
+    assert same(filled("{name}{name}"), "AdaAda")
+    assert same(filled("{count} and {debt}"), "3 and -1250")
+    assert same(filled("no placeholders"), "no placeholders")
+    assert same(filled(""), "")
+    assert failures.* == 0
+  }
+
+  test "plurals" {
+    assert same(filled("{count} new {count?message|messages}"), "3 new messages")
+    assert same(filled("{one} new {one?message|messages}"), "1 new message")
+    assert same(filled("{name?a|b}"), "b")
+    assert same(filled("{count?|s}"), "s")
+  }
+
+  test "widths" {
+    assert same(filled("[{name,6}]"), "[   Ada]")
+    assert same(filled("[{name,-6}]"), "[Ada   ]")
+    assert same(filled("[{debt,8}]"), "[   -1250]")
+    assert same(filled("[{name,2}]"), "[Ada]")
+    assert same(filled("[{city,8}]"), "[  Zürich]")
+  }
+
+  test "braces" {
+    assert same(filled("{{name}}"), "{name}")
+    assert same(filled("a }} b"), "a } b")
+  }
+
+  test "mistakes are left in place and counted" {
+    assert same(filled("Hi {nobody}!"), "Hi {nobody}!")
+    assert failures.* == 1
+    assert same(filled("{name,x} {count?one}"), "{name,x} {count?one}")
+    assert failures.* == 2
+    assert same(filled("open {name"), "open {name")
+    assert failures.* == 1
+    assert same(filled("{}"), "{}")
+    assert failures.* == 1
+  }
+
+  test "a buffer too short still counts" {
+    data small = mut [0:u8; 4]
+    data tight = mut Out(small, 0)
+    assert tight.render("Hello, {name}!", inbox) == 0
+    assert tight.len == 11
+    assert tight.text() == none
+  }
+}

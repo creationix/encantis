@@ -1,0 +1,103 @@
+// Wrapping text to a width, as a help message or a report is wrapped for a
+// terminal. Words are runs of bytes between spaces and line breaks; each line
+// takes as many as fit, one space between them, and a word longer than the
+// width is cut across lines rather than overflowing them. A line break in the
+// text starts a new paragraph.
+
+// text wrapped to width, into out, with lines ending in "\n". none when out
+// is too short or width is 0.
+export func wrap(text: []u8, width: u32, out: []mut u8) -> ?[]u8 {
+  return none when width == 0
+  let used: u32 = 0
+  let column: u32 = 0
+  // Writes s at the end of out, or makes the whole wrap give none.
+  func put(s: []u8) -> bool {
+    if let dst = out[used..used + s.len] {
+      dst[..] = s
+      used += s.len
+      column += s.len
+      return true
+    }
+    return false
+  }
+  let i: u32 = 0
+  while i < text.len {
+    let c = text[i] ?? 0
+    if c == ' ' {
+      i += 1
+      continue
+    }
+    if c == '\n' {
+      if !put("\n") { return none }
+      column = 0
+      i += 1
+      continue
+    }
+    let end = i
+    while end < text.len && (text[end] ?? ' ') != ' ' && (text[end] ?? 0) != '\n' { end += 1 }
+    let word = text[i..end] ?? ""
+    // A space before it when it fits on this line; a new line when not.
+    if column > 0 && column + 1 + min(word.len, width) <= width {
+      if !put(" ") { return none }
+    } elif column > 0 {
+      if !put("\n") { return none }
+      column = 0
+    }
+    // The word, in pieces of the width when it is longer than one line.
+    let piece = word
+    while piece.len > width - column {
+      let room = width - column
+      if !put(piece[..room] ?? "") || !put("\n") { return none }
+      piece = piece[room..] ?? ""
+      column = 0
+    }
+    if !put(piece) { return none }
+    i = end
+  }
+  if column > 0 && !put("\n") { return none }
+  return out[..used]
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+test "wrapping" {
+  data out = mut [0:u8; 256]
+
+  func is(text: []u8, width: u32, want: []u8) -> bool => same(wrap(text, width, out) ?? "(none)", want)
+
+  test "words fill lines" {
+    assert is("the quick brown fox jumps over the lazy dog", 10, "the quick\nbrown fox\njumps over\nthe lazy\ndog\n")
+    assert is("fits", 10, "fits\n")
+    assert is("exactly ten", 11, "exactly ten\n")
+  }
+
+  test "spaces collapse, and none ends a line" {
+    assert is("  a   b  ", 10, "a b\n")
+    assert is("", 10, "")
+    assert is("   ", 10, "")
+  }
+
+  test "line breaks start paragraphs" {
+    assert is("one two\nthree", 20, "one two\nthree\n")
+    assert is("a\n\nb", 20, "a\n\nb\n")
+  }
+
+  test "a word longer than the width is cut" {
+    assert is("abcdefghij", 4, "abcd\nefgh\nij\n")
+    assert is("ab abcdefgh", 4, "ab\nabcd\nefgh\n")
+    assert is("abcd", 4, "abcd\n")
+  }
+
+  test "no width, or no room" {
+    assert wrap("a", 0, out) == none
+    data small = mut [0:u8; 4]
+    assert wrap("abc def", 10, small) == none
+    assert same(wrap("abc", 10, small) ?? "", "abc\n")
+  }
+}

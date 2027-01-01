@@ -1,0 +1,295 @@
+// A bytecode stack machine. A program is bytes: an opcode, then its operands,
+// with addresses and constants as little-endian 16-bit numbers. Values are
+// i32s on a stack of 64; calls keep their return address and frame on a
+// separate stack of 16, so a recursive function can't overwrite its caller's
+// way back. A function's arguments stay on the value stack, and `get k` reads
+// the k-th of them, counted from the frame's base.
+//
+// The machine never traps: every mistake a program can make, from popping an
+// empty stack to jumping past its end, stops it with a Fault and the address
+// of the instruction that made it. Fuel bounds how many instructions it runs,
+// so a loop that never ends is a fault too.
+
+def op_halt = 0:u8
+def op_push = 1:u8     // push i16
+def op_pop = 2:u8
+def op_dup = 3:u8
+def op_swap = 4:u8
+def op_over = 5:u8
+def op_add = 6:u8
+def op_sub = 7:u8
+def op_mul = 8:u8
+def op_div = 9:u8
+def op_mod = 10:u8
+def op_lt = 11:u8
+def op_eq = 12:u8
+def op_not = 13:u8
+def op_jump = 14:u8    // jump addr16
+def op_jz = 15:u8      // pop, jump addr16 when it is 0
+def op_call = 16:u8    // call addr16 argc8
+def op_ret = 17:u8     // the top is the result; the frame and its arguments go
+def op_get = 18:u8     // get k8: push argument k of the frame
+def op_set = 19:u8     // set k8: pop into argument k of the frame
+def op_out = 20:u8     // pop, append to the output
+
+enum Fault {
+  Underflow, Overflow, DivideByZero, BadOpcode, BadAddress
+  CallsTooDeep, ReturnWithoutCall, BadArgument, OutOfFuel
+}
+
+enum Outcome {
+  Halted(top: i32)           // the value on top at halt, 0 for an empty stack
+  Stopped(why: Fault, pc: u32)
+}
+
+def stack_size = 64
+def frames_size = 16
+
+// A call's way back, and where its arguments start on the value stack.
+type Frame = (ret: u32, base: u32#(stack_size + 1))
+
+data stack = mut [0:i32; stack_size]
+data frames = mut [Frame(0, 0); frames_size]
+data output = mut [0:i32; 32]
+
+// The machine's registers. Each function copies one to a local before it
+// compares it, so that the comparison proves the index it guards.
+global sp: u32#(stack_size + 1) = 0
+global depth: u32#(frames_size + 1) = 0
+global outputs: u32#(output.len + 1) = 0
+global fault: Fault = Underflow
+global failed: bool = false
+
+// Records why the machine stops; the first reason is the one that counts.
+func stop(why: Fault) {
+  if !failed {
+    fault = why
+    failed = true
+  }
+}
+
+func push(v: i32) {
+  let i = sp
+  if i >= stack_size { return stop(Overflow) }
+  stack[i] = v
+  sp = i + 1
+}
+
+func pop() -> i32 {
+  let i = sp
+  if i == 0 {
+    stop(Underflow)
+    return 0
+  }
+  let top = i - 1
+  sp = top
+  return stack[top]
+}
+
+// Argument k of the current frame, as an index into the stack.
+func argument(k: u32) -> u32#stack_size {
+  let d = depth
+  let base: u32 = if d == 0 { 0 } else { frames[d - 1].base }
+  let i = base + k
+  let top = sp
+  if i < top { return i }
+  stop(BadArgument)
+  return 0
+}
+
+// Runs code from address 0 until it halts or faults, for at most `fuel`
+// instructions.
+export func run(code: []u8, fuel: u32) -> Outcome {
+  sp = 0
+  depth = 0
+  outputs = 0
+  failed = false
+  let pc: u32 = 0
+
+  // The operands after the opcode at pc.
+  func byte(k: u32) -> u8 {
+    if let b = code[pc + k] { return b }
+    stop(BadAddress)
+    return 0
+  }
+  func word(k: u32) -> u32 => byte(k) | byte(k + 1) as u32 << 8
+
+  loop {
+    return Stopped(OutOfFuel, pc) when fuel == 0
+    fuel -= 1
+    let op = byte(0)
+    return Stopped(fault, pc) when failed
+    let next = pc + 1
+    if op == op_halt {
+      let top = sp
+      return Halted(if top == 0 { 0 } else { stack[top - 1] })
+    } elif op == op_push {
+      push(word(1) as i16)
+      next = pc + 3
+    } elif op == op_pop {
+      pop()
+    } elif op == op_dup {
+      let a = pop()
+      push(a)
+      push(a)
+    } elif op == op_swap {
+      let b = pop()
+      let a = pop()
+      push(b)
+      push(a)
+    } elif op == op_over {
+      let b = pop()
+      let a = pop()
+      push(a)
+      push(b)
+      push(a)
+    } elif op >= op_add && op <= op_eq {
+      let b = pop()
+      let a = pop()
+      if (op == op_div || op == op_mod) && b == 0 { stop(DivideByZero) }
+      elif op == op_add { push(a + b) }
+      elif op == op_sub { push(a - b) }
+      elif op == op_mul { push(a * b) }
+      elif op == op_div { push(a / b) }
+      elif op == op_mod { push(a % b) }
+      elif op == op_lt { push(if a < b { 1 } else { 0 }) }
+      else { push(if a == b { 1 } else { 0 }) }
+    } elif op == op_not {
+      push(if pop() == 0 { 1 } else { 0 })
+    } elif op == op_jump {
+      next = word(1)
+    } elif op == op_jz {
+      next = if pop() == 0 { word(1) } else { pc + 3 }
+    } elif op == op_call {
+      let target = word(1)
+      let argc = byte(3)
+      let d = depth
+      let top = sp
+      if d >= frames_size { stop(CallsTooDeep) }
+      elif argc > top { stop(Underflow) }
+      else {
+        frames[d] = Frame(pc + 4, top - argc)
+        depth = d + 1
+        next = target
+      }
+    } elif op == op_ret {
+      let d = depth
+      if d == 0 { stop(ReturnWithoutCall) }
+      else {
+        let result = pop()
+        let frame = frames[d - 1]
+        depth = d - 1
+        sp = frame.base
+        push(result)
+        next = frame.ret
+      }
+    } elif op == op_get {
+      push(stack[argument(byte(1))])
+      next = pc + 2
+    } elif op == op_set {
+      let v = pop()
+      stack[argument(byte(1))] = v
+      next = pc + 2
+    } elif op == op_out {
+      let v = pop()
+      let n = outputs
+      if n < output.len {
+        output[n] = v
+        outputs = n + 1
+      }
+    } else {
+      stop(BadOpcode)
+    }
+    return Stopped(fault, pc) when failed
+    pc = next
+  }
+}
+
+// What op_out wrote, oldest first.
+export func written() -> []i32 => output[..outputs]
+
+test "stack machine" {
+  func value(code: []u8) -> i32 => if let Halted(top) = run(code, 10000) { top } else { -77777 }
+  func stopped(code: []u8, fault: Fault, at: u32) -> bool =>
+    if let Stopped(why:, pc:) = run(code, 10000) { why == fault && pc == at } else { false }
+
+  test "arithmetic" {
+    // (7 - 2) * 3 % 4
+    assert value(&[op_push, 7, 0, op_push, 2, 0, op_sub, op_push, 3, 0, op_mul,
+      op_push, 4, 0, op_mod, op_halt]) == 3
+    // -300 / 7: 0xfed4 is -300 as an i16
+    assert value(&[op_push, 0xd4, 0xfe, op_push, 7, 0, op_div, op_halt]) == -42
+    assert value(&[op_push, 2, 0, op_push, 5, 0, op_over, op_lt, op_halt]) == 0
+    assert value(&[op_push, 2, 0, op_push, 5, 0, op_swap, op_lt, op_halt]) == 0
+    assert value(&[op_push, 2, 0, op_dup, op_eq, op_not, op_halt]) == 0
+    assert value(&[op_push, 9, 0, op_push, 8, 0, op_pop, op_halt]) == 9
+    assert value(&[op_halt]) == 0
+  }
+
+  test "a counting loop writes its output" {
+    // i = 5; while i != 0 { out(i); i -= 1 }
+    data countdown = [
+      op_push, 5, 0,                                        // 0
+      op_dup, op_push, 0, 0, op_eq, op_not, op_jz, 21, 0,   // 3: leave at 0
+      op_dup, op_out,                                       // 12
+      op_push, 1, 0, op_sub,                                // 14
+      op_jump, 3, 0,                                        // 18
+      op_halt,                                              // 21
+    ]
+    assert value(countdown) == 0
+    let w = written()
+    assert w.len == 5
+    assert (w[0] ?? 0) == 5 && (w[4] ?? 0) == 1
+  }
+
+  test "a function changes its argument in place" {
+    // 0: push 6; call twice 1; halt
+    // 7: twice(n): n = n + n; return n
+    data twice = [
+      op_push, 6, 0, op_call, 8, 0, 1, op_halt,
+      op_get, 0, op_get, 0, op_add, op_set, 0, op_get, 0, op_ret,
+    ]
+    assert value(twice) == 12
+  }
+
+  test "recursive factorial" {
+    // 0: push 10; call fact 1; halt
+    // 8: fact(n): if n < 2 { return 1 } return n * fact(n - 1)
+    data fact = [
+      op_push, 10, 0, op_call, 8, 0, 1, op_halt,
+      op_get, 0, op_push, 2, 0, op_lt, op_jz, 21, 0,        // 8
+      op_push, 1, 0, op_ret,                                // 17
+      op_get, 0, op_get, 0, op_push, 1, 0, op_sub,          // 21
+      op_call, 8, 0, 1, op_mul, op_ret,                     // 29
+    ]
+    assert value(fact) == 3628800
+  }
+
+  test "every fault, and where" {
+    assert stopped(&[op_add], Underflow, 0)
+    assert stopped(&[op_push, 1, 0, op_push, 0, 0, op_div], DivideByZero, 6)
+    assert stopped(&[op_push, 1, 0, op_push, 0, 0, op_mod], DivideByZero, 6)
+    assert stopped(&[99], BadOpcode, 0)
+    assert stopped(&[op_push, 1], BadAddress, 0)
+    assert stopped(&[op_jump, 50, 0], BadAddress, 50)
+    assert stopped(&[op_ret], ReturnWithoutCall, 0)
+    assert stopped(&[op_get, 0], BadArgument, 0)
+    assert stopped(&[op_jump, 0, 0], OutOfFuel, 0)
+    // Each pass pushes one more: the 65th push overflows
+    assert stopped(&[op_push, 1, 0, op_jump, 0, 0], Overflow, 0)
+    // A function that calls itself forever runs out of frames first
+    assert stopped(&[op_call, 0, 0, 0], CallsTooDeep, 0)
+    assert stopped(&[op_call, 0, 0, 1], Underflow, 0)
+    // A program that runs off its end
+    assert stopped(&[op_push, 1, 0], BadAddress, 3)
+  }
+
+  test "output keeps the first 32 values" {
+    // Outputs 1 forever. The loop is three instructions, so the fuel of
+    // 10000 runs out with 3333 passes done and the push of the next one run:
+    // at op_out, address 3.
+    data many = [op_push, 1, 0, op_out, op_jump, 0, 0]
+    assert stopped(many, OutOfFuel, 3)
+    assert written().len == 32
+  }
+}

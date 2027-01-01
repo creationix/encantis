@@ -1,0 +1,132 @@
+// Q16.16 fixed point: a signed number with 16 bits of whole part and 16 of
+// fraction, held in one i32. It gives fractions with integer instructions
+// only, so a result is the same bits on every machine, which floats don't
+// promise once a compiler reorders them.
+//
+// Fx is a brand of i32, so a count of pixels can't be passed where a Q16.16
+// length is wanted, nor the reverse: a whole number becomes one through
+// from_int, and a literal is read as its raw bits (0x18000 is 1.5). The
+// brand is gone in the wasm: every function here is plain i32 and i64 work.
+
+export type Fx = brand i32
+
+def frac_bits = 16
+def one = 0x10000
+def half = 0x8000
+
+// The largest and smallest values, just under 32768 and exactly -32768
+def fx_max = 0x7fffffff
+def fx_min = -0x80000000
+
+func raw(a: Fx) -> i32 => a as i32
+func wide(a: Fx) -> i64 => a as i32
+
+// An i64 clamped into the range of an Fx. A result that doesn't fit is
+// pinned at the nearest end, rather than wrapped to the other sign.
+func saturate(x: i64) -> Fx => (max(min(x, fx_max), fx_min) to i32) as Fx
+
+export func from_int(n: i32) -> Fx => (n << frac_bits) as Fx
+
+// The whole part, rounded down: -1.5 gives -2.
+export func floor_int(a: Fx) -> i32 => a.raw() >> frac_bits
+
+// The whole part, rounded to the nearest, a half away from zero.
+export func round_int(a: Fx) -> i32 {
+  let r = a.raw()
+  return if r >= 0 { (r + half) >> frac_bits } else { -((-r + half) >> frac_bits) }
+}
+
+// The fraction, always at least 0: floor_int(a) plus it is a.
+export func fract(a: Fx) -> Fx => (a.raw() & 0xffff) as Fx
+
+export func add(a: Fx, b: Fx) -> Fx => (a.raw() + b.raw()) as Fx
+export func sub(a: Fx, b: Fx) -> Fx => (a.raw() - b.raw()) as Fx
+export func neg(a: Fx) -> Fx => (-a.raw()) as Fx
+export func fx_abs(a: Fx) -> Fx => abs(a.raw()) as Fx
+
+export func add_sat(a: Fx, b: Fx) -> Fx => saturate(a.wide() + b.wide())
+export func sub_sat(a: Fx, b: Fx) -> Fx => saturate(a.wide() - b.wide())
+
+// The product, cut down to 16 fraction bits. An arithmetic shift rounds
+// toward minus infinity, so mul of -1/65536 by 1/2 is -1/65536, not 0.
+export func mul(a: Fx, b: Fx) -> Fx => ((a.wide() * b.wide() >> frac_bits) to i32) as Fx
+
+// The product rounded to the nearest, a half up, and pinned at the ends.
+// This is the one to use when errors build up over many steps.
+export func mul_round(a: Fx, b: Fx) -> Fx => saturate((a.wide() * b.wide() + half) >> frac_bits)
+
+// The quotient, rounded toward zero as integer division is, and pinned at
+// the ends. Dividing by zero traps, as integer division does.
+export func div(a: Fx, b: Fx) -> Fx => saturate((a.wide() << frac_bits) / b.wide())
+
+// num / den as an Fx: from_ratio(1, 3) is 0x5555.
+export func from_ratio(num: i32, den: i32) -> Fx => saturate((num as i64 << frac_bits) / den)
+
+// The nearest Fx to x, a half to the even one, pinned at the ends; NaN is 0.
+export func from_f64(x: f64) -> Fx => saturate(nearest(x * 65536.0) within i64)
+
+// Exact: every Fx is an f64.
+export func to_f64(a: Fx) -> f64 => a.raw() to f64 / 65536.0
+
+test "whole numbers" {
+  assert from_int(3) == 0x30000
+  assert from_int(-1) == -0x10000
+  assert floor_int(from_int(-7)) == -7
+  assert floor_int(0x18000) == 1          // 1.5
+  assert floor_int(-0x18000) == -2        // -1.5 rounds down
+  assert round_int(0x18000) == 2
+  assert round_int(-0x18000) == -2        // a half goes away from zero
+  assert round_int(0x17fff) == 1
+  assert round_int(-0x17fff) == -1
+  assert fract(-0x18000) == half          // -1.5 is -2 + 0.5
+}
+
+test "add and sub wrap, the _sat forms pin" {
+  assert add(one, half) == 0x18000
+  assert sub(half, one) == -half
+  assert add(fx_max, 1) == fx_min
+  assert add_sat(fx_max, 1) == fx_max
+  assert sub_sat(fx_min, one) == fx_min
+  assert add_sat(0x40000000, 0x40000000) == fx_max
+  assert neg(half) == -half
+  assert fx_abs(-0x18000) == 0x18000
+}
+
+test "mul" {
+  assert mul(from_int(3), half) == 0x18000
+  assert mul(from_int(-3), half) == -0x18000
+  assert mul(one, one) == one
+  assert mul(-1, half) == -1              // toward minus infinity
+  assert mul(1, half) == 0
+  assert mul_round(1, half) == 1          // 0.5 of the last bit, rounded up
+  assert mul_round(-1, half) == 0
+  assert mul_round(from_int(200), from_int(200)) == fx_max
+  assert mul_round(from_int(-200), from_int(200)) == fx_min
+  assert mul(from_int(181), from_int(181)) == from_int(32761)
+}
+
+test "div" {
+  assert div(one, from_int(4)) == 0x4000
+  assert div(from_int(7), from_int(2)) == 0x38000
+  assert div(from_int(-7), from_int(2)) == -0x38000
+  assert div(from_int(7), from_int(-2)) == -0x38000
+  assert div(one, from_int(3)) == 0x5555
+  assert div(-one, from_int(3)) == -0x5555      // toward zero
+  assert div(from_int(20000), half) == fx_max
+  assert div(from_int(-20000), half) == fx_min
+  assert from_ratio(1, 3) == 0x5555
+  assert from_ratio(22, 7) == 0x32492             // 3.142852...
+}
+
+test "floats" {
+  assert from_f64(1.5) == 0x18000
+  assert from_f64(-0.25) == -0x4000
+  assert from_f64(3.14159265358979) == 0x3243f
+  assert from_f64(1.0e9) == fx_max
+  assert from_f64(-1.0e9) == fx_min
+  assert from_f64(0.5 / 65536.0) == 0           // a half to the even: 0
+  assert from_f64(1.5 / 65536.0) == 2           // a half to the even: 2
+  assert to_f64(0x18000) == 1.5
+  assert to_f64(fx_min) == -32768.0
+  assert to_f64(from_f64(-123.456)) == -123.45599365234375
+}

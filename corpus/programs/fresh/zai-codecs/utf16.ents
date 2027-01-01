@@ -1,0 +1,296 @@
+// UTF-16, the encoding of JavaScript strings, Java chars and Windows' text
+// files, changed over to and from UTF-8.
+//
+//   U+0000 .. U+FFFF     one unit, except the surrogates U+D800..U+DFFF
+//   U+10000 .. U+10FFFF  two: D800 + ((cp - 10000) >> 10), then DC00 + ((cp - 10000) & 3FF)
+//
+// The surrogates are not code points: a high one must be followed by a low
+// one, and a low one must follow a high one. Anything else is replaced, by
+// U+FFFD, the way a browser replaces it, and the transcoding goes on: what
+// comes out is always well-formed, and the only way to fail is to run out of
+// room. The UTF-8 read here is checked on the code point it decodes to,
+// which makes the overlong forms, the surrogates and the ones past U+10FFFF
+// one test each.
+
+enum Status {
+  Whole
+  NoRoom                              // out filled before the input was done
+}
+
+// One code point read: the point, and the units or bytes it took.
+type Read = (point: u32, len: u32)
+
+def replacement = 0xfffd
+
+// The units code point cp takes: 0 when it is no code point.
+func utf16_len(cp: u32) -> u32 => if cp > 0x10ffff { 0 } elif cp >= 0xd800 && cp < 0xe000 { 0 } elif cp < 0x10000 { 1 } else { 2 }
+
+// Writes cp at the start of out and gives the units after it: none, writing
+// nothing, when cp is no code point or out has no room.
+func put_utf16(cp: u32, out: []mut u16) -> ?[]mut u16 {
+  let len = utf16_len(cp)
+  return none when len == 0
+  if len == 1 {
+    return none when out.len == 0
+    out[0] = cp to u16
+    return out[1..]
+  }
+  return none when out.len < 2
+  let past = cp - 0x10000
+  out[0] = (0xd800 + (past >> 10)) to u16
+  out[1] = (0xdc00 + (past & 0x3ff)) to u16
+  return out[2..]
+}
+
+// The bytes code point cp takes as UTF-8: 0 when it is no code point.
+func utf8_len(cp: u32) -> u32 => if cp < 0x80 { 1 } elif cp < 0x800 { 2 } elif cp < 0xd800 { 3 } elif cp < 0xe000 { 0 } elif cp < 0x10000 { 3 } elif cp <= 0x10ffff { 4 } else { 0 }
+
+// Writes cp at the start of out as UTF-8 and gives the bytes after it: none,
+// writing nothing, when cp is no code point or out has no room.
+func put_utf8(cp: u32, out: []mut u8) -> ?[]mut u8 {
+  let len = utf8_len(cp)
+  return none when len == 0
+  if len == 1 {
+    return none when out.len == 0
+    out[0] = cp to u8
+    return out[1..]
+  }
+  return none when out.len == 0 || out.len < len
+  let head: u8 = if len == 2 { 0xc0 } elif len == 3 { 0xe0 } else { 0xf0 }
+  let mask = 0x3f:u32 << (6 * (len - 1))       // the bits of cp the lead byte holds
+  out[0] = head | ((cp & mask) >> (6 * (len - 1))) to u8
+  let tail = out[1..len]                       // each byte after: the next six bits, from the top
+  for k in tail.len {
+    tail[k] = 0x80 | ((cp >> (6 * (tail.len - 1 - k))) & 0x3f) to u8
+  }
+  return out[len..]
+}
+
+// The code point at at in UTF-8 bytes, and the bytes it took: U+FFFD and the
+// bytes of the broken sequence when it is not one.
+func read_utf8(bytes: []u8, at: u32) -> Read {
+  return (0, 0) when at >= bytes.len
+  let first = bytes[at]
+  if first < 0x80 {
+    return (first, 1)
+  }
+  if first < 0xc2 || first > 0xf4 {
+    return (replacement, 1)             // a stray continuation, or a lead of no form
+  }
+  // The lead byte says how many continuations follow, and holds the bits the
+  // masks 1f, 0f and 07 leave: 7f shifted one more than that count
+  let need: u32 = if first < 0xe0 { 1 } elif first < 0xf0 { 2 } else { 3 }
+  let point: u32 = first & (0x7f:u32 >> (need + 1))
+  let taken: u32 = 1
+  for k in need {
+    let b = bytes[at + k + 1] ?? 0xff  // past the end reads as no continuation
+    break when b & 0xc0 != 0x80
+    point = point << 6 | (b & 0x3f)
+    taken += 1
+  }
+  if taken < need + 1 {
+    return (replacement, taken)        // cut short: the bytes it had
+  }
+  // A whole sequence can still be wrong: longer than the point needs, a surrogate, or past U+10FFFF
+  let too_long = need == 2 && point < 0x800 || need == 3 && point < 0x10000
+  let surrogate = point >= 0xd800 && point < 0xe000
+  if too_long || surrogate || point > 0x10ffff {
+    return (replacement, taken)
+  }
+  return (point, taken)
+}
+
+// The code point at at in UTF-16 units, and the units it took: U+FFFD and
+// one unit for a surrogate that is not paired.
+func read_utf16(units: []u16, at: u32) -> Read {
+  return (0, 0) when at >= units.len
+  let first: u32 = units[at]
+  if first < 0xd800 || first > 0xdfff {
+    return (first, 1)
+  }
+  if first > 0xdbff {
+    return (replacement, 1)             // a low surrogate with no high one before it
+  }
+  let second: u32 = units[at + 1] ?? 0
+  if second < 0xdc00 || second > 0xdfff {
+    return (replacement, 1)             // a high one with no low one after it
+  }
+  return (0x10000 + ((first - 0xd800) << 10) + (second - 0xdc00), 2)
+}
+
+// The UTF-8 bytes as UTF-16 units in out: the units written, and how it ended.
+func utf8_to_utf16(bytes: []u8, out: []mut u16) -> (written: u32, status: Status) {
+  let rest = out
+  let at: u32 = 0
+  while at < bytes.len {
+    let (cp, len) = read_utf8(bytes, at)
+    let after = put_utf16(cp, rest)
+    return (out.len - rest.len, NoRoom) when after == none
+    rest = after ?? []
+    at += len
+  }
+  return (out.len - rest.len, Whole)
+}
+
+// The UTF-16 units as UTF-8 bytes in out: the bytes written, and how it ended.
+func utf16_to_utf8(units: []u16, out: []mut u8) -> (written: u32, status: Status) {
+  let rest = out
+  let at: u32 = 0
+  while at < units.len {
+    let (cp, len) = read_utf16(units, at)
+    let after = put_utf8(cp, rest)
+    return (out.len - rest.len, NoRoom) when after == none
+    rest = after ?? []
+    at += len
+  }
+  return (out.len - rest.len, Whole)
+}
+
+test "the length of a code point in units" {
+  assert utf16_len(0) == 1 && utf16_len(0xffff) == 1
+  assert utf16_len(0xd7ff) == 1 && utf16_len(0xe000) == 1
+  assert utf16_len(0xd800) == 0 && utf16_len(0xdfff) == 0
+  assert utf16_len(0x10000) == 2 && utf16_len(0x10ffff) == 2
+  assert utf16_len(0x110000) == 0
+}
+
+test "UTF-16" {
+  data units = mut [0:u16; 256]
+  data bytes = mut [0:u8; 1024]
+
+  // Whether a and b hold the same bytes
+  func eq(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  // Whether the first n units of units are the bytes of expected
+  func units_are(n: u32, expected: []u8) -> bool => eq(view(u8, units[..n] ?? []), expected)
+
+  // Whether the first n bytes of bytes are expected
+  func bytes_are(n: u32, expected: []u8) -> bool => eq(bytes[..n] ?? [], expected)
+
+  test "UTF-8 becomes UTF-16, little-endian" {
+    let (n, s) = utf8_to_utf16("abc", units)
+    assert s == Whole && n == 3 && units_are(n, x"6100 6200 6300")
+    let (m, t) = utf8_to_utf16("é€😀", units)
+    assert t == Whole && m == 4 && units_are(m, x"e900 ac20 3dd8 00de")
+    let (k, u) = utf8_to_utf16("aé€😀b", units)
+    assert u == Whole && k == 6 && units_are(k, x"6100 e900 ac20 3dd8 00de 6200")
+    let (j, v) = utf8_to_utf16("", units)
+    assert v == Whole && j == 0
+    let (h, w) = utf8_to_utf16(x"efbfbd f48fbfbf", units)        // U+FFFD, U+10FFFF
+    assert w == Whole && h == 3
+    assert units[0] == 0xfffd && units[1] == 0xdbff && units[2] == 0xdfff
+    assert units_are(h, x"fdff ffdb ffdf")
+  }
+
+  test "UTF-16 becomes UTF-8" {
+    let (n, s) = utf16_to_utf8(view(u16, x"6100 6200 6300"), bytes)
+    assert s == Whole && n == 3 && bytes_are(n, "abc")
+    let (m, t) = utf16_to_utf8(view(u16, x"e900 ac20 3dd8 00de"), bytes)
+    assert t == Whole && m == 9 && bytes_are(m, "é€😀")
+    let (k, u) = utf16_to_utf8(view(u16, x"3dd8 00de 6100"), bytes)
+    assert u == Whole && k == 5 && bytes_are(k, "😀a")
+    let (j, v) = utf16_to_utf8([], bytes)
+    assert v == Whole && j == 0
+  }
+
+  test "an unpaired surrogate is replaced, and the rest goes on" {
+    let (n, s) = utf16_to_utf8(view(u16, x"00d8 6100"), bytes)        // a high one, then a
+    assert s == Whole && n == 4 && bytes_are(n, x"efbfbd 61")
+    let (m, t) = utf16_to_utf8(view(u16, x"00dc"), bytes)             // a low one alone
+    assert t == Whole && m == 3 && bytes_are(m, x"efbfbd")
+    let (k, u) = utf16_to_utf8(view(u16, x"00d8 00d8 00dc"), bytes)   // two highs, then a low
+    assert u == Whole && k == 7 && bytes_are(k, x"efbfbd f0908080")   // U+FFFD, then U+10000
+    let (j, v) = utf16_to_utf8(view(u16, x"41d8 dcd8"), bytes)        // two highs with no low after either
+    assert v == Whole && j == 6 && bytes_are(j, x"efbfbd efbfbd")
+    let (h, w) = utf16_to_utf8(view(u16, x"00d8 00dc"), bytes)       // the least pair: U+10000
+    assert w == Whole && h == 4 && bytes_are(h, x"f0908080")
+    let (g, y) = utf16_to_utf8(view(u16, x"ffdb ffdf"), bytes)       // the greatest: U+10FFFF
+    assert y == Whole && g == 4 && bytes_are(g, x"f48fbfbf")
+  }
+
+  test "broken UTF-8 is replaced, by the bytes of its sequence" {
+    let (n, s) = utf8_to_utf16(x"e282", units)                      // cut short
+    assert s == Whole && n == 1 && units_are(n, x"fdff")
+    let (m, t) = utf8_to_utf16(x"e0 8080", units)                   // overlong
+    assert t == Whole && m == 1 && units_are(m, x"fdff")
+    let (k, u) = utf8_to_utf16(x"eda080", units)                    // a surrogate
+    assert u == Whole && k == 1 && units_are(k, x"fdff")
+    let (j, v) = utf8_to_utf16(x"f4 908080", units)                 // past U+10FFFF
+    assert v == Whole && j == 1 && units_are(j, x"fdff")
+    let (h, w) = utf8_to_utf16(x"61 c3 62", units)                  // a lead with nothing after it
+    assert w == Whole && h == 3 && units_are(h, x"6100 fdff 6200")
+    let (g, y) = utf8_to_utf16(x"f0 9f 41", units)                  // two of four, then an A
+    assert y == Whole && g == 2 && units_are(g, x"fdff 4100")
+  }
+
+  test "the reader finds the point in its units" {
+    assert read_utf8("é", 0).point == 0xe9 && read_utf8("é", 0).len == 2
+    assert read_utf8(x"f09f9880", 0).point == 0x1f600 && read_utf8(x"f09f9880", 0).len == 4
+    assert read_utf8("abc", 3).len == 0
+    assert read_utf16(view(u16, x"3dd8 00de"), 0).point == 0x1f600 && read_utf16(view(u16, x"3dd8 00de"), 0).len == 2
+    assert read_utf16(view(u16, x"0041"), 1).len == 0
+  }
+
+  test "an output too short stops where it fills" {
+    let (n, s) = utf8_to_utf16("aé€😀b", units[..4] ?? [])            // four units, and 😀 needs two
+    assert s == NoRoom && n == 3
+    assert units_are(3, x"6100 e900 ac20")
+    let (m, t) = utf8_to_utf16("aé€😀b", units[..5] ?? [])
+    assert t == NoRoom && m == 5                                        // the b does not fit
+    let (k, u) = utf8_to_utf16("aé€😀b", units[..6] ?? [])
+    assert u == Whole && k == 6
+    let (j, v) = utf16_to_utf8(view(u16, x"3dd8 00de 6200"), bytes[..3] ?? [])
+    assert v == NoRoom && j == 0                                        // 😀 needs four bytes
+    let (h, w) = utf16_to_utf8(view(u16, x"3dd8 00de 6200"), bytes[..4] ?? [])
+    assert w == NoRoom && h == 4
+    let (g, x) = utf16_to_utf8(view(u16, x"3dd8 00de 6200"), bytes[..5] ?? [])
+    assert x == Whole && g == 5
+  }
+
+  test "no code point gives none" {
+    assert put_utf16(0xd800, units) == none
+    assert put_utf16(0x110000, units) == none
+    assert put_utf8(0xdfff, bytes) == none
+    assert (put_utf16(0x41, units[..0] ?? []) ?? []).len == 0
+    assert put_utf16(0x1f600, units[..1] ?? []) == none
+  }
+
+  test "every code point goes both ways" {
+    let points: []u32 = &[0, 0x7f, 0x80, 0x7ff, 0x800, 0xd7ff, 0xe000, 0xfffd, 0xffff, 0x10000, 0x1f600, 0x10ffff]
+    // UTF-8 of the points, then UTF-16, then UTF-8 again: the same bytes
+    let rest: []mut u8 = bytes
+    for cp in points {
+      rest = put_utf8(cp, rest) ?? []
+    }
+    let first = bytes[..bytes.len - rest.len] ?? []
+    let (n, s) = utf8_to_utf16(first, units)
+    let (m, t) = utf16_to_utf8(units[..n] ?? [], bytes)
+    assert s == Whole && t == Whole && m == first.len
+    assert bytes_are(m, first)
+    // A spread through the whole range, the surrogates left out
+    for k in 3000 {
+      let cp = (k * 357913941) % 0x110000
+      continue when cp >= 0xd800 && cp < 0xe000
+      let after = put_utf8(cp, bytes) ?? []
+      let one = bytes[..bytes.len - after.len] ?? []
+      let (a, _) = utf8_to_utf16(one, units)
+      assert a == utf16_len(cp)
+      let (b, _) = utf16_to_utf8(units[..a] ?? [], bytes)
+      assert b == one.len && bytes_are(b, one)
+    }
+  }
+
+  test "texts go both ways" {
+    let text = "the quick brown fox — a völgyben 日本語テキスト és 😀"
+    let (n, s) = utf8_to_utf16(text, units)
+    let (m, t) = utf16_to_utf8(units[..n] ?? [], bytes)
+    assert s == Whole && t == Whole && m == text.len && bytes_are(m, text)
+    assert n < text.len                // fewer units than bytes
+  }
+}

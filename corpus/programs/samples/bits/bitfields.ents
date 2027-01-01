@@ -1,0 +1,105 @@
+// Bit fields in a word, named by their lowest bit and width, both given when
+// the program is compiled: each field of each format is then its own copy of
+// get and put, a shift and a mask of constants. A field that doesn't fit in
+// 32 bits is a compile error in the copy that asks for it, not a wrong mask.
+//
+// The format here is RGB565, the 16-bit pixel of small LCD panels: red in the
+// top 5 bits, green in the middle 6, blue in the low 5.
+
+// The mask of the low `width` bits, for widths 1 to 32.
+func low_mask(comptime width: u32) -> u32 => ~0:u32 >> (32 - width)
+
+func get(comptime lo: u32, comptime width: u32, word: u32) -> u32 => (word >> lo) & low_mask(width)
+
+// word with the field replaced by the low bits of v; v's other bits are
+// dropped rather than spilled into the neighbouring fields.
+func put(comptime lo: u32, comptime width: u32, word: u32, v: u32) -> u32 {
+  let m = low_mask(width) << lo
+  return word & ~m | (v << lo) & m
+}
+
+// The field read as a signed number: its top bit is its sign. Shifting it to
+// the top of the word and back down with the sign kept extends it.
+func get_signed(comptime lo: u32, comptime width: u32, word: u32) -> i32 => (word << (32 - lo - width)) as i32 >> (32 - width)
+
+type Rgb = (r: u8, g: u8, b: u8)
+
+// The channels of a pixel, each as its field's width.
+func red(p: u16) -> u32 => get(11, 5, p)
+func green(p: u16) -> u32 => get(5, 6, p)
+func blue(p: u16) -> u32 => get(0, 5, p)
+
+func pack(r: u32, g: u32, b: u32) -> u16 => put(11, 5, put(5, 6, put(0, 5, 0, b), g), r) as u16
+
+// 8-bit channels to a pixel and back. Going up, a channel's top bits are
+// copied into the new low ones, so full scale stays full: 31 becomes 255,
+// not 248.
+func from_rgb(c: Rgb) -> u16 => pack(c.r >> 3, c.g >> 2, c.b >> 3)
+
+func to_rgb(p: u16) -> Rgb {
+  let r = red(p)
+  let g = green(p)
+  let b = blue(p)
+  return Rgb((r << 3 | r >> 2) as u8, (g << 2 | g >> 4) as u8, (b << 3 | b >> 2) as u8)
+}
+
+// The average of two pixels, all channels at once: a + b = 2(a & b) + (a ^ b),
+// and halving a ^ b with the low bit of each channel cleared keeps a
+// channel's bit from falling into the one below.
+func blend(a: u16, b: u16) -> u16 => (a & b) + (((a ^ b) & 0xf7de) >> 1)
+
+test "bit fields" {
+  test "get and put" {
+    assert get(4, 8, 0x12345678) == 0x67
+    assert get(0, 32, 0xdeadbeef) == 0xdeadbeef
+    assert get(31, 1, 0x80000000) == 1
+    assert put(4, 8, 0x12345678, 0xab) == 0x12345ab8
+    assert put(0, 4, 0xffffffff, 0) == 0xfffffff0
+    // A value too wide for its field loses its high bits, not its neighbours.
+    assert put(8, 4, 0, 0x1f) == 0xf00
+  }
+
+  test "signed fields" {
+    assert get_signed(20, 12, 0xfff00000) == -1
+    assert get_signed(20, 12, 0x7ff00000) == 2047
+    assert get_signed(20, 12, 0x80000000) == -2048
+    assert get_signed(0, 4, 0b1000) == -8
+    assert get_signed(4, 4, 0x70) == 7
+  }
+
+  test "pixels pack and unpack" {
+    let p = pack(31, 0, 0)
+    assert p == 0xf800
+    assert red(p) == 31 && green(p) == 0 && blue(p) == 0
+    assert pack(0, 63, 0) == 0x07e0
+    assert pack(0, 0, 31) == 0x001f
+    let c = to_rgb(0xffff)
+    assert c.r == 255 && c.g == 255 && c.b == 255
+    let k = to_rgb(0)
+    assert k.r == 0 && k.g == 0 && k.b == 0
+  }
+
+  test "8-bit colour survives the trip to within its precision" {
+    let c = to_rgb(from_rgb(Rgb(200, 100, 50)))
+    assert c.r >> 3 == 200 >> 3
+    assert c.g >> 2 == 100 >> 2
+    assert c.b >> 3 == 50 >> 3
+    // Every pixel comes back exactly.
+    for i in 65536 {
+      let p = i as u16
+      assert from_rgb(to_rgb(p)) == p
+    }
+  }
+
+  test "blending averages each channel" {
+    let white: u16 = 0xffff
+    let black: u16 = 0
+    let grey = blend(white, black)
+    assert red(grey) == 15 && green(grey) == 31 && blue(grey) == 15
+    assert blend(white, white) == white
+    let a = pack(30, 10, 3)
+    let b = pack(10, 50, 1)
+    let m = blend(a, b)
+    assert red(m) == 20 && green(m) == 30 && blue(m) == 2
+  }
+}

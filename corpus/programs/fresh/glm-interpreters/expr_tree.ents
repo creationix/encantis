@@ -1,0 +1,446 @@
+// An expression tree, walked every way. A node is an enum: each variant is a
+// kind of node and carries just what that kind needs, and every walk takes a
+// node apart with if let. A recursive enum holds itself only through
+// pointers, so the nodes live in an arena of the module's own, a bump pointer
+// over a data cell, and a scope gives back what it built on every way out:
+//
+//   let scope = reserve()
+//   defer reclaim(scope)
+//   let e = add(num(1), mul(num(2), variable(0)))
+//   e.eval(env)        // Value(1 + 2 * env[0])
+//   e.simplified()     // a new tree, its constant arithmetic done
+//   e.printed(buf)     // "1 + 2 * x", in parentheses only where they matter
+//
+// Arithmetic is on i32 and wraps, as the language's does. A division by zero
+// is a Fault: eval carries it back as a value, so a whole tree is evaluated
+// without a trap.
+
+enum Expr {
+  Num(n: i32)
+  Var(i: u32#26)                // a letter a to z: an index into the environment
+  Add(a: *Expr, b: *Expr)
+  Sub(a: *Expr, b: *Expr)
+  Mul(a: *Expr, b: *Expr)
+  Div(a: *Expr, b: *Expr)
+  Neg(a: *Expr)
+}
+
+enum Fault { DivideByZero }
+
+enum Outcome {
+  Value(n: i32)
+  Failed(f: Fault)
+}
+
+// ---- The arena ----
+
+data arena = mut [0:u8; 65536]
+global used: u32 = 0
+
+// Where a scope starts: give it back with reclaim.
+func reserve() -> u32 => used
+
+func reclaim(scope: u32) {
+  used = scope
+}
+
+// Room for one node, written with e. Each node starts at a multiple of 4, so
+// its pointers are aligned; a node that does not fit traps and takes nothing.
+func node(e: Expr) -> *Expr {
+  used = (used + 3) & ~3:u32
+  assert sizeof(Expr) <= arena.len - used
+  let p = ((arena as u32) + used) as *mut Expr
+  used += sizeof(Expr)
+  p.* = e
+  return p
+}
+
+func num(n: i32) -> *Expr => node(Num(n))
+func variable(i: u32#26) -> *Expr => node(Var(i))
+func add(a: *Expr, b: *Expr) -> *Expr => node(Add(a, b))
+func subtract(a: *Expr, b: *Expr) -> *Expr => node(Sub(a, b))
+func multiply(a: *Expr, b: *Expr) -> *Expr => node(Mul(a, b))
+func divide(a: *Expr, b: *Expr) -> *Expr => node(Div(a, b))
+func negate(a: *Expr) -> *Expr => node(Neg(a))
+
+// ---- Evaluating ----
+
+func add_values(x: i32, y: i32) -> Outcome => Value(x + y)
+func subtract_values(x: i32, y: i32) -> Outcome => Value(x - y)
+func multiply_values(x: i32, y: i32) -> Outcome => Value(x * y)
+
+func divide_values(x: i32, y: i32) -> Outcome => if y == 0 { Failed(DivideByZero) } else { Value(x / y) }
+
+// f over the two values, or the fault of whichever operand failed.
+func both(x: Outcome, y: Outcome, comptime f: (i32, i32) -> Outcome) -> Outcome {
+  if let Value(a) = x {
+    if let Value(b) = y {
+      return f(a, b)
+    }
+    return y
+  }
+  return x
+}
+
+func eval(e: *Expr, env: *[26]i32) -> Outcome {
+  let n = e.*
+  if let Num(k) = n {
+    return Value(k)
+  } elif let Var(i) = n {
+    return Value(env[i])
+  } elif let Add(a, b) = n {
+    return both(a.eval(env), b.eval(env), add_values)
+  } elif let Sub(a, b) = n {
+    return both(a.eval(env), b.eval(env), subtract_values)
+  } elif let Mul(a, b) = n {
+    return both(a.eval(env), b.eval(env), multiply_values)
+  } elif let Div(a, b) = n {
+    return both(a.eval(env), b.eval(env), divide_values)
+  } elif let Neg(a) = n {
+    let v = a.eval(env)
+    if let Value(k) = v {
+      return Value(-k)
+    }
+    return v
+  }
+}
+
+// How deep the tree is: a leaf is 1.
+func depth(e: *Expr) -> (d: u32) {
+  d = 1
+  let n = e.*
+  if let Add(a, b) = n {
+    d += a.depth().max(b.depth())
+  } elif let Sub(a, b) = n {
+    d += a.depth().max(b.depth())
+  } elif let Mul(a, b) = n {
+    d += a.depth().max(b.depth())
+  } elif let Div(a, b) = n {
+    d += a.depth().max(b.depth())
+  } elif let Neg(a) = n {
+    d += a.depth()
+  }
+}
+
+// ---- Simplifying ----
+
+func is_zero(e: *Expr) -> bool {
+  if let Num(n) = e.* {
+    return n == 0
+  }
+  return false
+}
+
+func is_one(e: *Expr) -> bool {
+  if let Num(n) = e.* {
+    return n == 1
+  }
+  return false
+}
+
+// A new tree with the constant arithmetic of e done and the identities of
+// each operation applied, in one pass from the leaves up.
+func simplified(e: *Expr) -> *Expr {
+  let n = e.*
+  if let Num(k) = n {
+    return num(k)
+  } elif let Var(i) = n {
+    return variable(i)
+  } elif let Add(a, b) = n {
+    return sum_simplified(a.simplified(), b.simplified())
+  } elif let Sub(a, b) = n {
+    return difference_simplified(a.simplified(), b.simplified())
+  } elif let Mul(a, b) = n {
+    return product_simplified(a.simplified(), b.simplified())
+  } elif let Div(a, b) = n {
+    return quotient_simplified(a.simplified(), b.simplified())
+  } elif let Neg(a) = n {
+    return negated(a.simplified())
+  }
+}
+
+// Each takes two simplified operands and gives the simplest tree for the
+// operation on them: an identity where there is one, the constant where both
+// are constants, else the operation.
+func sum_simplified(x: *Expr, y: *Expr) -> *Expr {
+  return y when x.is_zero()
+  return x when y.is_zero()
+  let xv = x.*
+  if let Num(a) = xv {
+    let yv = y.*
+    if let Num(b) = yv {
+      return num(a + b)
+    }
+  }
+  return add(x, y)
+}
+
+func difference_simplified(x: *Expr, y: *Expr) -> *Expr {
+  return negate(y) when x.is_zero()
+  return x when y.is_zero()
+  let xv = x.*
+  if let Num(a) = xv {
+    let yv = y.*
+    if let Num(b) = yv {
+      return num(a - b)
+    }
+  }
+  return subtract(x, y)
+}
+
+func product_simplified(x: *Expr, y: *Expr) -> *Expr {
+  return num(0) when x.is_zero() || y.is_zero()
+  return y when x.is_one()
+  return x when y.is_one()
+  let xv = x.*
+  if let Num(a) = xv {
+    let yv = y.*
+    if let Num(b) = yv {
+      return num(a * b)
+    }
+  }
+  return multiply(x, y)
+}
+
+// A division by a constant zero is kept, so that evaluating the tree still
+// says it was one.
+func quotient_simplified(x: *Expr, y: *Expr) -> *Expr {
+  return x when y.is_one()
+  let xv = x.*
+  if let Num(a) = xv {
+    let yv = y.*
+    if let Num(b) = yv {
+      return num(a / b) when b != 0
+    }
+  }
+  return divide(x, y)
+}
+
+func negated(x: *Expr) -> *Expr {
+  let xv = x.*
+  if let Num(a) = xv {
+    return num(-a)
+  } elif let Neg(inner) = xv {
+    return inner
+  }
+  return negate(x)
+}
+
+// ---- Printing ----
+
+// A buffer being written to: what there is of it, and how much is filled.
+type Out = (text: []mut u8, len: u32)
+
+func put(out: Out, c: u8) -> Out {
+  return out when out.len >= out.text.len
+  out.text[out.len] = c
+  return Out(out.text, out.len + 1)
+}
+
+func put_uint(out: Out, m: u32) -> Out {
+  if m >= 10 {
+    out = out.put_uint(m / 10)
+  }
+  return out.put('0' + m % 10)
+}
+
+func put_int(out: Out, n: i32) -> Out {
+  if n < 0 {
+    return out.put('-').put_uint((0 - n) as u32)
+  }
+  return out.put_uint(n as u32)
+}
+
+// a sign b, in parentheses when it binds less tightly than its context. The
+// left side is written at the operation's own precedence and the right side
+// one tighter, so a - b - c is a tree's (a - b) - c and a - (b - c) keeps its
+// parentheses.
+func binary(a: *Expr, sign: u8, b: *Expr, out: Out, context: u32, own: u32) -> Out {
+  let o = if own < context { out.put('(') } else { out }
+  let left = a.print(o, own)
+  let right = b.print(left.put(' ').put(sign).put(' '), own + 1)
+  return if own < context { right.put(')') } else { right }
+}
+
+func print(e: *Expr, out: Out, context: u32) -> Out {
+  let n = e.*
+  if let Num(k) = n {
+    return out.put_int(k)
+  } elif let Var(i) = n {
+    return out.put('a' + i)
+  } elif let Add(a, b) = n {
+    return a.binary('+', b, out, context, 1)
+  } elif let Sub(a, b) = n {
+    return a.binary('-', b, out, context, 1)
+  } elif let Mul(a, b) = n {
+    return a.binary('*', b, out, context, 2)
+  } elif let Div(a, b) = n {
+    return a.binary('/', b, out, context, 2)
+  } elif let Neg(a) = n {
+    // The operand is written at 5: any operation inside gets parentheses.
+    return a.print(out.put('-'), 5)
+  }
+}
+
+// e in infix, in buf: the bytes written.
+func printed(e: *Expr, buf: []mut u8) -> []u8 {
+  let out = e.print(Out(buf, 0), 0)
+  if let part = out.text[..out.len] {
+    return part
+  }
+  return ""
+}
+
+// ---- Tests ----
+
+test "a tree is built, evaluated and printed" {
+  data env = mut [0:i32; 26]
+  data line = mut [0:u8; 64]
+
+  test "constants and variables" {
+    let scope = reserve()
+    defer reclaim(scope)
+    env['x' - 'a'] = 5
+    assert if let Value(v) = num(42).eval(env) { v == 42 } else { false }
+    assert if let Value(v) = variable('x' - 'a').eval(env) { v == 5 } else { false }
+    assert num(-7).printed(line).eq_bytes("-7")
+    assert variable('y' - 'a').printed(line).eq_bytes("y")
+  }
+
+  test "the operations, in trees" {
+    let scope = reserve()
+    defer reclaim(scope)
+    env['x' - 'a'] = 5
+    env['y' - 'a'] = -3
+    let e = add(num(1), multiply(num(2), variable('x' - 'a')))
+    assert if let Value(v) = e.eval(env) { v == 11 } else { false }
+    let d = divide(subtract(variable('x' - 'a'), num(1)), num(2))
+    assert if let Value(v) = d.eval(env) { v == 2 } else { false }
+    let neg = negate(add(num(3), variable('y' - 'a')))
+    assert if let Value(v) = neg.eval(env) { v == 0 } else { false }
+    assert e.simplified().eval(env).same_as(add(num(1), multiply(num(2), variable('x' - 'a'))).eval(env))
+  }
+
+  test "a division by zero is carried back, not trapped on" {
+    let scope = reserve()
+    defer reclaim(scope)
+    env[..] = 1
+    let zero = subtract(num(2), num(2))
+    assert if let Value(v) = zero.eval(env) { v == 0 } else { false }
+    let e = add(num(1), divide(num(4), zero))
+    let bad = e.eval(env)
+    assert if let Failed(f) = bad { f == DivideByZero } else { false }
+    let ok = divide(num(4), num(2))
+    assert if let Value(v) = ok.eval(env) { v == 2 } else { false }
+  }
+
+  test "the depth of a tree" {
+    let scope = reserve()
+    defer reclaim(scope)
+    assert num(1).depth() == 1
+    assert negate(num(1)).depth() == 2
+    let e = add(num(1), multiply(num(2), add(variable(0), num(3))))
+    assert e.depth() == 4
+    assert multiply(multiply(num(2), num(3)), variable(0)).simplified().depth() == 2
+  }
+
+  test "printed with only the parentheses that matter" {
+    let scope = reserve()
+    defer reclaim(scope)
+    let x = variable('x' - 'a')
+    let y = variable('y' - 'a')
+    assert add(num(1), multiply(num(2), x)).printed(line).eq_bytes("1 + 2 * x")
+    assert multiply(add(num(1), num(2)), x).printed(line).eq_bytes("(1 + 2) * x")
+    assert subtract(x, subtract(y, num(1))).printed(line).eq_bytes("x - (y - 1)")
+    assert subtract(subtract(x, y), num(1)).printed(line).eq_bytes("x - y - 1")
+    assert divide(x, multiply(y, num(2))).printed(line).eq_bytes("x / (y * 2)")
+    assert negate(multiply(x, y)).printed(line).eq_bytes("-(x * y)")
+    assert multiply(negate(x), y).printed(line).eq_bytes("-x * y")
+    assert negate(negate(x)).printed(line).eq_bytes("--x")
+    assert divide(num(7), num(-2)).printed(line).eq_bytes("7 / -2")
+    assert add(x, add(y, num(1))).printed(line).eq_bytes("x + (y + 1)")
+  }
+
+  test "a buffer too small keeps what fits" {
+    let scope = reserve()
+    defer reclaim(scope)
+    data tiny = mut [0:u8; 4]
+    let shown = add(num(1), num(2)).printed(tiny)
+    assert shown.len == 4
+    assert shown.eq_bytes("1 + ")
+  }
+
+  test "simplified: constants folded, identities applied" {
+    let scope = reserve()
+    defer reclaim(scope)
+    let x = variable('x' - 'a')
+    assert add(num(1), multiply(num(2), x)).simplified().printed(line).eq_bytes("1 + 2 * x")
+    assert multiply(add(num(2), num(3)), x).simplified().printed(line).eq_bytes("5 * x")
+    assert multiply(x, num(0)).simplified().printed(line).eq_bytes("0")
+    assert add(x, num(0)).simplified().printed(line).eq_bytes("x")
+    assert subtract(num(0), x).simplified().printed(line).eq_bytes("-x")
+    assert multiply(x, num(1)).simplified().printed(line).eq_bytes("x")
+    assert divide(x, num(1)).simplified().printed(line).eq_bytes("x")
+    assert divide(num(7), add(num(2), num(1))).simplified().printed(line).eq_bytes("2")
+    assert divide(x, num(0)).simplified().printed(line).eq_bytes("x / 0")
+    assert negate(negate(x)).simplified().printed(line).eq_bytes("x")
+    assert negate(num(4)).simplified().printed(line).eq_bytes("-4")
+    // One pass: what an identity makes foldable is folded by the next.
+    assert add(multiply(num(2), num(3)), x).simplified().printed(line).eq_bytes("6 + x")
+    assert subtract(add(x, num(2)), num(2)).simplified().printed(line).eq_bytes("x + 2 - 2")
+  }
+
+  test "a simplified tree evaluates the same" {
+    let scope = reserve()
+    defer reclaim(scope)
+    env['x' - 'a'] = 5
+    env['y' - 'a'] = -3
+    let e = add(multiply(variable('x' - 'a'), num(1)), multiply(add(num(1), num(1)), variable('y' - 'a')))
+    let simple = e.simplified()
+    assert simple.printed(line).eq_bytes("x + 2 * y")
+    assert simple.eval(env).same_as(e.eval(env))
+    assert if let Value(v) = simple.eval(env) { v == -1 } else { false }
+  }
+}
+
+// A tree of n ones, summed: the scope gives its nodes back before it returns.
+func sum_of_ones(n: u32) -> i32 {
+  let scope = reserve()
+  defer reclaim(scope)
+  let e = num(0)
+  for _ in n {
+    e = add(e, num(1))
+  }
+  return if let Value(v) = e.eval(zeros) { v } else { 0 }
+}
+
+data zeros = mut [0:i32; 26]
+
+test "the arena is given back on every way out" {
+  assert sum_of_ones(1000) == 1000
+  assert used == 0
+  assert sizeof(Expr) == 9
+}
+
+// Whether two outcomes are the same value or the same fault.
+func same_as(a: Outcome, b: Outcome) -> bool {
+  if let Value(x) = a {
+    if let Value(y) = b {
+      return x == y
+    }
+    return false
+  }
+  if let Failed(_) = b {
+    return true
+  }
+  return false
+}
+
+// Whether two byte slices hold the same bytes.
+func eq_bytes(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != b.ptr[i]
+  }
+  return true
+}

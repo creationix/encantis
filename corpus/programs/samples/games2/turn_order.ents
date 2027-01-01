@@ -1,0 +1,168 @@
+// Turn order by charge time, as in tactics RPGs: every unit fills a gauge
+// at its own speed, and whoever fills it first acts. A unit twice as fast
+// acts twice as often, and a spell can slow a unit or push its turn back
+// without any list to re-sort.
+//
+// Time doesn't pass tick by tick: next_turn jumps straight to the first
+// tick at which someone's gauge is full. The overflow past full is kept, so
+// a speed that doesn't divide the gauge still gives the right share of
+// turns over a long battle. Ties go to the fuller gauge, then to the faster
+// unit, then to the earlier slot, so every client of a networked game picks
+// the same unit.
+
+def full = 1000
+def max_units = 8
+
+// A slot with speed 0 is empty: its unit has fallen, or none has joined.
+type Unit = (speed: u32, charge: u32, team: u8)
+
+type Battle = [max_units]Unit
+
+// Puts a unit in the first empty slot, with an empty gauge. False when
+// every slot is taken.
+export func join(b: *mut Battle, speed: u32, team: u8) -> bool {
+  assert speed > 0
+  for &u in b {
+    if u.speed == 0 {
+      u.* = Unit(speed, 0, team)
+      return true
+    }
+  }
+  return false
+}
+
+export func fall(b: *mut Battle, i: u32#max_units) {
+  b[i] = Unit(0, 0, 0)
+}
+
+// Whether any unit of `team` is still standing.
+export func standing(b: *Battle, team: u8) -> bool {
+  for u in b {
+    return true when u.speed > 0 && u.team == team
+  }
+  return false
+}
+
+// Whether unit x goes before unit y, of an earlier slot, when both are full.
+func ahead(x: Unit, y: Unit) -> bool => x.charge > y.charge || (x.charge == y.charge && x.speed > y.speed)
+
+// Advances time to the next turn and gives the slot of the unit that takes
+// it, its gauge emptied by `full`. Traps when no unit is left.
+export func next_turn(b: *mut Battle) -> u32#max_units {
+  // The ticks until the first gauge is full.
+  let wait: u32 = 0xffffffff
+  for u in b {
+    continue when u.speed == 0
+    let need = full - min(u.charge, full)
+    wait = min(wait, (need + u.speed - 1) / u.speed)
+  }
+  assert wait != 0xffffffff
+  let best: u32#max_units = 0
+  let found = false
+  for i, &u in b {
+    continue when u.speed == 0
+    u.charge += wait * u.speed
+    if u.charge >= full && (!found || ahead(u.*, b[best])) {
+      best = i
+      found = true
+    }
+  }
+  b[best].charge -= full
+  return best
+}
+
+// Slows a unit by pushing its gauge back: its next turn comes later.
+export func delay(b: *mut Battle, i: u32#max_units, amount: u32) {
+  let u = &b[i]
+  u.charge -= min(u.charge, amount)
+}
+
+// The slots of the next out.len turns, without changing the battle: the
+// turn bar along the top of the screen.
+data lookahead: *mut Battle = mut [Unit(0, 0, 0); max_units]
+
+export func preview(b: *Battle, out: []mut u32) {
+  lookahead.* = b.*
+  for &slot in out {
+    slot.* = next_turn(lookahead)
+  }
+}
+
+test "a battle" {
+  data b: *mut Battle = mut [Unit(0, 0, 0); max_units]
+  data turns = mut [0:u32; 12]
+
+  test "twice as fast acts twice as often" {
+    assert b.join(100, 1)       // slot 0
+    assert b.join(200, 2)       // slot 1
+    assert b.join(150, 2)       // slot 2
+    data tally = mut [0:u32; 3]
+    for _ in 450 {
+      let i = b.next_turn()
+      if let t = &tally[i] { t.* += 1 }
+    }
+    // 100 + 200 + 150 = 450 parts: 100, 200 and 150 turns
+    assert tally[0] == 100 && tally[1] == 200 && tally[2] == 150
+  }
+
+  test "the preview doesn't change the battle" {
+    let before = b[0].charge
+    b.preview(turns)
+    assert b[0].charge == before
+    let again = b.next_turn()
+    assert again == turns[0]
+  }
+
+  test "a fallen unit takes no turns" {
+    b.fall(1)
+    assert b.standing(2)
+    b.preview(turns)
+    for t in turns {
+      assert t != 1
+    }
+    b.fall(2)
+    assert !b.standing(2)
+    assert b.standing(1)
+  }
+
+  test "a slot frees for the next to join" {
+    assert b.join(50, 3)
+    assert b[1].speed == 50 && b[1].charge == 0
+  }
+}
+
+test "ties go to the faster, then the earlier" {
+  data b: *mut Battle = mut [Unit(0, 0, 0); max_units]
+  assert b.join(100, 1)
+  assert b.join(100, 2)
+  assert b.join(250, 3)
+  // At tick 4, slot 2 has 1000 and the others 400; it goes first.
+  assert b.next_turn() == 2
+  // At tick 8 slot 2 is full again, at 1000, with the others at 800.
+  assert b.next_turn() == 2
+  // At tick 10 slots 0 and 1 are both at 1000, and 2 at 500: slot 0 wins
+  // the tie, and slot 1 goes at once after it.
+  assert b.next_turn() == 0
+  assert b.next_turn() == 1
+}
+
+test "a delayed unit waits" {
+  data b: *mut Battle = mut [Unit(0, 0, 0); max_units]
+  assert b.join(100, 1)
+  assert b.join(100, 2)
+  b.delay(0, 500)             // nothing to push back yet
+  assert b[0].charge == 0
+  assert b.next_turn() == 0
+  b.delay(1, 300)             // slot 1 was at 1000, now 700
+  data turns = mut [0:u32; 4]
+  b.preview(turns)
+  assert turns[0] == 1 && turns[1] == 0 && turns[2] == 1 && turns[3] == 0
+}
+
+test "a full battle takes no more" {
+  data b: *mut Battle = mut [Unit(0, 0, 0); max_units]
+  for i in max_units {
+    assert b.join(10 + i, 1)
+  }
+  assert !b.join(10, 1)
+}

@@ -1,0 +1,120 @@
+// Unix time: seconds since 1970-01-01T00:00:00Z, leap seconds not counted,
+// broken into a calendar date and a time of day, and put back together.
+//
+// The count is an i64, so it reaches far past 2038, where a signed 32-bit
+// count runs out, and before 1970, where it is negative. A negative count
+// still splits into a day and a time of day from 0 to 86399: the remainder
+// is floored, not truncated, so one second before the epoch is 23:59:59 of
+// the day before.
+//
+// compose is the inverse of decompose, and like C's timegm it takes fields
+// out of their ranges and carries them: 24:00 is midnight of the next day,
+// month 13 is January of the next year, and day 0 is the last of the month
+// before.
+
+type DateTime = (year: i32, month: u8, day: u8, hour: u8, minute: u8, second: u8)
+
+def seconds_per_day = 86400
+
+// a / b and a % b, the quotient floored and the remainder from 0 to b - 1,
+// for b above 0
+func floor_divmod(a: i64, b: i64) -> (q: i64, r: i64) {
+  q = a / b
+  r = a % b
+  // Division truncates toward zero: a negative remainder is one b too few
+  if r < 0 {
+    q -= 1
+    r += b
+  }
+}
+
+// Splits t into whole days since the epoch and the seconds into the day
+export func split_day(t: i64) -> (days: i64, seconds: u32#86400) {
+  let (q:, r:) = floor_divmod(t, seconds_per_day)
+  return (q, r to u32 % seconds_per_day)
+}
+
+// Days since 1970-01-01 of a date, for a month from 1 to 12 (Hinnant's
+// days_from_civil: the year starts in March, in eras of 400 years)
+func days_from_civil(year: i64, month: u32, day: i64) -> i64 {
+  let y = if month <= 2 { year - 1 } else { year }
+  let (q: era, r: year_of_era) = floor_divmod(y, 400)
+  let m: i64 = month
+  let day_of_year = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1
+  return era * 146097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year - 719468
+}
+
+// The year, month and day of a count of days since 1970-01-01
+func civil_from_days(days: i64) -> (year: i64, month: u8, day: u8) {
+  let (q: era, r: day_of_era) = floor_divmod(days + 719468, 146097)
+  let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36524 - day_of_era / 146096) / 365
+  let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100)
+  let mp = (5 * day_of_year + 2) / 153
+  let m = if mp < 10 { mp + 3 } else { mp - 9 }
+  return (era * 400 + year_of_era + if m <= 2 { 1 } else { 0 }, m to u8, (day_of_year - (153 * mp + 2) / 5 + 1) to u8)
+}
+
+export func decompose(t: i64) -> DateTime {
+  let (days:, seconds:) = split_day(t)
+  let (year:, month:, day:) = civil_from_days(days)
+  return DateTime(year to i32, month, day, (seconds / 3600) as u8, (seconds / 60 % 60) as u8, (seconds % 60) as u8)
+}
+
+// The Unix time of a date and time, its fields carried where they are out of
+// range (month 0 is December of the year before)
+export func compose(dt: DateTime) -> i64 {
+  let (q: carry, r: month0) = floor_divmod(dt.month as i64 - 1, 12)
+  let days = days_from_civil(dt.year + carry, (month0 + 1) to u32, dt.day)
+  return days * seconds_per_day + dt.hour as i64 * 3600 + dt.minute as i64 * 60 + dt.second
+}
+
+func is(dt: DateTime, year: i32, month: u8, day: u8, hour: u8, minute: u8, second: u8) -> bool =>
+  dt.year == year && dt.month == month && dt.day == day && dt.hour == hour && dt.minute == minute && dt.second == second
+
+test "splitting days" {
+  let (days:, seconds:) = split_day(-1)
+  assert days == -1 && seconds == 86399
+  let (days: d2, seconds: s2) = split_day(86400)
+  assert d2 == 1 && s2 == 0
+  let (days: d3, seconds: s3) = split_day(-86400)
+  assert d3 == -1 && s3 == 0
+  let (q:, r:) = floor_divmod(-13, 12)
+  assert q == -2 && r == 11
+}
+
+test "known instants" {
+  assert is(decompose(0), 1970, 1, 1, 0, 0, 0)
+  assert is(decompose(-1), 1969, 12, 31, 23, 59, 59)
+  assert is(decompose(951782400), 2000, 2, 29, 0, 0, 0)
+  assert is(decompose(1798761599), 2026, 12, 31, 23, 59, 59)
+  assert is(decompose(-14182940), 1969, 7, 20, 20, 17, 40)    // Eagle lands
+}
+
+test "the end of 32-bit time and beyond" {
+  assert is(decompose(2147483647), 2038, 1, 19, 3, 14, 7)
+  assert is(decompose(2147483648), 2038, 1, 19, 3, 14, 8)
+  assert is(decompose(-2147483648), 1901, 12, 13, 20, 45, 52)
+  assert is(decompose(253402300799), 9999, 12, 31, 23, 59, 59)
+  assert compose(DateTime(9999, 12, 31, 23, 59, 59)) == 253402300799
+}
+
+test "compose is the inverse of decompose" {
+  assert compose(DateTime(1970, 1, 1, 0, 0, 0)) == 0
+  assert compose(DateTime(2026, 12, 31, 23, 59, 59)) == 1798761599
+  let t: i64 = -5000000000
+  while t < 5000000000 {
+    assert compose(decompose(t)) == t
+    t += 12345677
+  }
+}
+
+test "fields out of range are carried" {
+  let midnight = compose(DateTime(2027, 1, 1, 0, 0, 0))
+  assert compose(DateTime(2026, 12, 31, 24, 0, 0)) == midnight
+  assert compose(DateTime(2026, 12, 31, 23, 59, 60)) == midnight
+  assert compose(DateTime(2026, 13, 1, 0, 0, 0)) == midnight
+  assert compose(DateTime(2027, 1, 0, 0, 0, 0)) == midnight - seconds_per_day
+  assert is(decompose(compose(DateTime(2024, 0, 15, 0, 0, 0))), 2023, 12, 15, 0, 0, 0)
+  assert is(decompose(compose(DateTime(2023, 2, 29, 12, 0, 0))), 2023, 3, 1, 12, 0, 0)
+  assert is(decompose(compose(DateTime(2026, 25, 1, 0, 0, 0))), 2028, 1, 1, 0, 0, 0)
+}

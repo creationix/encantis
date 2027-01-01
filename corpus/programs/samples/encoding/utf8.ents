@@ -1,0 +1,209 @@
+// UTF-8: code points to bytes and back, strictly, as RFC 3629 and the
+// Unicode standard require. A decoder that accepts overlong forms or
+// encoded surrogates lets "/" or a quote through a filter as another byte
+// sequence, so each is an error here, as each is in a browser.
+//
+//   U+0000   to U+007F      0xxxxxxx
+//   U+0080   to U+07FF      110xxxxx 10xxxxxx
+//   U+0800   to U+FFFF      1110xxxx 10xxxxxx 10xxxxxx
+//   U+10000  to U+10FFFF    11110xxx 10xxxxxx 10xxxxxx 10xxxxxx
+
+export memory
+
+def max_code_point = 0x10FFFF
+
+func is_surrogate(cp: u32) -> bool => cp >= 0xD800 && cp <= 0xDFFF
+
+// The bytes cp takes, or 0 for a value that is no Unicode scalar value.
+export func encoded_len(cp: u32) -> u32 {
+  return 1 when cp < 0x80
+  return 2 when cp < 0x800
+  return 0 when is_surrogate(cp)
+  return 3 when cp < 0x10000
+  return 4 when cp <= max_code_point
+  return 0
+}
+
+// Writes cp at the start of out and gives the bytes written: 0 for a value
+// that is no scalar value or for too short an out.
+export func encode(cp: u32, out: []mut u8) -> u32 {
+  let n = encoded_len(cp)
+  return 0 when n == 0 || n > out.len
+  let p = out.ptr
+  if n == 1 {
+    p[0] = cp as u8
+  } else {
+    // The lead byte has n ones, a zero, then the top bits; each other byte
+    // is 10 and six bits, high first
+    let lead: u8 = if n == 2 { 0xC0 } elif n == 3 { 0xE0 } else { 0xF0 }
+    p[0] = lead | (cp >> (6 * (n - 1))) as u8
+    for k in n - 1 {
+      p[k + 1] = 0x80 | ((cp >> (6 * (n - 2 - k))) & 0x3F) as u8
+    }
+  }
+  return n
+}
+
+enum Decoded {
+  Char(cp: u32, len: u32)
+  // A byte that cannot start a character: a continuation byte, 0xC0, 0xC1,
+  // or 0xF5 and up
+  BadLead
+  // A lead byte not followed by enough continuation bytes
+  Truncated
+  // A shorter form exists, or the value is a surrogate or past U+10FFFF
+  Invalid
+}
+
+// What a lead byte says: the length of its sequence, the bits of the value
+// it holds, and the least value of that length, below which the form is
+// overlong
+type Lead = (n: u32, bits: u32, least: u32)
+
+// Decodes the character at the start of s, which must not be empty.
+export func decode(s: []u8) -> Decoded {
+  let b0 = s[0] ?? 0
+  return Char(b0, 1) when b0 < 0x80
+  let (n:, bits:, least:) = if b0 >= 0xC2 && b0 <= 0xDF {
+    Lead(2, b0 & 0x1F, 0x80)
+  } elif b0 >= 0xE0 && b0 <= 0xEF {
+    Lead(3, b0 & 0x0F, 0x800)
+  } elif b0 >= 0xF0 && b0 <= 0xF4 {
+    Lead(4, b0 & 0x07, 0x10000)
+  } else {
+    Lead(0, 0, 0)
+  }
+  return BadLead when n == 0
+  let value: u32 = bits
+  for k in n - 1 {
+    let b = s[k + 1] ?? 0
+    return Truncated when b & 0xC0 != 0x80
+    value = value << 6 | (b & 0x3F)
+  }
+  return Invalid when value < least || is_surrogate(value) || value > max_code_point
+  return Char(value, n)
+}
+
+// The number of characters in s, and whether all of s is UTF-8; when it
+// isn't, chars counts those before the first error.
+export func count(s: []u8) -> (chars: u32, ok: bool) {
+  chars = 0
+  let rest = s
+  while rest.len > 0 {
+    if let Char(len:) = decode(rest) {
+      chars += 1
+      rest = rest[len..] ?? ""
+    } else {
+      return (chars, false)
+    }
+  }
+  return (chars, true)
+}
+
+// The longest start of s that is whole characters, cut at most 3 bytes
+// short: where a buffer has filled mid-character, the bytes to keep for the
+// next read. It looks at the end only, so a long valid text costs four
+// steps.
+export func whole_prefix(s: []u8) -> []u8 {
+  for back in min(s.len, 4) {
+    let i = s.len - 1 - back
+    let b = s[i] ?? 0
+    continue when b & 0xC0 == 0x80
+    // b starts a character: keep it if all its bytes are here
+    let need: u32 = if b < 0x80 { 1 } elif b >= 0xF0 { 4 } elif b >= 0xE0 { 3 } else { 2 }
+    return if back + 1 >= need { s } else { s[..i] ?? s }
+  }
+  return s
+}
+
+test "utf8" {
+  data buf = mut [0:u8; 8]
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  func encodes(cp: u32, want: []u8) -> bool {
+    let n = encode(cp, buf)
+    return same(buf[..n] ?? "", want)
+  }
+
+  func decodes(s: []u8, cp: u32) -> bool => if let Char(cp: got, len:) = decode(s) { got == cp && len == s.len } else { false }
+
+  func invalid(s: []u8) -> bool => if let Invalid = decode(s) { true } else { false }
+
+  test "each length encodes" {
+    assert encodes('A', "A")
+    assert encodes(0xE9, "é")
+    assert encodes(0x20AC, "€")
+    assert encodes(0x1F600, "\xF0\x9F\x98\x80")
+    assert encodes(0, x"00")
+    assert encodes(max_code_point, x"f4 8f bf bf")
+  }
+
+  test "each length decodes" {
+    assert decodes("A", 'A')
+    assert decodes("é", 0xE9)
+    assert decodes("€", 0x20AC)
+    assert decodes("\xF0\x9F\x98\x80", 0x1F600)
+  }
+
+  test "the boundaries between lengths" {
+    data edges = [0x7F:u32, 0x80, 0x7FF, 0x800, 0xD7FF, 0xE000, 0xFFFF, 0x10000, 0x10FFFF]
+    data lens = [1:u32, 2, 2, 3, 3, 3, 3, 4, 4]
+    for i, cp in edges {
+      let n = encode(cp, buf)
+      assert n == lens[i]
+      assert decodes(buf[..n] ?? "", cp)
+    }
+  }
+
+  test "no surrogates or values past U+10FFFF" {
+    assert encode(0xD800, buf) == 0
+    assert encode(0xDFFF, buf) == 0
+    assert encode(0x110000, buf) == 0
+    assert invalid(x"ed a0 80")          // U+D800 encoded anyway
+    assert invalid(x"f4 90 80 80")       // U+110000
+  }
+
+  test "overlong forms are refused" {
+    assert if let BadLead = decode(x"c0 af") { true } else { false }   // "/" in two bytes
+    assert invalid(x"e0 80 af")
+    assert invalid(x"f0 80 80 af")
+    assert invalid(x"e0 9f bf")          // U+07FF in three bytes
+  }
+
+  test "broken sequences" {
+    assert if let BadLead = decode(x"80") { true } else { false }
+    assert if let BadLead = decode(x"ff") { true } else { false }
+    assert if let Truncated = decode(x"e2 82") { true } else { false }
+    assert if let Truncated = decode(x"e2 41 ac") { true } else { false }
+  }
+
+  test "too short an output" {
+    assert encode(0x20AC, buf[..2]) == 0
+    assert encode(0x20AC, buf[..3]) == 3
+  }
+
+  test "counting characters" {
+    let (chars:, ok:) = count("naïve café €5")
+    assert ok && chars == 13
+    let (chars: n, ok: good) = count("ab\xFFcd")
+    assert !good && n == 2
+    assert count("").ok && count("").chars == 0
+  }
+
+  test "a buffer cut mid-character keeps its whole start" {
+    let s = "a€"                               // 61 e2 82 ac
+    assert same(whole_prefix(s), s)
+    assert same(whole_prefix(s[..3]), "a")
+    assert same(whole_prefix(s[..2]), "a")
+    assert same(whole_prefix(s[..1]), "a")
+    assert same(whole_prefix(""), "")
+    assert same(whole_prefix("\xF0\x9F\x98"), "")
+  }
+}

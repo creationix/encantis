@@ -1,0 +1,44 @@
+// Pack a scattered field into consecutive low bits, or put it back.
+// Visiting the mask from the bottom up keeps the order of the wires.
+export func gather(comptime T: int, word: T, mask: T) -> (packed: T) {
+  packed = 0
+  let dst: T = 1
+  while mask != 0 {
+    let src = mask & -mask
+    if word & src != 0 { packed |= dst }
+    mask ^= src
+    dst <<= 1
+  }
+}
+
+// Consume one low bit per wire. Even for a signed right shift,
+// extended sign bits cannot reach a wire before the mask runs out.
+export func replace(comptime T: int, word: T, mask: T, packed: T) -> (result: T) {
+  result = word & ~mask
+  while mask != 0 {
+    let dst = mask & -mask
+    if packed & 1 != 0 { result |= dst }
+    mask ^= dst
+    packed >>= 1
+  }
+}
+
+test "the low wire goes first" {
+  assert gather(0b11001010:u8, 0b10101010) == 0b1011
+  assert replace(0b01010101:u8, 0b10101010, 0b1011) == 0b11011111
+  assert replace(0x55:u16, 0, 999) == 0x55
+  assert replace(0:i32, -1, -37) == -37
+  assert gather(0x8000000000000001:u64, 0x8000000000000003) == 5
+}
+
+test "every byte and mask reconstruct both halves" {
+  for m in 256 {
+    let mask: u8 = m
+    for b in 256 {
+      let x: u8 = b
+      let kept = x.gather(mask)
+      assert replace(0:u8, mask, kept) == x & mask
+      assert x.replace(mask, ~kept) == x ^ mask
+    }
+  }
+}

@@ -1,0 +1,137 @@
+// Knuth-Morris-Pratt search.
+//
+// The failure table says, for each prefix of the pattern, how long the
+// longest proper prefix of it is that is also a suffix of it. When a match
+// fails after j bytes, the search carries on from that border instead of
+// going back in the text, so each byte of the text is read once and the
+// search is O(n + m) whatever the pattern repeats.
+//
+// The table lives in a fixed buffer: patterns are at most `longest` bytes.
+
+def longest = 256
+
+data border = mut [0:u32; longest]
+
+// Fills border[..pattern.len] with the failure table of pattern. border[j]
+// is the length of the longest proper border of pattern[..j + 1].
+func build(pattern: []u8) {
+  let m = pattern.len
+  assert m <= longest               // so j, below m, is a u32#longest
+  border[0] = 0
+  let k: u32 = 0
+  for j in m {
+    continue when j == 0
+    let c = pattern[j]
+    while k > 0 && (pattern[k] ?? 0) != c {
+      k = border[k - 1] ?? 0
+    }
+    if (pattern[k] ?? 0) == c { k += 1 }
+    border[j] = k
+  }
+}
+
+// The index of the first place pattern occurs in text at or after from, or
+// none as -1. An empty pattern is found at from.
+export func find_from(text: []u8, pattern: []u8, from: u32) -> i32 {
+  return -1 when from > text.len
+  return from as i32 when pattern.len == 0
+  build(pattern)
+  let m = pattern.len
+  let k: u32 = 0
+  for i, c in text[from..] {
+    while k > 0 && (pattern[k] ?? 0) != c {
+      k = border[k - 1] ?? 0
+    }
+    if (pattern[k] ?? 0) == c { k += 1 }
+    return (from + i + 1 - m) as i32 when k == m
+  }
+  return -1
+}
+
+export func find(text: []u8, pattern: []u8) -> i32 => find_from(text, pattern, 0)
+
+// How many times pattern occurs in text, overlaps counted: "aa" is in "aaaa"
+// three times. After a full match the search goes on from the border, as
+// after a mismatch.
+export func count(text: []u8, pattern: []u8) -> (n: u32) {
+  n = 0
+  return when pattern.len == 0
+  build(pattern)
+  let m = pattern.len
+  let k: u32 = 0
+  for c in text {
+    while k > 0 && (pattern[k] ?? 0) != c {
+      k = border[k - 1] ?? 0
+    }
+    if (pattern[k] ?? 0) == c { k += 1 }
+    if k == m {
+      n += 1
+      k = border[k - 1] ?? 0
+    }
+  }
+}
+
+// The shortest period of s: the smallest p such that s[i] == s[i + p]
+// wherever both are in s. It is the length less the longest border, so
+// "abcabcab" has period 3 and "abcd" period 4.
+export func period(s: []u8) -> u32 {
+  return 0 when s.len == 0
+  build(s)
+  return s.len - (border[s.len - 1] ?? 0)
+}
+
+// Whether s is some shorter string repeated a whole number of times.
+export func is_repetition(s: []u8) -> bool {
+  let p = period(s)
+  return p < s.len && s.len % p == 0
+}
+
+test "the failure table" {
+  build("abacabab")
+  let want = &[0:u32, 0, 1, 0, 1, 2, 3, 2]
+  for i in 8 {
+    assert border[i] == want[i]
+  }
+  build("aaaa")
+  assert border[0] == 0 && border[1] == 1 && border[2] == 2 && border[3] == 3
+}
+
+test "find" {
+  assert find("hello world", "world") == 6
+  assert find("hello world", "hello") == 0
+  assert find("hello world", "o") == 4
+  assert find("hello world", "worlds") == -1
+  assert find("aaab", "aab") == 1
+  assert find("abababc", "ababc") == 2
+  assert find("", "a") == -1
+  assert find("abc", "") == 0
+  assert find("ab", "abc") == -1
+}
+
+test "find from a position" {
+  assert find_from("abcabc", "abc", 1) == 3
+  assert find_from("abcabc", "abc", 3) == 3
+  assert find_from("abcabc", "abc", 4) == -1
+  assert find_from("abc", "", 3) == 3
+  assert find_from("abc", "", 4) == -1
+}
+
+test "count overlapping matches" {
+  assert count("aaaa", "aa") == 3
+  assert count("abababab", "aba") == 3
+  assert count("the cat sat on the mat", "at") == 3
+  assert count("abc", "d") == 0
+  assert count("abc", "") == 0
+  assert count("", "abc") == 0
+}
+
+test "periods and repetitions" {
+  assert period("abcabcab") == 3
+  assert period("abcd") == 4
+  assert period("aaaa") == 1
+  assert period("") == 0
+  assert is_repetition("abab")
+  assert is_repetition("xxx")
+  assert !is_repetition("abcabcab")
+  assert !is_repetition("a")
+}

@@ -1,0 +1,150 @@
+// Least-squares fitting by QR decomposition. An overdetermined system A x = b,
+// m equations in n < m unknowns, has no exact solution; the best one makes
+// |A x - b| smallest. Factoring A = Q R, with Q's columns orthonormal and R
+// upper triangular, turns that into R x = Q^T b, solved by back substitution.
+// Unlike the normal equations A^T A x = A^T b, it never squares A's condition
+// number, so it keeps twice the digits on a nearly dependent fit.
+//
+// m and n are comptime: a fit of 20 points to a quadratic is the instance
+// for 20 and 3, with every index proven.
+
+enum Fit {
+  // The residual: the length of A x - b, what the fit could not explain.
+  Fitted(residual: f64)
+  // A column of A lies in the span of the ones before it: x is not unique.
+  RankDeficient(column: u32)
+}
+
+// Factors a in place into Q, by modified Gram-Schmidt, and writes R into r.
+// Each column, once it is made unit, is removed from all the columns after
+// it at once, which keeps Q's columns orthogonal to working precision.
+// Returns the number of leading columns that are independent: n when all are,
+// and otherwise the first column whose remainder was no longer than tiny.
+func factor(comptime m: u32, comptime n: u32, a: *mut [m][n]f64, r: *mut [n][n]f64, tiny: f64) -> u32 {
+  r[..] = [0.0; n]
+  for k in n {
+    let norm = 0.0
+    for i in m { norm += a[i][k] * a[i][k] }
+    norm = norm.sqrt()
+    return k when norm <= tiny
+    r[k][k] = norm
+    for i in m { a[i][k] /= norm }
+    for j in n {
+      continue when j <= k
+      let d = 0.0
+      for i in m { d += a[i][k] * a[i][j] }
+      r[k][j] = d
+      for i in m { a[i][j] -= d * a[i][k] }
+    }
+  }
+  return n
+}
+
+// Fits x to a x ~ b. a is overwritten with Q, r with R; the residual is the
+// part of b that Q's columns do not reach.
+func fit(comptime m: u32, comptime n: u32, a: *mut [m][n]f64, r: *mut [n][n]f64, b: *[m]f64, x: *mut [n]f64) -> Fit {
+  assert m >= n
+  let independent = factor(a, r, 1.0e-12)
+  return RankDeficient(independent) when independent < n
+  // x = Q^T b first, then solved for in place by back substitution.
+  for k in n {
+    let d = 0.0
+    for i in m { d += a[i][k] * b[i] }
+    x[k] = d
+  }
+  // While x is Q^T b: b less its projection Q Q^T b is what no combination
+  // of the columns gives.
+  let rest = 0.0
+  for i in m {
+    let p = 0.0
+    for k in n { p += a[i][k] * x[k] }
+    rest += (b[i] - p) * (b[i] - p)
+  }
+  for step in n {
+    let k = n - 1 - step
+    let s = x[k]
+    for j in n {
+      if j > k { s -= r[k][j] * x[j] }
+    }
+    x[k] = s / r[k][k]
+  }
+  return Fitted(rest.sqrt())
+}
+
+func close(a: f64, b: f64) -> bool => abs(a - b) < 1.0e-10
+
+test "a line through points that are on it" {
+  // y = 2 + 3t at t = 0..4, fitted with columns 1 and t.
+  data a = mut [[0.0:f64; 2]; 5]
+  data b = mut [0.0:f64; 5]
+  data r = mut [[0.0:f64; 2]; 2]
+  data x = mut [0.0:f64; 2]
+  for i in 5 {
+    let t = i to f64
+    a[i] = [1.0, t]
+    b[i] = 2.0 + 3.0 * t
+  }
+  if let Fitted(residual) = fit(a, r, b, x) {
+    assert close(x[0], 2.0) && close(x[1], 3.0)
+    assert residual < 1.0e-10
+  } else {
+    assert false
+  }
+}
+
+test "the best line through scattered points" {
+  // (0, 1), (1, 3), (2, 2), (3, 5): the least-squares line is y = 1.1 + 1.1 t,
+  // from the normal equations [4 6; 6 14] x = (11, 22).
+  data a: *mut [4][2]f64 = mut [[1.0, 0.0], [1.0, 1.0], [1.0, 2.0], [1.0, 3.0]]
+  data b: *[4]f64 = [1.0, 3.0, 2.0, 5.0]
+  data r = mut [[0.0:f64; 2]; 2]
+  data x = mut [0.0:f64; 2]
+  if let Fitted(residual) = fit(a, r, b, x) {
+    assert close(x[0], 1.1) && close(x[1], 1.1)
+    // The leftovers are -0.1, 0.8, -1.3 and 0.6.
+    assert close(residual, 2.7.sqrt())
+  } else {
+    assert false
+  }
+}
+
+test "Q has orthonormal columns and R is upper triangular" {
+  data a: *mut [3][3]f64 = mut [[12.0, -51.0, 4.0], [6.0, 167.0, -68.0], [-4.0, 24.0, -41.0]]
+  data r = mut [[0.0:f64; 3]; 3]
+  assert factor(a, r, 1.0e-12) == 3
+  for j in 3 {
+    for k in 3 {
+      let d = 0.0
+      for i in 3 { d += a[i][j] * a[i][k] }
+      assert close(d, if j == k { 1.0 } else { 0.0 })
+    }
+  }
+  assert r[1][0] == 0.0 && r[2][0] == 0.0 && r[2][1] == 0.0
+  // The classic example: R's diagonal is 14, 175, 35.
+  assert close(r[0][0], 14.0) && close(r[1][1], 175.0) && close(r[2][2], 35.0)
+}
+
+test "a quadratic, then columns that repeat" {
+  data a = mut [[0.0:f64; 3]; 6]
+  data b = mut [0.0:f64; 6]
+  data r = mut [[0.0:f64; 3]; 3]
+  data x = mut [0.0:f64; 3]
+  for i in 6 {
+    let t = i to f64 - 2.5
+    a[i] = [1.0, t, t * t]
+    b[i] = 1.0 - 2.0 * t + 0.5 * t * t
+  }
+  if let Fitted(residual) = fit(a, r, b, x) {
+    assert close(x[0], 1.0) && close(x[1], -2.0) && close(x[2], 0.5)
+    assert residual < 1.0e-10
+  } else {
+    assert false
+  }
+  // The same t twice in every column: the third column is the first.
+  for i in 6 { a[i] = [1.0, 0.0, 1.0] }
+  if let RankDeficient(column) = fit(a, r, b, x) {
+    assert column == 1
+  } else {
+    assert false
+  }
+}

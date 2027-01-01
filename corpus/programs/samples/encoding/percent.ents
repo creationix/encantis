@@ -1,0 +1,164 @@
+// Percent-encoding for URLs (RFC 3986 §2.1): every byte but the unreserved
+// ones, letters, digits and - . _ ~, becomes % and two hex digits. HTML
+// forms (application/x-www-form-urlencoded) do the same, but write a space
+// as +, so a + in form data is itself encoded.
+//
+// Encoding never fails, so the caller can size the output exactly with
+// encoded_len first; decoding can, on a % without two hex digits after it.
+
+export memory
+
+enum Mode {
+  // A path segment or query value: a space is %20
+  Component
+  // A form field: a space is +
+  Form
+}
+
+data hex_digits = "0123456789ABCDEF"
+
+func unreserved(c: u8) -> bool =>
+  (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+  c == '-' || c == '.' || c == '_' || c == '~'
+
+func is_form(mode: Mode) -> bool => if let Form = mode { true } else { false }
+
+// The bytes encoding s takes: one for a byte kept, three for one escaped
+export func encoded_len(s: []u8, mode: Mode) -> (n: u32) {
+  n = 0
+  for c in s {
+    n += if unreserved(c) || (c == ' ' && is_form(mode)) { 1 } else { 3 }
+  }
+}
+
+// Encodes s into out, which must be encoded_len(s, mode) bytes, and gives
+// out back.
+export func encode(s: []u8, mode: Mode, out: []mut u8) -> []u8 {
+  assert out.len == encoded_len(s, mode)
+  let form = is_form(mode)
+  let dst = out.ptr
+  let at: u32 = 0
+  for c in s {
+    if unreserved(c) {
+      dst[at] = c
+      at += 1
+    } elif c == ' ' && form {
+      dst[at] = '+'
+      at += 1
+    } else {
+      dst[at] = '%'
+      dst[at + 1] = hex_digits[c >> 4]
+      dst[at + 2] = hex_digits[c & 15]
+      at += 3
+    }
+  }
+  return out
+}
+
+// The value of a hex digit, or 16 for any other byte
+func hex_value(c: u8) -> u32 {
+  if c >= '0' && c <= '9' { return c - '0' }
+  if c >= 'a' && c <= 'f' { return c - 'a' + 10 }
+  if c >= 'A' && c <= 'F' { return c - 'A' + 10 }
+  return 16
+}
+
+enum Decoded {
+  Ok(len: u32)
+  // A % at this index not followed by two hex digits
+  BadEscape(at: u32)
+}
+
+// Decodes s into out, which s.len bytes always hold: decoding never grows.
+// A byte that needed no escape but has one decodes all the same.
+export func decode(s: []u8, mode: Mode, out: []mut u8) -> Decoded {
+  assert out.len >= s.len
+  let form = is_form(mode)
+  let src = s.ptr
+  let dst = out.ptr
+  let i: u32 = 0
+  let at: u32 = 0
+  while i < s.len {
+    let c = src[i]
+    if c == '%' {
+      return BadEscape(i) when s.len - i < 3
+      let hi = hex_value(src[i + 1])
+      let lo = hex_value(src[i + 2])
+      return BadEscape(i) when hi == 16 || lo == 16
+      dst[at] = (hi << 4 | lo) as u8
+      i += 3
+    } else {
+      dst[at] = if c == '+' && form { ' ' } else { c }
+      i += 1
+    }
+    at += 1
+  }
+  return Ok(at)
+}
+
+test "percent" {
+  data buf = mut [0:u8; 128]
+  data back = mut [0:u8; 128]
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  func encoded(s: []u8, mode: Mode) -> []u8 => encode(s, mode, buf[..encoded_len(s, mode)] ?? buf)
+
+  func decoded(s: []u8, mode: Mode) -> []u8 {
+    if let Ok(len) = decode(s, mode, back) {
+      return back[..len] ?? back
+    }
+    return "<error>"
+  }
+
+  test "unreserved bytes are kept" {
+    let s = "AZaz09-._~"
+    assert same(encoded(s, Component), s)
+  }
+
+  test "everything else is escaped, in upper case" {
+    assert same(encoded("a b&c=d/e?", Component), "a%20b%26c%3Dd%2Fe%3F")
+    assert same(encoded("100%", Component), "100%25")
+    assert same(encoded("é", Component), "%C3%A9")
+    assert same(encoded(x"00 ff", Component), "%00%FF")
+  }
+
+  test "forms write a space as +, and escape a +" {
+    assert same(encoded("a b+c", Form), "a+b%2Bc")
+    assert same(encoded("a b+c", Component), "a%20b%2Bc")
+  }
+
+  test "decoding undoes encoding in each mode" {
+    let s = "name=J. Doe & co; 50% off! +ü"
+    assert same(decoded(encoded(s, Component), Component), s)
+    assert same(decoded(encoded(s, Form), Form), s)
+  }
+
+  test "a + is a space only in forms" {
+    assert same(decoded("a+b", Form), "a b")
+    assert same(decoded("a+b", Component), "a+b")
+  }
+
+  test "lower-case escapes and needless escapes decode" {
+    assert same(decoded("%c3%a9", Component), "é")
+    assert same(decoded("%41%42C", Component), "ABC")
+  }
+
+  test "broken escapes are refused where they start" {
+    assert if let BadEscape(at) = decode("abc%", Component, back) { at == 3 } else { false }
+    assert if let BadEscape(at) = decode("%4", Component, back) { at == 0 } else { false }
+    assert if let BadEscape(at) = decode("ok%zz", Component, back) { at == 2 } else { false }
+    assert if let BadEscape(at) = decode("%%41", Component, back) { at == 0 } else { false }
+  }
+
+  test "nothing stays nothing" {
+    assert encoded_len("", Form) == 0
+    assert same(decoded("", Form), "")
+  }
+}

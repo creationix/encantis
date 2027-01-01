@@ -1,0 +1,204 @@
+// Reading the dates people write, in the common forms:
+//
+//   2026-12-31          ISO 8601, year first, in any order setting
+//   31/12/2026          day first, as most of the world writes it
+//   12/31/2026          month first, as the United States writes it
+//   31 Dec 2026         a month by name, day and year either side of it
+//   December 31, 2026
+//   Thu, 31 Dec 2026    with a weekday, as email's Date header has it
+//
+// The text is read as a run of numbers and words; punctuation and spaces
+// only separate them. Which of two numbers is the day and which the month
+// is the one thing the text can't say for itself, so the caller says which
+// order its users write. A weekday, where one is given, is checked against
+// the date: "Mon, 31 Dec 2026" names no day that ever was.
+
+enum Order { DayFirst, MonthFirst }
+
+enum Parsed {
+  Day(year: i32, month: u32, day: u32)
+  Unreadable                   // not a date in any form here
+  NoSuchDay                    // a form of a date, but no such day: 31 April
+  WrongWeekday                 // a real date, on another weekday than the one named
+}
+
+data month_names: [][]u8 = [
+  "january", "february", "march", "april", "may", "june",
+  "july", "august", "september", "october", "november", "december",
+]
+data weekday_names: [][]u8 = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+data month_days = [31:u32, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+// Sakamoto's month offsets, for the weekday of a date
+data month_offsets = [0:u32, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4]
+
+def none_found = 0xFFFFFFFF:u32
+
+// A number as written: its value and how many digits it had, which tells a
+// year (four) from a day or a month (one or two)
+type Number = (value: u32, width: u32)
+
+func lower(c: u8) -> u8 => if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+func is_letter(c: u8) -> bool => lower(c) >= 'a' && lower(c) <= 'z'
+func is_digit(c: u8) -> bool => c >= '0' && c <= '9'
+
+// The index of the name that word is, in full or its first three letters or
+// more ("Dec", "Sept", "THURS"), or none_found
+func find_name(names: [][]u8, word: []u8) -> u32 {
+  for i, name in names {
+    do differs {
+      break differs when word.len < 3 || word.len > name.len
+      for k, c in word {
+        break differs when lower(c) != (name[k] ?? 0)
+      }
+      return i
+    }
+  }
+  return none_found
+}
+
+func is_leap(year: u32) -> bool => year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+
+// The weekday of a date, 0 for Monday, for years from 1
+func weekday(year: u32, month: u32#12, day: u32) -> u32 {
+  let y = if month < 2 { year - 1 } else { year }
+  return (y + y / 4 - y / 100 + y / 400 + month_offsets[month] + day + 6) % 7
+}
+
+export func parse_date(text: []u8, order: Order) -> Parsed {
+  // Up to three numbers, in the order written, and any month and weekday
+  // named by a word
+  let first = Number(0, 0)
+  let second = Number(0, 0)
+  let third = Number(0, 0)
+  let count: u32 = 0
+  let month_word = none_found
+  let weekday_word = none_found
+
+  let s = text
+  while s.len > 0 {
+    let c = s[0] ?? 0
+    if is_digit(c) {
+      let n = Number(0, 0)
+      for d in s {
+        break when !is_digit(d)
+        return Unreadable when n.width == 9
+        n = Number(n.value * 10 + (d - '0'), n.width + 1)
+      }
+      if count == 0 {
+        first = n
+      } elif count == 1 {
+        second = n
+      } elif count == 2 {
+        third = n
+      } else {
+        return Unreadable
+      }
+      count += 1
+      s = s[n.width..] ?? ""
+    } elif is_letter(c) {
+      let width: u32 = 0
+      for d in s {
+        break when !is_letter(d)
+        width += 1
+      }
+      let word = s[..width] ?? ""
+      let month = find_name(month_names, word)
+      let day = find_name(weekday_names, word)
+      if month != none_found && month_word == none_found {
+        month_word = month
+      } elif day != none_found && weekday_word == none_found {
+        weekday_word = day
+      } else {
+        return Unreadable
+      }
+      s = s[width..] ?? ""
+    } else {
+      return Unreadable when c != ' ' && c != ',' && c != '.' && c != '-' && c != '/'
+      s = s[1..] ?? ""
+    }
+  }
+
+  // Which number is which
+  let year: u32
+  let month: u32
+  let day: u32
+  if month_word != none_found {
+    return Unreadable when count != 2
+    // The year is the number of four digits, the day the other one
+    let (year_n, day_n) = if first.width == 4 { (first, second) } else { (second, first) }
+    return Unreadable when year_n.width != 4 || day_n.width > 2
+    (year, month, day) = (year_n.value, month_word + 1, day_n.value)
+  } elif first.width == 4 {
+    return Unreadable when count != 3 || second.width > 2 || third.width > 2
+    (year, month, day) = (first.value, second.value, third.value)
+  } else {
+    return Unreadable when count != 3 || first.width > 2 || second.width > 2 || third.width != 4
+    year = third.value
+    (month, day) = if let MonthFirst = order { (first.value, second.value) } else { (second.value, first.value) }
+  }
+
+  // Whether the date is a day of the calendar, and the one its weekday says
+  return NoSuchDay when year < 1 || month < 1 || month > 12 || day < 1
+  let length = month_days[month - 1] + if month == 2 && is_leap(year) { 1 } else { 0 }
+  return NoSuchDay when day > length
+  return WrongWeekday when weekday_word != none_found && weekday_word != weekday(year, month - 1, day)
+  return Day(year as i32, month, day)
+}
+
+func reads(text: []u8, order: Order, year: i32, month: u32, day: u32) -> bool =>
+  if let Day(year: y, month: m, day: d) = parse_date(text, order) { y == year && m == month && d == day } else { false }
+
+func unreadable(text: []u8) -> bool => if let Unreadable = parse_date(text, DayFirst) { true } else { false }
+
+func no_such_day(text: []u8) -> bool => if let NoSuchDay = parse_date(text, DayFirst) { true } else { false }
+
+test "numbers only" {
+  assert reads("2026-12-31", DayFirst, 2026, 12, 31)
+  assert reads("2026-12-31", MonthFirst, 2026, 12, 31)
+  assert reads("31/12/2026", DayFirst, 2026, 12, 31)
+  assert reads("12/31/2026", MonthFirst, 2026, 12, 31)
+  assert reads("4.7.2026", DayFirst, 2026, 7, 4)
+  assert reads("4.7.2026", MonthFirst, 2026, 4, 7)
+  assert reads("2026/1/5", DayFirst, 2026, 1, 5)
+}
+
+test "months by name" {
+  assert reads("31 Dec 2026", DayFirst, 2026, 12, 31)
+  assert reads("December 31, 2026", DayFirst, 2026, 12, 31)
+  assert reads("31-DEC-2026", MonthFirst, 2026, 12, 31)
+  assert reads("2026 Sept 7", DayFirst, 2026, 9, 7)
+  assert reads("1 may 1886", DayFirst, 1886, 5, 1)
+}
+
+test "weekdays are checked" {
+  assert reads("Thu, 31 Dec 2026", DayFirst, 2026, 12, 31)
+  assert reads("Thursday December 31 2026", DayFirst, 2026, 12, 31)
+  assert if let WrongWeekday = parse_date("Mon, 31 Dec 2026", DayFirst) { true } else { false }
+  assert if let WrongWeekday = parse_date("Sat 2026-12-31", DayFirst) { true } else { false }
+}
+
+test "dates that are not days" {
+  assert no_such_day("31 April 2026")
+  assert no_such_day("29/02/2026")
+  assert !no_such_day("29/02/2024")
+  assert no_such_day("32/01/2026")
+  assert no_such_day("0/01/2026")
+  assert no_such_day("2026-13-01")
+  assert no_such_day("1 Jan 0000")
+  assert if let NoSuchDay = parse_date("12/31/2026", DayFirst) { true } else { false }
+}
+
+test "text that is not a date" {
+  assert unreadable("")
+  assert unreadable("yesterday")
+  assert unreadable("31 12")
+  assert unreadable("2026-12-31-01")
+  assert unreadable("31 Dec")
+  assert unreadable("Dec Jan 2026")
+  assert unreadable("31 Dec 26")
+  assert unreadable("31/12/26")
+  assert unreadable("31 De 2026")
+  assert unreadable("2026-12-31T00:00")
+  assert unreadable("123 Dec 2026")
+  assert unreadable("99999999999/1/2026")
+}

@@ -1,0 +1,146 @@
+// When to retry a failed request: exponential backoff, capped, with the
+// kinds of jitter from "Exponential Backoff And Jitter" (AWS). Without
+// jitter, clients that failed together retry together and fail together
+// again; jitter spreads them out.
+//
+// The random generator is splitmix64 held in registers: each draw takes the
+// state and gives back the new one beside the number, so a schedule is
+// reproducible from its seed and nothing lives in memory.
+
+enum Jitter {
+  // The plain exponential delay.
+  Plain
+  // Anywhere from 0 to the delay.
+  Full
+  // Half the delay, plus up to half again.
+  Equal
+  // Up to three times the last delay, at least the base: each delay
+  // follows from the last rather than from the attempt number.
+  Decorrelated
+}
+
+type Rng = (state: u64)
+
+func draw(r: Rng) -> (next: Rng, x: u64) {
+  let s = r.state + 0x9e3779b97f4a7c15
+  let z = s
+  z = (z ^ z >> 30) * 0xbf58476d1ce4e5b9
+  z = (z ^ z >> 27) * 0x94d049bb133111eb
+  return (Rng(s), z ^ z >> 31)
+}
+
+// A draw from lo to hi, both included.
+func between(r: Rng, lo: u64, hi: u64) -> (next: Rng, x: u64) {
+  (next, x) = r.draw()
+  let span = hi - lo + 1
+  if span != 0 { x = lo + x % span }            // 0: the whole of u64
+}
+
+// base * 2^attempt, or cap where that is more, without overflowing for any
+// attempt.
+func exponential(attempt: u32, base: u64, cap: u64) -> u64 {
+  return cap when attempt >= 64 || base > cap >> attempt
+  return base << attempt
+}
+
+type Policy = (base: u64, cap: u64, jitter: Jitter)
+
+// The delay before retry number `attempt` (0 for the first), given the
+// delay before the last one (for Decorrelated).
+func delay(p: Policy, attempt: u32, last: u64, r: Rng) -> (next: Rng, wait: u64) {
+  let d = exponential(attempt, p.base, p.cap)
+  let j = p.jitter
+  return if let Plain = j {
+    (r, d)
+  } elif let Full = j {
+    r.between(0, d)
+  } elif let Equal = j {
+    let half = r.between(0, d / 2)
+    (half.next, d - d / 2 + half.x)
+  } elif let Decorrelated = j {
+    r.between(p.base, min(p.cap, max(last, p.base) * 3))
+  }
+}
+
+// The times, from the first failure, of each retry in `at`.
+func retries(p: Policy, seed: u64, at: []mut u64) {
+  let r = Rng(seed)
+  let t: u64 = 0
+  let last = p.base
+  for i, &slot in at {
+    let (next:, wait:) = p.delay(i, last, r)
+    r = next
+    last = wait
+    t += wait
+    slot.* = t
+  }
+}
+
+test "plain backoff doubles to its cap" {
+  let p = Policy(100, 5000, Plain)
+  data at = mut [0:u64; 8]
+  retries(p, 1, at)
+  // 100, 200, 400, 800, 1600, 3200, then the cap of 5000
+  assert at[0] == 100 && at[1] == 300 && at[5] == 6300
+  assert at[6] == 11300 && at[7] == 16300
+}
+
+test "no attempt overflows the delay" {
+  assert exponential(0, 1, 100) == 1
+  assert exponential(63, 1, 0xffffffffffffffff) == 0x8000000000000000
+  assert exponential(64, 1, 77) == 77
+  assert exponential(1000000, 3, 77) == 77
+  assert exponential(62, 3, 0xffffffffffffffff) == 0xc000000000000000
+  assert exponential(63, 3, 0xffffffffffffffff) == 0xffffffffffffffff
+}
+
+test "each jitter stays in its range" {
+  let r = Rng(42)
+  for attempt in 20 {
+    let d = exponential(attempt, 10, 10000)
+    let full = Policy(10, 10000, Full).delay(attempt, 0, r)
+    assert full.wait <= d
+    let equal = Policy(10, 10000, Equal).delay(attempt, 0, r)
+    assert equal.wait >= d / 2 && equal.wait <= d
+    let dec = Policy(10, 10000, Decorrelated).delay(attempt, d, r)
+    assert dec.wait >= 10 && dec.wait <= min(10000, d * 3)
+    r = full.next
+  }
+}
+
+test "jitter spreads clients that failed together" {
+  // Ten clients, seeded differently, all retrying at once after a failure:
+  // with full jitter their first retries land at different times.
+  data firsts = mut [0:u64; 10]
+  data one = mut [0:u64; 1]
+  for i in 10 {
+    retries(Policy(1000, 60000, Full), i, one)
+    firsts[i] = one[0]
+  }
+  let distinct: u32 = 0
+  for i, t in firsts {
+    let seen = false
+    for j in i {
+      if firsts[j % 10] == t { seen = true }
+    }
+    if !seen { distinct += 1 }
+  }
+  assert distinct >= 9
+}
+
+test "the same seed gives the same schedule" {
+  data a = mut [0:u64; 6]
+  data b = mut [0:u64; 6]
+  let p = Policy(50, 3000, Decorrelated)
+  retries(p, 7, a)
+  retries(p, 7, b)
+  for i in 6 {
+    assert a[i] == b[i]
+  }
+  retries(p, 8, b)
+  let same = true
+  for i in 6 {
+    if a[i] != b[i] { same = false }
+  }
+  assert !same
+}

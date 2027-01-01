@@ -1,0 +1,127 @@
+// Squares of a chessboard as ranged integers. A Square is a u8#64, a file
+// or a rank a u8#8, so a table of 64 entries is indexed by a square with no
+// check at run time, and a square built from a file and a rank is proven to
+// be one. A step that may leave the board gives a Target, which is either a
+// square or nothing: the type says the caller must look before using it.
+
+type Square = u8#64
+type Line = u8#8
+
+enum Target { OffBoard, At(Square) }
+
+func square(file: Line, rank: Line) -> Square => rank * 8 + file    // at most 7 * 8 + 7
+func file_of(s: Square) -> Line => s % 8
+func rank_of(s: Square) -> Line => s / 8
+
+// The square df files and dr ranks away. A step to the left or down wraps
+// the u32 sum past 2^32 - 8, so one comparison finds both edges, and
+// narrows the sum to a u32#8 where it holds.
+func step(s: Square, df: i8, dr: i8) -> Target {
+  let f = file_of(s) as u32 + df as u32
+  let r = rank_of(s) as u32 + dr as u32
+  return OffBoard when f >= 8 || r >= 8
+  return At(square(f, r))
+}
+
+data knight_steps: *[8](i8, i8) = [(1, 2), (2, 1), (2, -1), (1, -2), (-1, -2), (-2, -1), (-2, 1), (-1, 2)]
+
+// The squares a knight on s attacks, one bit each.
+func attacks(s: Square) -> (bits: u64) {
+  bits = 0
+  for d in knight_steps {
+    if let At(t) = step(s, d.0, d.1) {
+      bits |= 1:u64 << t
+    }
+  }
+}
+
+// The fewest knight moves from `from` to every square, by a breadth-first
+// walk: a queue of 64 squares is enough, as each square is queued once.
+data dist = mut [0:u8; 64]
+data queue: *mut [64]Square = mut [0; 64]
+def unseen = 255
+
+func walk(from: Square) {
+  dist[..] = unseen
+  dist[from] = 0
+  queue[0] = from
+  let head: u32 = 0
+  let tail: u32 = 1
+  while head < tail && head < queue.len {
+    let s = queue[head]
+    head += 1
+    for d in knight_steps {
+      if let At(t) = step(s, d.0, d.1) {
+        continue when dist[t] != unseen
+        dist[t] = dist[s] + 1
+        if tail < queue.len { queue[tail] = t }
+        tail += 1
+      }
+    }
+  }
+}
+
+func moves(from: Square, goal: Square) -> u8 {
+  walk(from)
+  return dist[goal]
+}
+
+// Reads a square in algebraic notation, "e4", or nothing.
+func parse(name: []u8) -> Target {
+  return OffBoard when name.len != 2
+  let f = (name[0] ?? 0) as u32 - 'a'
+  let r = (name[1] ?? 0) as u32 - '1'
+  return OffBoard when f >= 8 || r >= 8
+  return At(square(f, r))
+}
+
+func at(name: []u8) -> Square {
+  if let At(s) = parse(name) { return s }
+  assert false
+}
+
+test "squares, files and ranks" {
+  assert square(0, 0) == 0 && square(7, 7) == 63
+  let s = square(4, 3)                      // e4
+  assert file_of(s) == 4 && rank_of(s) == 3
+  assert at("e4") == s && at("a1") == 0 && at("h8") == 63
+  assert if let OffBoard = parse("i1") { true } else { false }
+  assert if let OffBoard = parse("a9") { true } else { false }
+  assert if let OffBoard = parse("e") { true } else { false }
+  assert if let OffBoard = parse("e44") { true } else { false }
+}
+
+test "steps that leave the board, on every edge" {
+  let a1 = at("a1")
+  let h8 = at("h8")
+  assert if let At(t) = step(a1, 1, 2) { t == at("b3") } else { false }
+  assert if let OffBoard = step(a1, -1, 2) { true } else { false }
+  assert if let OffBoard = step(a1, 2, -1) { true } else { false }
+  assert if let OffBoard = step(h8, 1, 0) { true } else { false }
+  assert if let OffBoard = step(h8, 0, 1) { true } else { false }
+  assert if let At(t) = step(h8, -2, -1) { t == at("f7") } else { false }
+}
+
+test "a knight attacks 2 squares from a corner and 8 from the centre" {
+  assert popcnt(attacks(at("a1"))) == 2
+  assert popcnt(attacks(at("b1"))) == 3
+  assert popcnt(attacks(at("d4"))) == 8
+  let corner = attacks(at("h1"))
+  assert corner == (1:u64 << at("g3")) | (1:u64 << at("f2"))
+}
+
+test "the fewest knight moves between squares" {
+  assert moves(at("a1"), at("a1")) == 0
+  assert moves(at("a1"), at("b3")) == 1
+  assert moves(at("a1"), at("b2")) == 4     // a diagonal neighbour of a corner
+  assert moves(at("a1"), at("h8")) == 6
+  assert moves(at("d4"), at("e5")) == 2
+  // every square is reached, and none is more than 6 moves away
+  walk(at("c3"))
+  let farthest: u8 = 0
+  for d in dist {
+    assert d != unseen
+    farthest = max(farthest, d)
+  }
+  assert farthest <= 6
+}

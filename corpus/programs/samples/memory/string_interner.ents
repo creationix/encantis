@@ -1,0 +1,151 @@
+// Strings in an arena, and an interner over it. A compiler or a parser keeps
+// every name it meets once: intern gives the same slice, the same address,
+// for equal bytes, so names compare by address afterwards, in one
+// instruction, and each is stored once however often it appears.
+//
+// The bytes go into an arena that only grows: nothing is freed alone, and
+// clear frees everything. The table maps a hash to a slice into the arena
+// by open addressing: a slot is none until it's used, and a lookup walks
+// from a name's home slot to the first empty one.
+
+data bytes = mut [0:u8; 8192]
+global used: u32 = 0
+
+def slots = 256
+data table: *mut [256]?[]u8 = mut [none; 256]
+global count: u32 = 0
+
+// A copy of s in the arena, or none when it doesn't fit.
+func save(s: []u8) -> ?[]u8 {
+  return none when s.len > bytes.len - used
+  let copy = bytes[used..used + s.len]
+  if let c = copy {
+    c[..] = s
+    used += s.len
+  }
+  return copy
+}
+
+// a and b, one after the other, as one string in the arena.
+func concat(a: []u8, b: []u8) -> ?[]u8 {
+  let room = bytes.len - used                 // used never passes bytes.len
+  return none when b.len > room || a.len > room - b.len
+  let start = used
+  save(a)                                     // both fit: neither is none
+  save(b)
+  return bytes[start..used]
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+// FNV-1a, 32 bits.
+func hash(s: []u8) -> (h: u32) {
+  h = 0x811C9DC5
+  for c in s {
+    h = (h ^ c) * 0x01000193
+  }
+}
+
+// The one copy of s: the slice an earlier call gave for the same bytes, or a
+// new copy. none when the arena or the table is full.
+func intern(s: []u8) -> ?[]u8 {
+  let at = hash(s)
+  for _ in slots {
+    let i = at % slots
+    if let found = table[i] {
+      return found when same(found, s)
+    } else {
+      // Keep the table at most three quarters full, so lookups stay short
+      return none when count >= slots / 4 * 3
+      let copy = save(s)
+      if let c = copy {
+        table[i] = c
+        count += 1
+      }
+      return copy
+    }
+    at += 1
+  }
+  return none
+}
+
+// Forgets every string.
+func clear() {
+  used = 0
+  count = 0
+  table[..] = none
+}
+
+test "save copies into the arena" {
+  clear()
+  data source = mut [0:u8; 5]
+  source[..] = "hello"
+  let s = save(source)
+  assert s != none
+  source[0] = 'j'                         // the copy is its own
+  assert same(s, "hello")
+  assert used == 5
+}
+
+test "concat joins two strings" {
+  clear()
+  let ab = concat("memory ", "arena")
+  assert ab != none
+  assert same(ab, "memory arena")
+  assert ab.ptr as u32 == bytes as u32
+  assert concat("", "") != none
+}
+
+test "intern gives one address for equal bytes" {
+  clear()
+  let a = intern("count")
+  let b = intern("total")
+  let c = intern("count")
+  assert a != none && b != none && c != none
+  assert a.ptr == c.ptr && a.ptr != b.ptr
+  assert used == 10                       // "count" is stored once
+  assert count == 2
+}
+
+test "an empty string interns too" {
+  clear()
+  let e = intern("")
+  let f = intern("")
+  assert e != none && f != none
+  assert e.len == 0 && count == 1
+}
+
+test "names built in pieces intern to the same copy as whole ones" {
+  clear()
+  let whole = intern("x_offset")
+  let built = concat("x_", "offset")
+  assert whole != none && built != none
+  assert built.ptr != whole.ptr
+  let again = intern(built)
+  assert again != none
+  assert again.ptr == whole.ptr
+}
+
+test "a full table or arena says none" {
+  clear()
+  data name = mut [0:u8; 2]
+  for i in slots / 4 * 3 {
+    name[0] = (i & 0xFF) as u8
+    name[1] = (i >> 8) as u8
+    assert intern(name) != none
+  }
+  name[0] = 0xEE
+  name[1] = 0xEE
+  assert intern(name) == none
+  assert intern("") == none               // new, and no room for it
+  clear()
+  assert save(bytes) != none              // the arena's own size fits exactly
+  assert save("x") == none
+  assert concat("", "x") == none
+}

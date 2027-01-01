@@ -1,0 +1,264 @@
+// A garbage-collected heap of cons cells, the heap under a Lisp or any
+// small dynamic language. A value is nil, a small integer, or a reference
+// to a cell; a cell holds two values. The program reaches cells only from
+// its roots, a stack it pushes values on; cons collects when the heap is
+// full, and every cell no root reaches, cycles included, is freed.
+//
+// Collection is mark and sweep. Mark walks from the roots with a stack of
+// its own rather than by recursion, so a long list can't overflow wasm's
+// call stack: a cell is marked before it is pushed, so each is pushed at
+// most once and the stack never needs more room than there are cells.
+// Sweep then threads every unmarked cell onto the free list.
+
+def cells = 64
+def max_roots = 32
+
+enum Value {
+  Nil
+  Int(n: i32)
+  Ref(at: u32#cells)
+}
+
+type Cell = (car: Value, cdr: Value, used: bool, marked: bool)
+
+type Heap = (
+  cell: [cells]Cell,
+  // The free cells, linked through `next`; `free` is the first, or cells
+  // when there is none
+  next: [cells]u32#(cells + 1),
+  free: u32#(cells + 1),
+  live: u32,
+  roots: [max_roots]Value,
+  nroots: u32#(max_roots + 1),
+  // The marked cells whose fields mark has still to look at
+  pending: [cells]u32#cells,
+  collections: u32
+)
+
+data heap: *mut Heap = mut (
+  [Cell(Nil, Nil, false, false); cells],
+  [0; cells],
+  0,
+  0,
+  [Nil; max_roots],
+  0,
+  [0; cells],
+  0
+)
+
+// Empties the heap: every cell free, no roots.
+export func init() {
+  for i in cells {
+    heap.cell[i] = Cell(Nil, Nil, false, false)
+    heap.next[i] = i + 1
+  }
+  heap.free = 0
+  heap.live = 0
+  heap.nroots = 0
+  heap.collections = 0
+}
+
+// Makes v a root, so it and all it reaches survive collection. False when
+// there is no room for another root.
+export func root(v: Value) -> bool {
+  let n = heap.nroots
+  return false when n >= max_roots
+  heap.roots[n] = v
+  heap.nroots = n + 1
+  return true
+}
+
+// Drops the newest n roots.
+export func unroot(n: u32) {
+  let have = heap.nroots
+  assert n <= have
+  heap.nroots = have - n
+}
+
+// If v is a cell not marked yet, marks it and puts it on the pending stack.
+func visit(v: Value, depth: u32#(cells + 1)) -> u32#(cells + 1) {
+  if let Ref(at) = v {
+    let c = &heap.cell[at]
+    // A cell is pushed once, so depth < cells whenever one is unmarked
+    if !c.marked && depth < cells {
+      c.marked = true
+      heap.pending[depth] = at
+      return depth + 1
+    }
+  }
+  return depth
+}
+
+func mark() {
+  let depth: u32#(cells + 1) = 0
+  for i in heap.nroots {
+    depth = visit(heap.roots[i] ?? Nil, depth)
+  }
+  while depth > 0 {
+    let top = depth - 1
+    let c = heap.cell[heap.pending[top]]
+    depth = visit(c.cdr, visit(c.car, top))
+  }
+}
+
+// Collects: frees every cell no root reaches, and gives how many it freed.
+export func collect() -> (freed: u32) {
+  mark()
+  freed = 0
+  heap.free = cells
+  heap.live = 0
+  // From the top down, so the free list comes out in address order
+  for k in cells {
+    let i = cells - 1 - k
+    let c = &heap.cell[i]
+    if c.marked {
+      c.marked = false
+      heap.live += 1
+    } else {
+      if c.used { freed += 1 }
+      c.* = Cell(Nil, Nil, false, false)
+      heap.next[i] = heap.free
+      heap.free = i
+    }
+  }
+  heap.collections += 1
+}
+
+// A new cell of car and cdr, collecting first when the heap is full; none
+// when every cell is still reachable. car and cdr are kept through the
+// collection, though the caller may hold them nowhere else.
+export func cons(car: Value, cdr: Value) -> (cell: Value, ok: bool) {
+  if heap.free >= cells {
+    return (Nil, false) when !root(car) || !root(cdr)
+    collect()
+    unroot(2)
+  }
+  let at = heap.free
+  return (Nil, false) when at >= cells
+  heap.free = heap.next[at]
+  heap.cell[at] = Cell(car, cdr, true, false)
+  heap.live += 1
+  return (Ref(at), true)
+}
+
+export func car(v: Value) -> Value => if let Ref(at) = v { heap.cell[at].car } else { Nil }
+export func cdr(v: Value) -> Value => if let Ref(at) = v { heap.cell[at].cdr } else { Nil }
+
+export func set_cdr(v: Value, rest: Value) {
+  if let Ref(at) = v { heap.cell[at].cdr = rest }
+}
+
+// The cells in use.
+export func live() -> u32 => heap.live
+
+// For the tests: a list of the numbers 1 to n, built back to front.
+func list(n: u32) -> Value {
+  let v = Nil
+  for k in n {
+    let (cell, ok) = cons(Int((n - k) as i32), v)
+    assert ok
+    v = cell
+  }
+  return v
+}
+
+func sum(v: Value) -> (total: i32) {
+  total = 0
+  while let Ref(_) = v {
+    if let Int(n) = car(v) { total += n }
+    v = cdr(v)
+  }
+}
+
+test "cells no root reaches are freed" {
+  init()
+  let kept = list(10)
+  assert root(kept)
+  list(5)
+  assert live() == 15
+  assert collect() == 5
+  assert live() == 10
+  assert sum(kept) == 55
+  unroot(1)
+  assert collect() == 10
+  assert live() == 0
+}
+
+test "a cycle with no root is freed; one with a root is kept" {
+  init()
+  let (a, _) = cons(Int(1), Nil)
+  let (b, _) = cons(Int(2), a)
+  set_cdr(a, b)
+  assert collect() == 2
+  let (c, _) = cons(Int(3), Nil)
+  let (d, _) = cons(Int(4), c)
+  set_cdr(c, d)
+  assert root(d)
+  assert collect() == 0
+  assert live() == 2
+  // Around the cycle and back
+  if let Int(n) = car(cdr(cdr(d))) { assert n == 4 } else { assert false }
+  unroot(1)
+}
+
+test "cons collects when the heap is full" {
+  init()
+  let kept = list(60)
+  assert root(kept)
+  // 4 cells are free: the garbage made here fills them, then is collected
+  for _ in 20 {
+    list(3)
+  }
+  assert heap.collections > 0
+  assert sum(kept) == 1830
+  unroot(1)
+}
+
+test "cons keeps its arguments through the collection it starts" {
+  init()
+  let kept = list(59)
+  assert root(kept)
+  // 4 cells reachable only from a local, and 1 of garbage: the heap is full
+  let tail = list(4)
+  cons(Int(0), Nil)
+  assert heap.free == cells && heap.collections == 0
+  let (head, ok) = cons(Int(100), tail)
+  assert ok
+  assert heap.collections == 1
+  assert live() == 64
+  assert sum(head) == 110
+  unroot(1)
+}
+
+test "a heap of only reachable cells is full" {
+  init()
+  let all = list(cells)
+  assert root(all)
+  let (_, ok) = cons(Int(0), Nil)
+  assert !ok
+  assert live() == cells
+  unroot(1)
+  let (again, ok_again) = cons(Int(0), Nil)
+  assert ok_again
+  assert live() == 1
+  if let Ref(at) = again { assert at == 0 } else { assert false }
+}
+
+test "a list as long as the heap is marked without recursion" {
+  init()
+  let long = list(cells)
+  assert root(long)
+  assert collect() == 0
+  assert sum(long) == 2080
+  unroot(1)
+}
+
+test "the roots have a limit" {
+  init()
+  for _ in max_roots {
+    assert root(Int(1))
+  }
+  assert !root(Int(1))
+  unroot(max_roots)
+  assert root(Nil)
+}

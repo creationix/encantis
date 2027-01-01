@@ -1,0 +1,218 @@
+// The units and peers of a sudoku board, for any box size: the 4 by 4 board
+// with boxes of 2, the usual 9 by 9 with boxes of 3, the 16 by 16 with boxes
+// of 4. And, from the peers, the digits a cell can still hold.
+//
+// A board of box size n has n * n rows and as many columns, so n ^ 4 cells,
+// 3 * n * n units of n * n cells, and each cell has (3 * n + 1) * (n - 1)
+// peers: the others of its row and of its column, and of its box those that
+// are in neither. All three counts follow from n when the program is
+// compiled, so they are the lengths of the types Units(n) and Peers(n), and
+// a table is filled with every index into it proven by the ranges of the
+// loop counters alone.
+//
+// A cell is stored as a u32 below n ^ 4, not a bare u16, so a cell read from
+// a table is itself a proven index into the board.
+
+func Cell(comptime n: u32) -> type => u32#(n * n * n * n)
+
+// The 3 * n * n units: the rows, then the columns, then the boxes.
+func Units(comptime n: u32) -> type => [3 * n * n][n * n]Cell(n)
+
+// The peers of each cell: those of its row, then of its column, then of its
+// box, in row-major order.
+func Peers(comptime n: u32) -> type => [n * n * n * n][(3 * n + 1) * (n - 1)]Cell(n)
+
+func write_units(comptime n: u32, out: *mut Units(n)) {
+  for r in n * n {
+    for j in n * n {
+      out[r][j] = r * (n * n) + j
+    }
+  }
+  for c in n * n {
+    for j in n * n {
+      out[n * n + c][j] = j * (n * n) + c
+    }
+  }
+  for b in n * n {
+    for j in n * n {
+      out[2 * n * n + b][j] = ((b / n) * n + j / n) * (n * n) + (b % n) * n + j % n
+    }
+  }
+}
+
+func write_peers(comptime n: u32, out: *mut Peers(n)) {
+  for row in n * n {
+    for col in n * n {
+      let c = row * (n * n) + col
+      for j in n * n {                                 // the row: the cells before col, then those after
+        continue when j == col
+        if j > col {
+          out[c][j - 1] = row * (n * n) + j
+        } else {
+          out[c][j] = row * (n * n) + j
+        }
+      }
+      for j in n * n {                                 // the column, after the row's n * n - 1
+        continue when j == row
+        if j > row {
+          out[c][n * n - 1 + j - 1] = j * (n * n) + col
+        } else {
+          out[c][n * n - 1 + j] = j * (n * n) + col
+        }
+      }
+      // The box: its rows and columns other than the cell's own, so the last
+      // (n - 1) * (n - 1) places.
+      let rib = row % n
+      let cib = col % n
+      for i in n - 1 {
+        for j in n - 1 {
+          let r2 = if i >= rib { i + 1 } else { i }
+          let c2 = if j >= cib { j + 1 } else { j }
+          out[c][2 * (n * n - 1) + i * (n - 1) + j] = ((row / n) * n + r2) * (n * n) + (col / n) * n + c2
+        }
+      }
+    }
+  }
+}
+
+// The digits cell c can hold, a bit each with 1 in bit 0: those that none
+// of its peers holds. Traps for a digit too large for the board.
+func candidates(comptime n: u32, grid: *[n * n * n * n]u8, peers: *Peers(n), c: Cell(n)) -> u16 {
+  let used: u16 = 0
+  for p in peers[c] {
+    let d = grid[p]
+    if d != 0 {
+      assert d <= n * n
+      used |= 1:u16 << (d - 1)
+    }
+  }
+  return ~used & ((1:u16 << (n * n)) - 1)
+}
+
+// Whether cell c holds a digit that a peer holds too.
+func conflicts(comptime n: u32, grid: *[n * n * n * n]u8, peers: *Peers(n), c: Cell(n)) -> bool {
+  let d = grid[c]
+  return false when d == 0
+  for p in peers[c] {
+    return true when grid[p] == d
+  }
+  return false
+}
+
+// Whether any cell of the board conflicts with a peer.
+func valid(comptime n: u32, grid: *[n * n * n * n]u8, peers: *Peers(n)) -> bool {
+  for c in n * n * n * n {
+    return false when conflicts(n, grid, peers, c)
+  }
+  return true
+}
+
+data units9: *mut Units(3) = mut [[0:Cell(3); 9]; 27]
+data peers9: *mut Peers(3) = mut [[0:Cell(3); 20]; 81]
+
+// A host calls this once, then asks for the peers of a cell.
+export func init() {
+  write_units(3, units9)
+  write_peers(3, peers9)
+}
+
+// The k-th peer of cell c, or 81 for a cell or a place past the end.
+export func peer9(c: u32, k: u32) -> u32 => if let row = &peers9[c] { row[k] ?? 81 } else { 81 }
+
+test "how many units and peers a board has" {
+  assert sizeof(Units(2)) == 12 * 4 * 4 && sizeof(Peers(2)) == 16 * 7 * 4
+  assert sizeof(Units(3)) == 27 * 9 * 4 && sizeof(Peers(3)) == 81 * 20 * 4
+  assert sizeof(Units(4)) == 48 * 16 * 4 && sizeof(Peers(4)) == 256 * 39 * 4
+}
+
+test "the units of the 9 by 9 board" {
+  data units: *mut Units(3) = mut [[0:Cell(3); 9]; 27]
+  write_units(3, units)
+  assert units[0][0] == 0 && units[0][8] == 8 && units[8][4] == 76      // the rows
+  assert units[9][0] == 0 && units[9][1] == 9 && units[17][8] == 80     // the columns
+  assert units[18][0] == 0 && units[18][2] == 2 && units[18][3] == 9 && units[18][8] == 20
+  assert units[22][0] == 30 && units[22][8] == 50                       // the centre box
+  assert units[26][0] == 60 && units[26][8] == 80                       // the last
+  init()
+  assert units9[13][3] == 31                                          // the export's table, filled the same
+}
+
+test "the peers of a cell: its row, its column, and the rest of its box" {
+  data peers: *mut Peers(3) = mut [[0:Cell(3); 20]; 81]
+  write_peers(3, peers)
+  // A corner: the eight cells after it in its row, the eight below it in its
+  // column, and the four of its box in neither.
+  assert peers[0][0] == 1 && peers[0][6] == 7 && peers[0][7] == 8
+  assert peers[0][8] == 9 && peers[0][15] == 72
+  assert peers[0][16] == 10 && peers[0][17] == 11 && peers[0][18] == 19 && peers[0][19] == 20
+  // The centre: four cells of its row on each side of it, then its column,
+  // with the cell's own row left out.
+  assert peers[40][0] == 36 && peers[40][3] == 39 && peers[40][4] == 41 && peers[40][7] == 44
+  assert peers[40][8] == 4 && peers[40][15] == 76
+  assert peers[40][16] == 30 && peers[40][17] == 32 && peers[40][18] == 48 && peers[40][19] == 50
+  init()
+  assert peer9(40, 15) == 76 && peer9(40, 16) == 30 && peer9(40, 20) == 81 && peer9(81, 0) == 81
+  // Every cell is in exactly three units, and peers are symmetric.
+  data units: *mut Units(3) = mut [[0:Cell(3); 9]; 27]
+  write_units(3, units)
+  for c in 81 {
+    let mine: u32 = 0
+    for u in 27 {
+      for j in 9 {
+        if units[u][j] == c { mine += 1 }
+      }
+    }
+    assert mine == 3
+    for k in 20 {
+      let p = peers[c][k]
+      assert p != c
+      let back: u32 = 0
+      for m in 20 {
+        if peers[p][m] == c { back += 1 }
+      }
+      assert back == 1
+    }
+  }
+}
+
+test "a 4 by 4 board has seven peers a cell" {
+  data peers: *mut Peers(2) = mut [[0:Cell(2); 7]; 16]
+  write_peers(2, peers)
+  assert peers[0][0] == 1 && peers[0][2] == 3 && peers[0][3] == 4 && peers[0][5] == 12 && peers[0][6] == 5
+  assert peers[5][0] == 4 && peers[5][2] == 7 && peers[5][3] == 1 && peers[5][4] == 9 && peers[5][6] == 0
+  assert peers[15][5] == 11 && peers[15][6] == 10
+  data units: *mut Units(2) = mut [[0:Cell(2); 4]; 12]
+  write_units(2, units)
+  assert units[8][0] == 0 && units[8][3] == 5         // the first box
+  assert units[11][0] == 10 && units[11][3] == 15     // the last
+  data grid = mut [1:u8, 0, 3, 0, 0, 0, 0, 0, 3, 0, 1, 0, 0, 0, 0, 0]
+  assert valid(2, grid, peers)
+  assert candidates(2, grid, peers, 1) == 0b1010      // not the 1 and 3 of its row and box
+  assert candidates(2, grid, peers, 5) == 0b1110      // only the 1 of its box is taken
+  assert candidates(2, grid, peers, 9) == 0b1010      // the 1 and 3 of its row, and the 3 of its box
+  assert candidates(2, grid, peers, 15) == 0b1110     // the 1 of its box
+  grid[15] = 1
+  assert !valid(2, grid, peers) && conflicts(2, grid, peers, 15) && !conflicts(2, grid, peers, 14)
+  grid[15] = 2
+  assert valid(2, grid, peers)
+}
+
+test "the candidates of cells of a 9 by 9 board" {
+  data peers: *mut Peers(3) = mut [[0:Cell(3); 20]; 81]
+  write_peers(3, peers)
+  data grid = mut [0:u8; 81]
+  data top = [5:u8, 3, 0, 0, 7, 0, 0, 0, 0]
+  for j in 9 {
+    grid[j] = top[j]
+  }
+  assert valid(3, grid, peers)
+  // The last cell of the row: 3, 5 and 7 are taken by its row.
+  assert candidates(3, grid, peers, 8) == 0x1AB && candidates(3, grid, peers, 6) == 0x1AB
+  // The 7 itself: no peer holds a 7, so it is still a candidate for its cell.
+  assert candidates(3, grid, peers, 4) == 0x1EB
+  assert candidates(3, grid, peers, 80) == 0x1FF
+  grid[8] = 3
+  assert !valid(3, grid, peers) && conflicts(3, grid, peers, 8) && !conflicts(3, grid, peers, 80)
+  grid[8] = 1
+  assert valid(3, grid, peers) && candidates(3, grid, peers, 80) == 0x1FE
+}

@@ -1,0 +1,128 @@
+// Exact fractions. A Ratio is two i64s held in registers, always in lowest
+// terms with a positive denominator, so two equal fractions have equal
+// fields and == on the parts is equality. Every operation is a function of
+// values, so they chain as methods: a.add(b).mul(c).
+//
+// Division by zero has no answer, so `over` gives a Quotient, which is
+// Undefined or Exact, rather than trapping: only a pointer or a slice can be
+// none, so a value that may be missing is an enum. The other operations
+// always have an answer.
+
+type Ratio = (num: i64, den: i64)
+
+enum Quotient { Undefined, Exact(Ratio) }
+
+func gcd(a: u64, b: u64) -> u64 {
+  while b != 0 {
+    (a, b) = (b, a % b)
+  }
+  return a
+}
+
+func magnitude(x: i64) -> u64 => if x < 0 { (0 - x) as u64 } else { x as u64 }
+
+// n / d in lowest terms. d must not be 0.
+func ratio(n: i64, d: i64) -> Ratio {
+  assert d != 0
+  let g = gcd(magnitude(n), magnitude(d)) as i64
+  let sign: i64 = if d < 0 { -1 } else { 1 }
+  return Ratio(sign * n / g, sign * d / g)
+}
+
+func whole(n: i64) -> Ratio => Ratio(n, 1)
+
+func add(a: Ratio, b: Ratio) -> Ratio => ratio(a.num * b.den + b.num * a.den, a.den * b.den)
+func sub(a: Ratio, b: Ratio) -> Ratio => ratio(a.num * b.den - b.num * a.den, a.den * b.den)
+func mul(a: Ratio, b: Ratio) -> Ratio => ratio(a.num * b.num, a.den * b.den)
+func neg(a: Ratio) -> Ratio => Ratio(-a.num, a.den)
+
+func over(a: Ratio, b: Ratio) -> Quotient {
+  return Undefined when b.num == 0
+  return Exact(ratio(a.num * b.den, a.den * b.num))
+}
+
+func eq(a: Ratio, b: Ratio) -> bool => a.num == b.num && a.den == b.den
+func less(a: Ratio, b: Ratio) -> bool => a.num * b.den < b.num * a.den
+
+// The integer part, rounded toward minus infinity, and what is left, which
+// is at least 0 and below 1: -7/2 is -4 and 1/2.
+func split(a: Ratio) -> (int:i64, frac: Ratio) {
+  int = a.num / a.den
+  if a.num % a.den < 0 { int -= 1 }
+  frac = a.sub(whole(int))
+}
+
+func to_f64(a: Ratio) -> f64 => a.num to f64 / a.den to f64
+
+// The continued fraction of a, a positive fraction: its terms written into
+// out, as many as fit. Gives the number of terms written.
+func continued(a: Ratio, out: []mut i64) -> (n: u32) {
+  n = 0
+  let (p, q) = (a.num, a.den)
+  while q != 0 && n < out.len {
+    out[n] = p / q
+    (p, q) = (q, p % q)
+    n += 1
+  }
+}
+
+// The fraction a continued fraction stands for, from its last term back.
+func from_continued(terms: []i64) -> Ratio {
+  let k = terms.len
+  let acc = whole(terms[k - 1] ?? 0)
+  while k > 1 {
+    k -= 1
+    let inverse = if let Exact(r) = whole(1).over(acc) { r } else { whole(0) }
+    acc = whole(terms[k - 1] ?? 0).add(inverse)
+  }
+  return acc
+}
+
+func is(q: Quotient, r: Ratio) -> bool => if let Exact(x) = q { x.eq(r) } else { false }
+
+test "lowest terms, and the sign on top" {
+  let a = ratio(6, -8)
+  assert a.num == -3 && a.den == 4
+  assert ratio(0, 5).eq(whole(0)) && ratio(0, -5).den == 1
+  assert ratio(-10, -4).eq(ratio(5, 2))
+}
+
+test "arithmetic chains as methods" {
+  let half = ratio(1, 2)
+  let third = ratio(1, 3)
+  assert half.add(third).eq(ratio(5, 6))
+  assert half.sub(third).eq(ratio(1, 6))
+  assert third.sub(half).eq(ratio(-1, 6))
+  assert half.mul(third).add(third).mul(whole(6)).eq(whole(3))
+  assert half.neg().add(half).eq(whole(0))
+  assert is(half.over(third), ratio(3, 2))
+  assert is(half.over(ratio(-1, 4)), whole(-2))
+  assert if let Undefined = half.over(whole(0)) { true } else { false }
+}
+
+test "ordering and conversion" {
+  assert ratio(1, 3).less(ratio(1, 2))
+  assert ratio(-1, 2).less(ratio(-1, 3))
+  assert !ratio(2, 4).less(ratio(1, 2))
+  assert ratio(3, 8).to_f64() == 0.375
+}
+
+test "whole and fractional parts round down" {
+  let (i, f) = ratio(7, 2).split()
+  assert i == 3 && f.eq(ratio(1, 2))
+  let (j, g) = ratio(-7, 2).split()
+  assert j == -4 && g.eq(ratio(1, 2))
+  let (k, h) = whole(-3).split()
+  assert k == -3 && h.eq(whole(0))
+}
+
+test "continued fractions, there and back" {
+  data terms = mut [0:i64; 8]
+  let n = continued(ratio(415, 93), terms)  // [4; 2, 6, 7]
+  assert n == 4
+  assert terms[0] == 4 && terms[1] == 2 && terms[2] == 6 && terms[3] == 7
+  assert from_continued(terms[..4]).eq(ratio(415, 93))
+  assert continued(whole(5), terms) == 1 && terms[0] == 5
+  assert continued(ratio(415, 93), terms[..2]) == 2   // stops when out is full
+  assert from_continued(&[]).eq(whole(0))
+}

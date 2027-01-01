@@ -1,0 +1,108 @@
+// Adler-32, the checksum of zlib, and its rolling form, which rsync-style
+// tools slide along a file one byte at a time to find blocks they already
+// have.
+//
+// Adler-32 is two sums modulo 65521, the largest prime below 2^16: a, one
+// plus the sum of the bytes, and b, the sum of the successive values of a.
+// The checksum is b in the high half and a in the low.
+
+export memory
+
+def modulus = 65521:u32
+
+// The most bytes that can be summed before b may pass 2^32: the largest n
+// with 255 n (n + 1) / 2 + (n + 1)(modulus - 1) below 2^32. Taking the
+// remainder once per nmax bytes rather than once per byte is most of
+// zlib's speed.
+def nmax = 5552
+
+type Adler = (a: u32, b: u32)
+
+export func start() -> Adler => Adler(1, 0)
+
+// Feeds bytes in, nmax at a time.
+export func update(sums: Adler, bytes: []u8) -> Adler {
+  let (a:, b:) = sums
+  let rest = bytes
+  while rest.len > 0 {
+    let n = min(rest.len, nmax)
+    for c in rest[..n] ?? rest {
+      a += c
+      b += a
+    }
+    a %= modulus
+    b %= modulus
+    rest = rest[n..] ?? ""
+  }
+  return Adler(a, b)
+}
+
+export func finish(sums: Adler) -> u32 => sums.b << 16 | sums.a
+
+export func adler32(bytes: []u8) -> u32 => start().update(bytes).finish()
+
+// Slides a window of n bytes one byte along: gone leaves at the front and
+// added joins at the back. a loses gone and gains added. b loses the n times
+// gone was counted in it, and the 1 that a started with, and gains the new
+// a. Everything is kept below the modulus, and modulus is added before each
+// subtraction so nothing wraps below zero.
+export func roll(sums: Adler, n: u32, gone: u8, added: u8) -> Adler {
+  let a = (sums.a + modulus - gone + added) % modulus
+  let drop = (n % modulus) * gone % modulus
+  let b = (sums.b + modulus - drop + a + modulus - 1) % modulus
+  return Adler(a, b)
+}
+
+test "adler32" {
+  test "known values" {
+    assert adler32("") == 1
+    assert adler32("a") == 0x00620062
+    assert adler32("abc") == 0x024D0127
+    assert adler32("Wikipedia") == 0x11E60398
+    assert adler32("123456789") == 0x091E01DE
+  }
+
+  test "pieces give the same checksum as the whole" {
+    let s = "Wikipedia"
+    assert start().update(s[..4]).update(s[4..]).finish() == adler32(s)
+    assert start().update("").update(s).update("").finish() == adler32(s)
+  }
+
+  // Enough 0xff bytes to need the modulus taken several times: the batch of
+  // nmax must not let b wrap.
+  test "long runs of 0xff stay exact" {
+    data ones = mut [0:u8; 20000]
+    ones[..] = 0xff
+    // One byte at a time, taking the remainder every time, as a reference
+    let a: u32 = 1
+    let b: u32 = 0
+    for c in ones {
+      a = (a + c) % modulus
+      b = (b + a) % modulus
+    }
+    assert adler32(ones) == b << 16 | a
+  }
+
+  test "the rolling checksum matches each window" {
+    let text = "a rolling checksum finds blocks a receiver already has"
+    def window = 16
+    let sums = start().update(text[..window])
+    for i in text.len - window {
+      sums = sums.roll(window, text[i] ?? 0, text[i + window] ?? 0)
+      assert sums.finish() == adler32(text[i + 1..i + 1 + window] ?? "")
+    }
+  }
+
+  test "rolling across a window larger than the modulus" {
+    data big = mut [0:u8; 70000]
+    for i in big.len {
+      big[i] = (i * 7 + 3) as u8
+    }
+    def window = 66000
+    let sums = start().update(big[..window])
+    for i in 4 {
+      sums = sums.roll(window, big[i] ?? 0, big[i + window] ?? 0)
+    }
+    assert sums.finish() == adler32(big[4..4 + window])
+  }
+}

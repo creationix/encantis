@@ -1,0 +1,79 @@
+// Compare an intrusive chain of beads with its reflection in constant
+// space. The caller lends exclusive access to a finite, acyclic chain.
+// Only the links in the second half are temporarily reversed.
+
+export type Bead = (color: u8, next: ?*mut Bead)
+
+func reverse(at: ?*mut Bead) -> (head: ?*mut Bead) {
+  head = none
+  while let bead = at {
+    at = bead.next
+    bead.next = head
+    head = bead
+  }
+}
+
+// Two steps for the scout and one for the follower. If the scout has
+// one last step, skip the middle bead as well.
+func second_half(first: ?*mut Bead) -> ?*mut Bead {
+  let scout = first
+  let slow = first
+  while let a = scout {
+    assert slow != none
+    slow = slow.next
+    let b = a.next
+    break when b == none
+    scout = b.next
+  }
+  return slow
+}
+
+export func mirrored(first: ?*mut Bead) -> bool {
+  let back = reverse(second_half(first))
+  // Keep back fixed. The incoming link still points to the original
+  // start of the suffix, so reversing from back restores the join too.
+  defer reverse(back)
+  let right = back
+  while let bead = right {
+    assert first != none
+    return false when first.color != bead.color
+    first = first.next
+    right = bead.next
+  }
+  return true
+}
+
+test "empty, singleton and a pair" {
+  data a = mut Bead(5, none)
+  data b = mut Bead(5, none)
+  assert mirrored(none) && mirrored(a)
+  a.next = b
+  assert mirrored(a)
+  b.color = 6
+  assert !mirrored(a)
+  assert a.next == b && b.next == none
+}
+
+test "the original links survive success and both early exits" {
+  data beads = mut [Bead(1, none), Bead(2, none), Bead(3, none), Bead(2, none), Bead(1, none)]
+  for i in 4 { beads[i].next = &beads[i + 1] }
+
+  func intact() {
+    for i in 4 { assert beads[i].next == &beads[i + 1] }
+    assert beads[4].next == none
+  }
+
+  assert mirrored(&beads[0])
+  intact()
+  beads[4].color = 0
+  assert !mirrored(&beads[0])
+  intact()
+  beads[4].color = 1
+  beads[3].color = 9
+  assert !mirrored(&beads[0])
+  intact()
+  beads[3].color = 2
+  beads[1].next = &beads[3]
+  assert mirrored(&beads[0])
+  assert beads[1].next == &beads[3] && beads[3].next == &beads[4]
+}

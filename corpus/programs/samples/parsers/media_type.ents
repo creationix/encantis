@@ -1,0 +1,292 @@
+// HTTP media types and content negotiation, as RFC 9110 defines them:
+//
+//   Content-Type: text/html; charset=utf-8
+//   Accept: text/html, application/json;q=0.9, */*;q=0.1
+//
+// parse takes a media type apart, param finds one of its parameters, and
+// negotiate picks which of the types a server can send a client would most
+// like, the way Accept asks: each offer gets the q of the most specific
+// range that matches it (text/html before text/* before */*), the highest
+// q wins, and a q of 0 means "not this".
+//
+// Types, subtypes and parameter names are matched without regard to ASCII
+// case. q-values are kept in thousandths, as the grammar has three digits
+// after the point at most, so no float is involved.
+
+type MediaType = (kind: []u8, subtype: []u8, params: []u8)  // params: what follows the first ';'
+
+// The bytes a token may hold
+func is_tchar(c: u8) -> bool =>
+  c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+  || c == '!' || c == '#' || c == '$' || c == '%' || c == '&' || c == '\'' || c == '*'
+  || c == '+' || c == '-' || c == '.' || c == '^' || c == '_' || c == '`' || c == '|' || c == '~'
+
+func is_blank(c: u8) -> bool => c == ' ' || c == '\t'
+
+func skip_blanks(s: []u8) -> []u8 {
+  for i, c in s {
+    return s[i..] ?? "" when !is_blank(c)
+  }
+  return ""
+}
+
+// The token at the start of s, and what follows it
+func token(s: []u8) -> (tok: []u8, rest: []u8) {
+  for i, c in s {
+    return (s[..i], s[i..] ?? "") when !is_tchar(c)
+  }
+  return (s, "")
+}
+
+func lower(c: u8) -> u8 => if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+
+func same_token(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when lower(c) != lower(b[i] ?? 0)
+  }
+  return true
+}
+
+// A media type: type/subtype and its parameters, with blanks around it
+// allowed. Not ok where the type or subtype is no token, or something other
+// than parameters follows.
+export func parse(s: []u8) -> (mt: MediaType, ok: bool) {
+  mt = MediaType("", "", "")
+  ok = false
+  let (tok: kind, rest: r1) = token(skip_blanks(s))
+  return when kind.len == 0 || (r1[0] ?? 0) != '/'
+  let (tok: subtype, rest: r2) = token(r1[1..] ?? "")
+  return when subtype.len == 0
+  let after = skip_blanks(r2)
+  return when after.len > 0 && after[0] != ';'
+  return (MediaType(kind, subtype, after[1..] ?? ""), true)
+}
+
+type Param = (name: []u8, value: []u8, quoted: bool)  // a quoted value is what is between the quotes
+
+// The first parameter of params, and the text after it; found is false
+// when there are no more, or what is there is no parameter
+func next_param(params: []u8) -> (p: Param, rest: []u8, found: bool) {
+  let s = skip_blanks(params)
+  while (s[0] ?? 0) == ';' { s = skip_blanks(s[1..] ?? "") }  // empty ones, as in "a/b;;c=d"
+  let none_left: (Param, []u8, bool) = (Param("", "", false), "", false)
+  let (tok: name, rest: r1) = token(s)
+  return none_left when name.len == 0 || (r1[0] ?? 0) != '='
+  let v = r1[1..] ?? ""
+  let value: []u8 = ""
+  let quoted = (v[0] ?? 0) == '"'
+  if quoted {
+    let i: u32 = 1
+    loop {
+      return none_left when i >= v.len  // no closing quote
+      let c = v[i]
+      break when c == '"'
+      i += if c == '\\' { 2 } else { 1 }  // a quoted pair: \" is no end
+    }
+    value = v[1..i] ?? ""
+    v = v[i + 1..] ?? ""
+  } else {
+    let (tok: t, rest: r2) = token(v)
+    (value, v) = (t, r2)
+  }
+  let after = skip_blanks(v)
+  return none_left when after.len > 0 && after[0] != ';'
+  return (Param(name, value, quoted), after[1..] ?? "", true)
+}
+
+// The value of the parameter called name, or none. A quoted value is given
+// as it is between its quotes, with any \ escapes in it still there.
+export func param(mt: MediaType, name: []u8) -> ?[]u8 {
+  let rest = mt.params
+  loop {
+    let (p, after, found) = next_param(rest)
+    return none when !found
+    return p.value when same_token(p.name, name)
+    rest = after
+  }
+}
+
+// A q-value in thousandths: "1" is 1000, "0.25" is 250. 1001 for one that
+// breaks the grammar: 0 or 1, then at most three decimals, not past 1.
+func qvalue(s: []u8) -> u32 {
+  let whole = s[0] ?? 0
+  return 1001 when whole != '0' && whole != '1' || s.len == 2 || s.len > 5
+  let q: u32 = if whole == '1' { 1000 } else { 0 }
+  if s.len > 1 {
+    return 1001 when s[1] != '.'
+    let scale: u32 = 100
+    for c in s[2..] ?? "" {
+      return 1001 when c < '0' || c > '9'
+      q += (c - '0') * scale
+      scale /= 10
+    }
+  }
+  return if q > 1000 { 1001 } else { q }
+}
+
+// The q parameter of a range, 1000 where it has none
+func q_of(params: []u8) -> u32 {
+  loop {
+    let (p, rest, found) = next_param(params)
+    return 1000 when !found
+    return qvalue(p.value) when same_token(p.name, "q")
+    params = rest
+  }
+}
+
+// s split at its first comma that is not inside quotes
+func split_list(s: []u8) -> (head: []u8, tail: []u8, found: bool) {
+  let quoted = false
+  let i: u32 = 0
+  while let c = s[i] {
+    if c == '"' {
+      quoted = !quoted
+    } elif c == '\\' && quoted {
+      i += 1
+    } elif c == ',' && !quoted {
+      return (s[..i] ?? s, s[i + 1..] ?? "", true)
+    }
+    i += 1
+  }
+  return (s, "", false)
+}
+
+// How well a range of Accept matches the offer: 3 for type/subtype, 2 for
+// type/*, 1 for */*, 0 for no match
+func specificity(range: MediaType, offer: MediaType) -> u32 {
+  let any_type = same_token(range.kind, "*")
+  let any_subtype = same_token(range.subtype, "*")
+  if any_type {
+    return if any_subtype { 1 } else { 0 }  // */html is no range
+  }
+  return 0 when !same_token(range.kind, offer.kind)
+  return 2 when any_subtype
+  return if same_token(range.subtype, offer.subtype) { 3 } else { 0 }
+}
+
+// The q the client gives offer: that of the most specific range in accept
+// that matches it, 0 where none does. Ranges that don't parse are passed
+// over, as a server should.
+export func quality(accept: []u8, offer: MediaType) -> u32 {
+  let best: u32 = 0
+  let q: u32 = 0
+  loop {
+    let (head:, tail:, found:) = split_list(accept)
+    let (mt: range, ok:) = parse(head)
+    if ok {
+      let fit = specificity(range, offer)
+      if fit > best {
+        let rq = q_of(range.params)
+        if rq <= 1000 { (best, q) = (fit, rq) }
+      }
+    }
+    break when !found
+    accept = tail
+  }
+  return q
+}
+
+// Which of offers to send, or none when the client takes none of them. An
+// empty Accept takes anything; ties go to the offer listed first.
+export func negotiate(accept: []u8, offers: [][]u8) -> ?[]u8 {
+  if skip_blanks(accept).len == 0 {
+    if let first = offers[0] { return first }
+    return none
+  }
+  let chosen: ?[]u8 = none
+  let best: u32 = 0
+  for text in offers {
+    let (mt, ok) = parse(text)
+    continue when !ok
+    let q = quality(accept, mt)
+    if q > best {
+      (chosen, best) = (text, q)
+    }
+  }
+  return chosen
+}
+
+test "media types" {
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  func media(s: []u8) -> MediaType {
+    let (mt, ok) = parse(s)
+    assert ok
+    return mt
+  }
+
+  func value(s: []u8, name: []u8) -> []u8 => param(media(s), name) ?? "<none>"
+
+  test "type, subtype and parameters" {
+    let mt = media(" text/html; charset=utf-8 ")
+    assert same(mt.kind, "text") && same(mt.subtype, "html")
+    assert same(value("text/html; charset=utf-8", "charset"), "utf-8")
+    assert same(value("text/html;Charset=UTF-8", "CHARSET"), "UTF-8")
+    assert same(value("multipart/form-data; boundary=\"a b;c\"", "boundary"), "a b;c")
+    assert same(value("a/b; x=\"say \\\"hi\\\"\"; y=2", "y"), "2")
+    assert same(value("a/b;;x=1", "x"), "1")
+    assert same(value("application/json", "charset"), "<none>")
+    assert same(value("application/vnd.api+json", "x"), "<none>")
+  }
+
+  test "what is no media type" {
+    for s in &["", "text", "text/", "/html", "text/html extra", "te xt/html", "text/html,"] {
+      assert !parse(s).ok
+    }
+  }
+
+  test "a parameter that is wrong ends the search" {
+    assert same(value("a/b; x", "x"), "<none>")
+    assert same(value("a/b; x=\"open", "x"), "<none>")
+    assert same(value("a/b; x=1 y=2", "y"), "<none>")
+  }
+
+  test "q-values" {
+    assert qvalue("1") == 1000 && qvalue("1.000") == 1000
+    assert qvalue("0") == 0 && qvalue("0.5") == 500 && qvalue("0.001") == 1
+    assert qvalue("0.25") == 250
+    for bad in &["", "2", "1.5", "1.0001", "0.", ".5", "0.a", "-1"] {
+      assert qvalue(bad) > 1000
+    }
+  }
+
+  data offers = ["text/html", "application/json", "text/plain"]
+
+  func chosen(accept: []u8) -> []u8 => negotiate(accept, offers) ?? "<none>"
+
+  test "negotiation" {
+    assert same(chosen("application/json"), "application/json")
+    assert same(chosen("text/*"), "text/html")
+    assert same(chosen("text/plain, text/*;q=0.5"), "text/plain")
+    assert same(chosen("application/json;q=0.9, text/html"), "text/html")
+    assert same(chosen("text/html;q=0.1, */*;q=0.5"), "application/json")
+    assert same(chosen("*/*"), "text/html")
+    assert same(chosen(""), "text/html")
+    assert same(chosen("image/png"), "<none>")
+    assert same(chosen("*/*;q=0"), "<none>")
+    assert same(chosen("TEXT/PLAIN"), "text/plain")
+    assert same(chosen("text/html;level=1;q=0.5, text/plain;q=0.6"), "text/plain")
+    assert same(chosen("*/html"), "<none>")
+  }
+
+  test "the most specific range decides, not the highest q" {
+    // text/html is refused outright, whatever text/* says
+    assert same(chosen("text/html;q=0, text/*"), "text/plain")
+    assert quality("text/*;q=0.3, text/html;q=0.7, */*", media("text/html")) == 700
+    assert quality("text/*;q=0.3, text/html;q=0.7, */*", media("text/css")) == 300
+    assert quality("text/*;q=0.3, text/html;q=0.7, */*", media("image/png")) == 1000
+  }
+
+  test "ranges that don't parse are passed over" {
+    assert same(chosen("garbage, application/json;q=0.2"), "application/json")
+    assert same(chosen("text/html;q=7, text/plain;q=0.1"), "text/plain")
+    assert same(chosen("text/html;foo=\"a,b\";q=0.5, application/json;q=0.4"), "text/html")
+  }
+}

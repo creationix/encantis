@@ -1,0 +1,228 @@
+// PackBits run-length encoding, the byte-level RLE of MacPaint and TIFF: a
+// stream of segments, each opened by a count byte read as an i8.
+//
+//   0 to 127    the next count + 1 bytes are literals
+//   -1 to -127  the next byte repeats -count times
+//   -128        nothing: a no-op, for padding
+//
+// Runs of 3 or more bytes are packed into a repeat, up to 127 at a time, and
+// everything between two runs goes out as literals, up to 128 at a time. A
+// pair of equal bytes is left as literals: as a repeat it saves nothing, and
+// the decoder's bytes stay the same either way.
+//
+// Both ways stop at the first segment that does not fit, with what they
+// wrote before it and a status, since a run-length stream has no length of
+// its own to check against.
+
+enum Status {
+  Whole                                 // every byte went through
+  Truncated                             // the input ends inside a segment
+  NoRoom                                // the output has no room for a segment
+}
+
+// The run of one byte at the start of src, and what follows it. At most 127
+// are taken, the most a count byte names.
+func leading_run(src: []u8) -> (run: u32, rest: []u8) {
+  let first = src[0] ?? 0
+  for i, b in src {
+    return (i, src[i..]) when b != first || i == 127
+  }
+  return (src.len, src[src.len..])
+}
+
+// The literals at the start of src, and what follows them: up to the next
+// three equal bytes, to 128 bytes, or to the end.
+func leading_literals(src: []u8) -> (count: u32, rest: []u8) {
+  count = 1
+  while count < 128 && count + 3 <= src.len {
+    let window = src[count..count + 3]
+    break when window[0] == window[1] && window[1] == window[2]
+    count += 1
+  }
+  // Fewer than 3 bytes from count on: the rest are all literals
+  if count >= src.len || count + 3 > src.len {
+    return (src.len, src[src.len..])
+  }
+  return (count, src[count..])
+}
+
+// input packed into out: the bytes written, and how it ended.
+func encode(input: []u8, out: []mut u8) -> (written: u32, status: Status) {
+  let src = input
+  let dst = out
+  while src.len > 0 {
+    let (run, after_run) = leading_run(src)
+    if run >= 3 {
+      return (out.len - dst.len, NoRoom) when dst.len < 2
+      dst[0] = (256 - run) as u8          // -run, as the count byte reads
+      dst[1] = src[0] ?? 0
+      dst = dst[2..]
+      src = after_run
+      continue
+    }
+
+    let (count, after) = leading_literals(src)
+    return (out.len - dst.len, NoRoom) when dst.len == 0 || dst.len < count + 1
+    dst[0] = (count - 1) as u8
+    dst[1..count + 1] = src[..count]
+    dst = dst[count + 1..]
+    src = after
+  }
+  return (out.len - dst.len, Whole)
+}
+
+// The bytes that input packed: the bytes written, and how it ended.
+func decode(input: []u8, out: []mut u8) -> (written: u32, status: Status) {
+  let src = input
+  let dst = out
+  while src.len > 0 {
+    let header = src[0]                  // src has a byte: the loop's test
+    let body = src[1..]
+    if header == 128 {
+      src = body                         // the no-op
+    } elif header < 128 {
+      let n = header as u32 + 1
+      return (out.len - dst.len, Truncated) when body.len < n
+      return (out.len - dst.len, NoRoom) when dst.len < n
+      dst[..n] = body[..n]
+      dst = dst[n..]
+      src = body[n..]
+    } else {
+      let n = 256 - (header as u32)
+      return (out.len - dst.len, Truncated) when body.len < 1
+      return (out.len - dst.len, NoRoom) when dst.len < n
+      dst[..n] = body[0]                 // one memory.fill
+      dst = dst[n..]
+      src = body[1..]
+    }
+  }
+  return (out.len - dst.len, Whole)
+}
+
+test "PackBits" {
+  data out = mut [0:u8; 1024]
+  data back = mut [0:u8; 1024]
+
+  // Whether a and b hold the same bytes
+  func eq(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  // Packs input and unpacks it again: both must be whole, and the bytes the same
+  func round_trips(input: []u8) -> bool {
+    let (n, s) = encode(input, out)
+    let (m, t) = decode(out[..n] ?? [], back)
+    return s == Whole && t == Whole && m == input.len && eq(back[..m] ?? [], input)
+  }
+
+  test "the example of the specification decodes" {
+    // The Apple TN1023 example: 21 bytes from 15
+    let (n, s) = decode(x"feaa02 80002a fdaa03 80002a22 f7aa", out)
+    assert s == Whole && n == 21
+    assert eq(out[..n] ?? [], x"aaaa 80002a aaaaaa 80002a22 aaaaaaaaaaaaaaaaaa")
+  }
+
+  test "the no-op count is skipped, and a count of -1 repeats once" {
+    let (n, s) = decode(x"80 80 01 aa 80 ff bb", out)
+    assert s == Whole && n == 3
+    assert (out[0] ?? 0) == 0xaa && (out[1] ?? 0) == 0x80 && (out[2] ?? 0) == 0xbb
+  }
+
+  test "the longest literals and the longest run" {
+    let (n, s) = decode(x"7f 0102030405060708090a0b0c0d0e0f 101112131415161718191a1b1c1d1e1f 202122232425262728292a2b2c2d2e2f 303132333435363738393a3b3c3d3e3f 404142434445464748494a4b4c4d4e4f 505152535455565758595a5b5c5d5e5f 606162636465666768696a6b6c6d6e6f 707172737475767778797a7b7c7d7e7f 80", out)
+    assert s == Whole && n == 128
+    assert (out[0] ?? 0) == 1 && (out[127] ?? 0) == 0x80
+    let (m, t) = decode(x"81 cc", out)
+    assert t == Whole && m == 127
+    assert (out[0] ?? 0) == 0xcc && (out[126] ?? 0) == 0xcc
+  }
+
+  test "runs of three or more are packed, pairs are not" {
+    let (n, s) = encode("aaabbb", out)
+    assert s == Whole && n == 4
+    assert eq(out[..n] ?? [], x"fd61 fd62")
+    let (m, _) = encode("aabbcc", out)
+    assert m == 7
+    assert eq(out[..m] ?? [], x"05 616162 626363")
+    let (k, _) = encode("abccccde", out)
+    assert k == 8
+    assert eq(out[..k] ?? [], x"01 6162 fc 63 01 6465")
+  }
+
+  test "a long run is cut into pieces of 127" {
+    data long = mut [0x61:u8; 300]
+    let (n, s) = encode(long, out)
+    assert s == Whole && n == 6
+    assert eq(out[..n] ?? [], x"8161 8161 d261")    // 127, 127 and 46
+    assert round_trips(long)
+  }
+
+  test "many literals are cut into pieces of 128" {
+    data pairs = mut [0:u8; 200]
+    for i in pairs.len {
+      pairs[i] = if i % 2 == 0 { 'a' } else { 'b' }
+    }
+    let (n, s) = encode(pairs, out)
+    assert s == Whole && n == 202
+    assert (out[0] ?? 0) == 127 && (out[1] ?? 0) == 'a'
+    assert (out[129] ?? 0) == 71 && (out[130] ?? 0) == 'a'
+    assert round_trips(pairs)
+  }
+
+  test "the empty input packs to nothing" {
+    let (n, s) = encode("", out)
+    assert s == Whole && n == 0
+    let (m, t) = decode("", back)
+    assert t == Whole && m == 0
+    assert round_trips("")
+  }
+
+  test "everything round trips" {
+    assert round_trips("a")
+    assert round_trips("ab")
+    assert round_trips("abc")
+    assert round_trips("aaa")
+    assert round_trips("aaaa")
+    assert round_trips(x"00000000 01010101 02020202")
+    assert round_trips("the quick brown fox jumps over the lazy dog")
+    assert round_trips("mississippi")
+    // Every length of run from 1 to 300, in a field of literals
+    data mix = mut [0:u8; 600]
+    for run in 300 {
+      for i in 600 {
+        mix[i] = if i < run { 7 } else { (i * 37) as u8 }
+      }
+      assert round_trips(mix[..run + 300] ?? [])
+    }
+  }
+
+  test "a truncated input ends inside a segment" {
+    let (n, s) = decode(x"05", out)
+    assert s == Truncated && n == 0                 // six literals, none there
+    let (m, t) = decode(x"fd", out)
+    assert t == Truncated && m == 0                 // a repeat, without its byte
+    let (k, u) = decode(x"00 aa 05 bb", out)
+    assert u == Truncated && k == 1                 // one literal, then a short one
+    let (j, v) = decode(x"81 cc 80", out)
+    assert v == Whole && j == 127
+  }
+
+  test "an output too short stops at the segment that does not fit" {
+    let (n, s) = decode(x"00 aa fd bb 00 cc", out[..3] ?? [])
+    assert s == NoRoom && n == 1                    // the repeat of 3 needs three, two are left
+    let (m, t) = decode(x"00 aa 00 bb 00 cc", out[..2] ?? [])
+    assert t == NoRoom && m == 2                    // two single literals fit, the third does not
+    let (k, u) = decode(x"02 010203 01 0405", out[..4] ?? [])
+    assert u == NoRoom && k == 3                    // three literals, then two into one
+    let (j, v) = encode("aaaa", out[..1] ?? [])
+    assert v == NoRoom && j == 0
+    let (h, w) = encode("abcdef", out[..5] ?? [])
+    assert w == NoRoom && h == 0
+    let (g, q) = encode("abcd", out[..5] ?? [])
+    assert q == Whole && g == 5
+  }
+}

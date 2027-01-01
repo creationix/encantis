@@ -1,0 +1,135 @@
+// A body orbiting a fixed star, stepped in time. Units are chosen so that
+// the star's GM is 1: a circular orbit of radius 1 then has speed 1 and a
+// period of 2 pi.
+//
+// Two integrators are here. Euler's moves with the velocity at the start of
+// the step, and its orbit spirals outward as it gains energy each step.
+// Velocity Verlet (leapfrog) moves with the average of the accelerations at
+// both ends; it is symplectic, so the energy wobbles but never drifts, and
+// it conserves angular momentum exactly, up to rounding. The tests show both.
+
+type Vec2 = (x: f64, y: f64)
+type Body = (pos: Vec2, vel: Vec2)
+
+def pi = 3.141592653589793
+
+func add(a: Vec2, b: Vec2) -> Vec2 => Vec2(a.x + b.x, a.y + b.y)
+func sub(a: Vec2, b: Vec2) -> Vec2 => Vec2(a.x - b.x, a.y - b.y)
+func scale(a: Vec2, k: f64) -> Vec2 => Vec2(a.x * k, a.y * k)
+func dot(a: Vec2, b: Vec2) -> f64 => a.x * b.x + a.y * b.y
+func cross(a: Vec2, b: Vec2) -> f64 => a.x * b.y - a.y * b.x
+func length(a: Vec2) -> f64 => sqrt(a.dot(a))
+
+// The star's pull at p: GM / r^2 towards the origin.
+func gravity(p: Vec2) -> Vec2 {
+  let r2 = p.dot(p)
+  return p.scale(-1.0 / (r2 * sqrt(r2)))
+}
+
+func euler(b: Body, dt: f64) -> Body => Body(b.pos.add(b.vel.scale(dt)), b.vel.add(gravity(b.pos).scale(dt)))
+
+func verlet(b: Body, dt: f64) -> Body {
+  let a0 = gravity(b.pos)
+  let pos = b.pos.add(b.vel.scale(dt)).add(a0.scale(dt * dt / 2.0))
+  let a1 = gravity(pos)
+  return Body(pos, b.vel.add(a0.add(a1).scale(dt / 2.0)))
+}
+
+// Kinetic plus potential energy per unit mass: negative for a bound orbit.
+func energy(b: Body) -> f64 => b.vel.dot(b.vel) / 2.0 - 1.0 / b.pos.length()
+
+// Angular momentum per unit mass.
+func momentum(b: Body) -> f64 => b.pos.cross(b.vel)
+
+// The semi-major axis, from the energy: a = -1 / (2E).
+func semi_major(b: Body) -> f64 => -1.0 / (2.0 * b.energy())
+
+// Kepler's third law with GM = 1.
+func period(a: f64) -> f64 => 2.0 * pi * a * sqrt(a)
+
+// A body at distance r on the x axis, moving along y at `speed` times the
+// circular speed there: 1 is a circle, below 1 an ellipse with r its
+// farthest point, above an ellipse with r its nearest.
+func launch(r: f64, speed: f64) -> Body => Body(Vec2(r, 0.0), Vec2(0.0, speed / sqrt(r)))
+
+// Steps until the body has gone once around, counted as crossing the x axis
+// upward, and gives the time taken, and the nearest and farthest distances
+// on the way. Gives up, with a time of 0, after `limit` steps.
+func orbit_once(b: Body, dt: f64, limit: u32) -> (time: f64, nearest: f64, farthest: f64) {
+  nearest = b.pos.length()
+  farthest = nearest
+  for n in limit {
+    let next = verlet(b, dt)
+    let r = next.pos.length()
+    nearest = min(nearest, r)
+    farthest = max(farthest, r)
+    if b.pos.y < 0.0 && next.pos.y >= 0.0 && next.pos.x > 0.0 {
+      // the crossing is between the steps: share out dt by the y values
+      let t = -b.pos.y / (next.pos.y - b.pos.y)
+      time = (n to f64 + t) * dt
+      return
+    }
+    b = next
+  }
+  time = 0.0
+}
+
+func near(a: f64, b: f64, tolerance: f64) -> bool => abs(a - b) <= tolerance
+
+test "orbit" {
+  test "a circular orbit keeps its radius and its period" {
+    let b = launch(1.0, 1.0)
+    let (time:, nearest:, farthest:) = orbit_once(b, 0.001, 10000)
+    assert near(time, 2.0 * pi, 1.0e-4)
+    assert near(nearest, 1.0, 1.0e-6)
+    assert near(farthest, 1.0, 1.0e-6)
+  }
+
+  test "an ellipse's period is Kepler's" {
+    let b = launch(2.0, 0.8)
+    let a = b.semi_major()
+    assert a < 2.0
+    let (time:, nearest:, farthest:) = orbit_once(b, 0.001, 100000)
+    assert near(time, period(a), 1.0e-3)
+    assert near(farthest, 2.0, 1.0e-6)
+    // the two distances average to the semi-major axis
+    assert near((nearest + farthest) / 2.0, a, 1.0e-4)
+  }
+
+  test "verlet holds the energy where euler lets it climb" {
+    let v = launch(1.0, 1.1)
+    let e = v.energy()
+    let h = v.momentum()
+    let worst = 0.0
+    for _ in 100000 {
+      v = verlet(v, 0.01)
+      worst = max(worst, abs(v.energy() - e))
+    }
+    assert worst < 1.0e-3
+    assert near(v.momentum(), h, 1.0e-10)
+
+    let u = launch(1.0, 1.1)
+    for _ in 100000 {
+      u = euler(u, 0.01)
+    }
+    assert u.energy() > e + 0.1
+    assert u.pos.length() > 2.0
+  }
+
+  test "escape speed gives no orbit" {
+    // sqrt 2 times the circular speed has energy 0: the body never returns
+    let b = launch(1.0, 1.4143)
+    assert b.energy() > 0.0
+    let (time:) = orbit_once(b, 0.01, 20000)
+    assert time == 0.0
+  }
+
+  test "the arithmetic of vectors" {
+    let a = Vec2(3.0, 4.0)
+    assert a.length() == 5.0
+    assert a.sub(a).length() == 0.0
+    assert a.cross(Vec2(1.0, 0.0)) == -4.0
+    let g = gravity(Vec2(2.0, 0.0))
+    assert g.x == -0.25 && g.y == 0.0
+  }
+}

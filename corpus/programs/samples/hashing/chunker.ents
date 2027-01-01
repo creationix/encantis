@@ -1,0 +1,166 @@
+// Content-defined chunking with a buzhash: cutting a stream of bytes into
+// chunks where its content says, not at fixed offsets, as backup and sync
+// tools do to store each chunk once.
+//
+// With fixed offsets, one byte inserted near the start moves every chunk
+// after it, and none of them is found again. Here a chunk ends where the
+// hash of the last 32 bytes has its low bits all zero, so the cuts move with
+// the content: after an insertion they fall again where they fell, and only
+// the chunks around it change.
+//
+// The hash is a buzhash, a cyclic polynomial: each byte has a random 32-bit
+// word, and the hash of a window is the xor of its bytes' words, each
+// rotated by how far from the end it is. Moving the window on is a rotation
+// and two xors, whatever its length.
+
+export memory
+
+def window = 32
+def min_chunk = 256
+def max_chunk = 4096
+
+// A cut where the hash's low 10 bits are zero: once in 1024 bytes, past the
+// minimum
+def mask = 1023:u32
+
+// The random word of each byte, made once by init
+data words = mut [0:u32; 256]
+
+// Fills the table with SplitMix64's outputs from a fixed seed: the chunks
+// of a stream are the same wherever it is chunked
+export func init() {
+  let state: u64 = 0
+  for &w in words {
+    state += 0x9e3779b97f4a7c15
+    let z = state
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+    w.* = (z ^ (z >> 31)) to u32
+  }
+}
+
+// The buzhash of the bytes of s, as the rolling hash has it once they have
+// all entered the window
+export func buzhash(s: []u8) -> (h: u32) {
+  h = 0
+  for b in s {
+    h = (h <<< 1) ^ words[b]
+  }
+}
+
+// The length of the chunk at the start of bytes: up to a cut, or the
+// maximum, or all of them where fewer are left
+export func next_cut(bytes: []u8) -> u32 {
+  let n = min(bytes.len, max_chunk)
+  return n when n <= min_chunk
+
+  // The hash of the 32 bytes before the minimum, then rolled on: each byte
+  // that enters rotates the rest one place, and the one that leaves, rotated
+  // 32 places by now, back where it started, is xored out
+  let p = bytes.ptr
+  let h: u32 = 0
+  for i in window {
+    h = (h <<< 1) ^ words[p[min_chunk - window + i]]
+  }
+  let i: u32 = min_chunk
+  loop {
+    return i when h & mask == 0
+    return n when i == n
+    h = (h <<< 1) ^ words[p[i - window]] ^ words[p[i]]
+    i += 1
+  }
+}
+
+// Writes where each chunk of bytes ends to ends, up to its length, and
+// returns how many chunks there are
+export func chunk(bytes: []u8, ends: []mut u32) -> (count: u32) {
+  count = 0
+  let at: u32 = 0
+  while at < bytes.len {
+    at += next_cut(bytes[at..] ?? [])
+    if let slot = &ends[count] { slot.* = at }
+    count += 1
+  }
+}
+
+test "chunker" {
+  // 64 KiB of pseudo-random bytes, and the same after 7 bytes inserted
+  def size = 65536
+  data original = mut [0:u8; size]
+  data edited = mut [0:u8; size + 7]
+  data ends_a = mut [0:u32; 256]
+  data ends_b = mut [0:u32; 256]
+
+  // Readies the table and fills both
+  func fill() {
+    init()
+    let x: u32 = 0x12345678
+    for &b in original {
+      x ^= x << 13
+      x ^= x >> 17
+      x ^= x << 5
+      b.* = (x >> 24) to u8
+    }
+    edited[..7] = "INSERT!"
+    edited[7..] = original
+  }
+
+  test "the rolled hash is the hash of the window" {
+    fill()
+    let p = original as [*]u8
+    let h = buzhash(original[..window])
+    for k in 1000 {
+      h = (h <<< 1) ^ words[p[k]] ^ words[p[k + window]]
+      assert h == buzhash(original[k + 1..k + 1 + window] ?? [])
+    }
+  }
+
+  test "chunks cover the bytes, within the sizes allowed" {
+    fill()
+    let n = chunk(original, ends_a)
+    assert n > 16 && n <= ends_a.len
+    let start: u32 = 0
+    for i in n {
+      let end = ends_a[i] ?? 0
+      let length = end - start
+      assert length <= max_chunk
+      assert length >= min_chunk || end == size
+      start = end
+    }
+    assert start == size
+  }
+
+  test "chunks average near a kilobyte" {
+    fill()
+    let n = chunk(original, ends_a)
+    let average = size / n
+    assert average > 256 + 512 && average < 256 + 2048
+  }
+
+  test "a short input is one chunk" {
+    fill()
+    assert next_cut("") == 0
+    assert next_cut("short") == 5
+    assert next_cut(original[..min_chunk]) == min_chunk
+  }
+
+  test "after an insertion the cuts fall where they fell" {
+    fill()
+    let na = chunk(original, ends_a)
+    let nb = chunk(edited, ends_b)
+    // Every cut of the original past the first few is a cut of the edited
+    // bytes, 7 later
+    let kept: u32 = 0
+    for i in na {
+      let end = ends_a[i] ?? 0
+      for j in nb {
+        if (ends_b[j] ?? 0) == end + 7 {
+          kept += 1
+          break
+        }
+      }
+    }
+    assert kept + 2 >= na
+    assert nb <= na + 2 && nb + 2 >= na
+  }
+}

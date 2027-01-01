@@ -1,0 +1,120 @@
+// Hexadecimal: bytes to text two digits apiece, and text back to bytes.
+//
+// Decoding accepts either case and says where it went wrong, so a caller
+// parsing a config file or a hash on the command line can point at the
+// offending character rather than just say "bad hex".
+
+export memory
+
+data lower_digits = "0123456789abcdef"
+data upper_digits = "0123456789ABCDEF"
+
+// What nibble gives for a byte that is no hex digit
+def not_digit = 16
+
+// The value of a hex digit, or not_digit for any other byte.
+func nibble(c: u8) -> u8 {
+  if c >= '0' && c <= '9' { return c - '0' }
+  if c >= 'a' && c <= 'f' { return c - 'a' + 10 }
+  if c >= 'A' && c <= 'F' { return c - 'A' + 10 }
+  return not_digit
+}
+
+// Writes the two digits of each byte of input into output, which must hold
+// exactly twice as many bytes.
+export func encode(input: []u8, output: []mut u8, upper: bool) {
+  assert output.len == input.len * 2
+  let digits = if upper { upper_digits } else { lower_digits }
+  let out = output.ptr
+  for i, b in input {
+    out[2 * i] = digits[b >> 4]
+    out[2 * i + 1] = digits[b & 15]
+  }
+}
+
+enum Decoded {
+  Ok(len: u32)
+  OddLength
+  BadDigit(at: u32)
+  TooShort
+}
+
+// Decodes the digits of input into output. Nothing past the first bad digit
+// is written.
+export func decode(input: []u8, output: []mut u8) -> Decoded {
+  return OddLength when input.len % 2 != 0
+  let n = input.len / 2
+  return TooShort when n > output.len
+  let src = input.ptr
+  let dst = output.ptr
+  for i in n {
+    let hi = nibble(src[2 * i])
+    return BadDigit(2 * i) when hi == not_digit
+    let lo = nibble(src[2 * i + 1])
+    return BadDigit(2 * i + 1) when lo == not_digit
+    dst[i] = hi << 4 | lo
+  }
+  return Ok(n)
+}
+
+test "hex" {
+  data text = mut [0:u8; 64]
+  data bytes = mut [0:u8; 32]
+
+  func eq(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  // The length decoded, or 0xffffffff for any failure
+  func decoded_len(r: Decoded) -> u32 => if let Ok(len) = r { len } else { 0xffffffff }
+
+  // Where the first bad digit was, or 0xffffffff when none was found
+  func bad_at(r: Decoded) -> u32 => if let BadDigit(at) = r { at } else { 0xffffffff }
+
+  test "encodes in either case" {
+    encode(x"00 7f 80 ff", text[..8], false)
+    assert eq(text[..8], "007f80ff")
+    encode(x"de ad be ef", text[..8], true)
+    assert eq(text[..8], "DEADBEEF")
+    encode("", text[..0], false)
+  }
+
+  test "decodes what it encodes" {
+    encode("Encantis", text[..16], false)
+    assert eq(text[..16], "456e63616e746973")
+    assert decoded_len(decode(text[..16], bytes)) == 8
+    assert eq(bytes[..8], "Encantis")
+  }
+
+  test "mixed case decodes" {
+    assert decoded_len(decode("aBcD", bytes)) == 2
+    assert bytes[0] == 0xab && bytes[1] == 0xcd
+  }
+
+  test "every byte value survives the round trip" {
+    data all = mut [0:u8; 256]
+    data digits = mut [0:u8; 512]
+    data back = mut [0:u8; 256]
+    for i in 256 { all[i] = i as u8 }
+    encode(all, digits, true)
+    assert decoded_len(decode(digits, back)) == 256
+    assert eq(all, back)
+  }
+
+  test "errors say what and where" {
+    assert if let OddLength = decode("abc", bytes) { true } else { false }
+    assert bad_at(decode("12g4", bytes)) == 2
+    assert bad_at(decode("0:", bytes)) == 1
+    assert bad_at(decode("/0", bytes)) == 0       // '/' is just below '0'
+    assert bad_at(decode("G0", bytes)) == 0       // 'G' is just past 'F'
+    assert if let TooShort = decode("123456", bytes[..2]) { true } else { false }
+  }
+
+  test "nothing decodes to nothing" {
+    assert decoded_len(decode("", bytes[..0])) == 0
+  }
+}

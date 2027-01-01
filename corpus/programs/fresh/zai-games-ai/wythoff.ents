@@ -1,0 +1,165 @@
+// Wythoff's game: two heaps, and a move takes any number of stones from one
+// heap, or the same number from both. The player to move loses exactly on
+// the cold positions, the pairs (a k, b k) with b k = a k + k, where a k is
+// the least number that is in no earlier pair. So the a's and the b's share
+// no number and leave none out: each number is an a once or a b once, never
+// both, which is Beatty's theorem, as the pairs are also the floors of
+// k * phi and k * phi * phi, phi the golden ratio.
+//
+// From any other position one move reaches a cold pair: with x below y,
+// x is either an a or a b. If x = a k and y is above b k, bring y down to
+// b k; if x = a k and y is below b k, take the same number from both heaps
+// and land on the pair whose index is y - x; if x = b k, bring y down to
+// a k. The tests check that every position of two small heaps is cold or
+// has such a move, and that no move from a cold one lands on another.
+
+enum Move { None, First(left: u32), Second(left: u32), Both(take: u32) }
+
+def pairs = 64
+// Room to mark every number of the first pairs: the largest is b 63, 164.
+def room = 192
+
+data a = mut [0:u8; pairs]
+data b = mut [0:u8; pairs]
+data seen = mut [false; room]
+
+// The first pairs, by the least-number rule.
+func generate() {
+  seen[..] = false
+  for k in pairs {
+    let least: u8 = 0
+    while seen[least] ?? false {
+      least += 1
+    }
+    let m = least as u32
+    assert m < room && m + k < room             // the next pair's numbers can be marked
+    a[k] = least
+    b[k] = least + k as u8
+    seen[m] = true
+    seen[m + k] = true
+  }
+}
+
+// Whether x is an a, and which one: its index, or -1.
+func a_index(x: u32) -> i32 {
+  for k in pairs {
+    return k to i32 when a[k] == x
+  }
+  return -1
+}
+
+func b_index(x: u32) -> i32 {
+  for k in pairs {
+    return k to i32 when b[k] == x
+  }
+  return -1
+}
+
+// Whether the player to move loses from two heaps.
+func cold(x: u32, y: u32) -> bool {
+  let (lo, hi) = (min(x, y), max(x, y))
+  let k = hi - lo
+  return k < pairs && (a[k] ?? 255) == lo
+}
+
+// A move to a cold position, or None from one.
+func winning_move(x: u32, y: u32) -> Move {
+  return None when cold(x, y)
+  return Both(x) when x == y                   // the whole of both heaps
+  let swapped = x > y
+  let lo = min(x, y)
+  let hi = max(x, y)
+  assert hi < 2 * pairs
+  // The move on the larger heap, whichever heap that is.
+  func lower(left: u32) -> Move => if swapped { First(left) } else { Second(left) }
+  let as_a = a_index(lo)
+  if as_a >= 0 {
+    let k = as_a as u32
+    let bk = b[k] ?? 0
+    return lower(bk) when hi > bk
+    return Both(lo - (a[hi - lo] ?? 0))       // the pair with the gap hi - lo
+  }
+  return lower(a[b_index(lo) as u32#pairs])   // lo is a b: the larger heap goes to its a
+}
+
+export func cold_position(x: u32, y: u32) -> bool => cold(x, y)
+
+// The move as one number: the heap in the high half, 1 or 2 or 3 for the
+// first, the second or both, and what to leave or take in the low half.
+export func move_in(x: u32, y: u32) -> u64 {
+  let m = winning_move(x, y)
+  return if let First(left) = m {
+    (1:u64) << 32 | left
+  } elif let Second(left) = m {
+    (2:u64) << 32 | left
+  } elif let Both(take) = m {
+    (3:u64) << 32 | take
+  } else {
+    0xFFFFFFFFFFFFFFFF
+  }
+}
+
+test "the pairs are Wythoff's" {
+  generate()
+  let known_a: *[20]u8 = &[0, 1, 3, 4, 6, 8, 9, 11, 12, 14, 16, 17, 19, 21, 22, 24, 25, 27, 29, 30]
+  let known_b: *[20]u8 = &[0, 2, 5, 7, 10, 13, 15, 18, 20, 23, 26, 28, 31, 34, 36, 39, 41, 44, 47, 49]
+  for k in 20 {
+    assert a[k] == known_a[k] && b[k] == known_b[k]
+  }
+  // The floors of k * phi, with phi to nine places, and of k * phi * phi.
+  for k in pairs {
+    let k64 = k as u64
+    assert (k64 * 1618033988) / 1000000000 == a[k]
+    assert (k64 * 2618033988) / 1000000000 == b[k]
+  }
+  // Apart from the 0 they share, no number is both an a and a b.
+  for j in pairs - 1 {
+    let k = j + 1
+    assert a_index(b[k]) == -1 && b_index(a[k]) == -1
+  }
+  assert a_index(1) == 1 && b_index(1) == -1 && a_index(2) == -1 && b_index(2) == 1
+}
+
+test "every position is cold, or one move from a cold one" {
+  generate()
+  assert cold(0, 0) && cold(1, 2) && cold(2, 1) && cold(3, 5) && cold(4, 7) && cold(14, 23)
+  assert !cold(0, 1) && !cold(1, 1) && !cold(2, 2) && !cold(1, 3) && !cold(5, 5) && !cold(3, 4)
+  // The moves out of a few positions.
+  assert if let Both(take) = winning_move(1, 1) { take == 1 } else { false }
+  assert if let Second(left) = winning_move(1, 3) { left == 2 } else { false }   // x = a 1: y goes down to b 1
+  assert if let Both(take) = winning_move(4, 6) { take == 1 } else { false }    // to the pair (3, 5)
+  assert if let Second(left) = winning_move(2, 3) { left == 1 } else { false }   // 2 is b 1: y goes down to a 1
+  assert if let First(left) = winning_move(1, 0) { left == 0 } else { false }
+  assert move_in(1, 3) == (2:u64 << 32) | 2 && move_in(3, 5) == 0xFFFFFFFFFFFFFFFF
+  assert move_in(4, 6) == (3:u64 << 32) | 1
+  // Every position of heaps up to 39: cold, or with a move that lands on a
+  // cold one and is a legal move. And no move from a cold one does.
+  for x in 40 {
+    for y in 40 {
+      let m = winning_move(x, y)
+      if cold(x, y) {
+        assert if let None = m { true } else { false }
+        for left in x {
+          assert !cold(left, y)                        // taking from the first heap
+        }
+        for less in y {
+          assert !cold(x, less)                        // or from the second
+        }
+        if x + y > 0 {
+          assert !cold(x, 0)                           // and all of the second
+        }
+        for d in min(x, y) {
+          assert !cold(x - d - 1, y - d - 1)           // taking from both
+        }
+      } elif let None = m {
+        assert false
+      } elif let First(left) = m {
+        assert left < x && cold(left, y)
+      } elif let Second(left) = m {
+        assert left < y && cold(x, left)
+      } elif let Both(take) = m {
+        assert take > 0 && take <= min(x, y) && cold(x - take, y - take)
+      }
+    }
+  }
+}

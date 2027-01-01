@@ -1,0 +1,199 @@
+// Tone tools built on an image's histogram: equalization, a contrast
+// stretch that ignores outliers, and Otsu's threshold for turning a scan
+// into black and white.
+//
+// Each tool works out a lookup table, one output grey for each of the 256
+// input greys, and `apply` puts it on the image: a pixel is a u8, so the
+// table needs no bounds check. Images here are flat runs of 8-bit pixels;
+// rows don't matter to any of this.
+
+type Histogram = [256]u32
+type Lut = [256]u8
+
+export func histogram(pixels: []u8, h: *mut Histogram) {
+  h[..] = 0
+  for p in pixels { h[p] += 1 }
+}
+
+export func apply(pixels: []mut u8, lut: *Lut) {
+  for &p in pixels { p.* = lut[p.*] }
+}
+
+// Equalization: each grey goes to the share of pixels at or below it, so
+// that the output's histogram is as flat as the input's allows. The darkest
+// grey present becomes 0 and the lightest 255. An image of one grey keeps
+// it: there is nothing to spread.
+export func equalize(h: *Histogram, lut: *mut Lut) {
+  let total: u32 = 0
+  for c in h { total += c }
+  let first: u32 = 0         // the pixels of the darkest grey present
+  for c in h {
+    if c != 0 {
+      first = c
+      break
+    }
+  }
+  let below: u32 = 0
+  for v, c in h {
+    below += c
+    lut[v] = if total == first {
+      v as u8
+    } else {
+      // greys darker than any present have `below` 0, and go to 0 too; u64,
+      // as a large image's count times 255 passes 2^32
+      (((below - min(below, first)) as u64 * 255 + (total - first) / 2) / (total - first)) to u8
+    }
+  }
+}
+
+// The grey below which `count` pixels lie, counting from the dark end.
+func from_dark(h: *Histogram, count: u32) -> u8 {
+  let seen: u32 = 0
+  for v, c in h {
+    seen += c
+    return v as u8 when seen > count
+  }
+  return 255
+}
+
+func from_light(h: *Histogram, count: u32) -> u8 {
+  let seen: u32 = 0
+  for k in 256 {
+    let v = 255 - k
+    seen += h[v]
+    return v as u8 when seen > count
+  }
+  return 0
+}
+
+// Auto levels: the greys that `clip` pixels in every 1000 lie beyond, at
+// each end, become black and white, and those between are spread evenly.
+// Clipping a few outliers stops one dead pixel from deciding the contrast.
+export func stretch(h: *Histogram, lut: *mut Lut, clip: u32) {
+  let total: u32 = 0
+  for c in h { total += c }
+  let cut = (total as u64 * clip / 1000) to u32
+  let lo = from_dark(h, cut) as u32
+  let hi = from_light(h, cut) as u32
+  for v, &out in lut {
+    out.* = if hi <= lo {
+      v as u8
+    } elif v <= lo {
+      0
+    } elif v >= hi {
+      255
+    } else {
+      (((v - lo) * 255 + (hi - lo) / 2) / (hi - lo)) as u8
+    }
+  }
+}
+
+// Otsu's method: the threshold that splits the greys into two classes as
+// far apart as can be, the one where w0 · w1 · (m0 - m1)² is largest (each
+// class's share of pixels, and its mean). Pixels above it are the light
+// class. Gives 0 for an image of one grey.
+export func otsu(h: *Histogram) -> (threshold: u8) {
+  let total: f64 = 0.0
+  let sum: f64 = 0.0
+  for v, c in h {
+    total += c to f64
+    sum += v to f64 * c to f64
+  }
+  threshold = 0
+  let best: f64 = 0.0
+  let w0: f64 = 0.0
+  let sum0: f64 = 0.0
+  for v, c in h {
+    w0 += c to f64
+    sum0 += v to f64 * c to f64
+    let w1 = total - w0
+    continue when w0 == 0.0
+    break when w1 == 0.0
+    let d = sum0 / w0 - (sum - sum0) / w1
+    let between = w0 * w1 * d * d
+    if between > best {
+      best = between
+      threshold = v as u8
+    }
+  }
+}
+
+test "histogram tools" {
+  data img = mut [0:u8; 400]
+  data h = mut [0:u32; 256]
+  data lut = mut [0:u8; 256]
+
+  test "counting" {
+    img[..] = 7
+    img[0..10] = 200
+    histogram(img, h)
+    assert h[7] == 390 && h[200] == 10 && h[0] == 0
+  }
+
+  test "equalizing spreads a narrow range over all of it" {
+    for i, &p in img { p.* = (100 + i % 20) as u8 }     // 100 to 119, 20 each
+    histogram(img, h)
+    equalize(h, lut)
+    assert lut[100] == 0 && lut[119] == 255
+    for k in 19 {
+      assert lut[100 + k] < lut[101 + k]
+    }
+    apply(img, lut)
+    histogram(img, h)
+    // still twenty greys, twenty pixels each, now evenly spaced
+    assert h[0] == 20 && h[255] == 20
+    assert h[134] == 20     // 10 of 19 steps
+  }
+
+  test "equalizing a single grey keeps it" {
+    img[..] = 90
+    histogram(img, h)
+    equalize(h, lut)
+    assert lut[90] == 90
+  }
+
+  test "stretching maps the range to black and white" {
+    for i, &p in img { p.* = (50 + i % 51) as u8 }      // 50 to 100
+    histogram(img, h)
+    stretch(h, lut, 0)
+    assert lut[50] == 0 && lut[100] == 255 && lut[75] == 128
+    assert lut[10] == 0 && lut[200] == 255
+  }
+
+  test "stretching ignores the outliers it's told to" {
+    for i, &p in img { p.* = (80 + i % 41) as u8 }      // 80 to 120
+    img[0] = 0
+    img[1] = 255
+    histogram(img, h)
+    stretch(h, lut, 0)
+    assert lut[80] > 70                                 // the outliers set the range
+    stretch(h, lut, 5)                                  // two pixels of 400 are below 0.5%
+    assert lut[80] == 0 && lut[120] == 255
+  }
+
+  test "a flat image isn't stretched" {
+    img[..] = 33
+    histogram(img, h)
+    stretch(h, lut, 10)
+    assert lut[33] == 33 && lut[200] == 200
+  }
+
+  test "otsu splits two groups between them" {
+    for i, &p in img {
+      p.* = if i < 250 { (40 + i % 21) as u8 } else { (180 + i % 31) as u8 }
+    }
+    histogram(img, h)
+    let t = otsu(h)
+    assert t >= 60 && t < 180
+    img[..] = 128
+    histogram(img, h)
+    assert otsu(h) == 0
+  }
+
+  test "otsu on two greys puts the threshold at the darker" {
+    img[..] = 30
+    img[200..] = 220
+    histogram(img, h)
+    assert otsu(h) == 30
+  }
+}

@@ -1,0 +1,195 @@
+// Longest common subsequence, and the diff it gives.
+//
+// table[i][j] is the length of the longest common subsequence of a[..i] and
+// b[..j]. Walking the full table back from [a.len][b.len] reads off a longest
+// subsequence, and with it the smallest set of deletions from a and
+// insertions of b that turn a into b. That walk is what diff does, on lines
+// where this does it on bytes.
+//
+// Both inputs are at most `most` bytes long, so the whole table fits.
+
+def most = 64
+
+// A position in a or b, from 0 to most.
+type Pos = u32#(most + 1)
+
+data table = mut [[0:u16; most + 1]; most + 1]
+
+// Fills table for a and b, and gives the length of their longest common
+// subsequence, and their lengths, which it has checked are at most `most`.
+func fill(a: []u8, b: []u8) -> (common: u32, a_len: Pos, b_len: Pos) {
+  let n = a.len
+  let m = b.len
+  assert n <= most && m <= most
+  for j in m + 1 { table[0][j] = 0 }
+  for i in n {
+    let x = a[i]
+    table[i + 1][0] = 0
+    for j in m {
+      table[i + 1][j + 1] = if x == b[j] {
+        table[i][j] + 1
+      } else {
+        max(table[i][j + 1], table[i + 1][j])
+      }
+    }
+  }
+  return (table[n][m], n, m)
+}
+
+// The length of the longest common subsequence of a and b.
+export func lcs_length(a: []u8, b: []u8) -> u32 => fill(a, b).common
+
+// A longest common subsequence of a and b, written to out, which must have
+// room for it; gives the part of out it filled.
+export func lcs(a: []u8, b: []u8, out: []mut u8) -> []u8 {
+  let (length, n, m) = fill(a, b)
+  let kept = out[..length] ?? []
+  assert kept.len == length
+  let (i, j):(Pos, Pos) = (n, m)
+  let k = length
+  while i > 0 && j > 0 {
+    let x = a[i - 1] ?? 0
+    if x == (b[j - 1] ?? 0) {
+      k -= 1
+      if let slot = &kept[k] { slot.* = x }
+      i -= 1
+      j -= 1
+    } elif table[i - 1][j] >= table[i][j - 1] {
+      i -= 1
+    } else {
+      j -= 1
+    }
+  }
+  return kept
+}
+
+enum Step {
+  Keep(u8)
+  Delete(u8)       // a byte of a that b hasn't
+  Insert(u8)       // a byte of b that a hasn't
+}
+
+data script = mut [Keep(0); 2 * most]
+
+// The steps that turn a into b, into script: as few deletions and
+// insertions as there can be, a deletion before an insertion where either
+// would do. Gives how many steps there are. Each byte of a is kept or
+// deleted, and each of b kept or inserted, so there are a.len + b.len less
+// the common length, and the walk back writes them from the last.
+export func diff(a: []u8, b: []u8) -> (steps: u32) {
+  let (common, n, m) = fill(a, b)
+  steps = n + m - common
+  let k = steps
+  func put(s: Step) {
+    k -= 1
+    if let slot = &script[k] { slot.* = s }
+  }
+  let (i, j):(Pos, Pos) = (n, m)
+  while i > 0 || j > 0 {
+    let x = a[i - 1] ?? 0
+    let y = b[j - 1] ?? 0
+    if i > 0 && j > 0 && x == y {
+      put(Keep(x))
+      i -= 1
+      j -= 1
+    } elif j > 0 && (i == 0 || table[i][j - 1] >= table[i - 1][j]) {
+      put(Insert(y))
+      j -= 1
+    } elif i > 0 {
+      put(Delete(x))
+      i -= 1
+    }
+  }
+}
+
+// How a step is shown in a unified diff: a space, - or +, then its byte.
+func show(s: Step) -> (mark: u8, byte: u8) => if let Keep(c) = s {
+  (' ', c)
+} elif let Delete(c) = s {
+  ('-', c)
+} elif let Insert(c) = s {
+  ('+', c)
+}
+
+// The first `steps` steps of script as a unified diff shows them, into out.
+// Gives the part of out it filled.
+export func render(steps: u32, out: []mut u8) -> []u8 {
+  let k: u32 = 0
+  for i in min(steps, 2 * most) {
+    let (mark:, byte:) = show(script[i])
+    if let slot = &out[k] { slot.* = mark }
+    if let slot = &out[k + 1] { slot.* = byte }
+    k += 2
+  }
+  return out[..k] ?? out
+}
+
+// For longest_common_substring: the runs ending at each byte of b, for this
+// byte of a and the one before.
+data previous = mut [0:u16; most + 1]
+data current = mut [0:u16; most + 1]
+
+// The longest run of bytes that a and b both hold, as a slice of a: the
+// substring, not the subsequence. The first of equally long runs wins.
+export func longest_common_substring(a: []u8, b: []u8) -> []u8 {
+  let m = b.len
+  assert m <= most
+  let (best, best_end) = (0:u32, 0:u32)
+  previous[..] = 0
+  current[0] = 0
+  for i, x in a {
+    for j in m {
+      let run: u16 = if x == b[j] { previous[j] + 1 } else { 0 }
+      current[j + 1] = run
+      if run > best { (best, best_end) = (run, i + 1) }
+    }
+    previous[..] = current
+  }
+  return a[best_end - best..best_end] ?? ""
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  let other = b[..a.len]
+  for i, c in a {
+    return false when c != other[i]
+  }
+  return true
+}
+
+test "lengths" {
+  assert lcs_length("ABCBDAB", "BDCABA") == 4
+  assert lcs_length("AGGTAB", "GXTXAYB") == 4
+  assert lcs_length("abc", "abc") == 3
+  assert lcs_length("abc", "def") == 0
+  assert lcs_length("", "abc") == 0
+  assert lcs_length("abc", "") == 0
+}
+
+test "a longest common subsequence" {
+  data out = mut [0:u8; most]
+  assert same(lcs("AGGTAB", "GXTXAYB", out), "GTAB")
+  assert same(lcs("kitten", "sitting", out), "ittn")
+  assert same(lcs("abc", "xyz", out), "")
+  assert lcs("ABCBDAB", "BDCABA", out).len == 4
+}
+
+test "a diff" {
+  data out = mut [0:u8; 4 * most]
+  let steps = diff("abcd", "acbd")
+  assert steps == 5
+  assert same(render(steps, out), " a-b c+b d")
+  assert same(render(diff("", "xy"), out), "+x+y")
+  assert same(render(diff("xy", ""), out), "-x-y")
+  assert same(render(diff("same", "same"), out), " s a m e")
+  assert same(render(diff("cat", "cut"), out), " c-a+u t")
+  assert diff("", "") == 0
+}
+
+test "the longest common substring" {
+  assert same(longest_common_substring("xabcdy", "zzabcdzz"), "abcd")
+  assert same(longest_common_substring("GeeksforGeeks", "GeeksQuiz"), "Geeks")
+  assert same(longest_common_substring("abc", "xyz"), "")
+  assert same(longest_common_substring("", "abc"), "")
+  assert same(longest_common_substring("aaa", "aa"), "aa")
+}

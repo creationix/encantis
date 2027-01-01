@@ -1,0 +1,79 @@
+// Append SLIP packets to a shared transmit buffer. Each view has its own
+// byte limit but they all publish through the same length cell.
+def end = 0xc0
+def esc = 0xdb
+def esc_end = 0xdc
+def esc_esc = 0xdd
+
+export type Writer = (buf: []mut u8, used: *mut u32)
+
+export func written(w: Writer) -> []u8 {
+  let n = w.used.*
+  assert n <= w.buf.len
+  return w.buf[..n]
+}
+
+func put(w: Writer, b: u8) -> bool {
+  let i = w.used.*
+  let buf = w.buf
+  return false when i >= buf.len
+  buf[i] = b
+  w.used.* = i + 1
+  return true
+}
+
+func publish(cell: *mut u32, n: u32) { cell.* = n }
+
+// Call with a payload outside the unwritten tail. On failure that tail
+// may hold scratch bytes, but the next packet starts at the same mark.
+// defer reads committed at exit, after the terminator has had its turn.
+export func packet(w: Writer, bytes: []u8) -> bool {
+  let committed = w.used.*
+  defer publish(w.used, committed)
+  for b in bytes {
+    if b == end || b == esc {
+      return false when !w.put(esc)
+      return false when !w.put(if b == end { esc_end } else { esc_esc })
+    } else {
+      return false when !w.put(b)
+    }
+  }
+  return false when !w.put(end)
+  committed = w.used.*
+  return true
+}
+
+test "an exact fit with both escapes and a leading zero" {
+  data out = mut [0:u8; 6]
+  data used = mut 0:u32
+  let w = Writer(out, used)
+  assert w.packet(&[0, end, esc])
+  assert w.written().len == 6
+  assert out[0] == 0 && out[1] == esc && out[2] == esc_end
+  assert out[3] == esc && out[4] == esc_esc && out[5] == end
+  assert !w.packet("")
+  assert used.* == 6
+}
+
+test "retry after a split escape or a missing terminator" {
+  data buf = mut [0:u8; 5]
+  data cursor = mut 0:u32
+  let full = Writer(buf, cursor)
+  let short = Writer(buf[..3], cursor)
+  assert short.packet("a")
+  assert !short.packet(&[esc])
+  assert full.written().len == 2
+  assert !full.packet("abc")
+  assert short.written().len == 2
+  assert full.packet(&[end])
+  assert buf[0] == 'a' && buf[1] == end
+  assert buf[2] == esc && buf[3] == esc_end && buf[4] == end
+}
+
+test "empty packets need one byte" {
+  data room = mut [0:u8]
+  data length = mut 0:u32
+  assert !Writer(room[..0], length).packet("")
+  assert Writer(room, length).packet("")
+  assert room[0] == end && length.* == 1
+}

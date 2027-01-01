@@ -1,0 +1,237 @@
+// Canonical Huffman codes, as deflate (RFC 1951 §3.2.2) defines them: a
+// code is given by its lengths alone. Shorter codes come first, and codes
+// of one length are consecutive in the order of their symbols, so a
+// decoder rebuilds the whole code from one length per symbol, which is all
+// a compressed stream needs to carry.
+//
+// The decoder is the counting decoder of Mark Adler's puff.c: for each
+// length it knows how many codes there are and where they start, and it
+// reads one bit at a time until the code read so far falls among those of
+// its length. No tree is built, and the tables are 16 counts and a list of
+// symbols.
+
+export memory
+
+def max_bits = 15
+def max_symbols = 288
+
+// A code ready to decode: how many codes of each length (count[0] unused),
+// and the symbols in code order
+type Decoder = (count: *mut [16]u16, symbol: *mut [max_symbols]u16)
+
+enum Built {
+  // Every bit string starts a code: what deflate requires
+  Complete
+  // Some bit strings start none; allowed for a code of one symbol
+  Incomplete
+  // More codes than bit strings: no code has these lengths
+  Oversubscribed
+}
+
+// Scratch tables for build and assign, one entry per length: memory a
+// function writes is declared at the top of the module
+data offsets = mut [0:u16; 16]
+data length_count = mut [0:u16; 16]
+data next_code = mut [0:u16; 16]
+
+// Fills d from the code lengths of the symbols, 0 for a symbol not used.
+export func build(d: *mut Decoder, lengths: []u8#16) -> Built {
+  assert lengths.len <= max_symbols
+  d.count[..] = 0
+  for len in lengths {
+    d.count[len] += 1
+  }
+  // Each length doubles the bit strings left; its codes use some of them
+  let left: i32 = 1
+  for len in max_bits {
+    left = left * 2 - d.count[len + 1]
+    return Oversubscribed when left < 0
+  }
+  // Where each length's symbols start in the list
+  offsets[1] = 0
+  for len in max_bits - 1 {
+    offsets[len + 2] = offsets[len + 1] + d.count[len + 1]
+  }
+  for s, len in lengths {
+    continue when len == 0
+    if let at = &d.symbol[offsets[len]] {
+      at.* = s as u16
+    }
+    offsets[len] += 1
+  }
+  return if left > 0 { Incomplete } else { Complete }
+}
+
+// The canonical code of each symbol, as RFC 1951 gives the steps: count
+// the codes of each length, find the first code of each length, then hand
+// out codes in symbol order.
+export func assign(lengths: []u8#16, codes: []mut u16) {
+  assert codes.len == lengths.len
+  length_count[..] = 0
+  for len in lengths {
+    length_count[len] += 1
+  }
+  length_count[0] = 0
+  let code: u16 = 0
+  for bits in max_bits {
+    code = (code + length_count[bits]) << 1
+    next_code[bits + 1] = code
+  }
+  let out = codes.ptr
+  for s, len in lengths {
+    out[s] = if len == 0 { 0 } else { next_code[len] }
+    if len != 0 { next_code[len] += 1 }
+  }
+}
+
+// A bit stream in deflate's order: bytes fill from their low bit. A
+// Huffman code goes in most significant bit first, which is why the
+// encoder below feeds a code's bits from the top.
+type Stream = (bytes: []mut u8, pos: u32)
+
+func put_bit(s: *mut Stream, bit: u32) -> bool {
+  if let byte = &s.bytes[s.pos >> 3] {
+    byte.* |= (bit << (s.pos & 7)) as u8
+    s.pos += 1
+    return true
+  }
+  return false
+}
+
+// The next bit, or 2 when the stream has none left
+func get_bit(s: *mut Stream) -> u32 {
+  if let byte = s.bytes[s.pos >> 3] {
+    let bit = (byte >> (s.pos & 7)) & 1
+    s.pos += 1
+    return bit
+  }
+  return 2
+}
+
+// Writes the code of a symbol, given its code and length.
+export func put_code(s: *mut Stream, code: u16, len: u8#16) -> bool {
+  let k: u32 = len
+  while k > 0 {
+    k -= 1
+    return false when !s.put_bit((code >> k) & 1)
+  }
+  return true
+}
+
+// What decode found: the symbol, or that the bits ran out or matched no
+// code (possible only for an incomplete code)
+enum Symbol {
+  Got(symbol: u16)
+  OutOfBits
+  NoCode
+}
+
+export func decode(d: *Decoder, s: *mut Stream) -> Symbol {
+  let code: i32 = 0     // the bits read so far, as a number
+  let first: i32 = 0    // the first code of the current length
+  let index: u32 = 0    // where the current length's symbols start
+  for len in max_bits {
+    let bit = s.get_bit()
+    return OutOfBits when bit == 2
+    code |= bit as i32
+    let count: i32 = d.count[len + 1]
+    if code - first < count {
+      // build keeps this within the symbols it listed
+      if let symbol = d.symbol[index + (code - first) as u32] {
+        return Got(symbol)
+      }
+      return NoCode
+    }
+    index += count as u32
+    first = (first + count) << 1
+    code <<= 1
+  }
+  return NoCode
+}
+
+test "huffman" {
+  data counts = mut [0:u16; 16]
+  data symbols = mut [0:u16; max_symbols]
+  data dec: *mut Decoder = mut (counts, symbols)
+  data codes = mut [0:u16; max_symbols]
+  data bytes = mut [0:u8; 256]
+  data s: *mut Stream = mut ([], 0)
+
+  // The lengths of deflate's fixed literal/length code
+  data fixed: *mut [288]u8#16 = mut [0; 288]
+  func fill_fixed() {
+    for i in 288 {
+      fixed[i] = if i < 144 { 8 } elif i < 256 { 9 } elif i < 280 { 7 } else { 8 }
+    }
+  }
+
+  func complete(b: Built) -> bool => if let Complete = b { true } else { false }
+
+  test "the example of RFC 1951" {
+    // A to H with these lengths have the codes the RFC lists
+    data lengths: *[8]u8#16 = [3, 3, 3, 3, 3, 2, 4, 4]
+    assign(lengths, codes[..8])
+    assert codes[0] == 0b010 && codes[1] == 0b011 && codes[2] == 0b100
+    assert codes[3] == 0b101 && codes[4] == 0b110 && codes[5] == 0b00
+    assert codes[6] == 0b1110 && codes[7] == 0b1111
+    assert complete(dec.build(lengths))
+  }
+
+  test "deflate's fixed code" {
+    fill_fixed()
+    assign(fixed, codes[..288])
+    assert codes[0] == 0b00110000
+    assert codes[143] == 0b10111111
+    assert codes[144] == 0b110010000
+    assert codes[255] == 0b111111111
+    assert codes[256] == 0b0000000
+    assert codes[279] == 0b0010111
+    assert codes[280] == 0b11000000
+    assert codes[287] == 0b11000111
+    assert complete(dec.build(fixed))
+  }
+
+  test "a message round-trips through the fixed code" {
+    fill_fixed()
+    assign(fixed, codes[..288])
+    dec.build(fixed)
+    bytes[..] = 0
+    s.* = Stream(bytes, 0)
+    let msg = "canonical codes need only their lengths"
+    for c in msg {
+      assert s.put_code(codes[c], fixed[c])
+    }
+    assert s.put_code(codes[256], fixed[256])      // end of block
+    s.pos = 0
+    for c in msg {
+      assert if let Got(symbol) = dec.decode(s) { symbol == c } else { false }
+    }
+    assert if let Got(symbol) = dec.decode(s) { symbol == 256 } else { false }
+  }
+
+  test "lengths no code can have" {
+    data over: *[3]u8#16 = [1, 1, 1]
+    assert if let Oversubscribed = dec.build(over) { true } else { false }
+    data one: *[2]u8#16 = [0, 1]
+    assert if let Incomplete = dec.build(one) { true } else { false }
+  }
+
+  test "an incomplete code finds no symbol for its missing half" {
+    data one: *[2]u8#16 = [0, 1]
+    dec.build(one)
+    // A 0, which is symbol 1, then a 1 and zeros, which start no code: the
+    // decoder gives up after 15 bits, so the stream has 16
+    bytes[0] = 0b10
+    bytes[1] = 0
+    s.* = Stream(bytes[..2], 0)
+    assert if let Got(symbol) = dec.decode(s) { symbol == 1 } else { false }
+    assert if let NoCode = dec.decode(s) { true } else { false }
+  }
+
+  test "running out of bits" {
+    data lengths: *[8]u8#16 = [3, 3, 3, 3, 3, 2, 4, 4]
+    dec.build(lengths)
+    s.* = Stream(bytes[..0], 0)
+    assert if let OutOfBits = dec.decode(s) { true } else { false }
+  }
+}

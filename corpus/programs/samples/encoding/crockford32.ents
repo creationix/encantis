@@ -1,0 +1,211 @@
+// Crockford's base 32: numbers as text a person can read aloud and type
+// back. The alphabet leaves out I, L, O and U, so 1, 0 and V are never
+// mistaken for letters (or the text for a word), and decoding forgives the
+// mistakes it can: either case, i and l for 1, o for 0, and hyphens
+// anywhere. An optional check symbol, the number modulo 37, catches a
+// mistyped or swapped character.
+//
+// Numbers are u128s, so ULIDs fit: a 48-bit millisecond time and 80 random
+// bits, 26 characters that sort in the order they were made. A u32 or u64
+// widens to a u128 where one is passed.
+
+export memory
+
+data digits = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+// The check symbols: the digits, then five more for 32 to 36
+data check_symbols = "0123456789ABCDEFGHJKMNPQRSTVWXYZ*~$=U"
+
+// The value of a character, or 32 for one that is no digit
+func digit_value(c: u8) -> u32 {
+  let u = if c >= 'a' && c <= 'z' { c - 32 } else { c }
+  if u == 'O' { return 0 }
+  if u == 'I' || u == 'L' { return 1 }
+  for v, d in digits {
+    return v when d == u
+  }
+  return 32
+}
+
+// The digit k places from the right: five bits of v
+func digit_at(v: u128, k: u32) -> u32#32 => (v >> (5 * k)) to u32 & 31
+
+// How many digits v takes, at least one
+func digit_count(v: u128) -> (n: u32) {
+  n = 1
+  while v >> (5 * n) != 0 && n < 26 {
+    n += 1
+  }
+}
+
+// Writes v in at least min_digits digits, zeros in front, and gives what
+// it wrote, or none when out is too short.
+export func encode(v: u128, min_digits: u32, out: []mut u8) -> ?[]u8 {
+  let n = max(digit_count(v), min_digits)
+  if let text = out[..n] {
+    for i, &c in text {
+      c.* = digits[digit_at(v, n - 1 - i)]
+    }
+    return text
+  }
+  return none
+}
+
+enum Status {
+  Ok
+  BadChar(at: u32)
+  // More than `bits` bits of value
+  Overflow
+  Empty
+}
+
+// Reads the digits of text, skipping hyphens, as a number of at most bits
+// bits (5 to 128): 32 for a u32, 128 for a ULID.
+export func decode(text: []u8, bits: u32) -> (value: u128, status: Status) {
+  assert bits >= 5 && bits <= 128
+  value = 0
+  let any = false
+  for at, c in text {
+    continue when c == '-'
+    let d = digit_value(c)
+    return (0, BadChar(at)) when d == 32
+    // What the shift would push past `bits` must be zero
+    return (0, Overflow) when value >> (bits - 5) != 0
+    value = value << 5 | d
+    any = true
+  }
+  return (0, Empty) when !any
+  return (value, Ok)
+}
+
+// The check symbol of v: v modulo 37. A u128 has no remainder operator, so
+// it is taken digit by digit, high first: r is the value so far modulo 37.
+export func check_symbol(v: u128) -> u8 {
+  let r: u32 = 0
+  let n = digit_count(v)
+  for i in n {
+    r = (r * 32 + digit_at(v, n - 1 - i)) % 37
+  }
+  return check_symbols[r % 37]
+}
+
+// Whether text is digits, then their check symbol
+export func valid_with_check(text: []u8, bits: u32) -> bool {
+  return false when text.len < 2
+  let last = text[text.len - 1] ?? 0
+  let (value:, status:) = decode(text[..text.len - 1] ?? "", bits)
+  return false when if let Ok = status { false } else { true }
+  // The symbols are letters, digits and *~$=, so this upper-cases them all
+  let upper = if last >= 'a' && last <= 'z' { last - 32 } else { last }
+  return upper == check_symbol(value)
+}
+
+// A ULID: the time in its top 48 bits, then 80 random bits
+export func ulid(ms: u64, random: u128) -> u128 {
+  let mask: u128 = (1:u128 << 80) - 1
+  return (ms as u128) << 80 | (random & mask)
+}
+
+export func ulid_time(id: u128) -> u64 => (id >> 80) to u64
+
+test "crockford32" {
+  data buf = mut [0:u8; 32]
+  data other = mut [0:u8; 32]
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  func ok(s: Status) -> bool => if let Ok = s { true } else { false }
+
+  test "small numbers" {
+    assert same(encode(0, 1, buf) ?? "", "0")
+    assert same(encode(31, 1, buf) ?? "", "Z")
+    assert same(encode(32, 1, buf) ?? "", "10")
+    assert same(encode(1234, 1, buf) ?? "", "16J")
+    assert same(encode(1234, 6, buf) ?? "", "00016J")
+  }
+
+  test "decoding forgives what it can" {
+    let (value:, status:) = decode("16j", 32)
+    assert ok(status) && value == 1234
+    assert decode("1-6-J", 32).value == 1234
+    assert decode("Ol", 32).value == 1          // O is 0, l is 1
+    assert decode("iI", 32).value == 33
+  }
+
+  test "what decoding refuses" {
+    assert if let BadChar(at) = decode("12U4", 32).status { at == 2 } else { false }
+    assert if let BadChar(at) = decode("1*", 32).status { at == 1 } else { false }
+    assert if let Empty = decode("--", 32).status { true } else { false }
+    assert if let Empty = decode("", 32).status { true } else { false }
+  }
+
+  test "the limit of bits" {
+    // 32 bits are seven digits, the first at most 3
+    assert ok(decode("3ZZZZZZ", 32).status)
+    assert decode("3ZZZZZZ", 32).value == 0xFFFFFFFF
+    assert if let Overflow = decode("4000000", 32).status { true } else { false }
+    assert if let Overflow = decode("3ZZZZZZ0", 32).status { true } else { false }
+    assert ok(decode("00000000003ZZZZZZ", 32).status)    // leading zeros are no overflow
+    assert ok(decode("4000000", 35).status)
+  }
+
+  test "round trips at every width" {
+    data samples = [0:u64, 1, 31, 32, 1023, 1024, 0xDEADBEEF, 0xFFFFFFFFFFFFFFFF]
+    for v in samples {
+      let (value:, status:) = decode(encode(v, 1, buf) ?? "", 64)
+      assert ok(status) && value == v
+    }
+    let big: u128 = 0xFFFFFFFFFFFFFFFF0123456789ABCDEF
+    let text = encode(big, 1, buf) ?? ""
+    assert text.len == 26
+    assert decode(text, 128).value == big
+    let all: u128 = ~0:u128
+    assert decode(encode(all, 1, buf) ?? "", 128).value == all
+  }
+
+  test "check symbols" {
+    assert check_symbol(1234) == 'D'          // 1234 = 33 * 37 + 13
+    assert check_symbol(36) == 'U'
+    assert check_symbol(32) == '*'
+    assert check_symbol(37) == '0'
+    assert valid_with_check("16JD", 32)
+    assert valid_with_check("16jd", 32)
+    assert !valid_with_check("16JE", 32)
+    assert !valid_with_check("1J6D", 32)       // two digits swapped
+    assert valid_with_check("14u", 32)         // 36, with a lower-case U
+  }
+
+  test "the check symbol of a wide number agrees with u64 arithmetic" {
+    let v: u64 = 0xFEDCBA9876543210
+    data symbols = "0123456789ABCDEFGHJKMNPQRSTVWXYZ*~$=U"
+    assert check_symbol(v) == symbols[(v % 37) to u32 % 37]
+  }
+
+  test "too short an output" {
+    assert encode(1234, 1, buf[..2]) == none
+    assert encode(1234, 1, buf[..3]) != none
+  }
+
+  test "ULIDs are 26 characters that sort by time" {
+    let a = ulid(1469918176385, 0xFFFFFFFFFFFFFFFFFFFFFFFF)
+    let b = ulid(1469918176386, 0)
+    let ta = encode(a, 26, buf) ?? ""
+    let tb = encode(b, 26, other) ?? ""
+    assert ta.len == 26 && tb.len == 26
+    // 128 bits is 25 digits and 3 bits: the first digit is at most 7
+    assert (ta[0] ?? 'Z') <= '7'
+    // The text compares as the times do, though a's random bits are all ones
+    let i: u32 = 0
+    while (ta[i] ?? 0) == (tb[i] ?? 0) {
+      i += 1
+    }
+    assert (ta[i] ?? 0) < (tb[i] ?? 0)
+    assert ulid_time(decode(ta, 128).value) == 1469918176385
+    assert ulid_time(decode(tb, 128).value) == 1469918176386
+  }
+}

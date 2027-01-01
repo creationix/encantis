@@ -1,0 +1,125 @@
+// A reverse Polish calculator: "3 4 + 2 *" is 14. Numbers go on a stack of
+// eight, and each operator takes its operands off the top and pushes its
+// result. It is the smallest interpreter there is, and a good place to see
+// the shape every bigger one here shares: read a word, act on it, and say
+// exactly what went wrong when an action cannot happen.
+
+enum Outcome {
+  Value(i64)
+  Underflow(at: u32)     // an operator found too few operands
+  Overflow(at: u32)      // a number found the stack full
+  DivideByZero(at: u32)
+  BadWord(at: u32)       // a word that is no number and no operator
+  Leftover(count: u32)   // the input ended with more than one value
+  Empty                  // the input had no words at all
+}
+
+def depth = 8
+
+func is_digit(c: u8) -> bool => c >= '0' && c <= '9'
+
+// Evaluates the words of `text`, separated by spaces. Each failure names the
+// offset of the word that caused it.
+data stack = mut [0:i64; depth]
+
+export func eval(text: []u8) -> Outcome {
+  let top: u32#(depth + 1) = 0
+  let i: u32 = 0
+  while i < text.len {
+    let c = text[i]
+    if c == ' ' {
+      i += 1
+      continue
+    }
+    let start = i
+    // A word runs to the next space or the end.
+    while i < text.len && text[i] != ' ' { i += 1 }
+    let word = text[start..i] ?? ""
+
+    // A number: digits, with a '-' before them for a negative one.
+    let negative = word.len > 1 && word[0] == '-'
+    let digits = if negative { word[1..] ?? "" } else { word }
+    let (value, ok) = parse(digits)
+    if ok {
+      return Overflow(start) when top >= depth
+      stack[top] = if negative { -value } else { value }
+      top += 1
+      continue
+    }
+
+    return BadWord(start) when word.len != 1
+    return Underflow(start) when top < 2
+    let b = stack[top - 1]
+    let a = stack[top - 2]
+    let op = word[0]
+    let r: i64
+    if op == '+' {
+      r = a + b
+    } elif op == '-' {
+      r = a - b
+    } elif op == '*' {
+      r = a * b
+    } elif op == '/' {
+      return DivideByZero(start) when b == 0
+      r = a / b
+    } elif op == '%' {
+      return DivideByZero(start) when b == 0
+      r = a % b
+    } else {
+      return BadWord(start)
+    }
+    // The result takes the place of a, and b's slot is free again.
+    stack[top - 2] = r
+    top -= 1
+  }
+  return Empty when top == 0
+  return Leftover(top) when top > 1
+  return Value(stack[0])
+}
+
+// The value of a run of decimal digits, and whether it was one.
+func parse(digits: []u8) -> (value: i64, ok: bool) {
+  value = 0
+  ok = digits.len > 0
+  for c in digits {
+    return (0, false) when !is_digit(c)
+    value = value * 10 + (c - '0')
+  }
+}
+
+test "rpn" {
+  func value_of(text: []u8) -> i64 => if let Value(v) = eval(text) { v } else { -999999 }
+
+  test "arithmetic in postfix order" {
+    assert value_of("3 4 +") == 7
+    assert value_of("3 4 + 2 *") == 14
+    assert value_of("2 3 4 * +") == 14
+    assert value_of("10 3 -") == 7
+    assert value_of("17 5 %") == 2
+    assert value_of("  42  ") == 42
+  }
+
+  test "negative numbers, and a lone minus is subtraction" {
+    assert value_of("-5 3 +") == -2
+    assert value_of("5 -3 -") == 8
+    assert value_of("-7 2 /") == -3
+  }
+
+  test "each failure says where" {
+    assert if let Underflow(at) = eval("1 +") { at == 2 } else { false }
+    assert if let Underflow(at) = eval("+") { at == 0 } else { false }
+    assert if let DivideByZero(at) = eval("1 0 /") { at == 4 } else { false }
+    assert if let DivideByZero(at) = eval("1 0 %") { at == 4 } else { false }
+    assert if let BadWord(at) = eval("1 2 plus") { at == 4 } else { false }
+    assert if let BadWord(at) = eval("1 2 ^") { at == 4 } else { false }
+    assert if let BadWord(at) = eval("12x") { at == 0 } else { false }
+    assert if let Leftover(count) = eval("1 2 3") { count == 3 } else { false }
+    assert if let Empty = eval("   ") { true } else { false }
+    assert if let Empty = eval("") { true } else { false }
+  }
+
+  test "the stack holds eight and no more" {
+    assert value_of("1 1 1 1 1 1 1 1 + + + + + + +") == 8
+    assert if let Overflow(at) = eval("1 1 1 1 1 1 1 1 1") { at == 16 } else { false }
+  }
+}

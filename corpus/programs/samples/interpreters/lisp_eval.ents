@@ -1,0 +1,367 @@
+// A small Lisp of integers, evaluated straight from its text: no reader
+// builds lists first. `eval` takes the offset of an expression and gives its
+// value and the offset after it; a branch not taken, or a function's body
+// at its definition, is stepped over by `skip`, which reads the brackets
+// and nothing else.
+//
+//   (defun fact (n) (if (< n 2) 1 (* n (fact (- n 1)))))
+//   (let (x 5) (fact x))                     ; 120
+//
+// Forms: numbers; names; (+ ...), (* ...), (- a), (- a b ...), (/ a b),
+// (< a b), (= a b), (and ...), (or ...); (if c then else); (let (name value)
+// body); (defun name (params) body), which defines the function and is 0.
+// A program is any number of expressions, and its value is the last one's.
+//
+// Names are kept on an environment stack. A `let` pushes its binding and a
+// `defer` pops it, on every way out of the form. A function call starts a
+// frame: its body sees its own parameters and nothing of its caller's, so
+// a name means what it meant where it was written.
+
+enum Result {
+  Value(i64)
+  Error(at: u32, why: []u8)
+}
+
+type Binding = (name: []u8, value: i64)
+type Function = (name: []u8, params: u32, body: u32)
+
+data env = mut [Binding("", 0); 128]
+data functions = mut [Function("", 0, 0); 32]
+
+global src: []u8 = ""
+global env_len: u32 = 0
+global env_floor: u32 = 0           // where the innermost call's frame starts
+global function_count: u32#(functions.len + 1) = 0
+global depth: u32 = 0
+global problem: []u8 = ""
+global problem_at: u32 = 0
+
+def max_depth = 200
+
+func fail(at: u32, why: []u8) -> (v: i64, end: u32) {
+  if problem.len == 0 {
+    problem = why
+    problem_at = at
+  }
+  return (0, src.len)
+}
+
+func is_space(c: u8) -> bool => c == ' ' || c == '\n' || c == '\t' || c == '\r'
+func is_delim(c: u8) -> bool => is_space(c) || c == '(' || c == ')' || c == ';'
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a { return false when c != (b[i] ?? 0) }
+  return true
+}
+
+// The offset of the next byte that is not a blank or in a comment.
+func blank(at: u32) -> u32 {
+  while let c = src[at] {
+    if c == ';' {
+      while (src[at] ?? '\n') != '\n' { at += 1 }
+    } elif !is_space(c) {
+      break
+    } else {
+      at += 1
+    }
+  }
+  return at
+}
+
+// The atom at `at` (a number or a name) and the offset after it.
+func atom(at: u32) -> (text: []u8, end: u32) {
+  let start = at
+  while let c = src[at] {
+    break when is_delim(c)
+    at += 1
+  }
+  return (src[start..at] ?? "", at)
+}
+
+// The offset after the expression at `at`, read only for its brackets.
+func skip(at: u32) -> u32 {
+  at = blank(at)
+  if (src[at] ?? 0) != '(' { return atom(at).end }
+  let open: u32 = 0
+  while let c = src[at] {
+    if c == '(' { open += 1 }
+    elif c == ')' {
+      open -= 1
+      return at + 1 when open == 0
+    } elif c == ';' {
+      at = blank(at)
+      continue
+    }
+    at += 1
+  }
+  return at
+}
+
+func number(text: []u8) -> (value: i64, ok: bool) {
+  let negative = text.len > 1 && text[0] == '-'
+  let digits = if negative { text[1..] ?? "" } else { text }
+  value = 0
+  ok = digits.len > 0
+  for c in digits {
+    return (0, false) when c < '0' || c > '9'
+    value = value * 10 + (c - '0')
+  }
+  if negative { value = -value }
+}
+
+func lookup(name: []u8) -> ?*Binding {
+  let i = env_len
+  while i > env_floor {
+    i -= 1
+    if let b = &env[i] {
+      return b when same(b.name, name)
+    }
+  }
+  return none
+}
+
+func find_function(name: []u8) -> ?*Function {
+  for &f in functions[..function_count] {
+    return f when same(f.name, name)
+  }
+  return none
+}
+
+func bind(name: []u8, value: i64) -> bool {
+  if let slot = &env[env_len] {
+    slot.* = Binding(name, value)
+    env_len += 1
+    return true
+  }
+  return false
+}
+
+func unbind(mark: u32) {
+  env_len = mark
+}
+
+func leave_call(floor: u32, len: u32) {
+  env_floor = floor
+  env_len = len
+  depth -= 1
+}
+
+func leave() {
+  depth -= 1
+}
+
+// The value of the expression at `at`, and the offset after it.
+func eval(at: u32) -> (v: i64, end: u32) {
+  at = blank(at)
+  let c = src[at] ?? 0
+  return fail(at, "expected an expression") when c == 0 || c == ')'
+  if c != '(' {
+    let (text, after) = atom(at)
+    let (n, ok) = number(text)
+    return (n, after) when ok
+    if let b = lookup(text) { return (b.value, after) }
+    return fail(at, "unbound name")
+  }
+
+  depth += 1
+  defer leave()
+  return fail(at, "nested too deeply") when depth > max_depth
+
+  let (head, after_head) = atom(blank(at + 1))
+  return fail(at + 1, "expected a name after (") when head.len == 0
+  let p = after_head
+
+  // Each argument in turn; `closed` reads the ')' that ends the form.
+  func arg() -> i64 {
+    let (value, after) = eval(p)
+    p = after
+    return value
+  }
+  // Whether another argument follows: not at the ')', the end, or an error.
+  func more() -> bool {
+    let next = src[blank(p)] ?? ')'
+    return next != ')' && problem.len == 0
+  }
+  func closed() -> bool {
+    p = blank(p)
+    return false when (src[p] ?? 0) != ')'
+    p += 1
+    return true
+  }
+
+  if same(head, "if") {
+    let cond = arg()
+    if cond != 0 {
+      v = arg()
+      p = skip(p)
+    } else {
+      p = skip(p)
+      v = arg()
+    }
+  } elif same(head, "let") {
+    p = blank(p)
+    return fail(p, "expected (name value)") when (src[p] ?? 0) != '('
+    let (name, after_name) = atom(blank(p + 1))
+    p = after_name
+    let value = arg()
+    return fail(p, "expected )") when !closed()
+    let mark = env_len
+    return fail(at, "too many names") when !bind(name, value)
+    defer unbind(mark)
+    v = arg()
+  } elif same(head, "defun") {
+    let (name, after_name) = atom(blank(p))
+    p = blank(after_name)
+    return fail(p, "expected (params)") when (src[p] ?? 0) != '('
+    let params = p
+    p = skip(p)
+    let body = blank(p)
+    p = skip(p)
+    let n = function_count
+    return fail(at, "too many functions") when n >= functions.len
+    functions[n] = Function(name, params, body)
+    function_count = n + 1
+    v = 0
+  } elif same(head, "+") || same(head, "*") || same(head, "and") || same(head, "or") {
+    let adding = same(head, "+")
+    let multiplying = same(head, "*")
+    let all = same(head, "and")
+    // Each starts from its identity: 0 for + and or, 1 for * and and.
+    v = if multiplying || all { 1 } else { 0 }
+    while more() {
+      let x = arg()
+      if adding { v += x }
+      elif multiplying { v *= x }
+      elif all { v = if v != 0 && x != 0 { 1 } else { 0 } }
+      else { v = if v != 0 || x != 0 { 1 } else { 0 } }
+    }
+  } elif same(head, "-") {
+    v = arg()
+    if !more() { v = -v }
+    while more() { v -= arg() }
+  } elif same(head, "/") || same(head, "<") || same(head, "=") {
+    let a = arg()
+    let b_at = blank(p)
+    let b = arg()
+    if same(head, "/") {
+      return fail(b_at, "division by zero") when b == 0 && problem.len == 0
+      v = if b == 0 { 0 } else { a / b }
+    } elif same(head, "<") {
+      v = if a < b { 1 } else { 0 }
+    } else {
+      v = if a == b { 1 } else { 0 }
+    }
+  } elif let f = find_function(head) {
+    // The arguments are evaluated in the caller's frame and bound with no
+    // name, so none of them sees another; the names go on once all are in.
+    let frame = env_len
+    let names = blank(f.params + 1)
+    while more() {
+      let x = arg()
+      return fail(at, "too many names") when !bind("", x)
+    }
+    let count = env_len - frame
+    for i in count {
+      let (name, after_name) = atom(names)
+      return fail(at, "too many arguments") when name.len == 0
+      if let b = &env[frame + i] { b.name = name }
+      names = blank(after_name)
+    }
+    return fail(at, "too few arguments") when (src[names] ?? 0) != ')'
+    return fail(p, "expected )") when !closed()
+    let saved_floor = env_floor
+    env_floor = frame
+    depth += 1
+    defer leave_call(saved_floor, frame)
+    let (result, _) = eval(f.body)
+    return (result, p)
+  } else {
+    return fail(at + 1, "unknown function")
+  }
+  return fail(p, "expected )") when !closed()
+  end = p
+}
+
+// Runs a program: every expression in turn, the value of the last.
+export func run(program: []u8) -> Result {
+  src = program
+  env_len = 0
+  env_floor = 0
+  function_count = 0
+  depth = 0
+  problem = ""
+  let at = blank(0)
+  let last: i64 = 0
+  while at < src.len && problem.len == 0 {
+    let (v, end) = eval(at)
+    last = v
+    at = blank(end)
+  }
+  return Error(problem_at, problem) when problem.len > 0
+  return Value(last)
+}
+
+test "lisp" {
+  func value(text: []u8) -> i64 => if let Value(v) = run(text) { v } else { -999 }
+  func error(text: []u8, at: u32, why: []u8) -> bool =>
+    if let Error(at: where, why: said) = run(text) { where == at && same(said, why) } else { false }
+
+  test "arithmetic" {
+    assert value("42") == 42
+    assert value("-7") == -7
+    assert value("(+ 1 2 3)") == 6
+    assert value("(+)") == 0
+    assert value("(* 2 (+ 3 4))") == 14
+    assert value("(- 10 3 2)") == 5
+    assert value("(- 5)") == -5
+    assert value("(/ 17 5)") == 3
+    assert value("(< 1 2)") == 1 && value("(= 3 4)") == 0
+    assert value("(and 1 2 3)") == 1 && value("(and 1 0)") == 0 && value("(and)") == 1
+    assert value("(or 0 0 5)") == 1 && value("(or)") == 0
+  }
+
+  test "if takes one branch only" {
+    assert value("(if (< 1 2) 10 20)") == 10
+    assert value("(if 0 10 20)") == 20
+    // The branch not taken would divide by zero and is never evaluated
+    assert value("(if 1 7 (/ 1 0))") == 7
+    assert value("(if 0 (/ 1 0) 8)") == 8
+  }
+
+  test "let shadows and then restores" {
+    assert value("(let (x 5) (* x x))") == 25
+    assert value("(let (x 1) (+ (let (x 10) x) x))") == 11
+    assert value("(let (x 2) (let (y (* x 3)) (+ x y)))") == 8
+  }
+
+  test "functions and recursion" {
+    assert value("(defun sq (n) (* n n)) (sq 9)") == 81
+    assert value("(defun fact (n) (if (< n 2) 1 (* n (fact (- n 1)))))
+                  (fact 10)") == 3628800
+    assert value("(defun fib (n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2))))) (fib 15)") == 610
+    assert value("(defun add3 (a b c) (+ a b c)) (add3 1 20 300)") == 321
+    assert value("(defun zero () 0) (zero)") == 0
+  }
+
+  test "arguments don't see each other, and a body doesn't see its caller" {
+    // b's argument is the outer a, 1, not the parameter a being bound
+    assert value("(defun pair (a b) (+ (* a 10) b)) (let (a 1) (pair 7 a))") == 71
+    assert error("(defun peek () x) (let (x 3) (peek))", 15, "unbound name")
+  }
+
+  test "comments" {
+    assert value("; a comment\n(+ 1 ; inside\n 2) ; after") == 3
+  }
+
+  test "errors" {
+    assert error("(+ 1 y)", 5, "unbound name")
+    assert error("(frob 1)", 1, "unknown function")
+    assert error("(/ 1 (- 2 2))", 5, "division by zero")
+    assert error("(+ 1 2", 6, "expected )")
+    assert error(")", 0, "expected an expression")
+    assert error("(defun one (a) a) (one)", 18, "too few arguments")
+    assert error("(defun one (a) a) (one 1 2)", 18, "too many arguments")
+    assert error("(defun loop (n) (loop n)) (loop 1)", 16, "nested too deeply")
+  }
+}

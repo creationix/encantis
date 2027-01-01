@@ -1,0 +1,174 @@
+// xxHash32, fed a piece at a time: for input that arrives in chunks, such as
+// a file read through a small buffer or packets off a socket, with the same
+// hash as the whole input at once.
+//
+// xxHash32 works on 16-byte stripes, each giving one 32-bit word to each of
+// four accumulators. A chunk seldom ends on a stripe, so the state keeps the
+// 0 to 15 bytes of the stripe it has begun, and finishes it with the next
+// chunk's first bytes.
+
+export memory
+
+def prime1 = 2654435761:u32
+def prime2 = 2246822519:u32
+def prime3 = 3266489917:u32
+def prime4 = 668265263:u32
+def prime5 = 374761393:u32
+
+def stripe = 16
+
+// The hash so far. It lives in memory, where the caller keeps it between
+// chunks.
+export type Xxh32 = (
+  acc: [4]u32,
+  seed: u32,
+  total: u32,           // the bytes given so far, modulo 2^32 as the spec counts them
+  held: u32#stripe,     // how many bytes of buf hold the stripe begun
+  buf: [stripe]u8
+)
+
+func round(acc: u32, lane: u32) -> u32 => ((acc + lane * prime2) <<< 13) * prime1
+
+// Mixes one whole stripe into the accumulators
+func consume(st: *mut Xxh32, bytes: *[stripe]u8) {
+  for i, lane in bytes.u32 {
+    st.acc[i] = round(st.acc[i], lane)
+  }
+}
+
+// Starts a hash with seed
+export func start(st: *mut Xxh32, seed: u32) {
+  st.acc = [seed + prime1 + prime2, seed + prime2, seed, seed - prime1]
+  st.seed = seed
+  st.total = 0
+  st.held = 0
+}
+
+// Hashes the next chunk of input
+export func update(st: *mut Xxh32, chunk: []u8) {
+  st.total += chunk.len
+  let rest = chunk
+
+  // First finish the stripe begun, if the chunk has enough for it
+  if st.held != 0 {
+    let room = stripe - st.held
+    if rest.len < room {
+      let end = st.held + rest.len    // below 16, as rest.len is below room
+      st.buf[st.held..end] = rest
+      st.held = end & (stripe - 1)
+      return
+    }
+    st.buf[st.held..] = rest[..room]
+    consume(st, &st.buf)
+    rest = rest[room..]
+  }
+
+  for &whole in view([stripe]u8, rest) {
+    consume(st, whole)
+  }
+
+  // Keep what is left for the next chunk
+  let left = rest.len % stripe
+  st.buf[..left] = rest[rest.len - left..]
+  st.held = left
+}
+
+// The hash of everything given since start. The state is not changed, so
+// more chunks can follow and give the hash of the longer input.
+export func digest(st: *Xxh32) -> (h: u32) {
+  h = if st.total >= stripe {
+    (st.acc[0] <<< 1) + (st.acc[1] <<< 7) + (st.acc[2] <<< 12) + (st.acc[3] <<< 18)
+  } else {
+    st.seed + prime5
+  }
+  h += st.total
+
+  // The bytes held: whole words, then single bytes
+  let tail = st.buf[..st.held]
+  for lane in tail.u32 {
+    h = ((h + lane * prime3) <<< 17) * prime4
+  }
+  let bytes = tail.ptr + (tail.len & ~3:u32)    // where the whole words end
+  for i in tail.len & 3 {
+    h = ((h + bytes[i] * prime5) <<< 11) * prime1
+  }
+
+  h ^= h >> 15
+  h *= prime2
+  h ^= h >> 13
+  h *= prime3
+  h ^= h >> 16
+}
+
+// The state of the one-call hash below
+data state = mut Xxh32([0, 0, 0, 0], 0, 0, 0, [0; stripe])
+
+// The hash of input in one call
+export func xxh32(input: []u8, seed: u32) -> u32 {
+  start(state, seed)
+  update(state, input)
+  return digest(state)
+}
+
+test "xxh32 in pieces" {
+  data st = mut Xxh32([0, 0, 0, 0], 0, 0, 0, [0; stripe])
+  data text = "Nobody inspects the spammish repetition"
+
+  test "the whole input at once gives the known values" {
+    assert xxh32("", 0) == 0x02cc5d05
+    assert xxh32("abc", 0) == 0x32d153ff
+    assert xxh32("abc", 42) == 0x0147abfe
+    assert xxh32(text, 0) == 0xe2293b2f
+    assert xxh32(text, 42) == 0x4ae5ae3a
+    assert xxh32("abcdefghijklmnopqrstuvwxyz012345", 0) == 0x353145a3
+  }
+
+  test "a byte at a time" {
+    start(st, 0)
+    for i in text.len {
+      update(st, text[i..i + 1])
+    }
+    assert digest(st) == 0xe2293b2f
+  }
+
+  test "every split into two pieces" {
+    for cut in text.len + 1 {
+      start(st, 42)
+      update(st, text[..cut])
+      update(st, text[cut..])
+      assert digest(st) == 0x4ae5ae3a
+    }
+  }
+
+  test "chunks of every size" {
+    for n in 40 {
+      let size = n + 1
+      start(st, 0)
+      let at: u32 = 0
+      while at < text.len {
+        let end = min(at + size, text.len)
+        update(st, text[at..end] ?? "")
+        at = end
+      }
+      assert digest(st) == 0xe2293b2f
+    }
+  }
+
+  test "empty chunks change nothing" {
+    start(st, 0)
+    update(st, "")
+    update(st, "ab")
+    update(st, "")
+    update(st, "c")
+    update(st, "")
+    assert digest(st) == 0x32d153ff
+  }
+
+  test "a digest can be taken along the way" {
+    start(st, 0)
+    update(st, "ab")
+    assert digest(st) == xxh32("ab", 0)
+    update(st, "c")
+    assert digest(st) == 0x32d153ff
+  }
+}

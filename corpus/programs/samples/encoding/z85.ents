@@ -1,0 +1,140 @@
+// Z85, ZeroMQ's base 85 (RFC 32/Z85): four bytes, read as a big-endian
+// u32, become five characters, the most significant base-85 digit first.
+// It is 25% larger than its input where base64 is 33%, and its alphabet
+// avoids quotes and backslash, so it can be pasted into source code and
+// JSON. Its input is a multiple of four bytes, as keys and hashes are.
+
+export memory
+
+data alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#"
+
+// The value of each character, or no_digit
+def no_digit = 0xFF
+data digit_of = mut [0:u8; 256]
+global table_ready = false
+
+func init_table() {
+  return when table_ready
+  digit_of[..] = no_digit
+  for value, c in alphabet {
+    digit_of[c] = value as u8
+  }
+  table_ready = true
+}
+
+// Encodes input, a multiple of 4 bytes, into out, which holds 5 characters
+// for each 4. Gives the characters written, or 0 when the lengths are wrong.
+export func encode(input: []u8, out: []mut u8) -> u32 {
+  return 0 when input.len % 4 != 0
+  let n = input.len / 4 * 5
+  return 0 when out.len < n
+  let src = input.ptr
+  let dst = out.ptr
+  for _ in input.len / 4 {
+    let value = src[0]:u32 << 24 | src[1]:u32 << 16 | src[2]:u32 << 8 | src[3]
+    // The lowest digit is the last character: fill the group from the end
+    let k: u32 = 5
+    while k > 0 {
+      k -= 1
+      dst[k] = alphabet[value % 85]
+      value /= 85
+    }
+    src += 4
+    dst += 5
+  }
+  return n
+}
+
+enum Decoded {
+  Ok(len: u32)
+  // Not a multiple of 5 characters, or out too short
+  BadLength
+  BadChar(at: u32)
+  // Five digits whose value is 2^32 or more: no four bytes encode to them
+  TooLarge(at: u32)
+}
+
+export func decode(text: []u8, out: []mut u8) -> Decoded {
+  return BadLength when text.len % 5 != 0
+  let n = text.len / 5 * 4
+  return BadLength when out.len < n
+  init_table()
+  let src = text.ptr
+  let dst = out.ptr
+  for group in text.len / 5 {
+    // 85^5 is past 2^32, so the sum is taken in 64 bits and then checked
+    let value: u64 = 0
+    for k in 5 {
+      let d = digit_of[src[k]]
+      return BadChar(group * 5 + k) when d == no_digit
+      value = value * 85 + d
+    }
+    return TooLarge(group * 5) when value > 0xFFFFFFFF
+    let word = value to u32
+    dst[0] = (word >> 24) as u8
+    dst[1] = (word >> 16) as u8
+    dst[2] = (word >> 8) as u8
+    dst[3] = word as u8
+    src += 5
+    dst += 4
+  }
+  return Ok(n)
+}
+
+test "z85" {
+  data text = mut [0:u8; 80]
+  data bytes = mut [0:u8; 64]
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  test "the specification's example" {
+    let hello = x"86 4F D2 6F B5 59 F7 5B"
+    assert encode(hello, text) == 10
+    assert same(text[..10], "HelloWorld")
+    assert if let Ok(len) = decode("HelloWorld", bytes) { len == 8 && same(bytes[..8], hello) } else { false }
+  }
+
+  test "the ends of the range" {
+    assert encode(x"00000000", text) == 5
+    assert same(text[..5], "00000")
+    assert encode(x"ffffffff", text) == 5
+    assert same(text[..5], "%nSc0")
+    assert if let Ok(_) = decode("%nSc0", bytes) { same(bytes[..4], x"ffffffff") } else { false }
+  }
+
+  test "a 32-byte key round-trips" {
+    data key = mut [0:u8; 32]
+    for i in 32 { key[i] = (i * 73 + 11) as u8 }
+    assert encode(key, text) == 40
+    assert if let Ok(len) = decode(text[..40], bytes) { len == 32 && same(bytes[..32], key) } else { false }
+  }
+
+  test "nothing encodes to nothing" {
+    assert encode("", text) == 0
+    assert if let Ok(len) = decode("", bytes) { len == 0 } else { false }
+  }
+
+  test "wrong lengths are refused" {
+    assert encode("abc", text) == 0
+    assert encode("abcd", text[..4]) == 0
+    assert if let BadLength = decode("Hello!", bytes) { true } else { false }
+    assert if let BadLength = decode("HelloWorld", bytes[..7]) { true } else { false }
+  }
+
+  test "characters outside the alphabet" {
+    assert if let BadChar(at) = decode("Hello Worl", bytes) { at == 5 } else { false }
+    assert if let BadChar(at) = decode("\"ello", bytes) { at == 0 } else { false }
+    assert if let BadChar(at) = decode("Hell\\", bytes) { at == 4 } else { false }
+  }
+
+  test "five digits past 2^32" {
+    assert if let TooLarge(at) = decode("00000%nSc1", bytes) { at == 5 } else { false }
+    assert if let TooLarge(_) = decode("#####", bytes) { true } else { false }
+  }
+}

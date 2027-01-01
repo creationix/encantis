@@ -1,0 +1,199 @@
+// Samples from non-uniform distributions: normal, exponential and Poisson,
+// all from one uniform source and one logarithm.
+//
+// WebAssembly has sqrt but no log, so `ln` is written here: the exponent
+// comes straight from the float's bits, and the logarithm of what is left,
+// near 1, from the fast series of 2 atanh(s).
+//
+// Normal deviates use Marsaglia's polar method: a point uniform in the unit
+// disc gives two independent deviates with one sqrt and one ln, and no sin
+// or cos. The second is kept for the next call.
+//
+// The uniform source is PCG64 (XSL RR 128/64): a 128-bit LCG whose output
+// folds the two halves of the old state together and rotates the result by
+// its top six bits.
+
+def mult = 0x2360ed051fc65da44385df649fccf645:u128
+def ln2 = 0.6931471805599453
+def sqrt2 = 1.4142135623730951
+
+type Pcg64 = (state: u128, inc: u128)
+
+func seeded(seed: u128, stream: u128) -> Pcg64 {
+  let g = Pcg64(0, (stream << 1) | 1)
+  g.state = g.state * mult + g.inc
+  g.state += seed
+  g.state = g.state * mult + g.inc
+  return g
+}
+
+func next(g: *mut Pcg64) -> u64 {
+  let old = g.state
+  g.state = old * mult + g.inc
+  let folded = (old >> 64) to u64 ^ old to u64
+  return folded >>> (old >> 122) to u64
+}
+
+// A double in [0, 1), from the top 53 bits: every such double is as likely.
+func uniform(g: *mut Pcg64) -> f64 => (g.next() >> 11) to f64 * (1.0 / 9007199254740992.0)
+
+// The natural logarithm of a positive, finite, normal x. x = m * 2^e with m
+// in [sqrt(1/2), sqrt(2)), so ln x = e ln 2 + ln m, and with s = (m - 1) /
+// (m + 1), at most 0.172, ln m = 2 (s + s^3/3 + s^5/5 + ...), whose terms
+// shrink by s^2 < 0.03 each: eleven of them are past double precision.
+func ln(x: f64) -> f64 {
+  let bits = x asbits u64
+  let e = ((bits >> 52) & 0x7ff) to i32 - 1023
+  let m = ((bits & 0x000fffffffffffff) | 0x3ff0000000000000) asbits f64
+  if m >= sqrt2 {
+    m *= 0.5
+    e += 1
+  }
+  let s = (m - 1.0) / (m + 1.0)
+  let s2 = s * s
+  let sum = 0.0
+  let power = s
+  for k in 11 {
+    sum += power / (2 * k + 1) to f64
+    power *= s2
+  }
+  return e to f64 * ln2 + 2.0 * sum
+}
+
+// A normal deviate source, and the second deviate of the last pair.
+type Gauss = (spare: f64, has_spare: bool)
+
+// A deviate of mean 0 and standard deviation 1.
+func normal(g: *mut Pcg64, state: *mut Gauss) -> f64 {
+  if state.has_spare {
+    state.has_spare = false
+    return state.spare
+  }
+  loop {
+    let u = 2.0 * g.uniform() - 1.0
+    let v = 2.0 * g.uniform() - 1.0
+    let s = u * u + v * v
+    // A point outside the disc, or at its centre, is drawn again: about
+    // 21% of them are.
+    if s < 1.0 && s > 0.0 {
+      let scale = sqrt(-2.0 * ln(s) / s)
+      state.spare = v * scale
+      state.has_spare = true
+      return u * scale
+    }
+  }
+}
+
+// The time to the next event of a process with `rate` events per unit: the
+// inverse of the exponential's distribution function. 1 - u is in (0, 1],
+// so ln never sees 0.
+func exponential(g: *mut Pcg64, rate: f64) -> f64 => -ln(1.0 - g.uniform()) / rate
+
+// How many events of a Poisson process of mean `mean` fall in one unit of
+// time: the count of exponential gaps, of rate mean, that fit in it. Good for
+// small means; its cost grows with the mean.
+func poisson(g: *mut Pcg64, mean: f64) -> (count: u32) {
+  count = 0
+  let t = g.exponential(mean)
+  while t < 1.0 {
+    count += 1
+    t += g.exponential(mean)
+  }
+}
+
+test "distributions" {
+  data g = mut Pcg64(0, 0)
+
+  func near(a: f64, b: f64, tolerance: f64) -> bool => abs(a - b) <= tolerance
+
+  test "ln of known values" {
+    assert ln(1.0) == 0.0
+    assert near(ln(2.0), ln2, 0.000000000000001)
+    assert near(ln(2.718281828459045), 1.0, 0.000000000000001)
+    assert near(ln(10.0), 2.302585092994046, 0.000000000000001)
+    assert near(ln(0.001), -6.907755278982137, 0.00000000000001)
+    assert near(ln(1.0e300), 690.7755278982137, 0.0000000001)
+  }
+
+  test "ln turns products into sums" {
+    for i in 100 {
+      let a = 0.37 + i to f64 * 1.9
+      let b = 3.1 / (i + 1) to f64
+      assert near(ln(a * b), ln(a) + ln(b), 0.000000000001)
+    }
+  }
+
+  test "the same seed and stream give the same numbers; streams differ" {
+    g.* = seeded(42, 54)
+    let a = g.next()
+    let b = g.next()
+    g.* = seeded(42, 54)
+    assert g.next() == a && g.next() == b
+    g.* = seeded(42, 55)
+    assert g.next() != a
+  }
+
+  test "uniform doubles are in [0, 1) with mean a half" {
+    g.* = seeded(1, 1)
+    let sum = 0.0
+    for _ in 10000 {
+      let u = g.uniform()
+      assert u >= 0.0 && u < 1.0
+      sum += u
+    }
+    assert near(sum / 10000.0, 0.5, 0.01)
+  }
+
+  test "normal deviates have mean 0, variance 1, and 68% within one" {
+    g.* = seeded(7, 3)
+    data gauss = mut Gauss(0.0, false)
+    let (sum, squares, inside) = (0.0, 0.0, 0:u32)
+    for _ in 20000 {
+      let z = normal(g, gauss)
+      sum += z
+      squares += z * z
+      if abs(z) < 1.0 { inside += 1 }
+    }
+    let mean = sum / 20000.0
+    assert near(mean, 0.0, 0.03)
+    assert near(squares / 20000.0 - mean * mean, 1.0, 0.04)
+    // 68.27% of 20000 is 13654, give or take 66.
+    assert inside > 13400 && inside < 13900
+  }
+
+  test "the spare deviate is used before a new pair is drawn" {
+    g.* = seeded(3, 3)
+    data gauss = mut Gauss(0.0, false)
+    normal(g, gauss)
+    assert gauss.has_spare
+    let spare = gauss.spare
+    let before = g.state
+    assert normal(g, gauss) == spare
+    assert g.state == before && !gauss.has_spare
+  }
+
+  test "exponential gaps average one over the rate" {
+    g.* = seeded(11, 1)
+    let sum = 0.0
+    for _ in 20000 {
+      let t = g.exponential(4.0)
+      assert t >= 0.0
+      sum += t
+    }
+    assert near(sum / 20000.0, 0.25, 0.01)
+  }
+
+  test "Poisson counts have mean and variance equal to the mean" {
+    g.* = seeded(5, 9)
+    let (sum, squares) = (0.0, 0.0)
+    for _ in 20000 {
+      let k = g.poisson(3.0) to f64
+      sum += k
+      squares += k * k
+    }
+    let mean = sum / 20000.0
+    assert near(mean, 3.0, 0.05)
+    assert near(squares / 20000.0 - mean * mean, 3.0, 0.15)
+    assert g.poisson(0.000001) == 0
+  }
+}

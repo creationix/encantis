@@ -1,0 +1,168 @@
+// Disjoint sets over the numbers below n (union-find): which group is x in,
+// and join two groups, each in nearly constant time. Finding halves the path
+// as it walks it, and a union hangs the smaller tree under the larger, so
+// trees stay shallow.
+//
+// Two uses follow: Kruskal's minimum spanning tree, which takes the cheapest
+// edges that join two parts not yet joined, and counting the islands of a
+// grid.
+
+export func Sets(comptime n: u32) -> type =>
+  (parent: *mut [n]u32#n, size: *mut [n]u32, groups: u32)
+
+// Every number in a group of its own.
+export func reset(comptime n: u32, s: *mut Sets(n)) {
+  for i in n {
+    s.parent[i] = i
+    s.size[i] = 1
+  }
+  s.groups = n
+}
+
+// The root of x's group. Each node passed on the way is pointed at its
+// grandparent, which halves the path for the next find.
+export func find(comptime n: u32, s: *mut Sets(n), x: u32#n) -> u32#n {
+  loop {
+    let p = s.parent[x]
+    return x when p == x
+    let g = s.parent[p]
+    s.parent[x] = g
+    x = g
+  }
+}
+
+// Joins the groups of a and b. False where they were one group already.
+export func join(comptime n: u32, s: *mut Sets(n), a: u32#n, b: u32#n) -> bool {
+  let ra: u32#n = s.find(a)
+  let rb: u32#n = s.find(b)
+  return false when ra == rb
+  if s.size[ra] < s.size[rb] { (ra, rb) = (rb, ra) }
+  s.parent[rb] = ra
+  s.size[ra] += s.size[rb]
+  s.groups -= 1
+  return true
+}
+
+export func same(comptime n: u32, s: *mut Sets(n), a: u32#n, b: u32#n) -> bool => s.find(a) == s.find(b)
+
+// The number in x's group.
+export func group_size(comptime n: u32, s: *mut Sets(n), x: u32#n) -> u32 => s.size[s.find(x)]
+
+// An edge of a graph of at most 32 nodes, sorted by weight by the caller.
+type Edge = (a: u32#32, b: u32#32, weight: u32)
+
+data graph_parent: *mut [32]u32#32 = mut [0; 32]
+data graph_size = mut [0:u32; 32]
+data graph: *mut Sets(32) = mut (graph_parent, graph_size, 0)
+
+// The weight of a minimum spanning forest, from edges sorted lightest first,
+// and how many edges it takes: one less than the nodes, for a connected
+// graph.
+export func spanning_weight(edges: []Edge) -> (total: u32, taken: u32) {
+  graph.reset()
+  total = 0
+  taken = 0
+  for e in edges {
+    if graph.join(e.a, e.b) {
+      total += e.weight
+      taken += 1
+    }
+  }
+}
+
+// The islands of a grid of 8 by 8: runs of '#' that touch up, down, left or
+// right. Each land cell is joined to its land neighbours to the right and
+// below; the sets that are left, less the water cells, are the islands.
+def side = 8
+data cells_parent: *mut [side * side]u32#(side * side) = mut [0; side * side]
+data cells_size = mut [0:u32; side * side]
+data cells: *mut Sets(side * side) = mut (cells_parent, cells_size, 0)
+
+export func islands(grid: *[side][side]u8) -> u32 {
+  cells.reset()
+  let water: u32 = 0
+  for y, &row in grid {
+    for x, c in row {
+      if c != '#' {
+        water += 1
+        continue
+      }
+      // Each index is written from coordinates the comparisons bound, so
+      // it is proven below side * side.
+      let here = y * side + x
+      if x < side - 1 && row[x + 1] == '#' { cells.join(here, y * side + (x + 1)) }
+      if y < side - 1 && grid[y + 1][x] == '#' { cells.join(here, (y + 1) * side + x) }
+    }
+  }
+  return cells.groups - water
+}
+
+test "joining and finding" {
+  data parent: *mut [10]u32#10 = mut [0; 10]
+  data size = mut [0:u32; 10]
+  data s: *mut Sets(10) = mut (parent, size, 0)
+  s.reset()
+  assert s.groups == 10
+  assert s.join(1, 2)
+  assert s.join(3, 4)
+  assert s.join(2, 4)
+  assert !s.join(1, 3)             // joined already, through 2 and 4
+  assert s.same(1, 4)
+  assert !s.same(1, 5)
+  assert s.group_size(3) == 4
+  assert s.group_size(9) == 1
+  assert s.groups == 7
+}
+
+test "a long chain stays shallow" {
+  data parent: *mut [64]u32#64 = mut [0; 64]
+  data size = mut [0:u32; 64]
+  data s: *mut Sets(64) = mut (parent, size, 0)
+  s.reset()
+  for i in 63 { s.join(i, i + 1) }
+  assert s.groups == 1
+  assert s.group_size(0) == 64
+  let root = s.find(63)
+  for i in 64 { assert s.find(i) == root }
+  // After finds, every node is at most two steps from the root.
+  for i in 64 {
+    let p = s.parent[i]
+    assert p == root || s.parent[p] == root
+  }
+}
+
+test "a minimum spanning tree" {
+  data edges: *[7]Edge = [
+    Edge(0, 1, 1), Edge(1, 2, 2), Edge(0, 2, 3), Edge(2, 3, 4),
+    Edge(1, 3, 5), Edge(3, 4, 6), Edge(0, 4, 9),
+  ]
+  let (total, taken) = spanning_weight(edges)
+  assert total == 13 && taken == 4
+  let (two_total, two_taken) = spanning_weight(edges[5..])   // two edges, no cycle
+  assert two_total == 15 && two_taken == 2
+  assert spanning_weight(edges[..0]).taken == 0
+}
+
+test "islands" {
+  data map: *[side][side]u8 = [
+    "##....#.",
+    "#...###.",
+    "........",
+    ".##..#..",
+    ".#...#..",
+    "......##",
+    "#.......",
+    "#......#",
+  ]
+  assert islands(map) == 7
+  data sea: *[side][side]u8 = [
+    "........", "........", "........", "........",
+    "........", "........", "........", "........",
+  ]
+  assert islands(sea) == 0
+  data land: *[side][side]u8 = [
+    "########", "########", "########", "########",
+    "########", "########", "########", "########",
+  ]
+  assert islands(land) == 1
+}

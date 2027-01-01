@@ -1,0 +1,135 @@
+// A sparse set of the numbers below n (Briggs and Torczon): membership, add
+// and remove in constant time, iteration over just the members, and a clear
+// that costs one store, however many there were.
+//
+// `dense` holds the members, packed, in the order they came; `where[x]` is
+// x's place in dense. x is a member when where[x] is below count and dense
+// there is x again. Nothing else in `where` matters, so its memory never
+// needs clearing, junk and all: that is the point of the structure, and the
+// tests start it on junk to show it.
+
+export func SparseSet(comptime n: u32) -> type =>
+  (count: u32#(n + 1), dense: *mut [n]u32#n, where: *mut [n]u32#n)
+
+export func has(comptime n: u32, s: *SparseSet(n), x: u32#n) -> bool {
+  let at = s.where[x]
+  return at < s.count && s.dense[at] == x
+}
+
+// Adds x. False where it was a member already.
+export func add(comptime n: u32, s: *mut SparseSet(n), x: u32#n) -> bool {
+  return false when s.has(x)
+  // count is below n here: x is no member, so not every number is.
+  let at = s.count
+  return false when at >= n
+  s.dense[at] = x
+  s.where[x] = at
+  s.count = at + 1
+  return true
+}
+
+// Removes x, moving the last member into its place. False where it wasn't a
+// member.
+export func remove(comptime n: u32, s: *mut SparseSet(n), x: u32#n) -> bool {
+  return false when !s.has(x)
+  let at = s.where[x]
+  let count = s.count
+  return false when count == 0     // never, x being a member: it proves last below n
+  let last: u32#n = count - 1
+  let moved = s.dense[last]
+  s.dense[at] = moved
+  s.where[moved] = at
+  s.count = last
+  return true
+}
+
+export func clear(comptime n: u32, s: *mut SparseSet(n)) {
+  s.count = 0
+}
+
+// The members, in the order they came but for removals.
+export func members(comptime n: u32, s: *SparseSet(n)) -> []u32#n => s.dense[..s.count]
+
+// The distinct values of xs that are below 64, each once, in the order they
+// first appear, into out. A set of the values seen does the work.
+data seen_dense: *mut [64]u32#64 = mut [0; 64]
+data seen_where: *mut [64]u32#64 = mut [0; 64]
+data seen: *mut SparseSet(64) = mut (0, seen_dense, seen_where)
+
+export func distinct(xs: []u32, out: []mut u32) -> (n: u32) {
+  seen.clear()
+  for x in xs {
+    if x < 64 { seen.add(x) }
+  }
+  n = 0
+  for x in seen.members() {
+    if let slot = &out[n] {
+      slot.* = x
+      n += 1
+    }
+  }
+}
+
+// Fills where with junk, as memory that was used before would have.
+func spoil(comptime n: u32, s: *mut SparseSet(n)) {
+  for i in n {
+    s.where[i] = (i * 7 + 3) % n
+    s.dense[i] = (i * 5 + 1) % n
+  }
+}
+
+test "members in and out, from junk" {
+  data d: *mut [16]u32#16 = mut [0; 16]
+  data w: *mut [16]u32#16 = mut [0; 16]
+  data s: *mut SparseSet(16) = mut (0, d, w)
+  s.spoil()
+  for x in 16 { assert !s.has(x) }
+  assert s.add(3)
+  assert s.add(9)
+  assert !s.add(3)
+  assert s.has(3) && s.has(9) && !s.has(4)
+  assert s.count == 2
+  assert s.remove(3)
+  assert !s.remove(3)
+  assert !s.has(3) && s.has(9)
+  assert s.members().len == 1
+}
+
+test "removal moves the last member into the hole" {
+  data d: *mut [8]u32#8 = mut [0; 8]
+  data w: *mut [8]u32#8 = mut [0; 8]
+  data s: *mut SparseSet(8) = mut (0, d, w)
+  s.spoil()
+  data order: *[4]u32#8 = [5, 1, 7, 2]
+  for x in order { s.add(x) }
+  assert s.remove(1)
+  let m = s.members()
+  assert m.len == 3
+  assert (m[0] ?? 0) == 5 && (m[1] ?? 0) == 2 && (m[2] ?? 0) == 7
+  assert s.has(2) && s.has(7)
+}
+
+test "every number at once, and a clear that costs nothing" {
+  data d: *mut [32]u32#32 = mut [0; 32]
+  data w: *mut [32]u32#32 = mut [0; 32]
+  data s: *mut SparseSet(32) = mut (0, d, w)
+  s.spoil()
+  for x in 32 { assert s.add(x) }
+  assert s.count == 32
+  for x in 32 { assert s.has(x) }
+  s.clear()
+  for x in 32 { assert !s.has(x) }
+  assert s.add(31)
+  assert s.members().len == 1
+  for x in 32 { s.remove(x) }
+  assert s.count == 0
+}
+
+test "the distinct values in the order they came" {
+  seen.spoil()
+  data out = mut [0:u32; 8]
+  assert distinct(&[4, 4, 70, 9, 4, 63, 9, 0], out) == 4
+  assert out[0] == 4 && out[1] == 9 && out[2] == 63 && out[3] == 0
+  assert distinct(&[], out) == 0
+  assert distinct(&[1, 2, 3, 4, 5, 6, 7, 8, 9], out[..3]) == 3
+}

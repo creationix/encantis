@@ -1,0 +1,171 @@
+// Parsing integers as a programming language writes them: an optional sign,
+// a base prefix (0x, 0o or 0b, either case), and digits with underscores
+// allowed between them as separators, as in 1_000_000 or 0xFF_FF.
+//
+// Every way a number can go wrong is told apart: no digits at all, a value
+// too large for the type, and trailing bytes, which the caller may want (a
+// tokenizer) or may not (a config value). Nothing wraps silently.
+
+enum Parsed {
+  Int(i64)
+  Missing    // no digits where a number should be
+  Overflow   // digits whose value the type can't hold
+}
+
+def u64_max = 0xFFFFFFFFFFFFFFFF:u64
+
+// The value of c as a digit, in any base up to 36, or 36 for none
+func digit(c: u8) -> u32 =>
+  if c >= '0' && c <= '9' { c - '0' }
+  elif c >= 'a' && c <= 'z' { 10 + (c - 'a') }
+  elif c >= 'A' && c <= 'Z' { 10 + (c - 'A') }
+  else { 36 }
+
+// The digits of base radix that s begins with, with underscores between
+// them: their value, and what follows. ok is false when there were none, and
+// big when the value is past the largest u64 (the digits are still read to
+// their end, so rest is the same either way).
+export func parse_digits(s: []u8, radix: u32) -> (value: u64, rest: []u8, ok: bool, big: bool) {
+  assert radix >= 2 && radix <= 36
+  value = 0
+  ok = false
+  big = false
+  let i: u32 = 0
+  while let c = s[i] {
+    if c == '_' {
+      // a separator only between two digits: else the number ends before it
+      break when !ok || digit(s[i + 1] ?? 0) >= radix
+      i += 1
+      continue
+    }
+    let d = digit(c)
+    break when d >= radix
+    if value > (u64_max - d) / radix { big = true }
+    value = value * radix + d
+    ok = true
+    i += 1
+  }
+  rest = s[i..] ?? ""
+}
+
+// The base a prefix names, and what follows the prefix. No prefix is decimal.
+func base_of(s: []u8) -> (radix: u32, rest: []u8) {
+  let zero = s[0] ?? 0
+  let letter = (s[1] ?? 0) | 0x20     // lower case, for a letter
+  if zero == '0' {
+    if letter == 'x' { return (16, s[2..] ?? "") }
+    if letter == 'o' { return (8, s[2..] ?? "") }
+    if letter == 'b' { return (2, s[2..] ?? "") }
+  }
+  return (10, s)
+}
+
+// An integer literal at the start of s, signed, and what follows it.
+export func parse_literal(s: []u8) -> (num: Parsed, rest: []u8) {
+  let sign = s[0] ?? 0
+  let neg = sign == '-'
+  let unsigned = if neg || sign == '+' { s[1..] ?? "" } else { s }
+  let (radix:, rest: digits) = base_of(unsigned)
+  let (value:, rest: after, ok:, big:) = parse_digits(digits, radix)
+  return (Missing, s) when !ok
+  // i64 holds 2^63 - 1 above zero, and 2^63 below it
+  let limit: u64 = if neg { 0x8000000000000000 } else { 0x7FFFFFFFFFFFFFFF }
+  return (Overflow, after) when big || value > limit
+  // -(2^63 as i64) wraps to itself, which is the value wanted
+  return (Int(if neg { -(value as i64) } else { value as i64 }), after)
+}
+
+// The whole of s as an integer between lo and hi: trailing bytes are
+// Missing, as "12px" is no number, and a value outside the range Overflow.
+export func parse_in(s: []u8, lo: i64, hi: i64) -> Parsed {
+  let (num:, rest:) = parse_literal(s)
+  return Missing when rest.len != 0
+  if let Int(n) = num {
+    return Overflow when n < lo || n > hi
+  }
+  return num
+}
+
+export func parse_i32(s: []u8) -> Parsed => parse_in(s, -0x80000000, 0x7FFFFFFF)
+export func parse_u8(s: []u8) -> Parsed => parse_in(s, 0, 255)
+
+test "parsing integers" {
+  // The value s parses to, or a marker for each failure
+  def missing = 0x7AAAAAAAAAAAAAAA
+  def overflow = 0x7BBBBBBBBBBBBBBB
+  func value(p: Parsed) -> i64 =>
+    if let Int(n) = p { n } elif let Missing = p { missing } elif let Overflow = p { overflow }
+  func lit(s: []u8) -> i64 => value(parse_literal(s).num)
+
+  test "decimal, with a sign" {
+    assert lit("0") == 0
+    assert lit("42") == 42
+    assert lit("-42") == -42
+    assert lit("+7") == 7
+    assert lit("007") == 7
+  }
+
+  test "prefixes, in either case" {
+    assert lit("0xff") == 255
+    assert lit("0XFF") == 255
+    assert lit("0o17") == 15
+    assert lit("0b1010") == 10
+    assert lit("-0x10") == -16
+    assert lit("0") == 0
+  }
+
+  test "underscores between digits" {
+    assert lit("1_000_000") == 1000000
+    assert lit("0xFF_FF") == 0xFFFF
+    let (num:, rest:) = parse_literal("1__0")   // two in a row end the number
+    assert value(num) == 1 && rest.len == 3
+    assert parse_literal("5_").rest.len == 1
+    assert value(parse_literal("_5").num) == missing
+  }
+
+  test "what follows the number is left" {
+    let (num:, rest:) = parse_literal("-12px")
+    assert value(num) == -12
+    assert rest.len == 2 && rest[0] == 'p'
+    let (rest: r2) = parse_literal("0x1g")
+    assert r2.len == 1 && r2[0] == 'g'
+  }
+
+  test "no digits" {
+    assert lit("") == missing
+    assert lit("-") == missing
+    assert lit("abc") == missing
+    assert lit("0x") == missing
+    assert parse_literal("0x").rest.len == 2
+  }
+
+  test "the ends of i64" {
+    assert lit("9223372036854775807") == 0x7FFFFFFFFFFFFFFF
+    assert lit("-9223372036854775808") == -0x8000000000000000
+    assert lit("9223372036854775808") == overflow
+    assert lit("-9223372036854775809") == overflow
+    assert lit("99999999999999999999999") == overflow
+    assert lit("0x1_0000_0000_0000_0000") == overflow
+  }
+
+  test "digits of any base" {
+    let (value: v, ok:) = parse_digits("zz", 36)
+    assert ok && v == 36 * 36 - 1
+    let (value: w, rest:) = parse_digits("778", 8)
+    assert w == 63 && rest.len == 1
+    let (big:) = parse_digits("18446744073709551616", 10)
+    assert big
+    assert !parse_digits("18446744073709551615", 10).big
+  }
+
+  test "the whole of a string, in a range" {
+    assert value(parse_i32("2147483647")) == 2147483647
+    assert value(parse_i32("-2147483648")) == -2147483648
+    assert value(parse_i32("2147483648")) == overflow
+    assert value(parse_i32("12px")) == missing
+    assert value(parse_i32(" 12")) == missing
+    assert value(parse_u8("255")) == 255
+    assert value(parse_u8("256")) == overflow
+    assert value(parse_u8("-1")) == overflow
+  }
+}

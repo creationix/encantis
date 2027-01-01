@@ -1,0 +1,181 @@
+// A double-ended queue of at most n elements: pushes and pops at both ends in
+// constant time, over a ring that lies in place inside the header.
+//
+//   data window: *mut Deque(8, u32) = mut (0, 0, [0; 8])
+//   window.push_back(3)
+//   if let x = window.pop_front() { ... }
+//
+// The slot of the i-th element from the front is (head + i) % n, a u32#n, so
+// every load and store into items is proven and unchecked. head and len are
+// ranged fields, and the functions read them into locals before comparing, as
+// a comparison narrows a local and not a place in memory.
+//
+// A pop gives the address of the slot it emptied, not the element: T may be
+// any type, and only a pointer has a none. What it points at stays as it was
+// until the next push.
+
+export func Deque(comptime n: u32#2147483649, comptime T: type) -> type => (head: u32#n, len: u32#(n + 1), items: [n]T)
+
+// Adds x after the last element. False, with nothing changed, when it is full.
+export func push_back(comptime n: u32, comptime T: type, d: *mut Deque(n, T), x: T) -> bool {
+  let len = d.len
+  return false when len >= n
+  d.items[(d.head + len) % n] = x
+  d.len = len + 1
+  return true
+}
+
+// Adds x before the first element. False, with nothing changed, when it is full.
+export func push_front(comptime n: u32, comptime T: type, d: *mut Deque(n, T), x: T) -> bool {
+  let len = d.len
+  return false when len >= n
+  let h = (d.head + n - 1) % n
+  d.items[h] = x
+  d.head = h
+  d.len = len + 1
+  return true
+}
+
+// Takes the first element off: the slot it was in, or none when it is empty.
+export func pop_front(comptime n: u32, comptime T: type, d: *mut Deque(n, T)) -> ?*T {
+  let len = d.len
+  return none when len == 0
+  let at = &d.items[d.head]
+  d.head = (d.head + 1) % n
+  d.len = len - 1
+  return at
+}
+
+// Takes the last element off: the slot it was in, or none when it is empty.
+export func pop_back(comptime n: u32, comptime T: type, d: *mut Deque(n, T)) -> ?*T {
+  let len = d.len
+  return none when len == 0
+  d.len = len - 1
+  return &d.items[(d.head + len - 1) % n]
+}
+
+// The i-th element from the front, to read or change in place, or none past the end.
+export func at(comptime n: u32, comptime T: type, d: *mut Deque(n, T), i: u32) -> ?*mut T {
+  return none when i >= d.len
+  return &d.items[(d.head + i) % n]
+}
+
+// The i-th element from the front, or fallback past the end.
+export func get_or(comptime n: u32, comptime T: type, d: *Deque(n, T), i: u32, fallback: T) -> T {
+  return fallback when i >= d.len
+  return d.items[(d.head + i) % n]
+}
+
+export func front(comptime n: u32, comptime T: type, d: *mut Deque(n, T)) -> ?*mut T => d.at(0)
+
+export func back(comptime n: u32, comptime T: type, d: *mut Deque(n, T)) -> ?*mut T {
+  let len = d.len
+  return none when len == 0
+  return d.at(len - 1)
+}
+
+export func clear(comptime n: u32, comptime T: type, d: *mut Deque(n, T)) {
+  d.head = 0
+  d.len = 0
+}
+
+// The largest of each window of w values in xs, written to out, which takes
+// xs.len - w + 1 of them. The deque holds indexes of xs whose values fall from
+// front to back: an index leaves the back when a value at least as large
+// arrives, since it can never be the largest again, and leaves the front when
+// the window has passed it. Each index is pushed and popped once, and the
+// deque never holds more than w of them.
+func window_max(xs: []i32, w: u32, out: []mut i32) -> (written: u32) {
+  assert w > 0 && w <= 64
+  candidates.clear()
+  written = 0
+  for i, x in xs {
+    while let last = candidates.back() {
+      break when (xs[last.*] ?? 0) > x
+      candidates.pop_back()
+    }
+    candidates.push_back(i)
+    if candidates.get_or(0, i) + w <= i {
+      candidates.pop_front()
+    }
+    if i + 1 >= w {
+      if let slot = &out[written] {
+        slot.* = xs[candidates.get_or(0, i)] ?? 0
+        written += 1
+      }
+    }
+  }
+}
+
+data candidates: *mut Deque(64, u32) = mut (0, 0, [0; 64])
+
+test "a queue from the back to the front" {
+  data d: *mut Deque(4, u32) = mut (0, 0, [0; 4])
+  assert d.pop_front() == none
+  assert d.pop_back() == none
+  assert d.front() == none
+  for i in 4 {
+    assert d.push_back(i * 10)
+  }
+  assert !d.push_back(99)
+  assert !d.push_front(99)
+  assert d.len == 4
+  assert (d.pop_front() ?? &0).* == 0
+  assert (d.pop_front() ?? &0).* == 10
+  // The ring wraps: two more at the back go in the slots the front left.
+  assert d.push_back(40)
+  assert d.push_back(50)
+  for i in 4 {
+    assert (d.pop_front() ?? &0).* == 20 + i * 10
+  }
+  assert d.len == 0
+  assert d.pop_front() == none
+}
+
+test "a stack at either end" {
+  data d: *mut Deque(3, i64) = mut (0, 0, [0; 3])
+  assert d.push_front(1)
+  assert d.push_front(2)
+  assert d.push_back(3)
+  assert !d.push_front(4)
+  // front to back: 2, 1, 3
+  assert d.get_or(0, -1) == 2
+  assert d.get_or(1, -1) == 1
+  assert d.get_or(2, -1) == 3
+  assert d.get_or(3, -1) == -1
+  assert d.at(3) == none
+  assert (d.pop_back() ?? &0).* == 3
+  assert (d.pop_back() ?? &0).* == 1
+  assert (d.pop_back() ?? &0).* == 2
+  assert d.pop_back() == none
+  assert d.head == 1
+}
+
+type Job = (id: u32, tries: u8)
+
+test "elements change in place" {
+  data d: *mut Deque(2, Job) = mut (0, 0, [(0, 0); 2])
+  assert d.push_back(Job(7, 0))
+  if let j = d.front() {
+    j.tries += 1
+  }
+  if let j = d.back() {
+    j.tries += 1
+  }
+  let j = d.pop_front() ?? &Job(0, 0)
+  assert j.id == 7 && j.tries == 2
+  d.clear()
+  assert d.front() == none && d.back() == none
+}
+
+test "the largest of each window" {
+  data out = mut [0:i32; 8]
+  assert window_max(&[1, 3, -1, -3, 5, 3, 6, 7], 3, out) == 6
+  assert out[0] == 3 && out[1] == 3 && out[2] == 5
+  assert out[3] == 5 && out[4] == 6 && out[5] == 7
+  assert window_max(&[4, 2, 12, 3], 1, out) == 4
+  assert out[2] == 12 && out[3] == 3
+  assert window_max(&[9, 8, 7, 6, 5], 5, out) == 1
+  assert out[0] == 9
+  assert window_max(&[2, 2], 3, out) == 0
+}

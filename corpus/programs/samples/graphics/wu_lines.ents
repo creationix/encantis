@@ -1,0 +1,158 @@
+// Antialiased lines by Xiaolin Wu's algorithm, on an 8-bit coverage canvas.
+//
+// Walking along the major axis, the line passes between two pixel centres
+// of each column. It lights both, in proportion to how close it passes: a
+// line through 30% of the way from one to the next gives 70% to the first
+// and 30% to the second. The ends are weighted too, by how much of the end
+// pixel the line covers, so lines that meet end to end don't brighten where
+// they join.
+//
+// Ink adds to what is there and stops at 255: light on a dark canvas, as a
+// plotter's trace or a vector display draws. Coordinates are pixel centres:
+// (3, 4) is the middle of pixel (3, 4).
+
+func fpart(x: f32) -> f32 => x - floor(x)
+func rfpart(x: f32) -> f32 => 1.0 - fpart(x)
+
+export func wu_line(comptime w: u32, comptime h: u32, img: *mut [h][w]u8, x0: f32, y0: f32, x1: f32, y1: f32, ink: u8) {
+  // A steep line walks y instead, with the axes swapped and swapped back in
+  // plot: one loop for every direction.
+  let steep = abs(y1 - y0) > abs(x1 - x0)
+  if steep {
+    (x0, y0) = (y0, x0)
+    (x1, y1) = (y1, x1)
+  }
+  if x0 > x1 {
+    (x0, x1) = (x1, x0)
+    (y0, y1) = (y1, y0)
+  }
+  let dx = x1 - x0
+  let gradient = if dx == 0.0 { 1.0 } else { (y1 - y0) / dx }
+
+  // Adds `cover` of the ink to (x, y) on the major and minor axes.
+  func plot(x: f32, y: f32, cover: f32) {
+    let (px, py) = if steep { (y, x) } else { (x, y) }
+    let (ux, uy) = ((px within i32) as u32, (py within i32) as u32)
+    if ux < w && uy < h {
+      let add = nearest(cover * ink to f32) within u32
+      img[uy][ux] = min(img[uy][ux] as u32 + add, 255) as u8
+    }
+  }
+
+  // The column at each end gets the share of its width the line covers.
+  func end(x: f32, y: f32, before: bool) -> f32 {
+    let xe = nearest(x)
+    let ye = y + gradient * (xe - x)
+    let gap = if before { rfpart(x + 0.5) } else { fpart(x + 0.5) }
+    plot(xe, floor(ye), rfpart(ye) * gap)
+    plot(xe, floor(ye) + 1.0, fpart(ye) * gap)
+    return xe
+  }
+
+  let first = end(x0, y0, true)
+  let last = end(x1, y1, false)
+  let y = y0 + gradient * (first - x0) + gradient
+  // the columns between the two ends, none for a line within one column
+  for k in max(last - first - 1.0, 0.0) within u32 {
+    let x = first + 1.0 + k to f32
+    plot(x, floor(y), rfpart(y))
+    plot(x, floor(y) + 1.0, fpart(y))
+    y += gradient
+  }
+}
+
+test "antialiased lines" {
+  data img = mut [[0:u8; 32]; 24]
+
+  func clear() { img[..] = [0; 32] }
+  func total() -> (sum: u32) {
+    sum = 0
+    for &row in img {
+      for p in row { sum += p }
+    }
+  }
+  func column(x: u32#32) -> (sum: u32) {
+    sum = 0
+    for &row in img { sum += row[x] }
+  }
+
+  test "a line along pixel centres is solid and one pixel wide" {
+    clear()
+    wu_line(img, 2.0, 5.0, 10.0, 5.0, 255)
+    for x in 7 {
+      assert img[5][x + 3] == 255
+      assert img[4][x + 3] == 0 && img[6][x + 3] == 0
+    }
+    // the end pixels are half covered: the line stops at their centres
+    assert img[5][2] == 128 && img[5][10] == 128
+    assert img[5][1] == 0 && img[5][11] == 0
+  }
+
+  test "a line between rows shares each column between them" {
+    clear()
+    wu_line(img, 2.0, 5.25, 20.0, 5.25, 200)
+    for x in 17 {
+      assert img[5][x + 3] == 150 && img[6][x + 3] == 50
+    }
+  }
+
+  test "a sloped line lights each column with all its ink" {
+    clear()
+    wu_line(img, 1.0, 2.0, 29.0, 13.0, 255)
+    for x in 26 {
+      let s = column(x + 2)
+      assert s >= 254 && s <= 256
+    }
+  }
+
+  test "drawn backwards, a line is the same" {
+    data other = mut [[0:u8; 32]; 24]
+    clear()
+    wu_line(img, 3.3, 20.1, 27.6, 4.7, 255)
+    other[..] = img.*
+    clear()
+    wu_line(img, 27.6, 4.7, 3.3, 20.1, 255)
+    for y, &row in img {
+      for x, p in row {
+        assert p == other[y][x]
+      }
+    }
+  }
+
+  test "steep lines walk rows" {
+    clear()
+    wu_line(img, 10.0, 1.0, 10.0, 20.0, 255)
+    for y in 18 {
+      assert img[y + 2][10] == 255
+    }
+    clear()
+    wu_line(img, 4.0, 1.0, 9.0, 22.0, 255)
+    for y in 19 {
+      let row = &img[y + 2]
+      let s: u32 = 0
+      for p in row { s += p }
+      assert s >= 254 && s <= 256
+    }
+  }
+
+  test "ink is about the line's length, and adds up to 255 at most" {
+    clear()
+    wu_line(img, 2.0, 2.0, 26.0, 20.0, 255)       // 24 columns, 30 long
+    let ink = total()
+    assert ink >= 24 * 255 && ink <= 25 * 255
+    wu_line(img, 2.0, 2.0, 26.0, 20.0, 255)
+    assert img[2][2] == 255 && img[20][26] == 255
+  }
+
+  test "a point, and lines off the canvas" {
+    clear()
+    wu_line(img, 5.0, 5.0, 5.0, 5.0, 255)
+    assert total() <= 255
+    clear()
+    wu_line(img, -40.0, -3.0, 80.0, -3.0, 255)
+    wu_line(img, 50.0, 1.0, 50.0, 20.0, 255)
+    assert total() == 0
+    wu_line(img, -10.0, 12.0, 50.0, 12.0, 255)
+    assert column(0) == 255 && column(31) == 255
+  }
+}

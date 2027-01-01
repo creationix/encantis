@@ -1,0 +1,161 @@
+// A gap buffer: the text of an editor, with the free space kept at the
+// cursor. Typing fills the gap and backspace widens it, each one store;
+// moving the cursor moves the bytes between the old place and the new
+// across the gap, one copy for the whole move.
+//
+//   text before the cursor | gap | text after the cursor
+//   0                  gap_start  gap_end            size
+
+def size = 256
+
+data buf = mut [0:u8; size]
+global gap_start: u32 = 0
+global gap_end: u32 = size
+
+export func clear() {
+  gap_start = 0
+  gap_end = size
+}
+
+export func length() -> u32 => size - (gap_end - gap_start)
+export func cursor() -> u32 => gap_start
+
+// Types c at the cursor. False when the buffer is full.
+export func insert(c: u8) -> bool {
+  let at = gap_start
+  // gap_end is at most size, so the second test only proves the index.
+  return false when at >= gap_end || at >= size
+  buf[at] = c
+  gap_start = at + 1
+  return true
+}
+
+// Types every byte of s, or none of them when they don't all fit.
+export func insert_all(s: []u8) -> bool {
+  let at = gap_start
+  return false when s.len > gap_end - at
+  buf[at..at + s.len] = s
+  gap_start = at + s.len
+  return true
+}
+
+// Deletes the byte before the cursor. False at the start.
+export func backspace() -> bool {
+  return false when gap_start == 0
+  gap_start -= 1
+  return true
+}
+
+// Deletes the byte after the cursor. False at the end.
+export func delete() -> bool {
+  return false when gap_end >= size
+  gap_end += 1
+  return true
+}
+
+// Moves the cursor to position `place` of the text, or to its end where
+// `place` is past it.
+export func move_to(place: u32) {
+  let start = gap_start
+  let end = gap_end
+  place = min(place, length())
+  if place < start {
+    // The bytes from place up to the cursor move to just before the gap's end.
+    let n = start - place
+    buf[end - n..end] = buf[place..start]
+    gap_start = place
+    gap_end = end - n
+  } elif place > start {
+    // The bytes after the gap, as many as the move, come down before it.
+    let n = place - start
+    buf[start..place] = buf[end..end + n]
+    gap_start = place
+    gap_end = end + n
+  }
+}
+
+export func left() { if gap_start > 0 { move_to(gap_start - 1) } }
+export func right() { move_to(gap_start + 1) }
+
+// The text, without the gap, into out; empty where out is too small.
+export func text(out: []mut u8) -> []u8 {
+  let before = gap_start
+  let after = size - gap_end
+  return "" when before + after > out.len
+  out[..before] = buf[..before]
+  out[before..before + after] = buf[gap_end..]
+  return out[..before + after] ?? ""
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != b.ptr[i]
+  }
+  return true
+}
+
+data out = mut [0:u8; size]
+
+test "typing and moving the cursor" {
+  clear()
+  assert insert_all("helo")
+  move_to(3)
+  assert insert('l')
+  assert same(text(out), "hello")
+  assert cursor() == 4
+  move_to(100)                       // past the end: to the end
+  assert cursor() == 5
+  assert insert_all(", world")
+  assert same(text(out), "hello, world")
+  assert length() == 12
+}
+
+test "backspace and delete" {
+  clear()
+  insert_all("abcdef")
+  move_to(3)
+  assert backspace()                 // the c
+  assert delete()                    // the d
+  assert same(text(out), "abef")
+  move_to(0)
+  assert !backspace()
+  assert delete()
+  assert same(text(out), "bef")
+  move_to(3)
+  assert !delete()
+}
+
+test "left and right walk one byte" {
+  clear()
+  insert_all("xyz")
+  left()
+  left()
+  insert('-')
+  assert same(text(out), "x-yz")
+  right()
+  right()
+  right()                            // at the end already
+  assert cursor() == 4
+  move_to(0)
+  left()
+  assert cursor() == 0
+}
+
+test "the buffer fills" {
+  clear()
+  data full = mut [0:u8; size]
+  full[..] = 'a'
+  assert insert_all(full[..size - 1])
+  assert !insert_all("bc")           // all or nothing
+  assert insert('b')
+  assert !insert('c')
+  assert length() == size
+  move_to(0)
+  assert !insert('c')
+  assert backspace() == false
+  assert delete()
+  assert insert('z')
+  assert (text(out)[0] ?? 0) == 'z'
+  assert text(out[..10]).len == 0    // too small
+}

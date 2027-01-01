@@ -1,0 +1,87 @@
+// Coalesce repeated notifications until they are handled. Each priority
+// has 32 lines. The summary bit is set exactly while its row is nonempty.
+// Higher priorities run first, then the lowest numbered line.
+export type Priority = brand u32#32
+export type Line = brand u32#32
+export type Source = (priority: Priority, line: Line)
+export type Pending = (ready: u32, rows: [Priority]u32)
+
+func flag(line: Line) -> u32 => 1:u32 << line as u32
+func group(p: Priority) -> u32 => 1:u32 << p as u32
+
+export func raise(q: *mut Pending, s: Source) -> bool {
+  let row = &q.rows[s.priority]
+  let bit = s.line.flag()
+  return false when bit & row.* != 0
+  row.* |= bit
+  q.ready |= s.priority.group()
+  return true
+}
+
+// Clearing the last line also clears its priority, even on cancellation.
+export func cancel(q: *mut Pending, s: Source) -> bool {
+  let row = &q.rows[s.priority]
+  let bit = s.line.flag()
+  return false when bit & row.* == 0
+  row.* ^= bit
+  if row.* == 0 { q.ready &= ~s.priority.group() }
+  return true
+}
+
+export enum Event {
+  Idle
+  Fired(source: Source)
+}
+
+// Disabled priorities retain their pending lines.
+export func take(q: *mut Pending, enabled: u32) -> Event {
+  let leading = clz(q.ready & enabled)
+  return Idle when leading >= 32
+  let priority = (31 - leading) as Priority
+  let line = ctz(q.rows[priority]) & 31
+  let s = Source(priority, line as Line)
+  q.cancel(s)
+  return Fired(s)
+}
+
+test "notifications" {
+  data q: *mut Pending = mut (0, [0; 32])
+  def all = 0xffffffff
+  func expect(e: Event, p: Priority, line: Line) -> bool =>
+    if let Idle = e { false } elif let Fired(s) = e { s.priority == p && s.line == line }
+
+  test "masking a row leaves its notifications intact" {
+    assert q.raise(Source(31, 0))
+    assert !q.raise(Source(31, 0))
+    assert q.raise(Source(0, 31))
+    assert q.take(1).expect(0, 31)
+    assert q.ready == 0x80000000
+    if let Fired(_) = q.take(0) { assert false }
+    assert q.take(all).expect(31, 0)
+    assert q.ready == 0
+  }
+
+  test "cancel just one line" {
+    assert q.raise(Source(7, 8))
+    assert q.raise(Source(7, 9))
+    assert q.cancel(Source(7, 8))
+    assert !q.cancel(Source(7, 8))
+    assert q.ready == 128 && q.rows[7] == 512
+    assert q.cancel(Source(7, 9))
+    assert q.ready == 0
+  }
+
+  test "a full queue drains in priority and line order" {
+    for p in 32 {
+      for i in 32 { assert q.raise(Source(p as Priority, i as Line)) }
+    }
+    assert q.ready == all
+    for k in 32 {
+      let p = (31 - k) as Priority
+      for i in 32 { assert q.take(all).expect(p, i as Line) }
+      assert q.rows[p] == 0
+    }
+    assert q.ready == 0
+    if let Fired(_) = q.take(all) { assert false }
+  }
+}

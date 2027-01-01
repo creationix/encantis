@@ -1,0 +1,132 @@
+// A page allocator: memory in pages of 256 bytes, one bit per page saying
+// whether it is in use. A request for n pages takes the first run of n free
+// pages, found by scanning the bitmap, and whole words of taken pages are
+// skipped 64 at a time.
+//
+// An allocation is a slice, so it carries its own length: freeing it needs
+// no size and no header, and the pages it covers are worked out from the
+// slice alone.
+
+def page = 256:u32
+def pages = 128:u32
+
+data memory_pages = mut [0:u8; 32768]
+data bitmap = mut [0:u64; 2]
+
+func taken(i: u32#128) -> bool => (bitmap[i >> 6] >> (i & 63)) & 1 != 0
+
+// Marks n pages from first as taken or free.
+func mark(first: u32, n: u32, on: bool) {
+  for k in n {
+    let i = first + k
+    if i < pages {
+      let bit = 1:u64 << (i & 63)
+      if on { bitmap[i >> 6] |= bit } else { bitmap[i >> 6] &= ~bit }
+    }
+  }
+}
+
+// The first page of the first run of n free pages, or pages when there is
+// none.
+func find_run(n: u32) -> u32 {
+  let start: u32 = 0
+  let i: u32 = 0
+  while i < pages {
+    if i & 63 == 0 && bitmap[i >> 6] == 0xFFFFFFFFFFFFFFFF {
+      i += 64                               // a whole word of taken pages
+      start = i
+    } elif taken(i) {
+      i += 1
+      start = i
+    } else {
+      i += 1
+      return start when i - start == n
+    }
+  }
+  return pages
+}
+
+// n pages in a row, or none when there's no such run.
+func alloc_pages(n: u32) -> ?[]mut u8 {
+  return none when n == 0 || n > pages
+  let first = find_run(n)
+  return none when first == pages
+  mark(first, n, true)
+  return memory_pages[first * page..(first + n) * page]
+}
+
+// Gives back the pages of a slice alloc_pages gave.
+func free_pages(s: []mut u8) {
+  let offset = (s.ptr as u32) - (memory_pages as u32)
+  assert offset % page == 0 && s.len % page == 0
+  assert offset + s.len <= memory_pages.len
+  mark(offset / page, s.len / page, false)
+}
+
+func pages_in_use() -> (n: u32) {
+  n = 0
+  for word in bitmap { n += popcnt(word) }
+}
+
+test "runs are taken from the front" {
+  bitmap[..] = 0
+  let a = alloc_pages(1)
+  let b = alloc_pages(3)
+  assert a != none && b != none
+  assert a.len == page && b.len == 3 * page
+  assert a.ptr as u32 == memory_pages as u32
+  assert b.ptr as u32 == (memory_pages as u32) + page
+  assert pages_in_use() == 4
+  free_pages(a)
+  free_pages(b)
+  assert pages_in_use() == 0
+}
+
+test "a run skips a gap too small for it" {
+  bitmap[..] = 0
+  let a = alloc_pages(2)
+  let b = alloc_pages(1)
+  let c = alloc_pages(2)
+  assert a != none && b != none && c != none
+  free_pages(b)                                 // a one-page gap at page 2
+  let d = alloc_pages(2)
+  assert d != none
+  assert (d.ptr as u32) - (memory_pages as u32) == 5 * page
+  let e = alloc_pages(1)                         // fits the gap
+  assert e != none
+  assert (e.ptr as u32) - (memory_pages as u32) == 2 * page
+}
+
+test "a run crosses from one bitmap word into the next" {
+  bitmap[..] = 0
+  mark(0, 60, true)
+  let a = alloc_pages(10)
+  assert a != none
+  assert (a.ptr as u32) - (memory_pages as u32) == 60 * page
+  assert taken(63) && taken(64) && taken(69) && !taken(70)
+}
+
+test "full words are skipped, and the last page can be used" {
+  bitmap[..] = 0
+  mark(0, 127, true)
+  let last = alloc_pages(1)
+  assert last != none
+  assert (last.ptr as u32) - (memory_pages as u32) == 127 * page
+  assert alloc_pages(1) == none
+  free_pages(last)
+  assert alloc_pages(2) == none                   // one free page is not two
+}
+
+test "the slice covers its pages, and nothing else" {
+  bitmap[..] = 0
+  let a = alloc_pages(2)
+  let b = alloc_pages(1)
+  assert a != none && b != none
+  a[..] = 0x11
+  b[..] = 0x22
+  assert (a[a.len - 1] ?? 0) == 0x11 && (b[0] ?? 0) == 0x22
+  assert alloc_pages(0) == none && alloc_pages(129) == none
+  let all = alloc_pages(125)
+  assert all != none
+  assert pages_in_use() == pages
+}

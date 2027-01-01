@@ -1,0 +1,260 @@
+// Reading and writing fixed-width integers in a byte string, in either byte
+// order: the headers and packets of files and protocols, as a cursor walks
+// them. A reader is the whole byte string and the part of it not read yet; a
+// writer is the byte string to fill and the part of it still free. Each also
+// carries a flag for having run past its end. Every read or write gives the
+// cursor back beside its value, so they chain, and the flag makes one test at
+// the end of a series do for all of them:
+//
+//   let (r, tag) = reader(bytes).byte()
+//   let (r, len) = r.u32le()
+//   if !ok(r) { ... }
+//   let written = writer(out).put(1:u8).put_le(300:u16).put_be(0x1234:u32).finish()
+//
+// A read with too few bytes left takes the ones there, with zeros for the
+// rest, and ends the reader. A write with no room writes nothing. After either
+// the cursor is marked: a later read gives 0 and a later write changes
+// nothing, and finish gives none.
+
+type Reader = (all: []u8, rest: []u8, overflow: bool)
+type Writer = (out: []mut u8, rest: []mut u8, overflow: bool)
+
+func reader(bytes: []u8) -> Reader => (bytes, bytes, false)
+
+func writer(out: []mut u8) -> Writer => (out, out, false)
+
+// Whether nothing has run past the end yet.
+func ok(c: Reader) -> bool => !c.overflow
+
+// The bytes not read yet.
+func remaining(r: Reader) -> u32 => r.rest.len
+
+// How far r has read.
+func at(r: Reader) -> u32 => r.all.len - r.rest.len
+
+// r moved on by n bytes; to its end, marked, when more than it has are asked.
+func skip(r: Reader, n: u32) -> Reader {
+  return (r.all, r.rest[n..], r.overflow) when n <= r.rest.len
+  return (r.all, r.rest[r.rest.len..], true)
+}
+
+// The next n bytes, and r after them: all that are left, with r marked and at
+// its end, when fewer than n are.
+func take(r: Reader, n: u32) -> (Reader, []u8) {
+  return (r, []) when r.overflow
+  return ((r.all, r.rest[r.rest.len..], true), r.rest) when r.rest.len < n
+  return ((r.all, r.rest[n..], false), r.rest[..n])
+}
+
+// The sizeof(T) bytes at r as a T, least significant first, and r after them.
+func get_le(comptime T: int, r: Reader) -> (Reader, T) {
+  let (after, src) = take(r, sizeof(T))
+  let value: u64 = 0
+  for i in src.len {
+    value |= (src[i] as u64) << (8 * i)
+  }
+  return (after, value to T)
+}
+
+// The sizeof(T) bytes at r as a T, most significant first, and r after them.
+func get_be(comptime T: int, r: Reader) -> (Reader, T) {
+  let (after, src) = take(r, sizeof(T))
+  let value: u64 = 0
+  for i in src.len {
+    value |= (src[i] as u64) << (8 * (sizeof(T) - 1 - i))
+  }
+  return (after, value to T)
+}
+
+func byte(r: Reader) -> (Reader, u8) => get_le(u8, r)
+func u16le(r: Reader) -> (Reader, u16) => get_le(u16, r)
+func u16be(r: Reader) -> (Reader, u16) => get_be(u16, r)
+func u32le(r: Reader) -> (Reader, u32) => get_le(u32, r)
+func u32be(r: Reader) -> (Reader, u32) => get_be(u32, r)
+func u64le(r: Reader) -> (Reader, u64) => get_le(u64, r)
+func u64be(r: Reader) -> (Reader, u64) => get_be(u64, r)
+
+func put(w: Writer, value: u8) -> Writer => put_le(u8, w, value)
+
+// value's sizeof(T) bytes, least significant first. A negative value's bytes
+// are its two's complement, as its type lays it out.
+func put_le(comptime T: int, w: Writer, value: T) -> Writer {
+  return w when w.overflow
+  return (w.out, w.rest[w.rest.len..], true) when w.rest.len < sizeof(T)
+  let dst = w.rest[..sizeof(T)]
+  let v = value to u64
+  for i in dst.len {
+    dst[i] = (v >> (8 * i)) to u8
+  }
+  return (w.out, w.rest[sizeof(T)..], false)
+}
+
+// value's sizeof(T) bytes, most significant first.
+func put_be(comptime T: int, w: Writer, value: T) -> Writer {
+  return w when w.overflow
+  return (w.out, w.rest[w.rest.len..], true) when w.rest.len < sizeof(T)
+  let dst = w.rest[..sizeof(T)]
+  let v = value to u64
+  for i in dst.len {
+    dst[i] = (v >> (8 * (sizeof(T) - 1 - i))) to u8
+  }
+  return (w.out, w.rest[sizeof(T)..], false)
+}
+
+// The bytes written to w: none when a write ran past the end.
+func finish(w: Writer) -> ?[]mut u8 {
+  return none when w.overflow
+  return w.out[..w.out.len - w.rest.len]
+}
+
+test "the reader walks known bytes" {
+  let (r1, a) = reader(x"12345678 90abcdef 0102 03 04 05060708090a0b0c").u32be()
+  assert a == 0x12345678 && remaining(r1) == 16 && at(r1) == 4
+  let (r2, b) = r1.u32le()
+  assert b == 0xefcdab90 && remaining(r2) == 12
+  let (r3, c) = r2.u16be()
+  assert c == 0x0102 && remaining(r3) == 10
+  let (r4, d) = r3.byte()
+  assert d == 3 && remaining(r4) == 9
+  let (r5, e) = r4.byte()
+  assert e == 4 && remaining(r5) == 8
+  let (r6, f) = r5.u64le()
+  assert f == 0x0c0b0a0908070605 && remaining(r6) == 0 && ok(r6) && at(r6) == 20
+}
+
+test "the reader signs and widens" {
+  let (_, a) = reader(x"feff").get_le(i16)
+  assert a == -2
+  let (_, b) = reader(x"fffe").get_be(i16)
+  assert b == -2
+  let (_, c) = reader(x"ff").get_le(i8)
+  assert c == -1
+  let (_, d) = reader(x"00000080").get_le(i32)
+  assert d == -2147483648
+  let (_, e) = reader(x"ffffffffffffffff").get_be(u64)
+  assert e == 0xffffffffffffffff
+  let (_, f) = reader(x"8000000000000000").get_be(i64)
+  assert f == -9223372036854775808
+  let (_, g) = reader(x"7f").get_le(u32)
+  assert g == 127
+}
+
+test "a read with too few bytes left gives what is there and ends the reader" {
+  let (r, a) = reader(x"0102").u32le()
+  assert a == 0x0201 && !ok(r) && remaining(r) == 0
+  let (r2, b) = reader("").byte()
+  assert b == 0 && !ok(r2)
+  let (r3, c) = reader(x"010203").u32be()
+  assert c == 0x01020300 && !ok(r3)
+  // A marked reader is at its end: a later read gives 0 and stays marked
+  let (r4, d) = r3.byte()
+  assert d == 0 && !ok(r4)
+  // Reading exactly to the end is fine
+  let (r5, e) = reader(x"0102").u16le()
+  assert e == 0x0201 && ok(r5) && remaining(r5) == 0
+}
+
+test "skip and take" {
+  // Whether a and b hold the same bytes
+  func eq(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  let r = reader(x"010203040506")
+  assert remaining(skip(r, 2)) == 4 && ok(skip(r, 2))
+  assert remaining(skip(r, 6)) == 0 && ok(skip(r, 6))
+  assert remaining(skip(r, 9)) == 0 && !ok(skip(r, 9))
+  let (r2, part) = take(r, 3)
+  assert eq(part, x"010203") && remaining(r2) == 3 && ok(r2) && at(r2) == 3
+  let (r3, short) = take(r2, 4)
+  assert short.len == 3 && eq(short, x"040506") && remaining(r3) == 0 && !ok(r3)
+  let (r4, none_left) = take(r3, 1)
+  assert none_left.len == 0 && !ok(r4)
+  // A skip after the end stays there
+  assert remaining(skip(r3, 0)) == 0 && !ok(skip(r3, 0))
+}
+
+test "the writer lays bytes out in either order" {
+  data buf = mut [0:u8; 32]
+  let w = writer(buf).put_le(0x1234:u16).put_be(0x12345678:u32).put(1:u8).put_le(-2:i16).put_be(0x0102030405060708:u64)
+  let written = w.finish() ?? []
+  assert written.len == 17
+  assert (written[0] ?? 0) == 0x34 && (written[1] ?? 0) == 0x12
+  assert (written[2] ?? 0) == 0x12 && (written[3] ?? 0) == 0x34 && (written[4] ?? 0) == 0x56 && (written[5] ?? 0) == 0x78
+  assert (written[6] ?? 0) == 1
+  assert (written[7] ?? 0) == 0xfe && (written[8] ?? 0) == 0xff
+  assert (written[9] ?? 0) == 1 && (written[16] ?? 0) == 8
+  // And the reader reads the same back, in the same order
+  let (r1, a) = reader(written).u16le()
+  let (r2, b) = r1.u32be()
+  let (r3, c) = r2.byte()
+  let (r4, d) = r3.get_le(i16)
+  let (r5, e) = r4.u64be()
+  assert a == 0x1234 && b == 0x12345678 && c == 1 && d == -2 && e == 0x0102030405060708
+  assert ok(r5) && remaining(r5) == 0
+}
+
+test "a write with no room marks the writer and writes nothing" {
+  data buf = mut [0:u8; 8]
+  buf[..] = 0xaa
+  let w = writer(buf[..3] ?? []).put_be(0x1234:u16).put_be(0x5678:u16)
+  assert w.finish() == none
+  assert buf[0] == 0x12 && buf[1] == 0x34 && buf[2] == 0xaa
+  // After the mark, a write changes nothing
+  let w2 = w.put(7:u8)
+  assert w2.finish() == none && buf[2] == 0xaa
+  // Just enough room is fine, and so is nothing to write
+  assert (writer(buf[..2] ?? []).put_be(0x1234:u16).finish() ?? []).len == 2
+  assert (writer(buf[..0] ?? []).finish() ?? []).len == 0
+  assert writer(buf[..1] ?? []).put_be(0x1234:u16).finish() == none
+  assert writer(buf[..7] ?? []).put_be(0x0102030405060708:u64).finish() == none
+  assert (writer(buf).put_be(0x0102030405060708:u64).finish() ?? []).len == 8
+}
+
+test "every width and order round trips, signed or not" {
+  data buf = mut [0:u8; 8]
+  let bytes: []u8 = &[0, 1, 127, 128, 255]
+  for v in bytes {
+    assert reader(writer(buf).put_le(v).finish() ?? "").get_le(u8).1 == v
+    assert reader(writer(buf).put_be(v).finish() ?? "").get_be(u8).1 == v
+  }
+  let small: []i8 = &[0, 1, -1, 127, -128]
+  for v in small {
+    assert reader(writer(buf).put_le(v).finish() ?? "").get_le(i8).1 == v
+    assert reader(writer(buf).put_be(v).finish() ?? "").get_be(i8).1 == v
+  }
+  let shorts: []u16 = &[0, 1, 0x1234, 0x8000, 0xffff]
+  for v in shorts {
+    assert reader(writer(buf).put_le(v).finish() ?? "").get_le(u16).1 == v
+    assert reader(writer(buf).put_be(v).finish() ?? "").get_be(u16).1 == v
+  }
+  let negatives: []i16 = &[0, 1, -1, 32767, -32768]
+  for v in negatives {
+    assert reader(writer(buf).put_le(v).finish() ?? "").get_le(i16).1 == v
+    assert reader(writer(buf).put_be(v).finish() ?? "").get_be(i16).1 == v
+  }
+  let words: []u32 = &[0, 1, 0x12345678, 0x80000000, 0xffffffff]
+  for v in words {
+    assert reader(writer(buf).put_le(v).finish() ?? "").get_le(u32).1 == v
+    assert reader(writer(buf).put_be(v).finish() ?? "").get_be(u32).1 == v
+  }
+  let ints: []i32 = &[0, 1, -1, 2147483647, -2147483648]
+  for v in ints {
+    assert reader(writer(buf).put_le(v).finish() ?? "").get_le(i32).1 == v
+    assert reader(writer(buf).put_be(v).finish() ?? "").get_be(i32).1 == v
+  }
+  let longs: []u64 = &[0, 1, 0x0123456789abcdef, 0x8000000000000000, 0xffffffffffffffff]
+  for v in longs {
+    assert reader(writer(buf).put_le(v).finish() ?? "").get_le(u64).1 == v
+    assert reader(writer(buf).put_be(v).finish() ?? "").get_be(u64).1 == v
+  }
+  let wide: []i64 = &[0, 1, -1, 9223372036854775807, -9223372036854775808]
+  for v in wide {
+    assert reader(writer(buf).put_le(v).finish() ?? "").get_le(i64).1 == v
+    assert reader(writer(buf).put_be(v).finish() ?? "").get_be(i64).1 == v
+  }
+}

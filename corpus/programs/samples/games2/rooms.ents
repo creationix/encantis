@@ -1,0 +1,153 @@
+// Connected regions of a generated dungeon, by union-find: which floor
+// tiles can reach which. A level generator runs this after carving, and
+// either digs a tunnel between the regions it finds or throws the level
+// away, so a player is never born in a sealed room.
+//
+// Union-find keeps, for each tile, a parent tile; following parents leads
+// to the region's root. Joining two regions points one root at the other.
+// With union by size and path halving, each operation is as good as
+// constant for any map a game will make.
+
+def map_w = 14
+def map_h = 7
+def tiles = map_w * map_h
+
+type Level = *[map_h]*[map_w]u8
+
+data parent: *mut [tiles]u32#tiles = mut [0; tiles]
+data size = mut [0:u32; tiles]
+
+func walkable(m: Level, t: u32#tiles) -> bool => m[t / map_w][t % map_w] != '#'
+
+// The root of t's region. Path halving: every other tile on the way is
+// pointed at its grandparent, so later finds are shorter.
+func find(t: u32#tiles) -> u32#tiles {
+  while parent[t] != t {
+    let up = parent[t]
+    parent[t] = parent[up]
+    t = parent[up]
+  }
+  return t
+}
+
+// Joins the regions of a and b; gives whether they were apart.
+func union(a: u32#tiles, b: u32#tiles) -> bool {
+  let (ra, rb) = (find(a), find(b))
+  return false when ra == rb
+  // The smaller region goes under the larger, so paths stay short.
+  let (big, small) = if size[ra] >= size[rb] { (ra, rb) } else { (rb, ra) }
+  parent[small] = big
+  size[big] += size[small]
+  return true
+}
+
+// Works out the regions of m, and gives how many there are.
+export func label(m: Level) -> (regions: u32) {
+  regions = 0
+  for t in tiles {
+    parent[t] = t
+    size[t] = 1
+    if walkable(m, t) { regions += 1 }
+  }
+  // Each floor tile joins the floor to its right and below: every
+  // four-way neighbour pair is seen once.
+  for t in tiles {
+    continue when !walkable(m, t)
+    let x = t % map_w
+    let y = t / map_w
+    if x < map_w - 1 {
+      let r = t + 1
+      if r < tiles && walkable(m, r) && union(t, r) { regions -= 1 }
+    }
+    if y < map_h - 1 {
+      let d = t + map_w
+      if d < tiles && walkable(m, d) && union(t, d) { regions -= 1 }
+    }
+  }
+}
+
+// Whether two tiles are in the same region (after label).
+export func connected(a: u32#tiles, b: u32#tiles) -> bool => find(a) == find(b)
+
+// The number of tiles in t's region.
+export func region_size(t: u32#tiles) -> u32 => size[find(t)]
+
+// The largest region's root: where a generator puts the player, and the
+// region every other one must be dug into.
+export func largest(m: Level) -> u32#tiles {
+  let best: u32#tiles = 0
+  let most: u32 = 0
+  for t in tiles {
+    continue when !walkable(m, t) || parent[t] != t
+    if size[t] > most {
+      (best, most) = (t, size[t])
+    }
+  }
+  return best
+}
+
+func tile(x: u32#map_w, y: u32#map_h) -> u32#tiles => y * map_w + x
+
+data three_rooms: Level = [
+  "##############",
+  "#...#####....#",
+  "#...#...#....#",
+  "#...#...######",
+  "#####...#....#",
+  "#...#...#....#",
+  "##############",
+]
+
+data one_cave: Level = [
+  "##############",
+  "#....##......#",
+  "#.##....####.#",
+  "#.#..##....#.#",
+  "#.#.####.#...#",
+  "#...#......#.#",
+  "##############",
+]
+
+test "four rooms and a closet" {
+  // Left room 3x3, middle 3x4, top right 4x2, bottom right 4x2, and a
+  // closet 3x1 at the bottom left.
+  assert label(three_rooms) == 5
+  assert connected(tile(1, 1), tile(3, 3))
+  assert !connected(tile(1, 1), tile(5, 2))
+  assert !connected(tile(9, 1), tile(9, 4))
+  assert region_size(tile(1, 1)) == 9
+  assert region_size(tile(6, 4)) == 12
+  assert region_size(tile(12, 2)) == 8
+  assert region_size(tile(2, 5)) == 3
+  assert find(largest(three_rooms)) == find(tile(5, 2))
+}
+
+test "one winding cave" {
+  assert label(one_cave) == 1
+  assert connected(tile(1, 1), tile(12, 5))
+  assert connected(tile(3, 3), tile(10, 5))
+}
+
+test "a wall is no region, and a solid map has none" {
+  data solid: Level = [
+    "##############", "##############", "##############", "##############",
+    "##############", "##############", "##############",
+  ]
+  assert label(solid) == 0
+  assert label(three_rooms) == 5
+  assert region_size(tile(0, 0)) == 1       // each wall is alone
+}
+
+test "union reports whether it joined" {
+  label(one_cave)
+  assert !union(tile(1, 1), tile(12, 5))    // already one region
+}
+
+test "an open map is one region of every tile" {
+  data open: Level = [
+    "..............", "..............", "..............", "..............",
+    "..............", "..............", "..............",
+  ]
+  assert label(open) == 1
+  assert region_size(tile(13, 6)) == tiles
+}

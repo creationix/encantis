@@ -1,0 +1,234 @@
+// A multi-level feedback queue: the scheduler that learns which jobs are
+// interactive without being told. Its rules, as in Operating Systems: Three
+// Easy Pieces:
+//
+//  1. A job in a higher level runs before any in a lower one.
+//  2. Jobs in one level take turns, round robin.
+//  3. A new job starts at the top.
+//  4. A job that has used its allotment at a level, over however many
+//     turns, moves down one. Counting across turns is what stops a job
+//     from staying on top by giving up the CPU just before its quantum ends.
+//  5. Every `boost` ticks, every job goes back to the top, so long jobs
+//     aren't starved by a stream of short ones.
+//
+// Simulated one tick at a time. Jobs are numbered by a u8 and each level's
+// queue is a ring of 256 u8s with u8 ends, so every queue operation is
+// proven in range; a level is a u32#3.
+
+def levels = 3
+
+// The quantum of each level, which is also its allotment.
+data quantum = [2:u32, 4, 8]
+
+// A job arrives at `arrival`, needs `work` ticks of CPU, and gives the CPU
+// up after each `burst` ticks of running (0: never), as an interactive job
+// does when it waits for input.
+type Job = (arrival: u32, work: u32, burst: u32)
+
+// What the scheduler knows of a job as it runs. `longest_wait` is the
+// longest stretch the job was ready and not running: how starved it was.
+type Progress = (
+  left: u32,
+  burst: u32,
+  level: u32#levels,
+  used: u32,
+  since_yield: u32,
+  started: bool,
+  first_run: u32,
+  finish: u32,
+  ready_since: u32,
+  longest_wait: u32
+)
+
+func arrived(j: Job, t: u32) -> Progress => Progress(
+  left: j.work,
+  burst: j.burst,
+  level: 0,
+  used: 0,
+  since_yield: 0,
+  started: false,
+  first_run: 0,
+  finish: 0,
+  ready_since: t,
+  longest_wait: 0
+)
+
+data jobs_state = mut [Progress(0, 0, 0, 0, 0, false, 0, 0, 0, 0); 256]
+
+data rings = mut [[0:u8; 256]; levels]
+data heads = mut [0:u8; levels]
+data tails = mut [0:u8; levels]
+data counts = mut [0:u32; levels]
+
+func enqueue(pid: u8) {
+  let lv = jobs_state[pid].level
+  rings[lv][tails[lv]] = pid
+  tails[lv] += 1
+  counts[lv] += 1
+}
+
+func dequeue(lv: u32#levels) -> u8 {
+  let pid = rings[lv][heads[lv]]
+  heads[lv] += 1
+  counts[lv] -= 1
+  return pid
+}
+
+// The highest level with a job waiting, or `levels` when none has.
+func top_waiting() -> u32#(levels + 1) {
+  for lv in levels {
+    return lv when counts[lv] > 0
+  }
+  return levels
+}
+
+// Rule 5: every job waiting in a lower level goes to the back of the top
+// one, the higher levels' first, and starts its allotment afresh.
+func boost_all() {
+  for r in levels - 1 {
+    let lv = r + 1
+    while counts[lv] > 0 {
+      let pid = dequeue(lv)
+      jobs_state[pid].level = 0
+      jobs_state[pid].used = 0
+      enqueue(pid)
+    }
+  }
+}
+
+// Runs the jobs, given in order of arrival, to completion; `boost` is the
+// boost period, 0 for none. Each job's progress is left in jobs_state.
+// Returns when the last one finished.
+func run(jobs: []Job, boost: u32) -> (end: u32) {
+  assert jobs.len <= 256
+  heads[..] = 0
+  tails[..] = 0
+  counts[..] = 0
+  let next: u32 = 0                            // the next job to arrive
+  let done: u32 = 0
+  let running = false
+  let cur: u8 = 0
+  let t: u32 = 0
+  while done < jobs.len {
+    while let j = jobs[next] {
+      break when j.arrival > t
+      let pid = next as u8
+      jobs_state[pid] = arrived(j, t)
+      enqueue(pid)
+      next += 1
+    }
+    if boost > 0 && t > 0 && t % boost == 0 {
+      boost_all()
+      if running {
+        jobs_state[cur].level = 0
+        jobs_state[cur].used = 0
+      }
+    }
+    // Rule 1: a job waiting above the running one takes the CPU from it.
+    let top = top_waiting()
+    if running && top < jobs_state[cur].level {
+      enqueue(cur)
+      running = false
+    }
+    if !running {
+      if top < levels {
+        cur = dequeue(top)
+        running = true
+      } else {
+        t += 1                                 // idle
+        continue
+      }
+    }
+    let p = &jobs_state[cur]
+    if !p.started {
+      p.started = true
+      p.first_run = t
+    }
+    p.longest_wait = max(p.longest_wait, t - p.ready_since)
+    p.ready_since = t + 1
+    p.left -= 1
+    p.used += 1
+    p.since_yield += 1
+    t += 1
+    if p.left == 0 {
+      p.finish = t
+      done += 1
+      running = false
+    } elif p.used >= quantum[p.level] {
+      // Rule 4: its allotment at this level is spent.
+      p.level = min(p.level + 1, levels - 1)
+      p.used = 0
+      p.since_yield = 0
+      enqueue(cur)
+      running = false
+    } elif p.burst > 0 && p.since_yield >= p.burst {
+      // It gives up the CPU and waits its turn at the same level.
+      p.since_yield = 0
+      enqueue(cur)
+      running = false
+    }
+  }
+  end = t
+}
+
+test "a long job alone sinks to the bottom and runs there" {
+  let end = run(&[Job(0, 30, 0)], 0)
+  assert end == 30
+  assert jobs_state[0].level == 2 && jobs_state[0].first_run == 0
+}
+
+test "a short job that arrives later runs at once, ahead of a long one" {
+  // By tick 10 the long job has spent 2 + 4 ticks and sunk to the bottom.
+  data jobs = [Job(0, 50, 0), Job(10, 3, 0)]
+  let end = run(jobs, 0)
+  assert end == 53
+  assert jobs_state[1].first_run == 10
+  assert jobs_state[1].finish == 13            // 2 at the top, 1 below
+  assert jobs_state[0].finish == 53
+}
+
+test "giving up the CPU before the quantum ends doesn't keep a job on top" {
+  // The job yields after every tick, always short of its quantum of 2.
+  // Its allotment counts across turns, so it sinks all the same.
+  data jobs = [Job(0, 40, 1), Job(0, 40, 0)]
+  run(jobs, 0)
+  assert jobs_state[0].level == 2
+  assert jobs_state[0].finish == 80 || jobs_state[1].finish == 80
+}
+
+test "interactive jobs stay responsive beside batch jobs" {
+  // Two batch jobs, then an interactive one with short bursts arrives.
+  data jobs = [Job(0, 100, 0), Job(0, 100, 0), Job(20, 6, 1)]
+  run(jobs, 0)
+  assert jobs_state[2].first_run == 20
+  // It sinks one level after 2 ticks, but the batch jobs are lower still,
+  // so it finishes in its own 6 ticks.
+  assert jobs_state[2].finish == 26
+}
+
+test "boosting ends the starvation of a long job" {
+  // A long job sinks, then a stream of short jobs keeps the top level busy:
+  // one every 2 ticks, each needing 2.
+  data jobs = mut [Job(0, 0, 0); 41]
+  jobs[0] = Job(0, 30, 0)
+  for i in 40 {
+    jobs[i + 1] = Job(6 + i * 2, 2, 0)
+  }
+  run(jobs, 0)
+  assert jobs_state[0].finish == 110
+  assert jobs_state[0].longest_wait == 80      // from tick 6 to the stream's end
+  // With a boost every 20 ticks it gets a turn at the top each time: it
+  // still finishes last, as the work is the same, but never waits long.
+  run(jobs, 20)
+  assert jobs_state[0].finish == 110
+  assert jobs_state[0].longest_wait <= 20
+  for i in 40 {
+    assert jobs_state[i + 1].finish > 0
+  }
+}
+
+test "the CPU idles until the first arrival" {
+  let end = run(&[Job(5, 1, 0), Job(9, 2, 0)], 0)
+  assert end == 11
+  assert jobs_state[0].finish == 6 && jobs_state[1].first_run == 9
+}

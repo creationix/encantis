@@ -1,0 +1,182 @@
+// Water-pouring puzzles: with jugs of a few sizes and no marks on them,
+// measure out an exact amount. Fill a jug from the tap, empty it on the
+// ground, or pour one into another until the first is empty or the second
+// full. The 3 and 5 litre jugs of Die Hard make 4; the 8, 5 and 3 of the old
+// puzzle split 8 litres of wine in half.
+//
+// Up to three jugs of at most 15 each, so a state is three 4-bit amounts in
+// 12 bits, and there are at most 4096 of them: a breadth-first search over
+// all of them finds the fewest steps, with a table of where each state was
+// reached from, indexed by the state with no check.
+
+enum Step {
+  Fill(jug: u32#3)
+  Empty(jug: u32#3)
+  Pour(from: u32#3, into: u32#3)
+}
+
+// Every state is below this, and so every index of the tables below is, once
+// masked to its 12 bits: & 0xfff changes no state, and proves the index.
+def states = 4096
+
+func amount(s: u32, j: u32#3) -> u32 => s >> (j * 4) & 15
+
+func with(s: u32, j: u32#3, v: u32) -> u32 => s & ~(15:u32 << (j * 4)) | v << (j * 4)
+
+// Packs three amounts, jug 0 in the low bits. An unused jug has size 0.
+export func jugs(a: u32, b: u32, c: u32) -> u32 {
+  assert a < 16 && b < 16 && c < 16
+  return a | b << 4 | c << 8
+}
+
+// The state after a step. A step that changes nothing gives s back.
+export func apply(caps: u32, s: u32, step: Step) -> u32 => if let Fill(j) = step {
+  with(s, j, amount(caps, j))
+} elif let Empty(j) = step {
+  with(s, j, 0)
+} elif let Pour(from, into) = step {
+  let moved = min(amount(s, from), amount(caps, into) - amount(s, into))
+  with(with(s, from, amount(s, from) - moved), into, amount(s, into) + moved)
+}
+
+// The steps there are to try from any state: fill, empty, and pour each way.
+// The pours come last, so that moves[6..] are the steps of a puzzle with no
+// tap and no ground to pour away on.
+data moves: *[12]Step = [
+  Fill(0), Fill(1), Fill(2),
+  Empty(0), Empty(1), Empty(2),
+  Pour(0, 1), Pour(0, 2), Pour(1, 0), Pour(1, 2), Pour(2, 0), Pour(2, 1),
+]
+
+data reached = mut [false; states]
+data parent = mut [0:u16; states]
+data how = mut [Fill(0); states]
+data queue = mut [0:u16; states]
+
+// Two goals for solve: some jug holds target, or the jugs hold exactly the
+// amounts of target.
+func holds(s: u32, target: u32) -> bool => amount(s, 0) == target || amount(s, 1) == target || amount(s, 2) == target
+
+func is_state(s: u32, target: u32) -> bool => s == target
+
+// The fewest steps from start to a state that done accepts with target,
+// written into path: with tap false, pours only. found is false where no
+// steps do, or path is too short. done is given at compile time, and
+// called directly.
+export func solve(caps: u32, start: u32, comptime done: (u32, u32) -> bool, target: u32, tap: bool, path: []mut Step) -> (count: u32, found: bool) {
+  let tried: []Step = if tap { moves } else { moves[6..] }
+  reached[..] = false
+  let (head, tail) = (0:u32, 1:u32)
+  let first = start & 0xfff
+  queue[0] = first
+  reached[first] = true
+  let goal: u32 = states
+  while head < tail {
+    let s = queue[head & 0xfff]
+    head += 1
+    if done(s, target) {
+      goal = s
+      break
+    }
+    for m in tried {
+      let next = apply(caps, s, m) & 0xfff
+      continue when reached[next]
+      reached[next] = true
+      parent[next] = s
+      how[next] = m
+      queue[tail & 0xfff] = next
+      tail += 1
+    }
+  }
+  return (0, false) when goal == states
+  // Count the steps back to the start, then write them in forward order.
+  count = 0
+  let s: u32#states = goal & 0xfff
+  while s != first {
+    count += 1
+    s = parent[s] & 0xfff
+  }
+  return (count, false) when count > path.len
+  s = goal & 0xfff
+  let i = count
+  while i > 0 {
+    i -= 1
+    if let p = &path[i] { p.* = how[s] }
+    s = parent[s] & 0xfff
+  }
+  found = true
+}
+
+// The state after the steps from start.
+func replay(caps: u32, start: u32, steps: []Step) -> (s: u32) {
+  s = start
+  for step in steps { s = apply(caps, s, step) }
+}
+
+func gcd(a: u32, b: u32) -> u32 {
+  while b != 0 { (a, b) = (b, a % b) }
+  return a
+}
+
+data path = mut [Fill(0); 32]
+
+test "a step" {
+  let caps = jugs(3, 5, 0)
+  assert apply(caps, 0, Fill(1)) == jugs(0, 5, 0)
+  assert apply(caps, jugs(0, 5, 0), Pour(1, 0)) == jugs(3, 2, 0)
+  assert apply(caps, jugs(3, 2, 0), Empty(0)) == jugs(0, 2, 0)
+  assert apply(caps, jugs(1, 2, 0), Pour(0, 1)) == jugs(0, 3, 0)
+  assert apply(caps, jugs(3, 5, 0), Pour(0, 1)) == jugs(3, 5, 0)   // already full
+}
+
+test "Die Hard: 4 litres from 3 and 5" {
+  let caps = jugs(3, 5, 0)
+  let (count, found) = solve(caps, 0, holds, 4, true, path)
+  // Fill the 5, fill the 3 from it, empty the 3, pour the 2 left into it,
+  // fill the 5 again and top up the 3: 4 are left in the 5.
+  assert found && count == 6
+  assert amount(replay(caps, 0, path[..6]), 1) == 4
+  if let Fill(j) = path[0] { assert j == 1 } else { assert false }
+  // With pours alone there's nothing to pour.
+  assert !solve(caps, 0, holds, 4, false, path).found
+}
+
+test "sharing 8 litres of wine" {
+  let caps = jugs(8, 5, 3)
+  let start = jugs(8, 0, 0)
+  // 4 in a jug takes six pours, 8 5 3 to 3 5 0, 3 2 3, 6 2 0, 6 0 2, 1 5 2
+  // and 1 4 3; the seventh pours the 3 back to leave 4 and 4.
+  let (some, one_four) = solve(caps, start, holds, 4, false, path)
+  assert one_four && some == 6
+  let (count, found) = solve(caps, start, is_state, jugs(4, 4, 0), false, path)
+  assert found && count == 7
+  let after = replay(caps, start, path[..7])
+  assert after == jugs(4, 4, 0)
+  for step in path[..7] {
+    if let Pour(from, into) = step { assert from != into } else { assert false }
+  }
+  // A tap and the ground can only help.
+  assert solve(caps, start, is_state, jugs(4, 4, 0), true, path).count <= 7
+}
+
+test "what can be measured is a multiple of the gcd" {
+  // With a tap, jugs of a and b make every multiple of gcd(a, b) up to the
+  // larger, and nothing else.
+  for a in 8 {
+    for b in 8 {
+      let caps = jugs(a + 1, b + 8, 0)
+      let g = gcd(a + 1, b + 8)
+      for t in 16 {
+        let can = t <= b + 8 && t % g == 0
+        assert solve(caps, 0, holds, t, true, path).found == can
+      }
+    }
+  }
+}
+
+test "a path too short to hold the steps" {
+  data short = mut [Fill(0); 3]
+  assert !solve(jugs(3, 5, 0), 0, holds, 4, true, short).found
+  assert solve(jugs(3, 5, 0), 0, holds, 0, true, short).count == 0   // empty holds 0 already
+  assert !solve(jugs(3, 5, 0), 0, is_state, jugs(3, 5, 1), true, short).found
+}

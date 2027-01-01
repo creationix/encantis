@@ -1,0 +1,108 @@
+// Q formats of any precision in an i32: Qm.f keeps f fraction bits, and the
+// rest, less the sign, for the whole part. Audio wants Q1.31 or Q1.15 for
+// samples between -1 and 1, colour math Q8.24, geometry Q16.16. One set of
+// functions serves them all: f is a comptime value, so each format gets its
+// own copy, with its shifts and its rounding constant written in.
+
+// 1.0 in Qm.f; 2^31 for f = 31 is out of range, and that format's 1.0
+// saturates to the largest value, 1 - 2^-31, as audio formats do
+func unit(comptime f: u32) -> i64 => 1:i64 << f
+
+// Saturate an i64 to the i32 range
+func pin(x: i64) -> i32 => max(min(x, 0x7fffffff), -0x80000000) to i32
+
+// The nearest Qm.f to x, a half to the even one, pinned at the ends
+export func from_f64(comptime f: u32, x: f64) -> i32 => pin(nearest(x * unit(f) to f64) within i64)
+
+// Exact: every i32 over a power of 2 is an f64
+export func to_f64(comptime f: u32, q: i32) -> f64 => q to f64 / unit(f) to f64
+
+// The product of two Qm.f numbers, in Qm.f, rounded to the nearest and
+// pinned at the ends. The product of two f-bit fractions has 2f, and
+// dropping f of them with half of the last added first rounds.
+export func mul(comptime f: u32, a: i32, b: i32) -> i32 {
+  let p = a as i64 * b
+  return pin((p + (unit(f) >> 1)) >> f)
+}
+
+// The quotient a / b, in Qm.f, toward zero and pinned. b of 0 traps.
+export func div(comptime f: u32, a: i32, b: i32) -> i32 => pin((a as i64 << f) / b)
+
+// x, with src fraction bits, as a number with dst of them. Fewer fraction
+// bits round to the nearest; more are exact, but the whole part may no
+// longer fit, and is pinned.
+export func convert(comptime src: u32, comptime dst: u32, x: i32) -> i32 {
+  // One of these is 0 in each copy. Written with max, neither is ever
+  // negative: an if on src and dst would still check the branch not taken,
+  // and refuse dst - src there as a u32 below 0.
+  let up = max(dst, src) - src
+  let drop = max(src, dst) - dst
+  // Half of the last bit kept, or 0 where nothing is dropped
+  let half = (1:i64 << drop) >> 1
+  return pin(((x as i64 << up) + half) >> drop)
+}
+
+// How far apart two neighbouring values are, the format's resolution, as a
+// fraction of 1: 1 / 2^f. For a readout of what a format can tell apart.
+export func resolution(comptime f: u32) -> f64 => 1.0 / unit(f) to f64
+
+// The formats used below, by their fraction bits
+def q15 = 15
+def q16 = 16
+def q24 = 24
+def q31 = 31
+
+test "one and a half in each format" {
+  assert from_f64(q15, 1.5) == 0xc000
+  assert from_f64(q16, 1.5) == 0x18000
+  assert from_f64(q24, 1.5) == 0x1800000
+  assert from_f64(q31, 0.5) == 0x40000000
+  assert from_f64(q31, 1.0) == 0x7fffffff         // 1.0 doesn't fit Q1.31
+  assert from_f64(q31, -1.0) == -0x80000000       // but -1.0 does
+  assert to_f64(q24, 0x1800000) == 1.5
+  assert to_f64(q31, -0x80000000) == -1.0
+  assert to_f64(q16, 1) == resolution(q16)
+}
+
+test "mul rounds and pins in every format" {
+  let h31 = from_f64(q31, 0.5)
+  assert mul(q31, h31, h31) == 0x20000000         // 0.25
+  assert mul(q31, -0x80000000, -0x80000000) == 0x7fffffff     // -1 * -1 pins
+  assert mul(q15, 0xc000, 0xc000) == 0x12000      // 1.5 * 1.5 = 2.25
+  assert mul(q16, 3, 0x8000) == 2                 // 1.5 of the last bit: up
+  assert mul(q16, -3, 0x8000) == -1               // -1.5: a half, up
+  assert mul(q24, from_f64(q24, 100.0), from_f64(q24, 2.0)) == 0x7fffffff
+  assert mul(q24, from_f64(q24, 10.0), from_f64(q24, -12.5)) == -0x7d000000
+}
+
+test "div" {
+  assert div(q16, 1, 3) == 21845
+  assert div(q16, 0x10000, 0x30000) == 21845
+  assert div(q24, from_f64(q24, 1.0), from_f64(q24, 8.0)) == 0x200000
+  assert div(q31, 0x20000000, 0x40000000) == 0x40000000       // 0.25 / 0.5
+  assert div(q31, 0x40000000, 0x20000000) == 0x7fffffff       // 2 doesn't fit
+}
+
+test "convert" {
+  assert convert(q16, q24, 0x18000) == 0x1800000
+  assert convert(q24, q16, 0x1800000) == 0x18000
+  assert convert(q16, q16, -12345) == -12345
+  // Rounded to the nearest, a half up
+  assert convert(q24, q16, 0x80) == 1             // exactly half the last bit
+  assert convert(q24, q16, 0x7f) == 0
+  assert convert(q24, q16, -0x80) == 0            // -0.5 of the last bit: up
+  assert convert(q24, q16, -0x81) == -1
+  // A whole part too big for the new format is pinned
+  assert convert(q16, q24, 0x1000000) == 0x7fffffff             // 256
+  assert convert(q16, q31, -0x10000) == -0x80000000             // -1.0
+  assert convert(q15, q31, 0x4000) == 0x40000000
+  assert convert(q31, q15, 0x7fffffff) == 0x8000                // 1 - 2^-31 rounds to 1.0
+}
+
+test "a round trip through a wider format changes nothing" {
+  let x: i32 = -0x80000000
+  for _ in 1000 {
+    assert convert(q24, q16, convert(q16, q24, x >> 8)) == x >> 8
+    x += 4294967
+  }
+}

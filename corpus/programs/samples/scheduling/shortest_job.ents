@@ -1,0 +1,138 @@
+// First come first served, shortest job first, and shortest remaining time
+// first, on one CPU. Shortest-first gives the least total waiting of any
+// order; its preemptive form, SRTF, also takes the CPU from a running job
+// when one arrives that needs less than it has left. Both need to know
+// each job's length in advance, which a batch system does and an
+// interactive one has to guess.
+//
+// The simulation jumps from one event to the next (an arrival, or the
+// running job finishing) instead of ticking, so its cost follows the
+// number of jobs, not their lengths.
+
+enum Policy {
+  Fcfs
+  Sjf
+  Srtf
+}
+
+type Job = (arrival: u32, length: u32)
+
+type Outcome = (total_wait: u64, switches: u32, end: u32)
+
+data left = mut [0:u32; 64]
+data finish = mut [0:u32; 64]
+
+func preemptive(p: Policy) -> bool => if let Srtf = p { true } else { false }
+
+// Whether job a (with `la` left) goes before job b (with `lb` left) under
+// the policy; ties go to the earlier arrival, which is the lower number.
+func before(p: Policy, a: u32, la: u32, b: u32, lb: u32) -> bool {
+  if let Fcfs = p { return a < b }
+  return la < lb || la == lb && a < b
+}
+
+// Runs the jobs, given in order of arrival: at most 64 of them.
+func run(comptime n: u32#65, jobs: *[n]Job, p: Policy) -> (out: Outcome) {
+  out = Outcome(0, 0, 0)
+  for i, j in jobs {
+    left[i] = j.length
+  }
+  let t: u32 = 0
+  let arrived: u32 = 0                         // jobs 0 to arrived - 1 have come
+  let done: u32 = 0
+  let cur: u32#(n + 1) = n                     // n: none running
+  while done < n {
+    while arrived < n && jobs[arrived].arrival <= t {
+      arrived += 1
+    }
+    // Choose a job when none runs, or at every event under SRTF.
+    if cur == n || p.preemptive() {
+      let best: u32#(n + 1) = n
+      for i in n {
+        break when i >= arrived
+        continue when left[i] == 0
+        if best >= n || p.before(i, left[i], best, left[best]) {
+          best = i
+        }
+      }
+      if best != cur && best < n {
+        out.switches += 1
+      }
+      cur = best
+    }
+    if cur >= n {
+      // Idle until the next arrival: there is one, as some job isn't done.
+      if let next = jobs[arrived] { t = next.arrival }
+      continue
+    }
+    // Run to the job's end, or under SRTF to the next arrival if sooner.
+    let i = cur
+    let until = t + left[i]
+    if p.preemptive() && arrived < n {
+      until = min(until, jobs[arrived].arrival)
+    }
+    left[i] -= until - t
+    t = until
+    if left[i] == 0 {
+      finish[i] = t
+      done += 1
+      cur = n
+    }
+  }
+  out.end = t
+  for i, j in jobs {
+    out.total_wait += finish[i] - j.arrival - j.length
+  }
+}
+
+data classic = [Job(0, 8), Job(1, 4), Job(2, 9), Job(3, 5)]
+
+test "the textbook example under each policy" {
+  let fcfs = run(classic, Fcfs)
+  assert fcfs.total_wait == 35 && fcfs.switches == 4 && fcfs.end == 26
+  let sjf = run(classic, Sjf)
+  assert sjf.total_wait == 31 && sjf.switches == 4
+  assert finish[3] == 17 && finish[2] == 26    // 5 goes before 9
+  let srtf = run(classic, Srtf)
+  assert srtf.total_wait == 26 && srtf.end == 26
+  assert finish[1] == 5                        // took the CPU at 1
+  assert srtf.switches == 5                    // one job preempted, once
+}
+
+test "shortest first never waits longer in total, on any mix" {
+  data jobs = mut [Job(0, 0); 40]
+  let x: u32 = 17
+  let t: u32 = 0
+  for &j in jobs {
+    x = x * 1103515245 + 12345
+    t += (x >> 16) % 5
+    j.* = Job(t, 1 + (x >> 8) % 20)
+  }
+  let fcfs = run(jobs, Fcfs).total_wait
+  let sjf = run(jobs, Sjf).total_wait
+  let srtf = run(jobs, Srtf).total_wait
+  assert srtf <= sjf && sjf <= fcfs
+  assert srtf < fcfs
+}
+
+test "the CPU idles between arrivals, and nothing waits" {
+  data jobs = [Job(0, 2), Job(5, 1), Job(5, 3)]
+  for p in 3 {
+    let policy = if p == 0 { Fcfs } elif p == 1 { Sjf } else { Srtf }
+    let out = run(jobs, policy)
+    assert out.end == 9 && out.total_wait == 1
+  }
+}
+
+test "a job arriving with the same time left doesn't preempt" {
+  data jobs = [Job(0, 4), Job(2, 2)]
+  let out = run(jobs, Srtf)
+  // At 2 both need 2: the running one, which came first, keeps the CPU.
+  assert out.switches == 2 && finish[0] == 4 && finish[1] == 6
+}
+
+test "one job alone" {
+  data one = [Job(3, 7)]
+  let out = run(one, Srtf)
+  assert out.end == 10 && out.total_wait == 0 && out.switches == 1
+}

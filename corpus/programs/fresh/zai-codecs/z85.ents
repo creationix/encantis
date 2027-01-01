@@ -1,0 +1,214 @@
+// Z85, the base-85 of ZeroMQ: four bytes as five characters of an alphabet
+// made to be typed, mailed and put in code without escaping,
+//
+//   0-9 a-z A-Z . - : + = ^ ! / * ? & < > ( ) [ ] { } @ % $ #
+//
+// read big-endian as a u32 and written as digits of 85, the first one first:
+//
+//   86 4F D2 6F B5 59 F7 5B  ->  HelloWorld
+//   FF FF FF FF              ->  %nSc0
+//
+// Z85 is strict: no partial groups, so a length must be a multiple of four
+// to encode and of five to decode; no shorthand for a zero group; no
+// whitespace. The decoder looks each byte up in a table of all 256, filled
+// from the alphabet once at first use, with 0xff for a byte that is no digit.
+
+data alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#"
+
+def base = 85
+def top = 52200625                      // 85 to the fourth, the first digit's weight
+def no_digit = 0xff
+
+data values = mut [0:u8; 256]           // each byte's digit, or no_digit
+global ready = false
+
+func init() {
+  return when ready
+  values[..] = no_digit
+  for digit, c in alphabet {
+    values[c] = digit as u8
+  }
+  ready = true
+}
+
+// The four bytes at the start of src as a big-endian number.
+func load_be(src: []u8) -> (word: u32) {
+  word = 0
+  for b in src {
+    word = word << 8 | b
+  }
+}
+
+// word's five characters at the start of out, and the rest of out: none,
+// writing nothing, when fewer than five are left.
+func put_group(word: u32, out: []mut u8) -> ?[]mut u8 {
+  return none when out.len < 5
+  let dst = out[..5]
+  let div: u32 = top
+  for k in dst.len {
+    dst[k] = alphabet[(word / div) % base]   // the remainder is below 85: no check
+    div /= base
+  }
+  return out[5..]
+}
+
+// input as Z85: the characters written, or none, writing nothing, when its
+// length is not a multiple of four or out has no room.
+func encode(input: []u8, out: []mut u8) -> ?[]mut u8 {
+  return none when input.len % 4 != 0
+  let src = input
+  let rest = out
+  while src.len >= 4 {
+    let after = put_group(load_be(src[..4]), rest)
+    return none when after == none
+    rest = after ?? []
+    src = src[4..]
+  }
+  return out[..out.len - rest.len]
+}
+
+enum Status {
+  Whole
+  NoRoom                               // out filled before input was done
+  Bad(at: u32)                         // a character that is no digit, a group too large, or a partial group
+}
+
+// The bytes of the Z85 characters in input: the bytes written, and how it
+// ended.
+func decode(input: []u8, out: []mut u8) -> (written: u32, status: Status) {
+  init()
+  let src = input
+  let rest = out
+  let at: u32 = 0
+  while src.len >= 5 {
+    let chars = src[..5]
+    let acc: u64 = 0
+    for k in chars.len {
+      let digit = values[chars[k]]     // a byte never misses a table of 256
+      return (out.len - rest.len, Bad(at + k)) when digit == no_digit
+      acc = acc * base + (digit as u64)
+    }
+    return (out.len - rest.len, Bad(at)) when acc > 0xffffffff
+    return (out.len - rest.len, NoRoom) when rest.len < 4
+    let bytes = rest[..4]
+    for k in bytes.len {
+      bytes[k] = (acc to u32 >> (8 * (3 - k))) to u8
+    }
+    rest = rest[4..]
+    src = src[5..]
+    at += 5
+  }
+  return (out.len - rest.len, Bad(at)) when src.len > 0   // a partial group at the end
+  return (out.len - rest.len, Whole)
+}
+
+test "Z85" {
+  data buf = mut [0:u8; 1024]
+  data back = mut [0:u8; 1024]
+
+  // Whether a and b hold the same bytes
+  func eq(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+  func is_whole(s: Status) -> bool => if let Whole = s { true } else { false }
+  func is_bad(s: Status, at: u32) -> bool => if let Bad(x) = s { x == at } else { false }
+  func is_no_room(s: Status) -> bool => if let NoRoom = s { true } else { false }
+
+  test "the alphabet has 85 characters, each a digit of its own" {
+    assert alphabet.len == base
+    init()
+    let seen: u32 = 0
+    for b in 256 {
+      if values[b] != no_digit {
+        seen += 1
+      }
+    }
+    assert seen == base
+    assert values['0'] == 0 && values['9'] == 9 && values['a'] == 10 && values['z'] == 35
+    assert values['A'] == 36 && values['Z'] == 61 && values['.'] == 62 && values['#'] == 84
+    assert values[' '] == no_digit && values[0] == no_digit && values[0xff] == no_digit
+  }
+
+  test "the vector of the specification, and the ends of the range" {
+    assert eq(encode(x"864FD26FB559F75B", buf) ?? [], "HelloWorld")
+    assert eq(encode(x"ffffffff", buf) ?? [], "%nSc0")
+    assert eq(encode(x"00000000", buf) ?? [], "00000")
+    assert eq(encode(x"00000001", buf) ?? [], "00001")
+    let (n, s) = decode("HelloWorld", back)
+    assert is_whole(s) && n == 8 && eq(back[..n] ?? [], x"864FD26FB559F75B")
+  }
+
+  test "every length that is a multiple of four round trips" {
+    data sample = mut [0:u8; 64]
+    for groups in 16 {
+      let part = sample[..groups * 4] ?? []
+      for i in part.len {
+        part[i] = (i * 71 + groups * 29 + 3) as u8
+      }
+      let packed = encode(part, buf) ?? []
+      assert packed.len == groups * 5
+      let (n, s) = decode(packed, back)
+      assert is_whole(s) && n == part.len && eq(back[..n] ?? [], part)
+    }
+    assert (encode("", buf) ?? []).len == 0
+    let (n, s) = decode("", back)
+    assert is_whole(s) && n == 0
+  }
+
+  test "every byte of a group counts, at the ends of its range" {
+    data word = mut [0:u8; 4]
+    for k in 4 {
+      for v in &[0:u8, 1, 0x7f, 0x80, 0xfe, 0xff] {
+        word[..] = 0
+        word[k] = v
+        let packed = encode(word, buf) ?? []
+        let (n, s) = decode(packed, back)
+        assert is_whole(s) && n == 4 && eq(back[..n] ?? [], word)
+      }
+    }
+  }
+
+  test "a length that is no multiple of four is no Z85" {
+    assert encode("abc", buf) == none
+    assert encode(x"0000000000", buf) == none           // ten bytes
+    assert (encode("abcd", buf) ?? []).len == 5
+    let (n, s) = decode("abcd", back)
+    assert is_bad(s, 0)                                  // four characters: a partial group
+    let (m, t) = decode("HelloWor", back)
+    assert is_bad(t, 5)                                  // one whole group, then three
+    assert m == 4
+  }
+
+  test "a character that is no digit is refused at its place" {
+    let (n, s) = decode("Hello World", back)
+    assert is_bad(s, 5) && n == 4
+    let (m, t) = decode("HelloWorl\"", back)
+    assert is_bad(t, 9) && m == 4                       // a quote is no digit
+    let (k, u) = decode("Hell,", back)
+    assert is_bad(u, 4)                                 // nor a comma
+    let (j, v) = decode("Hellö", back)
+    assert is_bad(v, 4)                                 // nor is a byte past ASCII
+  }
+
+  test "a group too large for four bytes" {
+    assert is_bad(decode("#####", back).1, 0)           // 85^5 - 1
+    assert is_bad(decode("$####", back).1, 0)
+    assert is_bad(decode("%nSc1", back).1, 0)           // one past 0xffffffff
+    let (n, s) = decode("%nSc0", back)
+    assert is_whole(s) && n == 4 && eq(back[..n] ?? [], x"ffffffff")
+  }
+
+  test "an output too short" {
+    assert encode("abcd", buf[..4] ?? []) == none
+    assert (encode("abcd", buf[..5] ?? []) ?? []).len == 5
+    assert encode("abcdefgh", buf[..9] ?? []) == none
+    let (n, s) = decode("HelloWorld", back[..7] ?? [])
+    assert is_no_room(s) && n == 4
+    let (m, t) = decode("HelloWorld", back[..8] ?? [])
+    assert is_whole(t) && m == 8
+  }
+}

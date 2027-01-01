@@ -1,0 +1,341 @@
+// Regular expressions compiled to a tiny VM and run as Thompson did: every
+// possible thread of the program advances over the text together, one
+// byte at a time, so matching takes time proportional to the program times
+// the text, never the exponential time a backtracking matcher can take on
+// a pattern like (a?){n}a{n}.
+//
+// The patterns: a byte matches itself, . any byte, and a backslash takes
+// the next byte as it is; e* e+ e? repeat; ab concatenates; a|b chooses;
+// parentheses group. The compiler parses into a tree, then emits
+//
+//   Char c          the byte c, then the next instruction
+//   Any             any byte
+//   Split x y       go on at both x and y: two threads
+//   Jmp x
+//   Match           the text so far matches
+//
+// e* is `L1: Split L2 L3; L2: e; Jmp L1; L3:`, and the rest are like it.
+
+def max_nodes = 256
+def max_prog = 512
+
+enum Node {
+  Empty
+  Lit(c: u8)
+  Dot
+  Cat(a: u32, b: u32)
+  Alt(a: u32, b: u32)
+  Star(a: u32)
+  Plus(a: u32)
+  Quest(a: u32)
+}
+
+enum Inst {
+  Char(c: u8)
+  Any
+  Split(x: u32, y: u32)
+  Jmp(x: u32)
+  Match
+}
+
+data nodes = mut [Empty; max_nodes]
+global nnodes: u32#(max_nodes + 1) = 0
+
+data prog = mut [Match; max_prog]
+global nprog: u32#(max_prog + 1) = 0
+
+// ---- Parsing ----
+
+global pat: []u8 = ""
+global bad = false
+
+func node(n: Node) -> u32 {
+  let i = nnodes
+  if i >= max_nodes {
+    bad = true
+    return 0
+  }
+  nodes[i] = n
+  nnodes = i + 1
+  return i
+}
+
+func peek() -> u8 => pat[0] ?? 0
+func at_end() -> bool => pat.len == 0
+func advance() {
+  pat = pat[1..] ?? ""
+}
+
+//   alt    = concat ('|' concat)*
+//   concat = repeat*
+//   repeat = atom ('*' | '+' | '?')*
+//   atom   = byte | '.' | '\' byte | '(' alt ')'
+func alt() -> u32 {
+  let left = concat()
+  while !at_end() && peek() == '|' {
+    advance()
+    left = node(Alt(left, concat()))
+  }
+  return left
+}
+
+func concat() -> u32 {
+  func more() -> bool => !at_end() && peek() != '|' && peek() != ')'
+  return node(Empty) when !more()
+  let left = repeat()
+  while more() {
+    left = node(Cat(left, repeat()))
+  }
+  return left
+}
+
+func repeat() -> u32 {
+  let e = atom()
+  loop {
+    let c = peek()
+    break when at_end()
+    if c == '*' {
+      e = node(Star(e))
+    } elif c == '+' {
+      e = node(Plus(e))
+    } elif c == '?' {
+      e = node(Quest(e))
+    } else {
+      break
+    }
+    advance()
+  }
+  return e
+}
+
+func atom() -> u32 {
+  let c = peek()
+  advance()
+  if c == '(' {
+    let inner = alt()
+    if at_end() || peek() != ')' {
+      bad = true
+    } else {
+      advance()
+    }
+    return inner
+  } elif c == '.' {
+    return node(Dot)
+  } elif c == '*' || c == '+' || c == '?' || c == ')' {
+    bad = true   // a repeat of nothing, or a ) with no (
+    return 0
+  } elif c == '\\' {
+    bad = bad || at_end()
+    let escaped = peek()
+    advance()
+    return node(Lit(escaped))
+  }
+  return node(Lit(c))
+}
+
+// ---- Emitting ----
+
+func emit(i: Inst) -> u32 {
+  let at = nprog
+  if at >= max_prog {
+    bad = true
+    return 0
+  }
+  prog[at] = i
+  nprog = at + 1
+  return at
+}
+
+// Sets the instruction at `at`, emitted before its targets were known.
+func patch(at: u32, i: Inst) {
+  if let slot = &prog[at] { slot.* = i }
+}
+
+func gen(n: u32) {
+  let nd = nodes[n] ?? Empty
+  if let Empty = nd {
+  } elif let Lit(c) = nd {
+    emit(Char(c))
+  } elif let Dot = nd {
+    emit(Any)
+  } elif let Cat(a, b) = nd {
+    gen(a)
+    gen(b)
+  } elif let Alt(a, b) = nd {
+    let split = emit(Split(0, 0))
+    gen(a)
+    let jump = emit(Jmp(0))
+    let second = nprog
+    gen(b)
+    patch(split, Split(split + 1, second))
+    patch(jump, Jmp(nprog))
+  } elif let Star(a) = nd {
+    let split = emit(Split(0, 0))
+    gen(a)
+    emit(Jmp(split))
+    patch(split, Split(split + 1, nprog))
+  } elif let Plus(a) = nd {
+    let start = nprog
+    gen(a)
+    emit(Split(start, nprog + 1))
+  } elif let Quest(a) = nd {
+    let split = emit(Split(0, 0))
+    gen(a)
+    patch(split, Split(split + 1, nprog))
+  }
+}
+
+// Compiles a pattern. False for one that is malformed or too large.
+export func compile(pattern: []u8) -> bool {
+  nnodes = 0
+  nprog = 0
+  pat = pattern
+  bad = false
+  let root = alt()
+  bad = bad || !at_end()
+  return false when bad
+  gen(root)
+  emit(Match)
+  return !bad
+}
+
+// ---- Running ----
+
+// The two thread lists, for this byte and the next, and when each
+// instruction was last added, so a list holds it once
+data threads = mut [[0:u32; max_prog]; 2]
+data counts: *mut [2]u32#(max_prog + 1) = mut [0, 0]
+data added = mut [0:u32; max_prog]
+global generation: u32 = 0
+
+// Adds the thread at pc to list `to`, following jumps and splits at once:
+// a list holds only threads that are waiting on a byte, or at Match.
+func add(list: u32#2, pc: u32) {
+  return when pc >= max_prog || added[pc] == generation
+  added[pc] = generation
+  let inst = prog[pc]
+  if let Jmp(x) = inst {
+    add(list, x)
+  } elif let Split(x, y) = inst {
+    add(list, x)
+    add(list, y)
+  } else {
+    // Each pc is added once, so there is always room
+    let n = counts[list]
+    if n < max_prog {
+      threads[list][n] = pc
+      counts[list] = n + 1
+    }
+  }
+}
+
+// Whether the compiled pattern matches the text: all of it, or, with
+// `anywhere`, some part of it.
+func simulate(text: []u8, anywhere: bool) -> bool {
+  let now: u32#2 = 0
+  counts[..] = 0
+  generation += 1
+  add(now, 0)
+  for i in text.len + 1 {
+    // What is at Match now has matched the text up to i
+    for k in counts[now] {
+      if let Match = prog[threads[now][k]] ?? Any {
+        return true when anywhere || i == text.len
+      }
+    }
+    break when i == text.len
+    let c = text[i] ?? 0
+    let next = 1 - now
+    counts[next] = 0
+    generation += 1
+    for k in counts[now] {
+      let pc = threads[now][k]
+      let inst = prog[pc] ?? Match
+      if let Char(want) = inst {
+        if want == c { add(next, pc + 1) }
+      } elif let Any = inst {
+        add(next, pc + 1)
+      }
+    }
+    // A search starts a new thread at every byte
+    if anywhere { add(next, 0) }
+    now = next
+  }
+  return false
+}
+
+export func full_match(text: []u8) -> bool => simulate(text, false)
+export func search(text: []u8) -> bool => simulate(text, true)
+
+// For the tests: compiles pattern and matches the whole of text.
+func m(pattern: []u8, text: []u8) -> bool {
+  assert compile(pattern)
+  return full_match(text)
+}
+
+test "literals and concatenation" {
+  assert m("abc", "abc")
+  assert !m("abc", "ab")
+  assert !m("abc", "abcd")
+  assert m("", "")
+  assert !m("", "a")
+}
+
+test "dot and escapes" {
+  assert m("a.c", "abc") && m("a.c", "a.c")
+  assert m("a\\.c", "a.c") && !m("a\\.c", "abc")
+  assert m("\\*", "*")
+}
+
+test "repetition" {
+  assert m("ab*c", "ac") && m("ab*c", "abbbc")
+  assert !m("ab+c", "ac") && m("ab+c", "abbc")
+  assert m("ab?c", "ac") && m("ab?c", "abc") && !m("ab?c", "abbc")
+  assert m("(ab)*", "") && m("(ab)*", "ababab") && !m("(ab)*", "aba")
+}
+
+test "alternation and groups" {
+  assert m("cat|dog", "cat") && m("cat|dog", "dog") && !m("cat|dog", "cow")
+  assert m("(c|d)(a|o)(t|g)", "dot")
+  assert m("a(b|)c", "ac") && m("a(b|)c", "abc")
+  assert m("(a|b)*abb", "babaabb") && !m("(a|b)*abb", "babaab")
+}
+
+test "loops over what can be empty end" {
+  assert m("(a*)*", "aaaa")
+  assert m("(a?)*b", "b")
+  assert m("()*x", "x")
+  assert m("(a*|b)*c", "abbac")
+}
+
+test "search finds a match anywhere" {
+  assert compile("b+c")
+  assert search("aaabbbcddd")
+  assert !search("aaabdddc")
+  assert !full_match("aaabbbcddd")
+  assert compile("")
+  assert search("anything")
+}
+
+test "no exponential blowup: (a?){n}a{n} against a{n}" {
+  // 24 optional a's then 24 a's: a backtracking matcher tries 2^24 paths
+  data pattern = mut [0:u8; 96]
+  for i in 24 {
+    pattern[i * 2] = 'a'
+    pattern[i * 2 + 1] = '?'
+    pattern[48 + i] = 'a'
+  }
+  assert compile(pattern[..72])
+  data text = mut [0:u8; 24]
+  text[..] = 'a'
+  assert full_match(text)
+  assert !full_match(text[..23])
+}
+
+test "malformed patterns are refused" {
+  assert !compile("(ab")
+  assert !compile("ab)")
+  assert !compile("*a")
+  assert !compile("a|+")
+  assert !compile("a\\")
+}

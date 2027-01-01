@@ -1,0 +1,203 @@
+// Heapsort, and the binary heap it is built on, for any element type and
+// order.
+//
+// A heap here is a slice whose element i comes no later than its children
+// 2i + 1 and 2i + 2, under `before`, so the element that comes first is at
+// the top. Heapsort heapifies the slice, then swaps the top to the end and
+// shrinks the heap past it, again and again: the slice fills from the back
+// with the elements that come first, which leaves it in reverse order, and
+// one reversal finishes the job. It sorts in place in n log n steps with no
+// extra memory, though, unlike a merge sort, not stably.
+//
+// The heap is always a slice of its own: shrinking it is `heap[..last]`, and
+// each index is compared with heap.len, which proves it.
+
+// Exchanges the elements at i and j. Traps when either is out of range.
+func swap(comptime T: type, xs: []mut T, i: u32, j: u32) {
+  assert i < xs.len && j < xs.len
+  let t = xs[i]
+  xs[i] = xs[j]
+  xs[j] = t
+}
+
+// Reverses xs in place.
+func reverse(comptime T: type, xs: []mut T) {
+  let n = xs.len
+  for i in n / 2 {
+    xs.swap(i, n - 1 - i)
+  }
+}
+
+// Moves the element at i down until neither child must come before it.
+func sift_down(comptime T: type, heap: []mut T, i: u32, comptime before: (T, T) -> bool) {
+  while i < heap.len {
+    let left = 2 * i + 1
+    return when left >= heap.len
+    let right = left + 1
+    let child = if right < heap.len && before(heap[right], heap[left]) { right } else { left }
+    assert child < heap.len
+    return when !before(heap[child], heap[i])
+    heap.swap(i, child)
+    i = child
+  }
+}
+
+// Moves the element at i up until its parent does not come after it. Each
+// parent it passes moves down one level into the hole it leaves, and the
+// element is written once, where it stops.
+func sift_up(comptime T: type, heap: []mut T, i: u32, comptime before: (T, T) -> bool) {
+  assert i < heap.len
+  let x = heap[i]
+  let h = heap.ptr                 // every parent is below i, so in the heap
+  while i > 0 {
+    let parent = (i - 1) / 2
+    break when !before(x, h[parent])
+    h[i] = h[parent]
+    i = parent
+  }
+  h[i] = x
+}
+
+// Rearranges xs into a heap, sifting down each parent from the last one back
+// to the root.
+func heapify(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) {
+  let i = xs.len / 2
+  while i > 0 {
+    i -= 1
+    sift_down(xs, i, before)
+  }
+}
+
+// Whether xs is a heap under before.
+func is_heap(comptime T: type, xs: []T, comptime before: (T, T) -> bool) -> bool {
+  for i, x in xs {
+    continue when i == 0
+    if let parent = xs[(i - 1) / 2] {
+      return false when before(x, parent)
+    }
+  }
+  return true
+}
+
+// Sorts xs so that no element comes before the one ahead of it.
+func heap_sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) {
+  heapify(xs, before)
+  let heap = xs
+  while heap.len > 1 {
+    let last = heap.len - 1
+    heap.swap(0, last)
+    heap = heap[..last]
+    sift_down(heap, 0, before)
+  }
+  xs.reverse()
+}
+
+func less(a: i32, b: i32) -> bool => a < b
+func greater(a: i32, b: i32) -> bool => a > b
+
+type Task = (id: u8, priority: u16)
+func urgent(a: Task, b: Task) -> bool => a.priority > b.priority
+
+// A priority queue of tasks in a fixed buffer. Pushing places a task at the
+// end and sifts it up. Popping swaps the top with the last task, shrinks the
+// queue past it and sifts the new top down: the task taken is left just past
+// the end, where a pointer to it stays good until the next push.
+data queue = mut [Task(0, 0); 16]
+global queued: u32#17 = 0
+
+func enqueue(t: Task) -> bool {
+  let n = queued
+  return false when n >= queue.len
+  queue[n] = t
+  queued = n + 1
+  sift_up(queue[..queued], n, urgent)
+  return true
+}
+
+func dequeue() -> ?*Task {
+  let n = queued
+  return none when n == 0
+  let last = n - 1
+  queue[..n].swap(0, last)
+  queued = last
+  sift_down(queue[..last], 0, urgent)
+  return &queue[last]
+}
+
+test "heapify makes a heap" {
+  data xs = mut [5:i32, 3, 8, 1, 9, 2, 7]
+  assert !is_heap(xs, less)
+  heapify(xs, less)
+  assert is_heap(xs, less)
+  assert xs[0] == 1
+  heapify(xs, greater)
+  assert is_heap(xs, greater)
+  assert xs[0] == 9
+}
+
+test "heap sort sorts either way" {
+  data xs = mut [5:i32, -3, 8, 1, 9, 2, 7, 1, 0]
+  heap_sort(xs, less)
+  for i in xs.len - 1 {
+    assert xs[i] <= xs[i + 1]
+  }
+  assert xs[0] == -3 && xs[8] == 9
+  heap_sort(xs, greater)
+  assert xs[0] == 9 && xs[8] == -3
+}
+
+test "short and repetitive slices" {
+  let empty: []mut i32 = &[]
+  heap_sort(empty, less)
+  data one = mut [42:i32]
+  heap_sort(one, less)
+  assert one[0] == 42
+  data same = mut [4:i32, 4, 4, 4]
+  heap_sort(same, less)
+  assert same[0] == 4 && same[3] == 4
+  data two = mut [2:i32, 1]
+  heap_sort(two, less)
+  assert two[0] == 1 && two[1] == 2
+}
+
+test "a larger scrambled slice" {
+  data xs = mut [0:i32; 200]
+  for i in xs.len {
+    xs[i] = ((i * 7919) % 211) as i32 - 100
+  }
+  heap_sort(xs, less)
+  for i in xs.len - 1 {
+    assert xs[i] <= xs[i + 1]
+  }
+}
+
+test "a priority queue gives the most urgent task first" {
+  assert dequeue() == none
+  assert enqueue(Task(1, 10))
+  assert enqueue(Task(2, 50))
+  assert enqueue(Task(3, 30))
+  assert enqueue(Task(4, 40))
+  data order = [2:u8, 4, 3, 1]
+  for want in order {
+    if let t = dequeue() {
+      assert t.id == want
+    } else {
+      assert false
+    }
+  }
+  assert dequeue() == none
+}
+
+test "a full queue refuses more, and drains in order" {
+  for i in 16 {
+    assert enqueue(Task(i as u8, ((i * 5) % 16) as u16))
+  }
+  assert !enqueue(Task(99, 99))
+  let last: u16 = 1000
+  while let t = dequeue() {
+    assert t.priority < last
+    last = t.priority
+  }
+  assert last == 0
+  assert queued == 0
+}

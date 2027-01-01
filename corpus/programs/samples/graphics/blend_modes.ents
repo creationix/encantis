@@ -1,0 +1,167 @@
+// Layer blend modes, as a paint program's layers panel offers them, on 8-bit
+// channels.
+//
+// A source pixel with alpha is laid over an opaque backdrop. The mode says
+// what colour the two make where the source is fully opaque; the source's
+// alpha then mixes that with the backdrop (the W3C compositing formula for an
+// opaque backdrop):
+//
+//   result = (1 - αs) · backdrop + αs · blend(source, backdrop)
+//
+// Pixels are 0xAARRGGBB. All arithmetic is in integers, rounded to the
+// nearest level, so a blend of identical inputs gives identical outputs on
+// every machine.
+
+enum Mode {
+  Normal
+  Multiply
+  Screen
+  Overlay
+  Darken
+  Lighten
+  Add
+  Subtract
+  Difference
+}
+
+// round(a * b / 255) for bytes, with no division: t / 255 is close to
+// (t + t / 256) / 256, and adding 128 first makes it round. Exact for every
+// pair, as the test checks.
+func mul255(a: u8, b: u8) -> u8 {
+  let t = a as u32 * b + 128
+  return ((t + (t >> 8)) >> 8) as u8
+}
+
+// a when t is 0, b when t is 255, and in between, rounded.
+func mix(a: u8, b: u8, t: u8) -> u8 => ((a as u32 * (255 - t) + b as u32 * t + 127) / 255) as u8
+
+// What source s on backdrop d gives in one channel, both opaque. Each mode
+// is a branch, and the chain names every mode, so adding one to Mode is an
+// error here until it is handled.
+func channel(mode: Mode, s: u8, d: u8) -> u8 => if let Normal = mode {
+  s
+} elif let Multiply = mode {
+  mul255(s, d)
+} elif let Screen = mode {
+  255 - mul255(255 - s, 255 - d)
+} elif let Overlay = mode {
+  // Multiply where the backdrop is dark, Screen where it is light, each at
+  // twice the strength, so mid grey is the seam.
+  if d < 128 { mul255(s, 2 * d) } else { 255 - mul255(255 - s, 2 * (255 - d)) }
+} elif let Darken = mode {
+  min(s, d)
+} elif let Lighten = mode {
+  max(s, d)
+} elif let Add = mode {
+  min(s as u32 + d, 255) as u8
+} elif let Subtract = mode {
+  if d > s { d - s } else { 0 }
+} elif let Difference = mode {
+  if s > d { s - d } else { d - s }
+}
+
+func byte(x: u32, shift: u32) -> u8 => (x >> shift) as u8
+
+// Source over backdrop in the given mode. The result is opaque.
+export func blend(mode: Mode, src: u32, dst: u32) -> (out: u32) {
+  let alpha = byte(src, 24)
+  out = 0xff000000
+  for k in 3 {
+    let shift = k * 8
+    let (s, d) = (byte(src, shift), byte(dst, shift))
+    out |= (mix(d, channel(mode, s, d), alpha) as u32) << shift
+  }
+}
+
+// Lays a layer over a canvas, pixel by pixel, at the layer's opacity, which
+// scales every source pixel's own alpha.
+export func blend_layer(mode: Mode, layer: []u32, canvas: []mut u32, opacity: u8) {
+  for i, &p in canvas {
+    if let s = layer[i] {
+      let a = mul255(byte(s, 24), opacity)
+      p.* = blend(mode, (a as u32) << 24 | s & 0xffffff, p.*)
+    }
+  }
+}
+
+test "mul255 is a * b / 255, rounded, for every pair" {
+  for a in 256 {
+    for b in 256 {
+      assert mul255(a as u8, b as u8) == ((a * b * 2 + 255) / 510) as u8
+    }
+  }
+}
+
+test "mix" {
+  assert mix(10, 200, 0) == 10
+  assert mix(10, 200, 255) == 200
+  assert mix(0, 255, 128) == 128
+  assert mix(255, 255, 77) == 255
+}
+
+test "neutral colours leave the backdrop alone" {
+  def opaque = 0xff000000
+  for v in 256 {
+    let d = opaque | v * 0x010101
+    assert blend(Multiply, 0xffffffff, d) == d
+    assert blend(Screen, opaque, d) == d
+    assert blend(Add, opaque, d) == d
+    assert blend(Darken, 0xffffffff, d) == d
+    assert blend(Lighten, opaque, d) == d
+    assert blend(Difference, opaque, d) == d
+  }
+}
+
+test "each mode on one pair" {
+  def s = 0xff4080c0
+  def d = 0xff808080
+  assert blend(Normal, s, d) == 0xff4080c0
+  assert blend(Multiply, s, d) == 0xff204060
+  assert blend(Screen, s, d) == 0xffa0c0e0
+  assert blend(Darken, s, d) == 0xff408080
+  assert blend(Lighten, s, d) == 0xff8080c0
+  assert blend(Add, s, d) == 0xffc0ffff
+  assert blend(Subtract, s, d) == 0xff400000
+  assert blend(Difference, s, d) == 0xff400040
+}
+
+test "overlay is multiply below mid grey and screen above" {
+  assert blend(Overlay, 0xff808080, 0xff000000) == 0xff000000
+  assert blend(Overlay, 0xff808080, 0xffffffff) == 0xffffffff
+  assert blend(Overlay, 0xff000000, 0xff404040) == 0xff000000
+  assert blend(Overlay, 0xffffffff, 0xffc0c0c0) == 0xffffffff
+  // a 50% grey source keeps the backdrop, near enough, at both sides
+  assert blend(Overlay, 0xff808080, 0xff304060) == 0xff304060
+  assert blend(Overlay, 0xff808080, 0xffa0b0c0) == 0xffa0b0c0
+}
+
+test "multiply and screen commute, and difference of a colour with itself is black" {
+  for k in 64 {
+    let a = 0xff000000 | k * 0x030507
+    let b = 0xff000000 | (63 - k) * 0x040302
+    assert blend(Multiply, a, b) == blend(Multiply, b, a)
+    assert blend(Screen, a, b) == blend(Screen, b, a)
+    assert blend(Difference, a, a) == 0xff000000
+  }
+}
+
+test "alpha scales the effect" {
+  def d = 0xff204060
+  assert blend(Multiply, 0x00000000, d) == d    // a transparent source does nothing
+  assert blend(Normal, 0x80ffffff, 0xff000000) == 0xff808080
+  assert blend(Normal, 0x80000000, 0xffffffff) == 0xff7f7f7f
+}
+
+test "a layer over a canvas" {
+  data canvas = mut [0xff808080:u32, 0xff808080, 0xff808080, 0xff808080]
+  data layer = [0xffffffff:u32, 0x00ffffff, 0xff000000]
+  blend_layer(Normal, layer, canvas, 255)
+  assert canvas[0] == 0xffffffff
+  assert canvas[1] == 0xff808080     // transparent in the layer
+  assert canvas[2] == 0xff000000
+  assert canvas[3] == 0xff808080     // past the end of the layer
+  blend_layer(Screen, layer, canvas, 0)
+  assert canvas[2] == 0xff000000     // opacity 0 changes nothing
+  blend_layer(Normal, layer[2..3], canvas[1..2], 255)
+  assert canvas[1] == 0xff000000
+}

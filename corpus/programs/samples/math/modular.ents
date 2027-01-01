@@ -1,0 +1,205 @@
+// Arithmetic modulo a 64-bit number: products, powers, inverses, the Jacobi
+// symbol and square roots modulo a prime.
+//
+// A product of two u64 residues needs 128 bits. mul_hi gives the high half
+// and the wrapping product the low half; reduce folds the 128-bit value
+// back below the modulus one bit at a time, since u128 has no % of its own.
+
+// (hi * 2^64 + lo) mod m, for hi below m: long division, keeping only the
+// remainder. r stays below m, so 2r + 1 needs at most 65 bits, and the bit
+// shifted out of r says when it passed 2^64.
+func reduce(hi: u64, lo: u64, m: u64) -> (r: u64) {
+  r = hi
+  for i in 64 {
+    let carry = r >> 63
+    r = (r << 1) | ((lo >> (63 - i)) & 1)
+    if carry == 1 || r >= m { r -= m }
+  }
+}
+
+// a * b mod m, for any a and b.
+func mul_mod(a: u64, b: u64, m: u64) -> u64 {
+  a %= m
+  b %= m
+  // Products that fit in 64 bits need no long division.
+  let hi = mul_hi(a, b)
+  return (a * b) % m when hi == 0
+  return reduce(hi, a * b, m)
+}
+
+func add_mod(a: u64, b: u64, m: u64) -> u64 {
+  // a + b may pass 2^64: subtracting first never does.
+  return if a >= m - b { a - (m - b) } else { a + b }
+}
+
+func sub_mod(a: u64, b: u64, m: u64) -> u64 => if a >= b { a - b } else { m - (b - a) }
+
+// base^e mod m by squaring, from the low bit of e up.
+func pow_mod(base: u64, e: u64, m: u64) -> (r: u64) {
+  r = 1 % m
+  base %= m
+  while e != 0 {
+    if e & 1 == 1 { r = mul_mod(r, base, m) }
+    base = mul_mod(base, base, m)
+    e >>= 1
+  }
+}
+
+// The inverse of a modulo m, by the extended Euclidean method on the
+// residues alone, or 0 where a and m share a factor (0 is nobody's inverse
+// when m is above 1).
+func inv_mod(a: u64, m: u64) -> u64 {
+  // Signed coefficients would need 65 bits; keeping them as residues mod m
+  // with sub_mod avoids that.
+  let (r0, r1) = (m, a % m)
+  let (t0, t1) = (0:u64, 1:u64)
+  while r1 != 0 {
+    let q = r0 / r1
+    (r0, r1) = (r1, r0 - q * r1)
+    (t0, t1) = (t1, sub_mod(t0, mul_mod(q, t1, m), m))
+  }
+  return if r0 == 1 { t0 } else { 0 }
+}
+
+// The Jacobi symbol (a/n) for odd n: 1, -1 or 0. For a prime n it is the
+// Legendre symbol, which says whether a is a square mod n.
+func jacobi(a: u64, n: u64) -> i32 {
+  assert n & 1 == 1
+  a %= n
+  let s: i32 = 1
+  while a != 0 {
+    // Each factor 2 of a flips the sign when n is 3 or 5 mod 8.
+    let twos = ctz(a)
+    a >>= twos
+    let n8 = n & 7
+    if twos & 1 == 1 && (n8 == 3 || n8 == 5) { s = -s }
+    // Quadratic reciprocity: swapping flips the sign when both are 3 mod 4.
+    if a & 3 == 3 && n & 3 == 3 { s = -s }
+    (a, n) = (n % a, a)
+  }
+  return if n == 1 { s } else { 0 }
+}
+
+// A square root of a modulo the odd prime p, by Tonelli and Shanks, or 0
+// when a is no square (0 is the root of 0 only).
+func sqrt_mod(a: u64, p: u64) -> u64 {
+  a %= p
+  return 0 when a == 0 || jacobi(a, p) != 1
+  // p = q * 2^s with q odd.
+  let s = ctz(p - 1)
+  let q = (p - 1) >> s
+  // When p is 3 mod 4 the root is a direct power.
+  return pow_mod(a, (p + 1) / 4, p) when s == 1
+  // Any non-square z: half of all residues are, so this ends quickly.
+  let z: u64 = 2
+  while jacobi(z, p) != -1 { z += 1 }
+  let m = s
+  let c = pow_mod(z, q, p)
+  let t = pow_mod(a, q, p)
+  let r = pow_mod(a, (q + 1) / 2, p)
+  // r^2 = a * t stays true; t's order halves until t is 1.
+  while t != 1 {
+    let i: u8 = 0
+    let t2 = t
+    while t2 != 1 {
+      t2 = mul_mod(t2, t2, p)
+      i += 1
+    }
+    let b = c
+    for _ in m - i - 1 { b = mul_mod(b, b, p) }
+    m = i
+    c = mul_mod(b, b, p)
+    t = mul_mod(t, c, p)
+    r = mul_mod(r, b, p)
+  }
+  return r
+}
+
+def big = 0xFFFFFFFFFFFFFFC5          // 2^64 - 59, the largest prime below 2^64
+
+test "products that need 128 bits" {
+  assert mul_mod(3, 5, 7) == 1
+  assert mul_mod(big - 1, big - 1, big) == 1                    // (-1)^2
+  assert mul_mod(big - 1, 2, big) == big - 2
+  assert mul_mod(1 << 32, 1 << 32, big) == 59                  // 2^64 = 59 mod 2^64 - 59
+  assert mul_mod(1 << 63, 4, 0xFFFFFFFFFFFFFFFF) == 2           // 2^65 = 2 mod 2^64 - 1
+}
+
+// a * b mod m by doubling and adding, one bit of b at a time: slow, but
+// built from add_mod alone, so it checks mul_mod's long division.
+func slow_mul_mod(a: u64, b: u64, m: u64) -> (r: u64) {
+  r = 0
+  a %= m
+  while b != 0 {
+    if b & 1 == 1 { r = add_mod(r, a, m) }
+    a = add_mod(a, a, m)
+    b >>= 1
+  }
+}
+
+test "products agree with doubling and adding" {
+  let x: u64 = 0x9E3779B97F4A7C15
+  for _ in 200 {
+    let y = x * 0xBF58476D1CE4E5B9 + 1
+    let m = (x ^ (y >> 7)) | 1
+    assert mul_mod(x, y, m) == slow_mul_mod(x, y, m)
+    assert mul_mod(x, y, big) == slow_mul_mod(x, y, big)
+    x = y ^ (y >> 31)
+  }
+}
+
+test "sums and differences do not overflow" {
+  assert add_mod(big - 1, big - 1, big) == big - 2
+  assert add_mod(3, 4, 5) == 2
+  assert sub_mod(3, 4, 5) == 4
+  assert sub_mod(0, big - 1, big) == 1
+}
+
+test "powers" {
+  assert pow_mod(2, 10, 1000) == 24
+  assert pow_mod(5, 0, 13) == 1
+  assert pow_mod(5, 0, 1) == 0
+  assert pow_mod(0, 0, 7) == 1
+  // Fermat: a^(p-1) = 1 for a prime p.
+  assert pow_mod(123456789, big - 1, big) == 1
+  assert pow_mod(2, 1000000006, 1000000007) == 1
+}
+
+test "inverses" {
+  assert inv_mod(3, 11) == 4
+  assert inv_mod(10, 17) == 12
+  assert inv_mod(6, 9) == 0
+  let x = inv_mod(0x123456789ABCDEF, big)
+  assert mul_mod(x, 0x123456789ABCDEF, big) == 1
+  assert inv_mod(1, 2) == 1
+}
+
+test "Jacobi symbols" {
+  assert jacobi(1, 3) == 1
+  assert jacobi(2, 7) == 1                       // 3^2 = 2 mod 7
+  assert jacobi(3, 7) == -1
+  assert jacobi(14, 7) == 0
+  assert jacobi(1001, 9907) == -1
+  assert jacobi(19, 45) == 1                     // a composite n
+  assert jacobi(8, 21) == -1
+}
+
+test "square roots modulo a prime" {
+  let r = sqrt_mod(10, 13)
+  assert r == 6 || r == 7
+  assert sqrt_mod(5, 13) == 0                     // no square
+  assert sqrt_mod(0, 13) == 0
+  // 1000000007 is 3 mod 4, the direct case; 998244353 is 1 mod 2^23.
+  let a = sqrt_mod(2, 1000000007)
+  assert mul_mod(a, a, 1000000007) == 2
+  let c = sqrt_mod(4, 998244353)
+  assert c == 2 || c == 998244351
+  // The Tonelli-Shanks loop: 998244353 - 1 has 23 factors of 2, big - 1 two.
+  for _, p in &[998244353:u64, big] {
+    for i in 50 {
+      let x = i as u64 * 0x1234567 + 3
+      let root = sqrt_mod(mul_mod(x, x, p), p)
+      assert root == x || root == p - x
+    }
+  }
+}

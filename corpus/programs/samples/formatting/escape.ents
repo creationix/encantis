@@ -1,0 +1,230 @@
+// Bytes written as a quoted string literal, for JSON or for C source, and a
+// JSON literal read back.
+//
+// JSON must escape " and \ and the control characters below 0x20; everything
+// else, UTF-8 included, goes through as it is. C source should hold only
+// printable ASCII, so every other byte is escaped too, and in octal: a hex
+// escape takes as many hex digits as follow it, so "\x41" then "BC" would be
+// one escape, \x41BC, where three octal digits always end the escape.
+
+enum Dialect { Json, C }
+
+data hex = "0123456789abcdef"
+
+// A writer over a caller's buffer. What doesn't fit is counted but not
+// written, and text() is then none.
+type Out = (buf: []mut u8, len: u32)
+
+func put(o: *mut Out, b: u8) {
+  if let slot = &o.buf[o.len] { slot.* = b }
+  o.len += 1
+}
+
+func text(o: *Out) -> ?[]u8 => o.buf[..o.len]
+
+// The letter of the short escape for c, as in \n, or 0 where c has none in
+// the dialect.
+func short_escape(c: u8, d: Dialect) -> u8 {
+  return '"' when c == '"'
+  return '\\' when c == '\\'
+  return 'n' when c == '\n'
+  return 'r' when c == '\r'
+  return 't' when c == '\t'
+  return 'b' when c == 0x08
+  return 'f' when c == 0x0C
+  if let C = d {
+    return 'a' when c == 0x07
+    return 'v' when c == 0x0B
+  }
+  return 0
+}
+
+// Writes s between double quotes, escaped for the dialect.
+export func quote(o: *mut Out, s: []u8, d: Dialect) {
+  let c_source = if let C = d { true } else { false }
+  o.put('"')
+  for c in s {
+    let letter = short_escape(c, d)
+    if letter != 0 {
+      o.put('\\')
+      o.put(letter)
+    } elif c < 0x20 || c_source && c >= 0x7F {
+      if c_source {
+        // Three octal digits: \177, \000.
+        o.put('\\')
+        o.put('0' + (c >> 6))
+        o.put('0' + ((c >> 3) & 7))
+        o.put('0' + (c & 7))
+      } else {
+        o.put('\\')
+        o.put('u')
+        o.put('0')
+        o.put('0')
+        o.put(hex[c >> 4])
+        o.put(hex[c & 15])
+      }
+    } else {
+      o.put(c)
+    }
+  }
+  o.put('"')
+}
+
+// The value of a hex digit, or 16 for a byte that is none.
+func hex_value(c: u8) -> u32 {
+  return c - '0' when c >= '0' && c <= '9'
+  return c - 'a' + 10 when c >= 'a' && c <= 'f'
+  return c - 'A' + 10 when c >= 'A' && c <= 'F'
+  return 16
+}
+
+// The four hex digits at s[i..i + 4] as a number, or none for fewer or others.
+func hex4(s: []u8, i: u32) -> (value: u32, ok: bool) {
+  value = 0
+  let digits = s[i..i + 4] ?? ""
+  return (0, false) when digits.len != 4
+  for c in digits {
+    let v = hex_value(c)
+    return (0, false) when v == 16
+    value = value * 16 + v
+  }
+  ok = true
+}
+
+// Writes code point cp as UTF-8.
+func put_utf8(o: *mut Out, cp: u32) {
+  if cp < 0x80 {
+    o.put(cp as u8)
+  } elif cp < 0x800 {
+    o.put((0xC0 | cp >> 6) as u8)
+    o.put((0x80 | cp & 0x3F) as u8)
+  } elif cp < 0x10000 {
+    o.put((0xE0 | cp >> 12) as u8)
+    o.put((0x80 | cp >> 6 & 0x3F) as u8)
+    o.put((0x80 | cp & 0x3F) as u8)
+  } else {
+    o.put((0xF0 | cp >> 18) as u8)
+    o.put((0x80 | cp >> 12 & 0x3F) as u8)
+    o.put((0x80 | cp >> 6 & 0x3F) as u8)
+    o.put((0x80 | cp & 0x3F) as u8)
+  }
+}
+
+// Reads the JSON string literal that is all of s, quotes included, and writes
+// the bytes it stands for. A \u escape of a UTF-16 surrogate pair is one code
+// point; a lone surrogate, a bad escape, a raw control character or a missing
+// quote makes it false.
+export func unquote_json(o: *mut Out, s: []u8) -> bool {
+  return false when s.len < 2 || (s[0] ?? 0) != '"' || (s[s.len - 1] ?? 0) != '"'
+  let body = s[1..s.len - 1] ?? ""
+  let i: u32 = 0
+  while let c = body[i] {
+    i += 1
+    if c == '"' || c < 0x20 {
+      return false
+    } elif c != '\\' {
+      o.put(c)
+      continue
+    }
+    let e = body[i] ?? 0
+    i += 1
+    if e == 'u' {
+      let (value:, ok:) = hex4(body, i)
+      return false when !ok
+      i += 4
+      let cp = value
+      if value >= 0xD800 && value < 0xDC00 {
+        // A high surrogate must have a low one after it.
+        return false when (body[i] ?? 0) != '\\' || (body[i + 1] ?? 0) != 'u'
+        let (value: low, ok: good) = hex4(body, i + 2)
+        return false when !good || low < 0xDC00 || low >= 0xE000
+        i += 6
+        cp = 0x10000 + ((value - 0xD800) << 10) + (low - 0xDC00)
+      } elif value >= 0xDC00 && value < 0xE000 {
+        return false
+      }
+      o.put_utf8(cp)
+    } else {
+      let b: u8 = if e == '"' { '"' } elif e == '\\' { '\\' } elif e == '/' { '/' } elif e == 'n' { '\n' } elif e == 'r' { '\r' } elif e == 't' { '\t' } elif e == 'b' { 0x08 } elif e == 'f' { 0x0C } else { 0 }
+      return false when b == 0
+      o.put(b)
+    }
+  }
+  return true
+}
+
+test "escape" {
+  data space = mut [0:u8; 512]
+  data out = mut Out(space, 0)
+  data back_space = mut [0:u8; 256]
+  data back = mut Out(back_space, 0)
+
+  func same(a: ?[]u8, b: []u8) -> bool {
+    let s = a ?? "<too long>"
+    return false when s.len != b.len
+    for i, c in s {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  func quoted(s: []u8, d: Dialect) -> ?[]u8 {
+    out.len = 0
+    out.quote(s, d)
+    return out.text()
+  }
+
+  // What the JSON literal s stands for, or none.
+  func unquoted(s: []u8) -> ?[]u8 {
+    back.len = 0
+    return none when !back.unquote_json(s)
+    return back.text()
+  }
+
+  test "JSON" {
+    assert same(quoted("", Json), "\"\"")
+    assert same(quoted("plain", Json), "\"plain\"")
+    assert same(quoted("say \"hi\"", Json), "\"say \\\"hi\\\"\"")
+    assert same(quoted("a\\b", Json), "\"a\\\\b\"")
+    assert same(quoted("line\nnext\ttab", Json), "\"line\\nnext\\ttab\"")
+    assert same(quoted("\x00\x1f\x7f", Json), "\"\\u0000\\u001f\x7f\"")
+    assert same(quoted("café", Json), "\"café\"")
+  }
+
+  test "C" {
+    assert same(quoted("say \"hi\"\n", C), "\"say \\\"hi\\\"\\n\"")
+    assert same(quoted("\x07\x0b", C), "\"\\a\\v\"")
+    assert same(quoted("\x00\x7f\xff", C), "\"\\000\\177\\377\"")
+    // é is two bytes, each escaped: C source stays ASCII.
+    assert same(quoted("é", C), "\"\\303\\251\"")
+    // An octal escape ends after three digits, so digits after it stay digits.
+    assert same(quoted("\x0123", C), "\"\\00123\"")
+  }
+
+  test "JSON read back" {
+    assert same(unquoted("\"\""), "")
+    assert same(unquoted("\"a\\\"b\\\\c\\/d\""), "a\"b\\c/d")
+    assert same(unquoted("\"\\u0041\\u00e9\\u20AC\""), "Aé€")
+    assert same(unquoted("\"\\ud83d\\ude00\""), "\xF0\x9F\x98\x80")
+  }
+
+  test "every byte below 0x80 goes there and back" {
+    data all = mut [0:u8; 128]
+    for i in 128 { all[i] = i as u8 }
+    assert same(unquoted(quoted(all, Json) ?? ""), all)
+  }
+
+  test "malformed JSON is refused" {
+    assert unquoted("") == none
+    assert unquoted("\"") == none
+    assert unquoted("noquotes") == none
+    assert unquoted("\"bad \\x escape\"") == none
+    assert unquoted("\"raw\nnewline\"") == none
+    assert unquoted("\"inner \" quote\"") == none
+    assert unquoted("\"\\u12\"") == none
+    assert unquoted("\"\\ud83d\"") == none
+    assert unquoted("\"\\ude00\"") == none
+    assert unquoted("\"\\ud83d\\u0041\"") == none
+    assert unquoted("\"ends in \\\"") == none
+  }
+}

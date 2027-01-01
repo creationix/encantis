@@ -1,0 +1,295 @@
+// Boolean formulas over the variables A to Z: compiled once, then run for
+// every assignment of their variables, to count models and to decide
+// whether a formula is a tautology or two are equivalent.
+//
+//   !  not      &  and      |  or      ^  xor      ->  implies
+//   0 1  the constants      ( )  grouping
+//
+// ! binds tightest, then &, then ^ and |, and -> loosest, grouping to the
+// right: A -> B -> C is A -> (B -> C).
+//
+// The compiler is a recursive descent parser that emits postfix steps, so
+// evaluating a formula is a loop over its steps with no recursion. The
+// operand stack is the bits of one u64: a push shifts it left and puts the
+// new value in bit 0, so the whole stack lives in one register. The compiler
+// tracks how deep that stack gets and refuses a formula that needs more
+// than 64.
+
+enum Step {
+  Var(u8#26)
+  Const(bool)
+  Not
+  And
+  Or
+  Xor
+  Implies
+}
+
+enum Compiled {
+  Formula(steps: u32, vars: u32)    // vars: a bit for each variable used
+  Error(at: u32, why: []u8)
+}
+
+data program = mut [Not; 256]
+
+global src: []u8 = ""
+global pos: u32 = 0
+global len: u32#(program.len + 1) = 0
+global depth: u32 = 0              // operands on the stack, as compiled
+global deepest: u32 = 0
+global used: u32 = 0
+global problem: []u8 = ""
+global problem_at: u32 = 0
+
+func fail(why: []u8) {
+  if problem.len == 0 {
+    problem = why
+    problem_at = pos
+  }
+}
+
+// Appends a step, keeping count of the stack depth it leaves.
+func emit(s: Step) {
+  let n = len
+  if n >= program.len { return fail("formula too long") }
+  program[n] = s
+  len = n + 1
+  if let Var(_) = s { depth += 1 }
+  elif let Const(_) = s { depth += 1 }
+  elif let Not = s {}
+  else { depth -= 1 }               // a binary step takes two, leaves one
+  deepest = max(deepest, depth)
+}
+
+global nesting: u32 = 0
+
+func leave() {
+  nesting -= 1
+}
+
+func peek() -> u8 {
+  while (src[pos] ?? 0) == ' ' { pos += 1 }
+  return src[pos] ?? 0
+}
+
+func accept(c: u8) -> bool {
+  return false when peek() != c
+  pos += 1
+  return true
+}
+
+func atom() {
+  let c = peek()
+  if c >= 'A' && c <= 'Z' {
+    pos += 1
+    let v = c - 'A'
+    used |= 1:u32 << v
+    emit(Var(v))
+  } elif c == '0' || c == '1' {
+    pos += 1
+    emit(Const(c == '1'))
+  } elif c == '(' {
+    // Parentheses emit no steps, so the step limit doesn't bound how deep
+    // they recurse: this does.
+    nesting += 1
+    defer leave()
+    if nesting > 100 { return fail("nested too deeply") }
+    pos += 1
+    implies()
+    if !accept(')') { fail("expected )") }
+  } elif c == '!' {
+    pos += 1
+    atom()
+    emit(Not)
+  } else {
+    fail(if c == 0 { "expected a variable, found the end" } else { "expected a variable" })
+  }
+}
+
+func conjunction() {
+  atom()
+  while problem.len == 0 && accept('&') {
+    atom()
+    emit(And)
+  }
+}
+
+func disjunction() {
+  conjunction()
+  while problem.len == 0 {
+    let c = peek()
+    break when c != '|' && c != '^'
+    pos += 1
+    conjunction()
+    emit(if c == '|' { Or } else { Xor })
+  }
+}
+
+func implies() {
+  disjunction()
+  if problem.len == 0 && peek() == '-' && (src[pos + 1] ?? 0) == '>' {
+    pos += 2
+    implies()
+    emit(Implies)
+  }
+}
+
+// Compiles text. The program stays until the next compile.
+export func compile(text: []u8) -> Compiled {
+  src = text
+  pos = 0
+  len = 0
+  depth = 0
+  deepest = 0
+  used = 0
+  problem = ""
+  implies()
+  if problem.len == 0 && peek() != 0 { fail("expected an operator") }
+  if problem.len == 0 && deepest > 64 { fail("nested too deeply") }
+  return Error(problem_at, problem) when problem.len > 0
+  return Formula(len, used)
+}
+
+// The compiled formula's value where variable i has bit i of `assignment`.
+export func eval(assignment: u32) -> bool {
+  let stack: u64 = 0
+  for s in program[..len] {
+    if let Var(v) = s { stack = stack << 1 | (assignment >> v) & 1 }
+    elif let Const(b) = s { stack = stack << 1 | if b { 1 } else { 0 } }
+    elif let Not = s { stack ^= 1 }
+    else {
+      let b = stack & 1
+      stack >>= 1
+      let a = stack & 1
+      let r = if let And = s { a & b }
+      elif let Or = s { a | b }
+      elif let Xor = s { a ^ b }
+      else { (a ^ 1) | b }        // implies
+      stack = stack & ~1:u64 | r
+    }
+  }
+  return stack & 1 == 1
+}
+
+// The number of assignments of the used variables that make the compiled
+// formula true. Each of the 2^k assignments of k variables is a count from 0,
+// its bits spread out over the variables' places.
+export func models(vars: u32) -> (count: u32) {
+  count = 0
+  let k = popcnt(vars)
+  for m in 1:u32 << k {
+    let assignment: u32 = 0
+    let rest = vars
+    let bit: u32 = 0
+    while rest != 0 {
+      let place = rest & (0 - rest)  // the lowest variable left
+      if (m >> bit) & 1 == 1 { assignment |= place }
+      rest ^= place
+      bit += 1
+    }
+    if eval(assignment) { count += 1 }
+  }
+}
+
+// Whether text is true however its variables are set: -1 when it is no
+// formula.
+export func tautology(text: []u8) -> i32 {
+  if let Formula(vars:) = compile(text) {
+    return if models(vars) == 1:u32 << popcnt(vars) { 1 } else { 0 }
+  }
+  return -1
+}
+
+test "boolean formulas" {
+  func count(text: []u8) -> u32 => if let Formula(vars:) = compile(text) { models(vars) } else { 0xffffffff }
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a { return false when c != (b[i] ?? 0) }
+    return true
+  }
+  func error(text: []u8, at: u32, why: []u8) -> bool =>
+    if let Error(at: where, why: said) = compile(text) { where == at && same(said, why) } else { false }
+
+  test "evaluation" {
+    assert if let Formula(steps:, vars:) = compile("A & !B") { steps == 4 && vars == 3 } else { false }
+    assert eval(0b01)
+    assert !eval(0b11)
+    assert !eval(0b00)
+    assert if let Formula(_, _) = compile("A -> B") { true } else { false }
+    assert eval(0b00) && eval(0b10) && eval(0b11) && !eval(0b01)
+  }
+
+  test "counting models" {
+    assert count("A") == 1
+    assert count("A | B") == 3
+    assert count("A & B") == 1
+    assert count("A ^ B") == 2
+    assert count("A & !A") == 0
+    assert count("(A | B) & (C | D)") == 9
+    assert count("1") == 1 && count("0") == 0
+    // The variables needn't be next to each other
+    assert count("Z -> M") == 3
+  }
+
+  test "precedence and grouping" {
+    // ! before &, & before |
+    assert count("!A & B | C") == count("((!A) & B) | C")
+    // -> groups to the right: (A -> B) -> C has 5 models, A -> (B -> C) 7
+    assert count("A -> B -> C") == 7
+    assert count("(A -> B) -> C") == 5
+  }
+
+  test "tautologies" {
+    assert tautology("A | !A") == 1
+    assert tautology("A -> A") == 1
+    assert tautology("(A -> B) -> (!B -> !A)") == 1          // contraposition
+    assert tautology("!(A & B) ^ (!A | !B) -> 0") == 1        // De Morgan: never different
+    assert tautology("((A -> B) -> A) -> A") == 1             // Peirce's law
+    assert tautology("A -> B") == 0
+    assert tautology("A &") == -1
+  }
+
+  test "errors" {
+    assert error("A &", 3, "expected a variable, found the end")
+    assert error("(A | B", 6, "expected )")
+    assert error("A B", 2, "expected an operator")
+    assert error("a", 0, "expected a variable")
+  }
+
+  test "the stack is one u64" {
+    data chain = mut [0:u8; 200]
+    // "A -> A -> ... -> A" of n As, or of & between them.
+    func of(n: u32, op: []u8) -> []u8 {
+      let at: u32 = 0
+      for i in n {
+        if i > 0 {
+          for c in op {
+            if let slot = &chain[at] { slot.* = c }
+            at += 1
+          }
+        }
+        if let slot = &chain[at] { slot.* = 'A' }
+        at += 1
+      }
+      return chain[..at] ?? []
+    }
+    // A chain of & is evaluated as it goes: two operands at most.
+    assert count(of(60, "&")) == 1
+    assert deepest == 2
+    // A chain of -> groups to the right, so every A is pushed before the
+    // first -> runs: 64 fit, and the formula is always true.
+    assert count(of(64, "->")) == 2
+    assert deepest == 64
+    assert error(of(65, "->"), 193, "nested too deeply")
+  }
+
+  test "parentheses nest 100 deep" {
+    data parens = mut [0:u8; 203]
+    parens[..101] = '('
+    parens[101] = 'A'
+    parens[102..] = ')'
+    assert error(parens, 100, "nested too deeply")
+    assert count(parens[1..202]) == 1
+    assert nesting == 0
+  }
+}

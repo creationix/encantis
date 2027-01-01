@@ -1,0 +1,209 @@
+// A Bloom filter: a set that answers "maybe" or "certainly not", in a fixed
+// number of bits whatever it holds.
+//
+// Adding a key sets k bits, chosen by hashes of it; a key may be in the set
+// only if all its k bits are set. So a key added is always found, and a key
+// not added is found only when other keys happen to have set all its bits:
+// a false positive, whose rate grows as the bits fill.
+//
+// The k bit positions come from one 64-bit hash, split into two halves h1
+// and h2, as g(i) = h1 + i * h2 (Kirsch and Mitzenmacher): as good as k
+// independent hashes, for the price of one. The hash is FNV-1a 64, whose
+// weak low bits MurmurHash3's finalizer mixes.
+
+export memory
+
+// A filter of w words of bits. The size is part of its type, so every bit
+// index is proven below the bits there are; the number of bits set for each
+// key is chosen when it is made, from the keys it is for.
+export func Bloom(comptime w: u32) -> type => (words: [w]u32, probes: u32, added: u32)
+
+func hash64(key: []u8) -> (h: u64) {
+  h = 0xcbf29ce484222325
+  for b in key {
+    h ^= b
+    h *= 0x100000001b3
+  }
+  h ^= h >> 33
+  h *= 0xff51afd7ed558ccd
+  h ^= h >> 33
+  h *= 0xc4ceb9fe1a85ec53
+  h ^= h >> 33
+}
+
+// The two halves of the key's hash; the step is odd, so that for a size
+// that is a power of two it reaches every bit
+func halves(key: []u8) -> (h1: u32, h2: u32) {
+  let h = hash64(key)
+  h1 = h to u32
+  h2 = (h >> 32) to u32 | 1
+}
+
+// The number of probes with the fewest false positives for a filter of
+// bits bits that will hold keys keys: bits / keys * ln 2, rounded, and at
+// least 1
+export func best_probes(bits: u32, keys: u32) -> u32 {
+  return 1 when keys == 0
+  let k = nearest(bits to f64 / keys to f64 * 0.6931471805599453)
+  return max(k within u32, 1)
+}
+
+// Empties f, to set probes bits for each key from now on
+export func reset(comptime w: u32, f: *mut Bloom(w), probes: u32) {
+  f.words[..] = 0
+  f.probes = probes
+  f.added = 0
+}
+
+// Empties f for the number of keys expected, with the best number of probes
+export func reset_for(comptime w: u32, f: *mut Bloom(w), keys: u32) {
+  f.reset(best_probes(w * 32, keys))
+}
+
+export func add(comptime w: u32, f: *mut Bloom(w), key: []u8) {
+  let (h1, h2) = halves(key)
+  for i in f.probes {
+    let bit = (h1 + i * h2) % (w * 32)
+    f.words[bit / 32] |= 1:u32 << (bit % 32)
+  }
+  f.added += 1
+}
+
+// False when key was certainly never added; true when it may have been
+export func may_contain(comptime w: u32, f: *Bloom(w), key: []u8) -> bool {
+  let (h1, h2) = halves(key)
+  for i in f.probes {
+    let bit = (h1 + i * h2) % (w * 32)
+    return false when f.words[bit / 32] & (1:u32 << (bit % 32)) == 0
+  }
+  return true
+}
+
+// Adds every key of other to f: the union of the two sets. Both must be
+// made with the same probes, or other's keys would be looked for where
+// they aren't.
+export func merge(comptime w: u32, f: *mut Bloom(w), other: *Bloom(w)) {
+  assert f.probes == other.probes
+  for i in w {
+    f.words[i] |= other.words[i]
+  }
+  f.added += other.added
+}
+
+// The share of the bits that are set
+export func fill(comptime w: u32, f: *Bloom(w)) -> f64 {
+  let ones: u32 = 0
+  for x in f.words {
+    ones += popcnt(x)
+  }
+  return ones to f64 / (w * 32) to f64
+}
+
+// The chance that a key never added is found: all its bits set, each as
+// likely as any bit is
+export func false_positive_rate(comptime w: u32, f: *Bloom(w)) -> (rate: f64) {
+  let p = f.fill()
+  rate = 1.0
+  for _ in f.probes {
+    rate *= p
+  }
+}
+
+test "bloom" {
+  // 4096 bits for about 500 keys
+  data filter: *mut Bloom(128) = mut ([0; 128], 1, 0)
+  data other: *mut Bloom(128) = mut ([0; 128], 1, 0)
+  data key = mut "key-0000"
+
+  // The key with the number n, in key: "key-" and four decimal digits
+  func numbered(n: u32) -> []u8 {
+    let x = n
+    for i in 4 {
+      key[7 - i] = '0' + (x % 10) as u8
+      x /= 10
+    }
+    return key
+  }
+
+  test "the best number of probes" {
+    assert best_probes(4096, 500) == 6     // 5.68
+    assert best_probes(1000, 100) == 7     // 6.93
+    assert best_probes(1000, 1000) == 1    // 0.69
+    assert best_probes(100, 1000) == 1     // 0.07, but at least one
+    assert best_probes(64, 0) == 1
+  }
+
+  test "an empty filter holds nothing" {
+    filter.reset_for(500)
+    assert filter.probes == 6
+    assert !filter.may_contain("anything")
+    assert !filter.may_contain("")
+    assert filter.fill() == 0.0
+    assert filter.false_positive_rate() == 0.0
+  }
+
+  test "every key added is found" {
+    filter.reset_for(500)
+    for n in 500 {
+      filter.add(numbered(n))
+    }
+    assert filter.added == 500
+    for n in 500 {
+      assert filter.may_contain(numbered(n))
+    }
+  }
+
+  test "keys never added are seldom found, at about the rate expected" {
+    filter.reset_for(500)
+    for n in 500 {
+      filter.add(numbered(n))
+    }
+    let found: u32 = 0
+    for n in 5000 {
+      if filter.may_contain(numbered(n + 5000)) { found += 1 }
+    }
+    // About 1 in 50 of them
+    let expected = filter.false_positive_rate() * 5000.0
+    assert expected > 50.0 && expected < 200.0
+    assert found to f64 < expected * 1.5 + 10.0
+    assert found to f64 > expected / 1.5 - 10.0
+  }
+
+  test "a fuller filter has more false positives" {
+    filter.reset_for(500)
+    for n in 100 {
+      filter.add(numbered(n))
+    }
+    let light = filter.false_positive_rate()
+    for n in 900 {
+      filter.add(numbered(n + 100))
+    }
+    let heavy = filter.false_positive_rate()
+    assert light < 0.0001
+    assert heavy > 0.1
+  }
+
+  test "merging holds the keys of both" {
+    filter.reset(4)
+    other.reset(4)
+    for n in 100 {
+      filter.add(numbered(n))
+      other.add(numbered(n + 100))
+    }
+    filter.merge(other)
+    assert filter.added == 200
+    for n in 200 {
+      assert filter.may_contain(numbered(n))
+    }
+  }
+
+  test "a key sets at most as many bits as probes" {
+    filter.reset(5)
+    filter.add("one key")
+    let ones: u32 = 0
+    for x in filter.words {
+      ones += popcnt(x)
+    }
+    assert ones >= 1 && ones <= 5
+  }
+}

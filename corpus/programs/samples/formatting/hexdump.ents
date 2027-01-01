@@ -1,0 +1,167 @@
+// A hex dump in the canonical layout of `hexdump -C`:
+//
+//   00000000  48 65 6c 6c 6f 2c 20 77  6f 72 6c 64 0a           |Hello, world.|
+//   0000000d
+//
+// Each line is built in a fixed array, where every column is at an offset
+// computed from a byte's position in the line, a u32#16: so every store is
+// proven in range and none is checked. A run of lines the same as the one
+// before them is shown as a single *, as hexdump does, and the dump ends with
+// the offset just past the data.
+
+def per_line = 16
+
+// 8 digits of offset, 2 spaces, 16 bytes of 3 characters, a space between the
+// two halves, a space, then the characters between bars and a newline.
+def hex_at = 10
+def text_at = hex_at + per_line * 3 + 2
+def line_len = text_at + per_line + 3
+
+data hex_digits = "0123456789abcdef"
+
+data line = mut [0:u8; line_len]
+
+// A writer over a caller's buffer. What doesn't fit is counted but not
+// written, so len is always what the whole dump needed.
+type Out = (buf: []mut u8, len: u32)
+
+func put_all(o: *mut Out, s: []u8) {
+  for b in s {
+    if let slot = &o.buf[o.len] { slot.* = b }
+    o.len += 1
+  }
+}
+
+// Eight hex digits of n at the start of line.
+func put_offset(n: u32) {
+  for k in 8 {
+    line[7 - k] = hex_digits[(n >> (k * 4)) & 15]
+  }
+}
+
+// What shows a byte in the text column: itself where it is printable ASCII,
+// a dot otherwise.
+func shown(b: u8) -> u8 => if b >= 0x20 && b < 0x7F { b } else { '.' }
+
+// Writes the line of up to 16 bytes that starts at offset.
+func put_line(o: *mut Out, offset: u32, bytes: []u8) {
+  line[..] = ' '
+  put_offset(offset)
+  let count = min(bytes.len, per_line)
+  for j in per_line {
+    // The second half of the hex column is one space further right.
+    let at = hex_at + j * 3 + j / 8
+    if let b = bytes[j] {
+      line[at] = hex_digits[b >> 4]
+      line[at + 1] = hex_digits[b & 15]
+      line[text_at + 1 + j] = shown(b)
+    }
+  }
+  // The text column is as wide as the bytes, between bars.
+  line[text_at] = '|'
+  let end = text_at + 1 + count
+  line[end] = '|'
+  line[end + 1] = '\n'
+  o.put_all(line[..end + 2])
+}
+
+// Whether a and b hold the same bytes.
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+// Writes the dump of bytes to o.
+export func dump(o: *mut Out, bytes: []u8) {
+  let offset: u32 = 0
+  let previous: ?[]u8 = none
+  let starred = false
+  while offset < bytes.len {
+    let chunk = bytes[offset..min(offset + per_line, bytes.len)] ?? ""
+    // A full line the same as the one before is left out, and the first of a
+    // run of them becomes a *.
+    let repeat = if let p = previous { chunk.len == per_line && same(p, chunk) } else { false }
+    if repeat {
+      if !starred { o.put_all("*\n") }
+      starred = true
+    } else {
+      o.put_line(offset, chunk)
+      starred = false
+    }
+    previous = chunk
+    offset += chunk.len
+  }
+  // The offset past the end, alone on the last line.
+  put_offset(bytes.len)
+  line[8] = '\n'
+  o.put_all(line[..9])
+}
+
+test "hexdump" {
+  data space = mut [0:u8; 1024]
+  data out = mut Out(space, 0)
+
+  func dumped(bytes: []u8) -> []u8 {
+    out.len = 0
+    out.dump(bytes)
+    return out.buf[..out.len] ?? "<too long>"
+  }
+
+  test "nothing" {
+    assert same(dumped(""), "00000000\n")
+  }
+
+  test "a short line" {
+    assert same(dumped("Hello, world\n"), "00000000  48 65 6c 6c 6f 2c 20 77  6f 72 6c 64 0a           |Hello, world.|
+0000000d
+")
+  }
+
+  test "a full line and a part" {
+    assert same(dumped("0123456789abcdefXY"), "00000000  30 31 32 33 34 35 36 37  38 39 61 62 63 64 65 66  |0123456789abcdef|
+00000010  58 59                                             |XY|
+00000012
+")
+  }
+
+  test "bytes that don't print are dots" {
+    assert same(dumped(x"00 7f 80 ff 20 7e"), "00000000  00 7f 80 ff 20 7e                                 |.... ~|
+00000006
+")
+  }
+
+  test "exactly eight bytes" {
+    assert same(dumped("abcdefgh"), "00000000  61 62 63 64 65 66 67 68                           |abcdefgh|
+00000008
+")
+  }
+
+  test "a run of the same lines is a star" {
+    data zeros = [0:u8; 64]
+    assert same(dumped(zeros), "00000000  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  |................|
+*
+00000040
+")
+  }
+
+  test "a star, then different lines again" {
+    data mixed = mut [0:u8; 56]
+    mixed[50] = 'A'
+    assert same(dumped(mixed), "00000000  00 00 00 00 00 00 00 00  00 00 00 00 00 00 00 00  |................|
+*
+00000030  00 00 41 00 00 00 00 00                           |..A.....|
+00000038
+")
+  }
+
+  test "a short last line the same as the start of the one before is shown" {
+    data twice = [1:u8; 20]
+    assert same(dumped(twice), "00000000  01 01 01 01 01 01 01 01  01 01 01 01 01 01 01 01  |................|
+00000010  01 01 01 01                                       |....|
+00000014
+")
+  }
+}

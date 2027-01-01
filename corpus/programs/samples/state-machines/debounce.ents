@@ -1,0 +1,86 @@
+// A push button's contacts bounce: for a few milliseconds after a press or
+// a release the line reads on, off, on, off before it settles. This
+// debouncer reads the line once a millisecond and believes a change only
+// after it has held for `settle` readings in a row, then reports the one
+// edge the person meant.
+//
+// Four states: settled up, settled down, and a doubting state on the way
+// between each pair, which counts the readings that agree.
+
+enum Button {
+  Up
+  GoingDown(agreed: u32)
+  Down
+  GoingUp(agreed: u32)
+}
+
+enum Edge { NoEdge, Pressed, Released }
+
+// Readings in a row before a change is believed.
+def settle = 5
+
+// One reading of the line: the button after it, and the edge it makes.
+export func sample(b: Button, closed: bool) -> (next: Button, edge: Edge) {
+  if let Up = b {
+    return if closed { (GoingDown(1), NoEdge) } else { (Up, NoEdge) }
+  } elif let GoingDown(agreed) = b {
+    return (Up, NoEdge) when !closed
+    return (Down, Pressed) when agreed + 1 == settle
+    return (GoingDown(agreed + 1), NoEdge)
+  } elif let Down = b {
+    return if closed { (Down, NoEdge) } else { (GoingUp(1), NoEdge) }
+  } elif let GoingUp(agreed) = b {
+    return (Down, NoEdge) when closed
+    return (Up, Released) when agreed + 1 == settle
+    return (GoingUp(agreed + 1), NoEdge)
+  }
+}
+
+// Runs the readings in `line`, one byte each (0 open, anything else
+// closed), and counts the presses and releases they make.
+export func edges(line: []u8) -> (presses: u32, releases: u32) {
+  presses = 0
+  releases = 0
+  let b = Up
+  for reading in line {
+    let (next:, edge:) = b.sample(reading != 0)
+    b = next
+    if edge == Pressed {
+      presses += 1
+    } elif edge == Released {
+      releases += 1
+    }
+  }
+}
+
+test "a clean press and release" {
+  let (presses:, releases:) = edges(&[0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0])
+  assert presses == 1 && releases == 1
+}
+
+test "bounces are not presses" {
+  let (presses:, releases:) = edges(&[1, 0, 1, 1, 0, 1, 0, 1, 1, 1, 0, 0])
+  assert presses == 0 && releases == 0
+}
+
+test "a bouncing press settles into one" {
+  let (presses:, releases:) = edges(&[1, 0, 1, 0, 1, 1, 1, 1, 1, 1, 0, 1, 1])
+  assert presses == 1 && releases == 0
+}
+
+test "the edge comes on the settling reading, not before" {
+  let b = Up
+  for _ in settle - 1 {
+    let (next:, edge:) = b.sample(true)
+    assert edge == NoEdge
+    b = next
+  }
+  let (next:, edge:) = b.sample(true)
+  assert edge == Pressed
+  assert if let Down = next { true } else { false }
+}
+
+test "nothing at all" {
+  let (presses:, releases:) = edges("")
+  assert presses == 0 && releases == 0
+}

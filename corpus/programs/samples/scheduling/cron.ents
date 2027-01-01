@@ -1,0 +1,297 @@
+// Cron schedules: parses the five fields of a crontab line (minute, hour,
+// day of month, month, day of week) into bitmasks, and finds the next
+// minute a schedule fires after a given time.
+//
+// Each field is a list of items separated by commas; an item is `*`, a
+// number, or a range `a-b`, each optionally stepped with `/n`: `*/15`,
+// `9-17`, `1,15`, `10-50/20`, and `5/15` for 5 to the end by 15. Days of the
+// week run from 0 (Sunday) to 6, and 7 is Sunday too.
+//
+// As in Vixie cron, when both the day of the month and the day of the week
+// are restricted (neither starts with `*`), a day matches if either does:
+// "0 12 1 * 1" is noon on the 1st and on every Monday.
+//
+// Time is whole minutes since 1970-01-01 00:00 UTC. The search steps a day
+// at a time and, in a day that matches, takes the first hour and minute
+// from the masks with ctz, so it never walks minute by minute.
+
+type Schedule = (
+  minutes: u64,
+  hours: u32,
+  days: u32,
+  months: u32,
+  weekdays: u32,
+  any_day: bool,
+  any_weekday: bool
+)
+
+enum Cron {
+  Valid(Schedule)
+  // The field (0 to 4) that didn't parse, or 5 for a wrong number of fields.
+  Invalid(field: u32)
+}
+
+// The first byte of s, or 0 when it is empty.
+func peek(s: []u8) -> u8 => s[0] ?? 0
+
+// s without its first byte, or s when it is empty.
+func skip(s: []u8) -> []u8 => s[1..] ?? s
+
+// A decimal number at the start of s, of at most 3 digits, and what follows.
+func number(s: []u8) -> (value: u32, rest: []u8, ok: bool) {
+  value = 0
+  rest = s
+  ok = false
+  for _ in 3 {
+    let c = peek(rest)
+    break when c < '0' || c > '9'
+    value = value * 10 + (c - '0')
+    rest = skip(rest)
+    ok = true
+  }
+}
+
+// The bits from lo to hi, a field's values, in a mask.
+func bits(lo: u32, hi: u32, step: u32) -> (mask: u64) {
+  mask = 0
+  let v = lo
+  while v <= hi {
+    mask |= 1:u64 << v
+    v += step
+  }
+}
+
+// One field, its values from lo to hi.
+func field(s: []u8, lo: u32, hi: u32) -> (mask: u64, ok: bool) {
+  mask = 0
+  ok = false
+  let rest = s
+  loop {
+    let (a, b) = (lo, hi)
+    let ranged = false
+    if peek(rest) == '*' {
+      rest = skip(rest)
+      ranged = true
+    } else {
+      let first = number(rest)
+      return when !first.ok
+      (a, b, rest) = (first.value, first.value, first.rest)
+      if peek(rest) == '-' {
+        let last = number(skip(rest))
+        return when !last.ok
+        (b, rest) = (last.value, last.rest)
+        ranged = true
+      }
+    }
+    let step: u32 = 1
+    if peek(rest) == '/' {
+      let n = number(skip(rest))
+      return when !n.ok || n.value == 0
+      (step, rest) = (n.value, n.rest)
+      if !ranged { b = hi }                    // 5/15: from 5 to the end
+    }
+    return when a < lo || b > hi || a > b
+    mask |= bits(a, b, step)
+    break when rest.len == 0
+    return when peek(rest) != ','
+    rest = skip(rest)
+  }
+  ok = true
+}
+
+// The next word of s, after any spaces, and what follows it.
+func word(s: []u8) -> (w: []u8, rest: []u8) {
+  while peek(s) == ' ' {
+    s = skip(s)
+  }
+  let n: u32 = 0
+  for c in s {
+    break when c == ' '
+    n += 1
+  }
+  // n is at most s.len: neither fallback is taken.
+  w = s[..n] ?? s
+  rest = s[n..] ?? s
+}
+
+data lows = [0:u32, 0, 1, 1, 0]
+data highs = [59:u32, 23, 31, 12, 7]
+
+// Each field's mask, as parse reads them.
+data masks = mut [0:u64; 5]
+
+func parse(line: []u8) -> Cron {
+  let rest = line
+  let starred: u32 = 0                         // a bit for each field that starts with *
+  for f in 5 {
+    let (w:, rest: after) = word(rest)
+    return Invalid(5) when w.len == 0
+    let (mask:, ok:) = field(w, lows[f], highs[f])
+    return Invalid(f) when !ok
+    masks[f] = mask
+    if peek(w) == '*' { starred |= 1:u32 << f }
+    rest = after
+  }
+  return Invalid(5) when word(rest).w.len != 0
+  // Sunday is 0 and 7.
+  let weekdays = masks[4] | masks[4] >> 7
+  return Valid(Schedule(
+    minutes: masks[0],
+    hours: masks[1] to u32,
+    days: masks[2] to u32,
+    months: masks[3] to u32,
+    weekdays: (weekdays & 0x7f) to u32,
+    any_day: starred & 0b00100 != 0,
+    any_weekday: starred & 0b10000 != 0
+  ))
+}
+
+type Date = (year: u32, month: u32, day: u32)
+
+// The date of a day counted from 1970-01-01 (Howard Hinnant's algorithm,
+// for days on or after the epoch).
+func civil(days: u64) -> Date {
+  let z = days + 719468
+  let era = z / 146097
+  let doe = (z - era * 146097) to u32          // day of the 400-year era
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp = (5 * doy + 2) / 153                 // months from March
+  let day = doy - (153 * mp + 2) / 5 + 1
+  let month = if mp < 10 { mp + 3 } else { mp - 9 }
+  let year = (era * 400) to u32 + yoe + if month <= 2 { 1 } else { 0 }
+  return Date(year, month, day)
+}
+
+// The inverse: the days from 1970-01-01 to a date on or after it.
+func days_from(d: Date) -> u64 {
+  let y = if d.month <= 2 { d.year - 1 } else { d.year }
+  let era = y / 400
+  let yoe = y - era * 400
+  let mp = if d.month > 2 { d.month - 3 } else { d.month + 9 }
+  let doy = (153 * mp + 2) / 5 + d.day - 1
+  let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+  return era as u64 * 146097 + doe - 719468
+}
+
+// The minute of a date and time.
+func at(year: u32, month: u32, day: u32, hour: u32, minute: u32) -> u64 => days_from(Date(year, month, day)) * 1440 + hour as u64 * 60 + minute
+
+func day_matches(s: Schedule, days: u64) -> bool {
+  let d = civil(days)
+  return false when s.months & 1:u32 << d.month == 0
+  let by_day = s.days & 1:u32 << d.day != 0
+  let by_weekday = s.weekdays & 1:u32 << ((days + 4) % 7) to u32 != 0   // the epoch was a Thursday
+  return if s.any_day || s.any_weekday { by_day && by_weekday } else { by_day || by_weekday }
+}
+
+// The lowest set bit of mask at or above `from`, or 64 for none.
+func first_from(mask: u64, from: u32) -> u32 => if from >= 64 { 64 } else { ctz(mask >> from << from) to u32 }
+
+// The first minute the schedule fires strictly after `after`, searching
+// `years` ahead; found is false when it doesn't fire in that time (as for
+// the 30th of February).
+func next(s: Schedule, after: u64, years: u32) -> (minute: u64, found: bool) {
+  let t = after + 1
+  let day = t / 1440
+  let from = (t % 1440) to u32                 // the minute of that day to start from
+  for _ in years * 366 {
+    if day_matches(s, day) {
+      let h = first_from(s.hours, from / 60)
+      while h < 24 {
+        let m = first_from(s.minutes, if h == from / 60 { from % 60 } else { 0 })
+        return (day * 1440 + h * 60 + m, true) when m < 60
+        h = first_from(s.hours, h + 1)
+      }
+    }
+    day += 1
+    from = 0
+  }
+  return (0, false)
+}
+
+func schedule(line: []u8) -> Schedule => if let Valid(s) = parse(line) { s } else { Schedule(0, 0, 0, 0, 0, false, false) }
+
+test "dates and days agree" {
+  assert days_from(Date(1970, 1, 1)) == 0
+  assert days_from(Date(2024, 1, 1)) == 19723
+  let d = civil(19723 + 59)                    // 2024 is a leap year
+  assert d.year == 2024 && d.month == 2 && d.day == 29
+  for i in 3000 {
+    let days = i * 97 as u64
+    let back = days_from(civil(days))
+    assert back == days
+  }
+  let far = civil(days_from(Date(2400, 12, 31)))
+  assert far.year == 2400 && far.month == 12 && far.day == 31
+}
+
+test "fields parse to masks" {
+  let s = schedule("*/15 9-17 * * 1-5")
+  assert s.minutes == 1 | 1 << 15 | 1 << 30 | 1 << 45
+  assert s.hours == 0x3fe00                    // 9 to 17
+  assert s.weekdays == 0b0111110
+  assert s.any_day && !s.any_weekday
+  let t = schedule("5/20 0,12 1,15 */3 7")
+  assert t.minutes == 1 << 5 | 1 << 25 | 1 << 45
+  assert t.hours == 1 | 1 << 12
+  assert t.days == 1 << 1 | 1 << 15
+  assert t.months == 1 << 1 | 1 << 4 | 1 << 7 | 1 << 10
+  assert t.weekdays == 1                       // 7 is Sunday, 0
+  assert schedule("  10-50/20   *  *  *  *  ").minutes == 1 << 10 | 1 << 30 | 1 << 50
+}
+
+test "bad lines say which field" {
+  func invalid(line: []u8) -> u32 => if let Invalid(field) = parse(line) { field } else { 99 }
+  assert invalid("60 * * * *") == 0
+  assert invalid("* 24 * * *") == 1
+  assert invalid("* * 0 * *") == 2
+  assert invalid("* * * 1-13 *") == 3
+  assert invalid("* * * * 8") == 4
+  assert invalid("*/0 * * * *") == 0
+  assert invalid("5-3 * * * *") == 0
+  assert invalid("1,,2 * * * *") == 0
+  assert invalid("x * * * *") == 0
+  assert invalid("* * * *") == 5
+  assert invalid("* * * * * *") == 5
+  assert invalid("") == 5
+  assert invalid("* * * * *") == 99
+}
+
+test "working hours, every quarter hour" {
+  let s = schedule("*/15 9-17 * * 1-5")
+  // Friday 2024-01-05 17:50: the next is Monday 09:00.
+  let r = s.next(at(2024, 1, 5, 17, 50), 1)
+  assert r.found && r.minute == at(2024, 1, 8, 9, 0)
+  assert s.next(at(2024, 1, 8, 9, 0), 1).minute == at(2024, 1, 8, 9, 15)
+  assert s.next(at(2024, 1, 8, 9, 14), 1).minute == at(2024, 1, 8, 9, 15)
+  assert s.next(at(2024, 1, 8, 8, 59), 1).minute == at(2024, 1, 8, 9, 0)
+  assert s.next(at(2024, 1, 8, 17, 45), 1).minute == at(2024, 1, 9, 9, 0)
+}
+
+test "the 29th of February waits for a leap year" {
+  let s = schedule("0 0 29 2 *")
+  let r = s.next(at(2024, 3, 1, 0, 0), 8)
+  assert r.found && r.minute == at(2028, 2, 29, 0, 0)
+  assert !s.next(at(2024, 3, 1, 0, 0), 3).found
+  assert !schedule("0 0 30 2 *").next(0, 10).found
+}
+
+test "a day of the month or of the week, when both are given" {
+  let s = schedule("0 12 1 * 1")
+  // 2024-01-01 is a Monday and the 1st; then Mondays, then February 1st (a
+  // Thursday).
+  assert s.next(at(2024, 1, 1, 12, 0), 1).minute == at(2024, 1, 8, 12, 0)
+  assert s.next(at(2024, 1, 29, 12, 0), 1).minute == at(2024, 2, 1, 12, 0)
+  // With * for the day of the month, only Mondays.
+  let mondays = schedule("0 12 * * 1")
+  assert mondays.next(at(2024, 1, 29, 12, 0), 1).minute == at(2024, 2, 5, 12, 0)
+}
+
+test "the end of a year and the last minute of a day" {
+  let s = schedule("59 23 31 12 *")
+  assert s.next(at(2023, 6, 1, 0, 0), 1).minute == at(2023, 12, 31, 23, 59)
+  assert s.next(at(2023, 12, 31, 23, 59), 2).minute == at(2024, 12, 31, 23, 59)
+  let every = schedule("* * * * *")
+  assert every.next(at(2023, 12, 31, 23, 59), 1).minute == at(2024, 1, 1, 0, 0)
+}

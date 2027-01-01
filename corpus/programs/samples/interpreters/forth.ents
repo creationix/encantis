@@ -1,0 +1,605 @@
+// A tiny Forth. It reads words separated by blanks: a number is pushed, a
+// word is run, and `: name ... ;` compiles a new word from the ones between.
+//
+//   : square dup * ;
+//   : squares 0 do i square . loop ;
+//   4 squares            \ prints "0 1 4 9 "
+//
+// A compiled word is a run of cells in `code`, each an enum value: a
+// primitive, a literal, a call of another word, or one of the branches that
+// IF, ELSE, THEN, BEGIN, UNTIL, DO and LOOP compile to. The inner
+// interpreter walks those cells; calls and loop counters share the return
+// stack, as in any Forth, so I reads the innermost loop's index.
+//
+// Words are case-insensitive. A later definition hides an earlier one of
+// its name, and a word can call itself with RECURSE. Every error stops the
+// line, empties both stacks and abandons a definition in progress, with
+// what went wrong and the word it went wrong at.
+
+enum Prim {
+  Add, Sub, Mul, Div, Mod
+  Dup, Drop, Swap, Over, Rot
+  Equal, Less, Greater
+  Dot, Emit, Cr
+  Fetch, Store
+  Index
+}
+
+enum Cell {
+  Exit
+  Op(Prim)
+  Lit(i32)
+  Call(start: u32)
+  Branch(target: u32)
+  BranchIfZero(target: u32)
+  Do
+  Loop(target: u32)
+}
+
+// What a dictionary entry names.
+enum Kind {
+  Colon(start: u32)
+  Variable(addr: u32)
+}
+
+type Entry = (name: []u8, kind: Kind)
+
+type Named = (name: []u8, prim: Prim)
+
+enum Error {
+  Underflow
+  Overflow
+  ReturnOverflow
+  DivideByZero
+  Unknown
+  CompileOnly       // a control word outside a definition
+  Unbalanced        // a control word without its partner
+  NoName            // : or VARIABLE at the end of the line
+  Full              // no room for more code, names or words
+  BadAddress
+  TooLong
+}
+
+enum Outcome {
+  Ok
+  Failed(error: Error, word: []u8)
+}
+
+data prims = [
+  Named("+", Add), Named("-", Sub), Named("*", Mul), Named("/", Div), Named("mod", Mod),
+  Named("dup", Dup), Named("drop", Drop), Named("swap", Swap), Named("over", Over), Named("rot", Rot),
+  Named("=", Equal), Named("<", Less), Named(">", Greater),
+  Named(".", Dot), Named("emit", Emit), Named("cr", Cr),
+  Named("@", Fetch), Named("!", Store),
+  Named("i", Index),
+]
+
+data stack = mut [0:i32; 64]
+data rstack = mut [0:i32; 64]
+data code = mut [Exit; 1024]
+data dict = mut [Entry("", Colon(0)); 128]
+data names = mut [0:u8; 2048]
+data cells = mut [0:i32; 64]       // the variables' storage
+data out = mut [0:u8; 1024]
+data control = mut [0:u32; 32]     // where IF, ELSE, BEGIN and DO were compiled
+
+global sp: u32#(stack.len + 1) = 0
+global rp: u32#(rstack.len + 1) = 0
+global here: u32 = 0               // the next free cell of code
+global words: u32#(dict.len + 1) = 0
+global names_used: u32 = 0
+global variables: u32 = 0
+global out_len: u32 = 0
+global cp: u32#(control.len + 1) = 0
+global fuel: u32 = 0
+
+global failed: bool = false
+global error: Error = Underflow
+
+func fail(e: Error) {
+  if !failed {
+    error = e
+    failed = true
+  }
+}
+
+// ---- The stacks ----
+
+func push(v: i32) {
+  let i = sp
+  if i >= stack.len { return fail(Overflow) }
+  stack[i] = v
+  sp = i + 1
+}
+
+func pop() -> i32 {
+  let i = sp
+  if i == 0 {
+    fail(Underflow)
+    return 0
+  }
+  sp = i - 1
+  return stack[i - 1]
+}
+
+func rpush(v: i32) {
+  let i = rp
+  if i >= rstack.len { return fail(ReturnOverflow) }
+  rstack[i] = v
+  rp = i + 1
+}
+
+func rpop() -> i32 {
+  let i = rp
+  if i == 0 {
+    fail(Underflow)
+    return 0
+  }
+  rp = i - 1
+  return rstack[i - 1]
+}
+
+func rpeek() -> i32 {
+  let i = rp
+  return rstack[i - 1] when i > 0
+  fail(Underflow)
+  return 0
+}
+
+// ---- Output ----
+
+func emit_byte(b: u8) {
+  if let slot = &out[out_len] {
+    slot.* = b
+    out_len += 1
+  }
+}
+
+func print_digits(m: u32) {
+  if m >= 10 { print_digits(m / 10) }
+  emit_byte('0' + m % 10)
+}
+
+// n in decimal, then a space, as `.` prints it.
+func print_number(n: i32) {
+  if n < 0 { emit_byte('-') }
+  // The magnitude as a u32, so that the most negative i32 prints too.
+  print_digits(if n < 0 { 0 - n as u32 } else { n as u32 })
+  emit_byte(' ')
+}
+
+// ---- Words ----
+
+func lower(c: u8) -> u8 => if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+
+func same_word(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when lower(c) != lower(b[i] ?? 0)
+  }
+  return true
+}
+
+func find_prim(word: []u8) -> ?*Named {
+  for &p in prims {
+    return p when same_word(p.name, word)
+  }
+  return none
+}
+
+// The newest entry of that name, so a definition hides older ones.
+func find_entry(word: []u8) -> (found: ?*Entry) {
+  found = none
+  for &e in dict[..words] {
+    if same_word(e.name, word) { found = e }
+  }
+}
+
+func parse_number(word: []u8) -> (value: i32, ok: bool) {
+  let negative = word.len > 1 && word[0] == '-'
+  let digits = if negative { word[1..] ?? "" } else { word }
+  value = 0
+  ok = digits.len > 0
+  for c in digits {
+    return (0, false) when c < '0' || c > '9'
+    value = value * 10 + (c - '0')
+  }
+  if negative { value = -value }
+}
+
+// Copies a name into the names buffer, so it outlives the line it was in.
+func keep_name(word: []u8) -> []u8 {
+  let start = names_used
+  if let room = names[start..start + word.len] {
+    room[..] = word
+    names_used += word.len
+    return room
+  }
+  fail(Full)
+  return ""
+}
+
+func add_entry(name: []u8, kind: Kind) {
+  let i = words
+  if i >= dict.len { return fail(Full) }
+  let kept = keep_name(name)
+  return when failed
+  dict[i] = Entry(kept, kind)
+  words = i + 1
+}
+
+// ---- The inner interpreter ----
+
+func run_prim(p: Prim) {
+  if let Add = p { push(pop() + pop()) }
+  elif let Sub = p {
+    let b = pop()
+    push(pop() - b)
+  } elif let Mul = p { push(pop() * pop()) }
+  elif let Div = p {
+    let b = pop()
+    let a = pop()
+    if b == 0 { fail(DivideByZero) } else { push(a / b) }
+  } elif let Mod = p {
+    let b = pop()
+    let a = pop()
+    if b == 0 { fail(DivideByZero) } else { push(a % b) }
+  } elif let Dup = p {
+    let a = pop()
+    push(a)
+    push(a)
+  } elif let Drop = p { pop() }
+  elif let Swap = p {
+    let b = pop()
+    let a = pop()
+    push(b)
+    push(a)
+  } elif let Over = p {
+    let b = pop()
+    let a = pop()
+    push(a)
+    push(b)
+    push(a)
+  } elif let Rot = p {
+    let c = pop()
+    let b = pop()
+    let a = pop()
+    push(b)
+    push(c)
+    push(a)
+  }
+  // Forth's true is all bits set: -1.
+  elif let Equal = p { push(if pop() == pop() { -1 } else { 0 }) }
+  elif let Less = p {
+    let b = pop()
+    push(if pop() < b { -1 } else { 0 })
+  } elif let Greater = p {
+    let b = pop()
+    push(if pop() > b { -1 } else { 0 })
+  } elif let Dot = p {
+    let v = pop()
+    if !failed { print_number(v) }
+  } elif let Emit = p {
+    let v = pop()
+    if !failed { emit_byte(v as u8) }
+  } elif let Cr = p { emit_byte('\n') }
+  elif let Fetch = p {
+    let addr = pop()
+    if let c = cells[addr as u32] { push(c) } else { fail(BadAddress) }
+  } elif let Store = p {
+    let addr = pop()
+    let v = pop()
+    if let c = &cells[addr as u32] { c.* = v } else { fail(BadAddress) }
+  } elif let Index = p { push(rpeek()) }
+}
+
+// Runs the word whose code starts at `start`, to its Exit.
+func execute(start: u32) {
+  let ip = start
+  let base = rp
+  while let cell = code[ip] {
+    return when failed
+    if fuel == 0 { return fail(TooLong) }
+    fuel -= 1
+    ip += 1
+    if let Op(p) = cell { run_prim(p) }
+    elif let Lit(v) = cell { push(v) }
+    elif let Call(target) = cell {
+      rpush(ip as i32)
+      ip = target
+    } elif let Branch(target) = cell { ip = target }
+    elif let BranchIfZero(target) = cell {
+      if pop() == 0 { ip = target }
+    } elif let Do = cell {
+      let first = pop()
+      let limit = pop()
+      rpush(limit)
+      rpush(first)
+    } elif let Loop(target) = cell {
+      let i = rpop() + 1
+      if i < rpeek() {
+        rpush(i)
+        ip = target
+      } else {
+        rpop()
+      }
+    } elif let Exit = cell {
+      return when rp <= base
+      ip = rpop() as u32
+    }
+  }
+}
+
+// ---- The outer interpreter ----
+
+global compiling: bool = false
+global def_name: []u8 = ""
+global def_start: u32 = 0
+
+func compile(c: Cell) {
+  if let slot = &code[here] {
+    slot.* = c
+    here += 1
+  } else {
+    fail(Full)
+  }
+}
+
+func mark() {
+  let i = cp
+  if i >= control.len { return fail(Full) }
+  control[i] = here
+  cp = i + 1
+}
+
+func unmark() -> u32 {
+  let i = cp
+  if i == 0 {
+    fail(Unbalanced)
+    return 0
+  }
+  cp = i - 1
+  return control[i - 1]
+}
+
+// Points the branch compiled at `at` to `target`. Only IF and ELSE leave a
+// branch to patch; anything else on the control stack is a mismatch.
+func patch(at: u32, target: u32) {
+  if let slot = &code[at] {
+    let c = slot.*
+    if let BranchIfZero(_) = c { slot.* = BranchIfZero(target) }
+    elif let Branch(_) = c { slot.* = Branch(target) }
+    else { fail(Unbalanced) }
+  }
+}
+
+// A control word: compiles its cells and returns true, or returns false for
+// a word that is none.
+func control_word(word: []u8) -> bool {
+  if same_word(word, "if") {
+    mark()
+    compile(BranchIfZero(0))
+  } elif same_word(word, "else") {
+    let at = unmark()
+    mark()
+    compile(Branch(0))
+    patch(at, here)
+  } elif same_word(word, "then") {
+    patch(unmark(), here)
+  } elif same_word(word, "begin") {
+    mark()
+  } elif same_word(word, "until") {
+    compile(BranchIfZero(unmark()))
+  } elif same_word(word, "do") {
+    compile(Do)
+    mark()
+  } elif same_word(word, "loop") {
+    compile(Loop(unmark()))
+  } elif same_word(word, "recurse") {
+    compile(Call(def_start))
+  } else {
+    return false
+  }
+  return true
+}
+
+func is_control(word: []u8) -> bool {
+  for name in &["if", "else", "then", "begin", "until", "do", "loop", "recurse", ";"] {
+    return true when same_word(word, name)
+  }
+  return false
+}
+
+// Abandons whatever a failed line left half done.
+func recover() {
+  sp = 0
+  rp = 0
+  cp = 0
+  if compiling {
+    here = def_start
+    compiling = false
+  }
+}
+
+// The next word of text from `at`, and where it ends.
+func next_word(text: []u8, at: u32) -> (word: []u8, end: u32) {
+  while let c = text[at] {
+    break when c != ' ' && c != '\t' && c != '\n'
+    at += 1
+  }
+  let start = at
+  while let c = text[at] {
+    break when c == ' ' || c == '\t' || c == '\n'
+    at += 1
+  }
+  return (text[start..at] ?? "", at)
+}
+
+// Interprets a line. Definitions and variables stay for the next one.
+export func interpret(text: []u8) -> Outcome {
+  failed = false
+  fuel = 100000
+  let at: u32 = 0
+  let word: []u8 = ""
+  loop {
+    (word, at) = next_word(text, at)
+    break when word.len == 0
+    if same_word(word, "\\") {
+      // A comment, to the end of the line
+      at = text.len
+    } elif compiling {
+      if same_word(word, ";") {
+        if cp != 0 { fail(Unbalanced) }
+        else {
+          compile(Exit)
+          add_entry(def_name, Colon(def_start))
+          compiling = false
+        }
+      } elif same_word(word, ":") {
+        fail(Unbalanced)
+      } elif !control_word(word) {
+        let (value, ok) = parse_number(word)
+        if ok { compile(Lit(value)) }
+        elif let p = find_prim(word) { compile(Op(p.prim)) }
+        elif let e = find_entry(word) {
+          if let Colon(start) = e.kind { compile(Call(start)) }
+          elif let Variable(addr) = e.kind { compile(Lit(addr as i32)) }
+        } else { fail(Unknown) }
+      }
+    } elif same_word(word, ":") || same_word(word, "variable") {
+      let (name, end) = next_word(text, at)
+      at = end
+      if name.len == 0 { fail(NoName) }
+      elif same_word(word, ":") {
+        def_name = name
+        def_start = here
+        compiling = true
+      } elif variables < cells.len {
+        add_entry(name, Variable(variables))
+        variables += 1
+      } else {
+        fail(Full)
+      }
+    } elif is_control(word) {
+      fail(CompileOnly)
+    } else {
+      let (value, ok) = parse_number(word)
+      if ok { push(value) }
+      elif let p = find_prim(word) { run_prim(p.prim) }
+      elif let e = find_entry(word) {
+        if let Colon(start) = e.kind { execute(start) }
+        elif let Variable(addr) = e.kind { push(addr as i32) }
+      } else { fail(Unknown) }
+    }
+    if failed {
+      recover()
+      return Failed(error, word)
+    }
+  }
+  return Ok
+}
+
+// What has been printed since the last call, which empties it.
+export func take_output() -> []u8 {
+  let printed: []u8 = out[..out_len] ?? []
+  out_len = 0
+  return printed
+}
+
+// The value on top of the data stack, or 0.
+export func top() -> i32 {
+  let i = sp
+  return if i == 0 { 0 } else { stack[i - 1] }
+}
+
+export func depth() -> u32 => sp
+
+test "forth" {
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a { return false when c != (b[i] ?? 0) }
+    return true
+  }
+  // Runs a line and compares what it printed.
+  func prints(text: []u8, want: []u8) -> bool {
+    take_output()
+    let ok = if let Ok = interpret(text) { true } else { false }
+    return ok && same(take_output(), want)
+  }
+  func fails(text: []u8, want: Error, at: []u8) -> bool =>
+    if let Failed(error: e, word:) = interpret(text) { e == want && same(word, at) } else { false }
+
+  test "arithmetic on the stack" {
+    assert prints("2 3 + .", "5 ")
+    assert prints("10 3 - 4 * .", "28 ")
+    assert prints("17 5 mod . 17 5 / .", "2 3 ")
+    assert prints("-7 2 / .", "-3 ")
+    assert prints("1 2 swap . .", "1 2 ")
+    assert prints("1 2 over . . .", "1 2 1 ")
+    assert prints("1 2 3 rot . . .", "1 3 2 ")
+    assert prints("3 3 = . 3 4 < . 3 4 > .", "-1 -1 0 ")
+    assert prints("-2147483648 .", "-2147483648 ")
+    assert prints("72 emit 105 emit cr", "Hi\n")
+    assert depth() == 0
+  }
+
+  test "definitions" {
+    assert prints(": square dup * ;", "")
+    assert prints("7 square .", "49 ")
+    assert prints(": cube dup square * ; 3 cube .", "27 ")
+    assert prints("2 SQUARE Square .", "16 ")
+    // A new square hides the old; cube still calls the one it was built on
+    assert prints(": square drop 0 ; 5 square . 2 cube .", "0 8 ")
+  }
+
+  test "conditionals" {
+    assert prints(": sign dup 0 < if drop -1 else 0 > if 1 else 0 then then ;", "")
+    assert prints("-5 sign . 0 sign . 9 sign .", "-1 0 1 ")
+    assert prints(": abs dup 0 < if 0 swap - then ; -4 abs . 4 abs .", "4 4 ")
+  }
+
+  test "loops" {
+    assert prints(": stars 0 do 42 emit loop ; 5 stars", "*****")
+    assert prints(": squares 0 do i dup * . loop ; 4 squares", "0 1 4 9 ")
+    assert prints(": countdown begin dup . 1 - dup 0 = until drop ; 3 countdown", "3 2 1 ")
+    // Nested loops: i is the inner index
+    assert prints(": grid 2 0 do 3 0 do i . loop loop ; grid", "0 1 2 0 1 2 ")
+  }
+
+  test "recursion" {
+    assert prints(": fact dup 1 > if dup 1 - recurse * then ; 10 fact .", "3628800 ")
+    assert prints(": fib dup 2 < if else dup 1 - recurse swap 2 - recurse + then ; 15 fib .", "610 ")
+    // fib 25 is a quarter of a million calls: more than a line's fuel
+    assert fails("25 fib .", TooLong, "fib")
+  }
+
+  test "variables" {
+    assert prints("variable x 5 x ! x @ 2 * .", "10 ")
+    assert prints(": bump x @ 1 + x ! ; bump bump x @ .", "7 ")
+    assert prints("variable y 1 y ! x @ y @ + .", "8 ")
+  }
+
+  test "a comment runs to the end of the line" {
+    assert prints("1 . \\ 2 .", "1 ")
+  }
+
+  test "errors stop the line and clean up" {
+    assert fails("1 +", Underflow, "+")
+    assert depth() == 0
+    assert fails("1 2 frob 3", Unknown, "frob")
+    assert depth() == 0
+    assert fails("1 0 /", DivideByZero, "/")
+    assert fails("1 0 mod", DivideByZero, "mod")
+    assert fails("if", CompileOnly, "if")
+    assert fails(": broken if ;", Unbalanced, ";")
+    assert fails(": broken then ;", Unbalanced, "then")
+    assert fails(": broken : ;", Unbalanced, ":")
+    assert fails(":", NoName, ":")
+    assert fails("100 @", BadAddress, "@")
+    assert fails(": spin begin 0 until ; spin", TooLong, "spin")
+    assert fails(": deep recurse ; deep", ReturnOverflow, "deep")
+    // The failed definitions left nothing behind
+    assert fails("broken", Unknown, "broken")
+    assert prints("1 2 + .", "3 ")
+  }
+}

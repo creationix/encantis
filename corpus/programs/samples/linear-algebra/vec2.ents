@@ -1,0 +1,117 @@
+// Two-dimensional vectors of f32, the kind a 2D game or a plotter uses for
+// positions, velocities and directions. A Vec2 is two f32s in registers, so
+// each operation is a function of plain floats with no memory behind it, and
+// the operations chain as method calls: a.sub(b).length().
+
+type Vec2 = (x: f32, y: f32)
+
+func add(a: Vec2, b: Vec2) -> Vec2 => Vec2(a.x + b.x, a.y + b.y)
+func sub(a: Vec2, b: Vec2) -> Vec2 => Vec2(a.x - b.x, a.y - b.y)
+func scale(v: Vec2, k: f32) -> Vec2 => Vec2(v.x * k, v.y * k)
+func negate(v: Vec2) -> Vec2 => Vec2(-v.x, -v.y)
+func dot(a: Vec2, b: Vec2) -> f32 => a.x * b.x + a.y * b.y
+
+// The z of the 3D cross product of a and b: positive when b turns
+// counterclockwise from a, zero when they are parallel.
+func cross(a: Vec2, b: Vec2) -> f32 => a.x * b.y - a.y * b.x
+
+// a turned a quarter counterclockwise: the normal of an edge going along a.
+func perp(v: Vec2) -> Vec2 => Vec2(-v.y, v.x)
+
+func length2(v: Vec2) -> f32 => v.dot(v)
+func length(v: Vec2) -> f32 => v.length2().sqrt()
+func distance(a: Vec2, b: Vec2) -> f32 => a.sub(b).length()
+
+// v at length 1, in the same direction. The zero vector has no direction, and
+// stays zero rather than becoming NaNs.
+func normalize(v: Vec2) -> Vec2 {
+  let n = v.length()
+  return Vec2(0.0, 0.0) when n == 0.0
+  return v.scale(1.0 / n)
+}
+
+// The point a fraction t of the way from a to b.
+func lerp(a: Vec2, b: Vec2, t: f32) -> Vec2 => a.add(b.sub(a).scale(t))
+
+// The part of v along onto: zero when onto is the zero vector, which has no
+// direction to project on.
+func project(v: Vec2, onto: Vec2) -> Vec2 {
+  let d = onto.length2()
+  return Vec2(0.0, 0.0) when d == 0.0
+  return onto.scale(v.dot(onto) / d)
+}
+
+// v bounced off a surface whose unit normal is n.
+func reflect(v: Vec2, n: Vec2) -> Vec2 => v.sub(n.scale(2.0 * v.dot(n)))
+
+// v turned by the angle whose cosine and sine are c and s: the host or a
+// table gives those, and a caller that turns many vectors by one angle
+// computes them once.
+func rotate(v: Vec2, c: f32, s: f32) -> Vec2 => Vec2(v.x * c - v.y * s, v.x * s + v.y * c)
+
+func near(a: Vec2, b: Vec2) -> bool => abs(a.x - b.x) < 1.0e-6 && abs(a.y - b.y) < 1.0e-6
+
+test "arithmetic" {
+  let a = Vec2(1.0, 2.0)
+  let b = Vec2(3.0, -4.0)
+  let s = a.add(b)
+  assert s.x == 4.0 && s.y == -2.0
+  let d = a.sub(b)
+  assert d.x == -2.0 && d.y == 6.0
+  assert a.scale(3.0).y == 6.0
+  assert a.negate().x == -1.0
+  assert a.dot(b) == -5.0
+}
+
+test "cross tells which way b turns from a" {
+  let east = Vec2(1.0, 0.0)
+  let north = Vec2(0.0, 1.0)
+  assert east.cross(north) == 1.0
+  assert north.cross(east) == -1.0
+  assert east.cross(east.scale(5.0)) == 0.0
+  assert east.perp().x == 0.0 && east.perp().y == 1.0
+  assert east.perp().dot(east) == 0.0
+}
+
+test "lengths and distances" {
+  assert Vec2(3.0, 4.0).length() == 5.0
+  assert Vec2(3.0, 4.0).length2() == 25.0
+  assert distance(Vec2(1.0, 1.0), Vec2(4.0, 5.0)) == 5.0
+  assert Vec2(0.0, 0.0).length() == 0.0
+}
+
+test "normalize gives length 1, and leaves zero alone" {
+  let u = Vec2(3.0, 4.0).normalize()
+  assert near(u, Vec2(0.6, 0.8))
+  assert abs(u.length() - 1.0) < 1.0e-6
+  let z = Vec2(0.0, 0.0).normalize()
+  assert z.x == 0.0 && z.y == 0.0
+}
+
+test "lerp runs from a to b" {
+  let a = Vec2(0.0, 10.0)
+  let b = Vec2(10.0, 0.0)
+  assert near(lerp(a, b, 0.0), a)
+  assert near(lerp(a, b, 1.0), b)
+  assert near(lerp(a, b, 0.25), Vec2(2.5, 7.5))
+}
+
+test "project and reflect" {
+  let p = Vec2(2.0, 3.0).project(Vec2(5.0, 0.0))
+  assert p.x == 2.0 && p.y == 0.0
+  let zero = Vec2(0.0, 0.0)
+  assert near(Vec2(1.0, 1.0).project(zero), zero)
+  // A ball falling onto the floor bounces up at the same speed.
+  let r = Vec2(1.0, -2.0).reflect(Vec2(0.0, 1.0))
+  assert r.x == 1.0 && r.y == 2.0
+}
+
+test "rotate by a quarter and a half turn" {
+  let v = Vec2(2.0, 1.0)
+  assert near(v.rotate(0.0, 1.0), v.perp())
+  assert near(v.rotate(-1.0, 0.0), v.negate())
+  assert near(v.rotate(1.0, 0.0), v)
+  // Rotation keeps lengths.
+  let h: f32 = 0.70710678
+  assert abs(v.rotate(h, h).length() - v.length()) < 1.0e-5
+}

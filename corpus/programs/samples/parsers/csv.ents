@@ -1,0 +1,308 @@
+// CSV as RFC 4180 describes it, and as spreadsheets write it: fields
+// separated by commas, records by CRLF or LF, and a field in double quotes
+// when it holds a comma, a quote or a line break, with each quote inside
+// doubled ("say ""hi""").
+//
+// Reading gives one field at a time, a slice of the text, so a large file
+// is read without copying it. Only a quoted field with doubled quotes in it
+// needs unquoting, into a buffer the caller gives.
+
+enum Cell {
+  Field(raw: []u8, quoted: bool, ends_record: bool)  // raw is between the quotes, if any
+  Done          // the text has no more fields
+  Unclosed      // a quoted field that runs to the end of the text
+  Stray(c: u8)  // a byte after a closing quote, other than , or a line break
+}
+
+// Where reading is: the text still to read, and whether a comma came right
+// before it. After a comma the record has one more field, even where no
+// text is left: "a," is two fields.
+type Reader = (text: []u8, after_comma: bool)
+
+export func reader(text: []u8) -> Reader => Reader(text, false)
+
+// Where to go on after a field, at s, the comma or line break (CRLF or LF)
+// that ends it, or the end of the text. ends_record is false after a comma.
+func after_field(s: []u8) -> (next: Reader, ends_record: bool) {
+  let c = s[0] ?? '\n'
+  return (Reader(s[1..] ?? "", true), false) when c == ','
+  if c == '\r' && (s[1] ?? 0) == '\n' { return (Reader(s[2..] ?? "", false), true) }
+  return (Reader(s[1..] ?? "", false), true)
+}
+
+// The next field, and where to read the one after it. A line with nothing
+// on it is a record of one empty field, and the line break that ends the
+// last record may be there or not.
+export func read_field(r: Reader) -> (cell: Cell, next: Reader) {
+  let s = r.text
+  if s.len == 0 {
+    return (Field("", false, true), reader("")) when r.after_comma
+    return (Done, reader(""))
+  }
+  if s[0] == '"' {
+    let i: u32 = 1
+    loop {
+      return (Unclosed, reader("")) when i >= s.len
+      if s[i] == '"' {
+        break when (s[i + 1] ?? 0) != '"'
+        i += 1  // a doubled quote is one quote of the field
+      }
+      i += 1
+    }
+    let raw = s[1..i] ?? ""
+    let after = s[i + 1..] ?? ""
+    let c = after[0] ?? '\n'
+    return (Stray(c), reader("")) when c != ',' && c != '\n' && c != '\r'
+    let (next: go_on, ends_record:) = after_field(after)
+    return (Field(raw, true, ends_record), go_on)
+  }
+  for i, c in s {
+    if c == ',' || c == '\n' {
+      // a CR before the LF is the line break's, not the field's
+      let end = if c == '\n' && i > 0 && (s[i - 1] ?? 0) == '\r' { i - 1 } else { i }
+      let (next: go_on, ends_record:) = after_field(s[i..] ?? "")
+      return (Field(s[..end] ?? "", false, ends_record), go_on)
+    }
+  }
+  return (Field(s, false, true), reader(""))
+}
+
+// The text of a field: raw itself, or for a quoted one, raw with each
+// doubled quote made one, in out (which needs no more room than raw)
+export func unquote(raw: []u8, quoted: bool, out: []mut u8) -> []u8 {
+  return raw when !quoted
+  assert out.len >= raw.len
+  let dst = out.ptr  // fewer bytes than raw are written: within out
+  let n: u32 = 0
+  let skip = false
+  for c in raw {
+    if c == '"' && skip {
+      skip = false
+      continue
+    }
+    skip = c == '"'
+    dst[n] = c
+    n += 1
+  }
+  return out[..n] ?? ""
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  let other = b[..a.len]  // as long as a, so each i of a indexes it
+  for i, c in a {
+    return false when c != other[i]
+  }
+  return true
+}
+
+// Whether a field's text is name: a quoted field is compared as unquoted,
+// a doubled quote matching one quote of name
+func field_is(raw: []u8, quoted: bool, name: []u8) -> bool {
+  return same(raw, name) when !quoted
+  let i: u32 = 0
+  for c in name {
+    return false when (raw[i] ?? 0) != c
+    i += if c == '"' { 2 } else { 1 }
+  }
+  return i == raw.len
+}
+
+// The index of the column called name in the header, the first record
+export func column_of(text: []u8, name: []u8) -> (index: u32, found: bool) {
+  index = 0
+  let r = reader(text)
+  loop {
+    let (cell, next) = r.read_field()
+    if let Field(raw, quoted, ends_record) = cell {
+      return (index, true) when field_is(raw, quoted, name)
+      return (0, false) when ends_record
+    } else {
+      return (0, false)
+    }
+    index += 1
+    r = next
+  }
+}
+
+// A whole number, with an optional '-', and nothing else
+func integer(s: []u8) -> (value: i64, ok: bool) {
+  let negative = (s[0] ?? 0) == '-'
+  let digits = if negative { s[1..] ?? "" } else { s }
+  return (0, false) when digits.len == 0 || digits.len > 18
+  let n: i64 = 0
+  for c in digits {
+    return (0, false) when c < '0' || c > '9'
+    n = n * 10 + (c - '0')
+  }
+  return (if negative { -n } else { n }, true)
+}
+
+enum Total {
+  Sum(total: i64, rows: u32)
+  NoColumn
+  NotNumber(row: u32)  // the first row whose field isn't a whole number
+  Broken               // the text is no CSV
+}
+
+// The sum of the column called name, over every record after the header.
+// A record too short to have the column counts as an error, as does any
+// field in it that is no whole number (an empty one included).
+export func sum_column(text: []u8, name: []u8) -> Total {
+  let (index: want, found:) = column_of(text, name)
+  return NoColumn when !found
+
+  let total: i64 = 0
+  let row: u32 = 0      // the header is row 0
+  let column: u32 = 0
+  let seen = false      // whether this record had the column
+  let r = reader(text)
+  loop {
+    let (cell, next) = r.read_field()
+    r = next
+    if let Field(raw, _, ends_record) = cell {
+      if row > 0 && column == want {
+        let (value, ok) = integer(raw)
+        return NotNumber(row) when !ok
+        total += value
+        seen = true
+      }
+      column += 1
+      if ends_record {
+        return NotNumber(row) when row > 0 && !seen
+        row += 1
+        column = 0
+        seen = false
+      }
+    } elif let Done = cell {
+      return Sum(total, row - 1)
+    } else {
+      return Broken
+    }
+  }
+}
+
+// CSV being written; len counts what didn't fit too
+type Out = (buf: []mut u8, len: u32)
+
+func put(o: *mut Out, c: u8) {
+  if let p = &o.buf[o.len] { p.* = c }
+  o.len += 1
+}
+
+// Writes one field, after a comma unless it begins the record: quoted only
+// when it has to be
+export func put_field(o: *mut Out, s: []u8, first: bool) {
+  if !first { o.put(',') }
+  let quote = false
+  for c in s {
+    quote = quote || c == ',' || c == '"' || c == '\n' || c == '\r'
+  }
+  if quote { o.put('"') }
+  for c in s {
+    if c == '"' { o.put('"') }
+    o.put(c)
+  }
+  if quote { o.put('"') }
+}
+
+// Ends a record with CRLF, as the RFC asks
+export func end_record(o: *mut Out) {
+  o.put('\r')
+  o.put('\n')
+}
+
+test "csv" {
+  data space = mut [0:u8; 256]
+  data out: *mut Out = mut (space, 0)
+  data shown = mut [0:u8; 256]
+  data listing: *mut Out = mut (shown, 0)
+  data scratch = mut [0:u8; 256]
+
+  // The fields of s as unquoted text, each followed by '|', and a '/' at
+  // the end of each record; "!" where it goes wrong
+  func fields(s: []u8) -> []u8 {
+    listing.len = 0
+    let r = reader(s)
+    loop {
+      let (cell, next) = r.read_field()
+      r = next
+      if let Field(raw, quoted, ends_record) = cell {
+        for c in unquote(raw, quoted, scratch) { listing.put(c) }
+        listing.put('|')
+        if ends_record { listing.put('/') }
+      } elif let Done = cell {
+        break
+      } else {
+        listing.put('!')
+        break
+      }
+    }
+    return shown[..listing.len] ?? []
+  }
+
+  test "plain fields and records" {
+    assert same(fields("a,b,c\n1,2,3\n"), "a|b|c|/1|2|3|/")
+    assert same(fields("a,b,c\r\n1,2,3"), "a|b|c|/1|2|3|/")
+    assert same(fields(""), "")
+    assert same(fields("x"), "x|/")
+  }
+
+  test "empty fields and lines" {
+    assert same(fields(",,"), "|||/")
+    assert same(fields("a,\n\nb"), "a||/|/b|/")
+    assert same(fields("a,\r\n"), "a||/")
+  }
+
+  test "quoted fields hold commas, quotes and line breaks" {
+    assert same(fields("\"a,b\",c"), "a,b|c|/")
+    assert same(fields("\"say \"\"hi\"\"\",x\r\n"), "say \"hi\"|x|/")
+    assert same(fields("\"two\nlines\",\"\""), "two\nlines||/")
+    assert same(fields("\"\"\"\""), "\"|/")
+  }
+
+  test "a quote that doesn't close, and text after one that does" {
+    assert same(fields("a,\"open"), "a|!")
+    assert same(fields("\"a\"b,c"), "!")
+    let (cell:) = reader("\"a\" ,c").read_field()
+    assert if let Stray(c) = cell { c == ' ' } else { false }
+  }
+
+  test "a quote inside a field that is not quoted is kept" {
+    assert same(fields("5\" pipe,ok"), "5\" pipe|ok|/")
+  }
+
+  test "columns by name" {
+    data sheet = "name,qty,\"unit \"\"price\"\"\"\r\nbolt,12,5\r\nnut,30,2\r\n"
+    let (index: qty, found: has_qty) = column_of(sheet, "qty")
+    assert has_qty && qty == 1
+    let (index: price, found: has_price) = column_of(sheet, "unit \"price\"")
+    assert has_price && price == 2
+    let (found: has_weight) = column_of(sheet, "weight")
+    assert !has_weight
+    assert if let Sum(total, rows) = sum_column(sheet, "qty") { total == 42 && rows == 2 } else { false }
+    assert if let Sum(total, _) = sum_column(sheet, "unit \"price\"") { total == 7 } else { false }
+    assert if let NoColumn = sum_column(sheet, "weight") { true } else { false }
+    assert if let NotNumber(row) = sum_column(sheet, "name") { row == 1 } else { false }
+  }
+
+  test "sums of awkward columns" {
+    assert if let Sum(total, rows) = sum_column("n\n-5\n\"7\"\n", "n") { total == 2 && rows == 2 } else { false }
+    assert if let Sum(total, rows) = sum_column("n", "n") { total == 0 && rows == 0 } else { false }
+    assert if let NotNumber(row) = sum_column("a,n\n1,2\n3\n", "n") { row == 2 } else { false }
+    assert if let NotNumber(row) = sum_column("n\n1\n\n", "n") { row == 2 } else { false }
+    assert if let Broken = sum_column("n\n\"1", "n") { true } else { false }
+  }
+
+  test "written, quoted only where needed, and read back" {
+    out.* = Out(space, 0)
+    out.put_field("plain", true)
+    out.put_field("a,b", false)
+    out.put_field("say \"hi\"", false)
+    out.put_field("", false)
+    out.end_record()
+    let written = space[..out.len] ?? []
+    assert same(written, "plain,\"a,b\",\"say \"\"hi\"\"\",\r\n")
+    assert same(fields(written), "plain|a,b|say \"hi\"||/")
+  }
+}

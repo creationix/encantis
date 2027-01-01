@@ -1,0 +1,231 @@
+// What the wide integers lack. A u128 adds, subtracts, multiplies and shifts,
+// but it has no '/' and '%' and no bit counts, as a u64 has. This file fills
+// that in with shifts, comparisons and subtraction alone: division one bit at
+// a time, a gcd with no division at all (the binary gcd), an integer square
+// root and decimal digits, so a whole 128-bit number can be worked with
+// exactly and printed.
+
+// How many bits x has, its lowest set bit counted as bit 1: 1 for 0 and 1,
+// 128 for the largest number. clz counts within 64 bits, so the halves of a
+// u128 are counted one at a time, the upper one first.
+func bit_length(x: u128) -> u32 {
+  let high = (x >> 64) to u64
+  return 128 - clz(high) when high != 0
+  return 64 - clz(x to u64) when x != 0
+  return 0
+}
+
+// How many zero bits lie below the lowest set bit of x: 128 for zero.
+func trailing_zeros(x: u128) -> u32 {
+  let low = x to u64
+  return ctz(low) when low != 0
+  return 64 + ctz((x >> 64) to u64)
+}
+
+func popcount(x: u128) -> u32 => (popcnt(x to u64) as u32) + popcnt((x >> 64) to u64)
+
+// x divided by d, and the remainder: one step per bit of x, from the top. The
+// remainder takes each bit in, and then either has a d to give up or has not;
+// the quotient gains one bit a step. Dividing by zero traps.
+func divmod(x: u128, d: u128) -> (q: u128, r: u128) {
+  assert d != 0
+  return (0, x) when x < d
+  q = 0
+  r = 0
+  let width = bit_length(x)
+  x = x << (128 - width)      // the top bit of x now sits at bit 127
+  for _ in width {
+    r = r << 1 | (x >> 127)
+    x = x << 1
+    if r >= d {
+      r -= d
+      q = q << 1 | 1
+    } else {
+      q = q << 1
+    }
+  }
+}
+
+func quot(x: u128, d: u128) -> u128 => divmod(x, d).q
+func rem(x: u128, d: u128) -> u128 => divmod(x, d).r
+
+func divides(d: u128, x: u128) -> bool => rem(x, d) == 0
+
+// The largest number whose square is at most n. The root is built two bits of
+// n at a time, from the top: bit is the place of the pair being decided and
+// root is twice the root so far, which lets the next square be compared
+// without a multiplication.
+func isqrt(n: u128) -> u128 {
+  let rest = n
+  // The largest power of four that is not above n.
+  let bit: u128 = 1 << 126
+  while bit > rest {
+    bit >>= 2
+  }
+  let root: u128 = 0
+  while bit != 0 {
+    if rest >= root + bit {
+      rest -= root + bit
+      root = (root >> 1) + bit
+    } else {
+      root >>= 1
+    }
+    bit >>= 2
+  }
+  return root
+}
+
+// The largest number dividing both. Subtraction stands in for Euclid's
+// division: the difference of two odd numbers is even, and halving it is what
+// the odd part needs, so the numbers shrink by at least a bit a step. The
+// powers of two common to both come off at the start and go back at the end.
+func gcd(a: u128, b: u128) -> u128 {
+  return b when a == 0
+  return a when b == 0
+  let common = trailing_zeros(a | b)
+  let odd = min(a >> trailing_zeros(a), b >> trailing_zeros(b))
+  let other = max(a >> trailing_zeros(a), b >> trailing_zeros(b))
+  while other != odd {
+    other -= odd
+    other >>= trailing_zeros(other)
+    if other < odd { (odd, other) = (other, odd) }
+  }
+  return odd << common
+}
+
+// How many decimal digits x has.
+func digit_count(x: u128) -> (n: u32) {
+  n = 1
+  let v = x
+  while v >= 10 {
+    v = quot(v, 10)
+    n += 1
+  }
+}
+
+// The decimal digits of x, written into out from its end, as a slice of out's
+// last n bytes, n being digit_count(x). 40 bytes hold every u128.
+func decimal(x: u128, out: *mut [40]u8) -> []u8 {
+  let n = digit_count(x)
+  assert n <= out.len
+  let p = out.ptr + n         // one past where the last digit goes
+  let v = x
+  loop {
+    p -= 1
+    p[0] = '0' + rem(v, 10) to u8
+    v = quot(v, 10)
+    break when v == 0
+  }
+  return out[..n]
+}
+
+// Whether two runs of bytes are the same.
+func eq(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != b.ptr[i]    // b is as long as a
+  }
+  return true
+}
+
+// A number from its decimal digits, to check decimal(x) against digits
+// written by hand.
+func parse(s: []u8) -> u128 {
+  let v: u128 = 0
+  for c in s {
+    v = v * 10 + (c - '0')
+  }
+  return v
+}
+
+test "the quotient and the remainder make the dividend again" {
+  let big = parse("123456789012345678901234567890")
+  let (q, r) = divmod(big, 7)
+  assert q * 7 + r == big && r < 7
+  (q, r) = divmod(big, 1000000007)
+  assert q * 1000000007 + r == big && r < 1000000007
+  assert divmod(big, big).q == 1 && divmod(big, big).r == 0
+  assert divmod(big, 1).q == big && divmod(big, 1).r == 0
+  assert divmod(big, big + 1).q == 0 && divmod(big, big + 1).r == big
+  assert divmod(0, 5).q == 0 && divmod(0, 5).r == 0
+}
+
+test "division agrees with the division of 64-bit numbers" {
+  // A xorshift walks through numbers of every size below 2^64; each divides in
+  // u64 arithmetic too, and the two must agree.
+  let x: u64 = 2463534242
+  for _ in 400 {
+    x ^= x << 13
+    x ^= x >> 7
+    x ^= x << 17
+    let a = x
+    x ^= x << 13
+    x ^= x >> 7
+    x ^= x << 17
+    let b = max(x, 1)
+    let (q, r) = divmod(a, b)
+    assert q == a / b && r == a % b
+    // And beyond 2^64: a known multiple of the divisor.
+    let (q2, r2) = divmod((a as u128) * b + (b as u128) * 3, b)
+    assert q2 == a as u128 + 3 && r2 == 0
+    assert divides(b, (a as u128) * b)
+  }
+}
+
+test "the square root is the floor of the real one" {
+  assert isqrt(0) == 0 && isqrt(1) == 1 && isqrt(3) == 1 && isqrt(4) == 2
+  assert isqrt(999) == 31 && isqrt(1000) == 31 && isqrt(1023) == 31 && isqrt(1024) == 32
+  let two_64 = 1:u128 << 64
+  assert isqrt(two_64 - 1) == (1:u128 << 32) - 1       // just below 2^64: the root is just below 2^32
+  assert isqrt(two_64 * two_64 - 1) == two_64 - 1
+  assert isqrt((two_64 - 1) * (two_64 - 1)) == two_64 - 1
+  assert isqrt((two_64 - 1) * (two_64 - 1) - 1) == two_64 - 2
+  assert isqrt(1:u128 << 126) == 1:u128 << 63
+  // Every square k^2 for k below 100 has the root k, and one less than a
+  // square has the root one less.
+  for k in 100 {
+    let s: u128 = k
+    assert isqrt(s * s) == k
+    if k > 0 { assert isqrt(s * s - 1) == k - 1 }
+  }
+}
+
+test "gcd" {
+  let ten_20 = parse("100000000000000000000")
+  let ten_30 = parse("1000000000000000000000000000000")
+  assert gcd(ten_30, ten_20) == ten_20
+  assert gcd(0, ten_20) == ten_20 && gcd(ten_20, 0) == ten_20
+  assert gcd(0, 0) == 0
+  assert gcd(1:u128 << 64, 3) == 1
+  assert gcd(1:u128 << 100, 1:u128 << 60) == 1:u128 << 60
+  assert gcd(12, 18) == 6 && gcd(12, 18) == gcd(18, 12)
+  assert gcd(2, 2) == 2
+  // The gcd of two wide multiples is the gcd of what multiplies them.
+  let wide = parse("12345678901234567890123456789")
+  assert gcd(wide * 1000, wide * 35) == wide * 5
+  assert !divides(wide * 3, wide * 1000 + wide)
+}
+
+test "decimal digits" {
+  data buf = mut [0:u8; 40]
+  assert eq(decimal(0, buf), "0")
+  assert eq(decimal(7, buf), "7")
+  assert eq(decimal(10, buf), "10")
+  assert eq(decimal(340282366920938463463374607431768211455, buf), "340282366920938463463374607431768211455")
+  assert eq(decimal(1:u128 << 100, buf), "1267650600228229401496703205376")
+  assert eq(decimal(parse("123456789012345678901234567890"), buf), "123456789012345678901234567890")
+  assert digit_count(0) == 1 && digit_count(9) == 1 && digit_count(10) == 2
+  assert digit_count(340282366920938463463374607431768211455) == 39
+}
+
+test "the bit counts of a wide number" {
+  assert bit_length(0) == 0 && bit_length(1) == 1
+  assert bit_length(255) == 8 && bit_length(256) == 9
+  assert bit_length(1:u128 << 64) == 65 && bit_length(1:u128 << 127) == 128
+  assert bit_length(340282366920938463463374607431768211455) == 128
+  assert trailing_zeros(0) == 128 && trailing_zeros(1) == 0
+  assert trailing_zeros(96) == 5 && trailing_zeros(1:u128 << 70) == 70
+  assert popcount(0) == 0 && popcount(1:u128 << 127) == 1
+  assert popcount(0xFFFFFFFFFFFFFFFF) == 64 && popcount(~0:u128) == 128
+  assert popcount(0xF0F0F0F0F0F0F0F0) == 32
+}

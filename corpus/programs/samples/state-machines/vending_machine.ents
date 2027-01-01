@@ -1,0 +1,209 @@
+// A snack machine's controller. It takes coins, sells what is chosen when
+// the credit covers it, gives change from the coins it holds, and has a
+// service mode, opened with a key, for restocking and emptying the cash.
+//
+// Everything that happens to it is an Event, and `handle` answers each with
+// an Outcome for the front panel to show. The controller never moves a coin
+// or a snack itself: the outcome says what the hardware should do.
+//
+// It gives change only when it can: a sale that would leave it owing the
+// customer is refused before the snack drops, not after.
+
+enum Mode {
+  Idle
+  Credit(cents: u32)
+  Service
+}
+
+enum Event {
+  Coin(cents: u32)
+  Choose(slot: u32)
+  Cancel
+  Key           // the service key, turned either way
+  Restock(slot: u32, count: u32)
+}
+
+enum Outcome {
+  Shown(credit: u32)              // the credit to show
+  Returned(cents: u32)            // a coin it doesn't take, back out at once
+  Vended(slot: u32#slots, change: u32)
+  SoldOut
+  Short(cents: u32)               // what the choice still needs
+  ExactChangeOnly
+  Refunded(cents: u32)
+  Ignored                         // nothing this mode does with the event
+  Opened
+  Closed(takings: u32)
+}
+
+type Item = (name: []u8, price: u32, stock: u32)
+
+def slots = 3
+def kinds = 4
+
+data items: *mut [slots]Item = mut [
+  Item("cola", 125, 2),
+  Item("water", 90, 5),
+  Item("crisps", 65, 0),
+]
+
+// The coins it takes, largest first, and how many of each it holds.
+data values: *[kinds]u32 = [100, 25, 10, 5]
+data held = mut [0:u32; kinds]
+
+// The coins picked for one payment, before any leaves the machine.
+data picked = mut [0:u32; kinds]
+
+global mode: Mode = Idle
+
+// Picks the coins for amount from those held, largest first, into
+// `picked`. Whether they make the amount exactly.
+func plan_change(amount: u32) -> bool {
+  for k, value in values {
+    let n = min(amount / value, held[k])
+    picked[k] = n
+    amount -= n * value
+  }
+  return amount == 0
+}
+
+// Gives out the coins `plan_change` picked.
+func pay_out() {
+  for k, n in picked {
+    held[k] -= n
+  }
+}
+
+// The cash in the machine.
+func cash() -> (total: u32) {
+  total = 0
+  for k, n in held {
+    total += n * values[k]
+  }
+}
+
+func take_coin(credit: u32, cents: u32) -> Outcome {
+  for k, value in values {
+    if value == cents {
+      held[k] += 1
+      mode = Credit(credit + cents)
+      return Shown(credit + cents)
+    }
+  }
+  return Returned(cents)
+}
+
+func sell(credit: u32, slot: u32) -> Outcome {
+  if slot >= slots { return Ignored }
+  let item = &items[slot]
+  if item.stock == 0 { return SoldOut }
+  if credit < item.price { return Short(item.price - credit) }
+  let change = credit - item.price
+  if !plan_change(change) { return ExactChangeOnly }
+  pay_out()
+  item.stock -= 1
+  mode = Idle
+  return Vended(slot, change)
+}
+
+func refund(credit: u32) -> Outcome {
+  // the coins just taken are in `held`, so this always succeeds
+  assert plan_change(credit)
+  pay_out()
+  mode = Idle
+  return Refunded(credit)
+}
+
+// Everything the machine does, as the answer to one event.
+export func handle(event: Event) -> Outcome {
+  if let Service = mode {
+    if let Restock(slot:, count:) = event {
+      if let item = &items[slot] {
+        item.stock += count
+        return Shown(item.stock)
+      }
+    } elif let Key = event {
+      let takings = cash()
+      held[..] = 0
+      mode = Idle
+      return Closed(takings)
+    }
+    return Ignored
+  }
+  let credit = if let Credit(cents) = mode { cents } else { 0 }
+  if let Coin(cents) = event {
+    return take_coin(credit, cents)
+  } elif let Choose(slot) = event {
+    return sell(credit, slot)
+  } elif let Cancel = event {
+    return if credit > 0 { refund(credit) } else { Ignored }
+  } elif let Key = event {
+    return Ignored when credit > 0    // never mid-sale
+    mode = Service
+    return Opened
+  }
+  return Ignored
+}
+
+test "the vending machine" {
+  func shown(o: Outcome) -> u32 => if let Shown(credit) = o { credit } else { 0 }
+
+  test "a coin it doesn't take comes straight back" {
+    assert if let Returned(c) = handle(Coin(50)) { c == 50 } else { false }
+    assert if let Idle = mode { true } else { false }
+  }
+
+  test "exact money buys a cola" {
+    assert shown(handle(Coin(100))) == 100
+    assert shown(handle(Coin(25))) == 125
+    assert if let Vended(slot:, change:) = handle(Choose(0)) { slot == 0 && change == 0 } else { false }
+    assert items[0].stock == 1
+    assert cash() == 125
+  }
+
+  test "not enough, then change" {
+    handle(Coin(100))
+    assert if let Short(c) = handle(Choose(0)) { c == 25 } else { false }
+    handle(Coin(100))
+    // 75 back, from the quarters and dimes it holds: it has one quarter
+    // and no dimes, so it can't
+    assert if let ExactChangeOnly = handle(Choose(0)) { true } else { false }
+    assert if let Credit(c) = mode { c == 200 } else { false }
+    // water costs 90: 110 back is a dollar and a dime, and it has no dime
+    assert if let ExactChangeOnly = handle(Choose(1)) { true } else { false }
+    handle(Coin(10))
+    handle(Coin(5))
+    // 215 - 90 = 125: a dollar and a quarter
+    assert if let Vended(change:) = handle(Choose(1)) { change == 125 } else { false }
+    assert held[0] == 2 && held[1] == 0 && held[2] == 1 && held[3] == 1
+  }
+
+  test "sold out, and cancel gives the credit back" {
+    handle(Coin(25))
+    handle(Coin(25))
+    handle(Coin(25))
+    assert if let SoldOut = handle(Choose(2)) { true } else { false }
+    assert if let Ignored = handle(Choose(7)) { true } else { false }
+    assert if let Refunded(c) = handle(Cancel) { c == 75 } else { false }
+    assert if let Ignored = handle(Cancel) { true } else { false }
+    assert held[1] == 0
+  }
+
+  test "service mode restocks and empties the cash" {
+    handle(Coin(5))
+    assert if let Ignored = handle(Key) { true } else { false }
+    handle(Cancel)
+    assert if let Opened = handle(Key) { true } else { false }
+    assert if let Ignored = handle(Coin(100)) { true } else { false }
+    assert shown(handle(Restock(2, 10))) == 10
+    assert if let Ignored = handle(Restock(9, 10)) { true } else { false }
+    assert if let Closed(takings) = handle(Key) { takings == 215 } else { false }
+    assert cash() == 0
+    handle(Coin(25))
+    handle(Coin(25))
+    handle(Coin(10))
+    handle(Coin(5))
+    assert if let Vended(slot:) = handle(Choose(2)) { slot == 2 } else { false }
+    assert items[2].stock == 9
+  }
+}

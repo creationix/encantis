@@ -1,0 +1,169 @@
+// A reverse Polish calculator: "3 4 + 2 *" is 14. Numbers go on a stack of
+// i64 and each operator takes its operands off the top and pushes its
+// result, so the stack is the whole of the evaluator's state.
+//
+// Words: a number (with an optional leading -), + - * / %, and dup, swap,
+// drop and over. A mistake is an outcome too, with where it happened.
+
+def deepest = 32
+
+enum Outcome {
+  Value(n: i64)
+  Underflow(at: u32)         // an operator with too few operands
+  Overflow(at: u32)          // more than `deepest` values
+  DivideByZero(at: u32)
+  Unknown(at: u32)           // a word that is no number or operator
+  Leftover(depth: u32)       // the end, with other than one value on the stack
+}
+
+data stack = mut [0:i64; deepest]
+global depth: u32#(deepest + 1) = 0
+
+func push(x: i64) -> bool {
+  let d = depth
+  return false when d >= deepest
+  stack[d] = x
+  depth = d + 1
+  return true
+}
+
+// Takes the top value; the caller has checked that there is one.
+func pop() -> i64 {
+  let d = depth
+  assert d > 0
+  depth = d - 1
+  return stack[d - 1]
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != b.ptr[i]
+  }
+  return true
+}
+
+// The value of a decimal word, and whether it is one.
+func number(word: []u8) -> (value: i64, ok: bool) {
+  value = 0
+  ok = false
+  let digits = word
+  let negative = word.len > 1 && (word[0] ?? 0) == '-'
+  if negative { digits = word[1..] ?? "" }
+  for c in digits {
+    return when c < '0' || c > '9'
+    value = value * 10 + (c - '0')
+  }
+  ok = digits.len > 0
+  if negative { value = -value }
+}
+
+enum Op { Arith(sign: u8), Dup, Drop, Swap, Over, NoOp }
+
+func op_of(word: []u8) -> Op {
+  if word.len == 1 {
+    let c = word[0] ?? 0
+    return Arith(c) when c == '+' || c == '-' || c == '*' || c == '/' || c == '%'
+  }
+  return if same(word, "dup") { Dup } elif same(word, "drop") { Drop }
+  elif same(word, "swap") { Swap } elif same(word, "over") { Over } else { NoOp }
+}
+
+// How many values an operator takes off the stack.
+func takes(op: Op) -> u32 => if let Dup = op { 1 } elif let Drop = op { 1 } else { 2 }
+
+export func evaluate(text: []u8) -> Outcome {
+  depth = 0
+  let start: u32 = 0
+  // One past the end is a space too, so the last word is ended.
+  for i in text.len + 1 {
+    let c = text[i] ?? ' '
+    if c != ' ' && c != '\n' && c != '\t' { continue }
+    if i > start {
+      let word = text[start..i] ?? ""
+      let (value, ok) = number(word)
+      let op = op_of(word)
+      if ok {
+        return Overflow(start) when !push(value)
+      } elif let NoOp = op {
+        return Unknown(start)
+      } else {
+        return Underflow(start) when depth < op.takes()
+        // Every operator but drop leaves a value on top; dup and over leave
+        // one more than they took, which may not fit.
+        if let Arith(sign) = op {
+          let b = pop()
+          let a = pop()
+          return DivideByZero(start) when (sign == '/' || sign == '%') && b == 0
+          push(if sign == '+' { a + b } elif sign == '-' { a - b } elif sign == '*' { a * b }
+            elif sign == '/' { a / b } else { a % b })
+        } elif let Dup = op {
+          let a = pop()
+          push(a)
+          return Overflow(start) when !push(a)
+        } elif let Drop = op {
+          pop()
+        } elif let Swap = op {
+          let b = pop()
+          let a = pop()
+          push(b)
+          push(a)
+        } elif let Over = op {
+          let b = pop()
+          let a = pop()
+          push(a)
+          push(b)
+          return Overflow(start) when !push(a)
+        }
+      }
+    }
+    start = i + 1
+  }
+  return Leftover(depth) when depth != 1
+  return Value(stack[0])
+}
+
+func value_of(o: Outcome) -> i64 => if let Value(n) = o { n } else { -999999 }
+
+test "arithmetic" {
+  assert evaluate("3 4 +").value_of() == 7
+  assert evaluate("3 4 + 2 *").value_of() == 14
+  assert evaluate("10 3 -").value_of() == 7
+  assert evaluate("17 5 /").value_of() == 3
+  assert evaluate("17 5 %").value_of() == 2
+  assert evaluate("-17 5 /").value_of() == -3
+  assert evaluate("  42 ").value_of() == 42
+  assert evaluate("1 2 3 4 5 + + + +").value_of() == 15
+  assert evaluate("3\n4\t*").value_of() == 12
+}
+
+test "stack words" {
+  assert evaluate("5 dup *").value_of() == 25
+  assert evaluate("1 2 swap -").value_of() == 1
+  assert evaluate("1 2 drop").value_of() == 1
+  assert evaluate("2 3 over * +").value_of() == 8
+  assert evaluate("- 1").value_of() == -999999
+}
+
+test "mistakes say where they are" {
+  if let Underflow(at) = evaluate("1 +") { assert at == 2 } else { assert false }
+  if let DivideByZero(at) = evaluate("1 0 /") { assert at == 4 } else { assert false }
+  if let Unknown(at) = evaluate("1 2 plus") { assert at == 4 } else { assert false }
+  if let Unknown(at) = evaluate("1 -x") { assert at == 2 } else { assert false }
+  if let Leftover(d) = evaluate("1 2") { assert d == 2 } else { assert false }
+  if let Leftover(d) = evaluate("") { assert d == 0 } else { assert false }
+}
+
+test "the stack holds 32 and no more" {
+  data many = mut [0:u8; 66]
+  for i in 33 {
+    many[i * 2] = '7'
+    many[i * 2 + 1] = ' '
+  }
+  if let Leftover(d) = evaluate(many[..64]) { assert d == 32 } else { assert false }
+  if let Overflow(at) = evaluate(many) { assert at == 64 } else { assert false }
+  // One value and 31 copies fill it: the 32nd dup is one too many.
+  let dups = "1 dup dup dup dup dup dup dup dup dup dup dup dup dup dup dup dup dup dup dup dup dup dup dup dup dup dup dup dup dup dup dup dup"
+  if let Overflow(at) = evaluate(dups) { assert at == 126 } else { assert false }
+  if let Leftover(d) = evaluate(dups[..126] ?? "") { assert d == 32 } else { assert false }
+}

@@ -1,0 +1,193 @@
+// A set of up to 32 small numbers is a u32, one bit per member, and walking
+// sets is then arithmetic on words. Three walks:
+//
+// - every set of exactly k members, in increasing order (Gosper's hack);
+// - every subset of a given set, from the set itself down to the empty one;
+// - for every set at once, a sum over its subsets (the zeta transform), in
+//   n * 2^n steps where doing each set separately would take 3^n.
+
+// The next larger number with as many set bits as x, for x above 0: move the
+// lowest run of ones' top bit up by one, and put the rest of the run back at
+// the bottom. Returns 0 past the last one that fits in 32 bits.
+func next_same_count(x: u32) -> u32 {
+  let low = x & -x               // the lowest set bit
+  let ripple = x + low           // the run carried into the next bit up
+  return 0 when ripple == 0
+  let ones = ((x ^ ripple) >> 2) / low   // the rest of the run, at the bottom
+  return ripple | ones
+}
+
+// How many k-member subsets of {0, ..., n - 1} have an even sum of members:
+// a walk of every one of them.
+func even_sums(n: u32#33, k: u32#33) -> (count: u32) {
+  count = 0
+  return when k == 0 || k > n
+  let x = (~0:u32 >> (32 - k))        // the smallest: the k lowest bits
+  let limit = if n == 32 { 0:u32 } else { 1:u32 << n }
+  while x != 0 && (limit == 0 || x < limit) {
+    if odd_members(x) & 1 == 0 {
+      count += 1
+    }
+    x = next_same_count(x)
+  }
+}
+
+// The number of odd members of a set: the bits at odd places.
+func odd_members(s: u32) -> u8 => popcnt(s & 0xaaaaaaaa)
+
+// The number of k-subsets of an n-set, by Pascal's rule, to check walks with.
+func choose(n: u32, k: u32) -> u64 {
+  return 0 when k > n
+  let r: u64 = 1
+  for i in k {
+    r = r * (n - i) / (i + 1)
+  }
+  return r
+}
+
+func count_k_subsets(n: u32#32, k: u32#33) -> (count: u64) {
+  count = 0
+  return when k > n
+  if k == 0 {
+    count = 1
+    return
+  }
+  let x = ~0:u32 >> (32 - k)
+  while x != 0 && x < 1:u32 << n {
+    count += 1
+    x = next_same_count(x)
+  }
+}
+
+// The sum of weights[i] over the members i of each subset of whole, added
+// up over all those subsets: each subset found by stepping down from whole,
+// s = (s - 1) & whole, which visits exactly the subsets, largest first.
+func sum_over_submasks(whole: u32, weights: *[32]u32) -> (total: u32) {
+  total = 0
+  let s = whole
+  loop {
+    total += weight_of(s, weights)
+    break when s == 0
+    s = (s - 1) & whole
+  }
+}
+
+func weight_of(s: u32, weights: *[32]u32) -> (w: u32) {
+  w = 0
+  let rest = s
+  while rest != 0 {
+    w += weights[ctz(rest) & 31]
+    rest &= rest - 1
+  }
+}
+
+// The number of subsets of whole, counted by the same walk.
+func count_submasks(whole: u32) -> (count: u32) {
+  count = 1
+  let s = whole
+  while s != 0 {
+    s = (s - 1) & whole
+    count += 1
+  }
+}
+
+// For every set s of 8 members, f[s] becomes the sum of f over the subsets
+// of s. One member at a time: after member i, f[s] sums over the subsets
+// that differ from s only in the members up to i.
+func zeta(f: *mut [256]u32) {
+  for i in 8 {
+    let bit = 1:u32 << i
+    for s in 256 {
+      if s & bit != 0 {
+        f[s] += f[(s ^ bit) & 0xff]     // the mask proves the index
+      }
+    }
+  }
+}
+
+// The inverse: f[s] from the sums over subsets, by subtracting instead.
+func mobius(f: *mut [256]u32) {
+  for i in 8 {
+    let bit = 1:u32 << i
+    for s in 256 {
+      if s & bit != 0 {
+        f[s] -= f[(s ^ bit) & 0xff]
+      }
+    }
+  }
+}
+
+test "subsets" {
+  test "the next number with as many bits" {
+    assert next_same_count(0b0111) == 0b1011
+    assert next_same_count(0b1011) == 0b1101
+    assert next_same_count(0b1101) == 0b1110
+    assert next_same_count(0b1110) == 0b10011
+    assert next_same_count(1) == 2
+    assert next_same_count(0x80000000) == 0
+    assert next_same_count(0xffffffff) == 0
+    assert next_same_count(0xf0000000) == 0
+    let x: u32 = 0b101100
+    for _ in 50 {
+      let y = next_same_count(x)
+      assert y > x && popcnt(y) == popcnt(x)
+      x = y
+    }
+  }
+
+  test "the walk visits every k-subset once" {
+    for n in 13 {
+      for k in n + 1 {
+        assert count_k_subsets(n, k) == choose(n, k)
+      }
+    }
+    assert count_k_subsets(31, 30) == 31
+    assert count_k_subsets(20, 10) == 184756
+    assert count_k_subsets(5, 9) == 0
+  }
+
+  test "a question answered by the walk" {
+    // Of the 2-subsets of {0, 1, 2, 3}, those with an even sum: {0, 2}, {1, 3}.
+    assert even_sums(4, 2) == 2
+    assert even_sums(4, 0) == 0
+    assert even_sums(3, 3) == 0          // 0 + 1 + 2 is odd
+    assert even_sums(32, 32) == 1        // 16 odd members
+  }
+
+  test "the subsets of a set" {
+    assert count_submasks(0) == 1
+    assert count_submasks(0b1011) == 8
+    assert count_submasks(0xff00ff) == 65536
+    data weights = mut [0:u32; 32]
+    weights[0] = 1
+    weights[1] = 10
+    weights[3] = 100
+    // Each member is in half of the 8 subsets of {0, 1, 3}.
+    assert sum_over_submasks(0b1011, weights) == 4 * 111
+    assert sum_over_submasks(0, weights) == 0
+  }
+
+  test "sums over all subsets at once" {
+    data f = mut [0:u32; 256]
+    for s in 256 {
+      f[s] = s * 7 + 3
+    }
+    zeta(f)
+    // Checked against a walk of the subsets of each set.
+    for s in 256 {
+      let expected: u32 = 0
+      let t = s
+      loop {
+        expected += t * 7 + 3
+        break when t == 0
+        t = (t - 1) & s
+      }
+      assert f[s] == expected
+    }
+    assert f[0] == 3
+    mobius(f)
+    for s in 256 {
+      assert f[s] == s * 7 + 3
+    }
+  }
+}

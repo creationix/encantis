@@ -1,0 +1,173 @@
+// JSON reformatted, in one pass over the text with no tree: minified for
+// the wire, or pretty-printed for people, each member and element on its
+// own line, indented by depth.
+//
+// The indent is a comptime number, so each width is its own copy of
+// reformat with the width written in; minify is the copy for 0, which
+// writes no line breaks and no blanks at all. Strings are copied exactly
+// as they are, escapes included. The text should be JSON (json_validate
+// says whether it is); anything else is reformatted as well as its
+// brackets allow, and never read past.
+
+// JSON being written; len counts what didn't fit too
+type Out = (buf: []mut u8, len: u32)
+
+func put(o: *mut Out, c: u8) {
+  if let p = &o.buf[o.len] { p.* = c }
+  o.len += 1
+}
+
+func is_blank(c: u8) -> bool => c == ' ' || c == '\t' || c == '\n' || c == '\r'
+
+// Past the blanks at i
+func skip_blanks(s: []u8, i: u32) -> u32 {
+  while is_blank(s[i] ?? 0) { i += 1 }
+  return i
+}
+
+// A line break, then the indent of depth levels; nothing when indent is 0
+func new_line(o: *mut Out, comptime indent: u32, depth: u32) {
+  return when indent == 0
+  o.put('\n')
+  for _ in depth * indent { o.put(' ') }
+}
+
+// Writes json into o with every blank outside strings replaced: by nothing
+// where indent is 0, and otherwise by a line break and indent spaces for
+// each level before every member and element and before each closing
+// bracket, and a blank after each ':'. An empty object or array stays {}
+// or [].
+export func reformat(json: []u8, o: *mut Out, comptime indent: u32) {
+  let depth: u32 = 0
+  let i: u32 = 0
+  while let c = json[i] {
+    i += 1
+    if is_blank(c) {
+      continue
+    } elif c == '"' {
+      o.put(c)
+      while let d = json[i] {
+        o.put(d)
+        i += 1
+        if d == '\\' {
+          // the escaped byte, even a quote, is copied as it is
+          if let e = json[i] {
+            o.put(e)
+            i += 1
+          }
+        } elif d == '"' {
+          break
+        }
+      }
+    } elif c == '{' || c == '[' {
+      o.put(c)
+      let next = skip_blanks(json, i)
+      let close: u8 = if c == '{' { '}' } else { ']' }
+      if (json[next] ?? 0) == close {
+        o.put(close)
+        i = next + 1
+      } else {
+        depth += 1
+        o.new_line(indent, depth)
+      }
+    } elif c == '}' || c == ']' {
+      if depth > 0 { depth -= 1 }
+      o.new_line(indent, depth)
+      o.put(c)
+    } elif c == ',' {
+      o.put(c)
+      o.new_line(indent, depth)
+    } elif c == ':' {
+      o.put(c)
+      if indent > 0 { o.put(' ') }
+    } else {
+      o.put(c)
+    }
+  }
+}
+
+// The smallest text of the same JSON
+export func minify(json: []u8, o: *mut Out) => reformat(json, o, 0)
+
+test "json formatting" {
+  data space = mut [0:u8; 512]
+  data out: *mut Out = mut (space, 0)
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  func minified(json: []u8) -> []u8 {
+    out.len = 0
+    minify(json, out)
+    return space[..out.len] ?? []
+  }
+
+  func pretty2(json: []u8) -> []u8 {
+    out.len = 0
+    reformat(json, out, 2)
+    return space[..out.len] ?? []
+  }
+
+  func pretty4(json: []u8) -> []u8 {
+    out.len = 0
+    reformat(json, out, 4)
+    return space[..out.len] ?? []
+  }
+
+  test "minified" {
+    assert same(minified(" { \"a\" : [ 1 , 2 ] ,\n\t\"b\" : { } } "), "{\"a\":[1,2],\"b\":{}}")
+    assert same(minified("[ true, false, null, -1.5e3 ]"), "[true,false,null,-1.5e3]")
+    assert same(minified("\"  blanks  stay \""), "\"  blanks  stay \"")
+    assert same(minified(""), "")
+  }
+
+  test "strings are copied exactly, escapes and all" {
+    assert same(minified("[ \"a \\\" , b\" , \"c\\\\\" ]"), "[\"a \\\" , b\",\"c\\\\\"]")
+    assert same(minified("{ \"[{\" : \"}]\" }"), "{\"[{\":\"}]\"}")
+  }
+
+  test "pretty, two spaces" {
+    assert same(pretty2("{\"name\":\"demo\",\"tags\":[\"a\",\"b\"],\"empty\":[ ],\"deep\":{\"x\":{}}}"),
+      "{
+  \"name\": \"demo\",
+  \"tags\": [
+    \"a\",
+    \"b\"
+  ],
+  \"empty\": [],
+  \"deep\": {
+    \"x\": {}
+  }
+}")
+  }
+
+  test "pretty, four spaces" {
+    assert same(pretty4("[1,[2,3]]"), "[
+    1,
+    [
+        2,
+        3
+    ]
+]")
+    assert same(pretty4("42"), "42")
+  }
+
+  test "minifying pretty text gives back the minified text" {
+    data doc = "{\"users\":[{\"id\":1,\"name\":\"Ada \\\"the\\\" first\"},{\"id\":2,\"tags\":[]}],\"ok\":true}"
+    data copy = mut [0:u8; 512]
+    let text = pretty2(doc)
+    copy[..text.len] = text
+    assert same(minified(copy[..text.len] ?? []), doc)
+  }
+
+  test "broken text is never read past" {
+    assert same(minified("[1, \"open"), "[1,\"open")
+    assert same(minified("\"ends in \\"), "\"ends in \\")
+    assert same(minified("]] [ 1"), "]][1")
+  }
+}

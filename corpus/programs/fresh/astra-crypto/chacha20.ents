@@ -1,0 +1,135 @@
+// RFC 8439 ChaCha20. A byte position makes it possible to resume in the
+// middle of a block. Use distinct nonces per message under a key. This
+// stream operation alone provides no authentication.
+
+export memory
+
+type Key = *[32]u8
+type Nonce = *[12]u8
+def limit = 1:u64 << 38
+
+inline func quarter(a: u32, b: u32, c: u32, d: u32) -> (u32, u32, u32, u32) {
+  a += b
+  d = (d ^ a) <<< 16
+  c += d
+  b = (b ^ c) <<< 12
+  a += b
+  d = (d ^ a) <<< 8
+  c += d
+  b = (b ^ c) <<< 7
+  return (a, b, c, d)
+}
+
+func block(key: Key, nonce: Nonce, counter: u32, out: *mut [16]u32) {
+  out[..4] = "expand 32-byte k".u32
+  out[4..12] = key.u32
+  out[12] = counter
+  out[13..] = nonce.u32
+
+  // Keep the original words for feed-forward. Each assignment below
+  // names a column or diagonal of the working matrix in registers.
+  let (a0, a1, a2, a3) = (out[0], out[1], out[2], out[3])
+  let (b0, b1, b2, b3) = (out[4], out[5], out[6], out[7])
+  let (c0, c1, c2, c3) = (out[8], out[9], out[10], out[11])
+  let (d0, d1, d2, d3) = (out[12], out[13], out[14], out[15])
+  for _ in 10 {
+    (a0, b0, c0, d0) = quarter(a0, b0, c0, d0)
+    (a1, b1, c1, d1) = quarter(a1, b1, c1, d1)
+    (a2, b2, c2, d2) = quarter(a2, b2, c2, d2)
+    (a3, b3, c3, d3) = quarter(a3, b3, c3, d3)
+
+    (a0, b1, c2, d3) = quarter(a0, b1, c2, d3)
+    (a1, b2, c3, d0) = quarter(a1, b2, c3, d0)
+    (a2, b3, c0, d1) = quarter(a2, b3, c0, d1)
+    (a3, b0, c1, d2) = quarter(a3, b0, c1, d2)
+  }
+  out[0] += a0
+  out[1] += a1
+  out[2] += a2
+  out[3] += a3
+  out[4] += b0
+  out[5] += b1
+  out[6] += b2
+  out[7] += b3
+  out[8] += c0
+  out[9] += c1
+  out[10] += c2
+  out[11] += c3
+  out[12] += d0
+  out[13] += d1
+  out[14] += d2
+  out[15] += d3
+}
+
+data stream = mut [0:u32; 16]
+
+func clear() { stream[..] = 0 }
+
+// Position zero starts with counter zero. Check the entire requested
+// interval before changing any bytes. Keep key and nonce outside buf.
+export func apply(key: Key, nonce: Nonce, position: u64, buf: []mut u8) -> bool {
+  return false when position > limit || buf.len > limit - position
+  defer clear()
+  for i, &b in buf {
+    let offset = (position to u32) & 63
+    if i == 0 || offset == 0 {
+      block(key, nonce, (position >> 6) to u32, stream)
+    }
+    b.* ^= stream.u8[offset]
+    position += 1
+  }
+  return true
+}
+
+// The array lengths must agree even for a partial final block.
+func equal(comptime n: u32, a: *[n]u8, b: *[n]u8) -> bool {
+  for i in n { return false when a[i] != b[i] }
+  return true
+}
+
+test "RFC 8439" {
+  data key = x"000102030405060708090a0b0c0d0e0f 101112131415161718191a1b1c1d1e1f"
+  data nonce = x"000000000000004a00000000"
+
+  test "2.1.1 quarter round" {
+    let (a, b, c, d) = quarter(0x11111111, 0x01020304, 0x9b8d6f43, 0x01234567)
+    assert a == 0xea2a92f4 && b == 0xcb1cf8ce
+    assert c == 0x4581472e && d == 0x5881c4bb
+  }
+
+  test "2.3.2 serialized block" {
+    data expected = x"10f1e7e4d13b5915500fdd1fa32071c4 c7d1f4c733c068030422aa9ac3d46c4e
+                      d2826446079faa0914c2d705d98b02a2 b5129cd1de164eb9cbd083e8a2503c4e"
+    data buf = mut [0:u32; 16]
+    block(key, x"000000090000004a00000000", 1, buf)
+    assert equal(buf.u8, expected)
+  }
+
+  test "2.4.2 encryption, then decryption at every split" {
+    data plain = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it."
+    data cipher = x"6e2e359a2568f98041ba0728dd0d6981 e97e7aec1d4360c20a27afccfd9fae0b
+                    f91b65c5524733ab8f593dabcd62b357 1639d624e65152ab8f530c359f0861d8
+                    07ca0dbf500d6a6156a38e088a22b65e 52bc514d16ccf806818ce91ab7793736
+                    5af90bbf74a35be6b40b8eedf2785e42 874d"
+    data buf = mut [0:u8; plain.len]
+    buf[..] = plain
+    assert apply(key, nonce, 64, buf)
+    assert equal(buf, cipher)
+    for cut in plain.len + 1 {
+      buf[..] = cipher
+      assert apply(key, nonce, 64, buf[..cut])
+      assert apply(key, nonce, 64 + cut, buf[cut..])
+      assert equal(buf, plain)
+    }
+    for word in stream { assert word == 0 }
+  }
+
+  test "no counter wrap or partial write" {
+    data buf = mut [7:u8, 9]
+    assert !apply(key, nonce, limit - 1, buf)
+    assert buf[0] == 7 && buf[1] == 9
+    assert apply(key, nonce, limit - 1, buf[..1])
+    assert apply(key, nonce, limit, buf[..0])
+    assert !apply(key, nonce, 0xffffffffffffffff, buf)
+  }
+}

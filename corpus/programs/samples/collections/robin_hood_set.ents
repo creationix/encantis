@@ -1,0 +1,179 @@
+// A hash set of at most 7/8 of n keys, n a power of two, with Robin Hood
+// linear probing (Celis, 1986): a key that has come far from its home slot
+// takes the place of one that is nearer its own, so no key ends up much
+// further from home than the rest. A search can then stop as soon as it
+// passes a key nearer home than it would be, with no need to reach an empty
+// slot, and a removal shifts the keys after it back by one instead of
+// leaving a marker.
+//
+// dist[i] is how far the key in slot i is from its home, plus one: 0 is an
+// empty slot, so zeroed memory is an empty set. hash and eq are part of the
+// set's type, as in lib/set: each key type is its own copy of the code, and
+// calls its own two functions directly.
+//
+//   data seen: *mut RobinSet(64, u32, hash_u32, eq_u32) = mut (0, [0; 64], [0; 64])
+
+export func RobinSet(comptime n: u32, comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool) -> type => (count: u32, dist: [n]u16, keys: [n]K)
+
+// Whether k is in the set.
+export func has(comptime n: u32, comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, s: *RobinSet(n, K, hash, eq), k: K) -> bool {
+  let i: u32#n = hash(k) & (n - 1)
+  let d: u16 = 1
+  loop {
+    let here = s.dist[i]
+    // A key nearer home than k would be here: k would have taken its slot.
+    return false when here < d
+    return true when here == d && eq(s.keys[i], k)
+    i = (i + 1) & (n - 1)
+    d += 1
+  }
+}
+
+// Adds k. True where it is new; false where it was there already, or the
+// set is as full as it may be.
+export func add(comptime n: u32, comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, s: *mut RobinSet(n, K, hash, eq), k: K) -> bool {
+  return false when s.has(k)
+  return false when s.count >= n - n / 8
+  // The key being placed, and how far it has come. When it meets a key
+  // nearer its home it takes that slot, and the key it displaced goes on.
+  let key = k
+  let d: u16 = 1
+  let i: u32#n = hash(k) & (n - 1)
+  loop {
+    let here = s.dist[i]
+    if here == 0 {
+      s.dist[i] = d
+      s.keys[i] = key
+      break
+    }
+    if here < d {
+      let displaced = s.keys[i]
+      s.dist[i] = d
+      s.keys[i] = key
+      key = displaced
+      d = here
+    }
+    i = (i + 1) & (n - 1)
+    d += 1
+  }
+  s.count += 1
+  return true
+}
+
+// Removes k. True where it was there.
+export func remove(comptime n: u32, comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, s: *mut RobinSet(n, K, hash, eq), k: K) -> bool {
+  let i: u32#n = hash(k) & (n - 1)
+  let d: u16 = 1
+  loop {
+    let here = s.dist[i]
+    return false when here < d
+    break when here == d && eq(s.keys[i], k)
+    i = (i + 1) & (n - 1)
+    d += 1
+  }
+  // Each key after it that is not at home moves back one slot, a step
+  // nearer home, until one that is at home or an empty slot.
+  loop {
+    let j = (i + 1) & (n - 1)
+    let next = s.dist[j]
+    break when next <= 1
+    s.dist[i] = next - 1
+    s.keys[i] = s.keys[j]
+    i = j
+  }
+  s.dist[i] = 0
+  s.count -= 1
+  return true
+}
+
+// The furthest any key is from home. For the tests.
+func longest_probe(comptime n: u32, comptime K: type, comptime hash: (K) -> u32, comptime eq: (K, K) -> bool, s: *RobinSet(n, K, hash, eq)) -> (most: u16) {
+  most = 0
+  for d in s.dist {
+    most = max(most, d)
+  }
+}
+
+func hash_u32(k: u32) -> u32 {
+  let h = (k ^ (k >> 16)) * 0x45D9F3B
+  return h ^ (h >> 16)
+}
+func eq_u32(a: u32, b: u32) -> bool => a == b
+
+// FNV-1a
+func hash_bytes(k: []u8) -> (h: u32) {
+  h = 0x811C9DC5
+  for c in k {
+    h = (h ^ c) * 0x01000193
+  }
+}
+func eq_bytes(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when (b[i] ?? ~c) != c
+  }
+  return true
+}
+
+test "add, has, remove" {
+  data s: *mut RobinSet(16, u32, hash_u32, eq_u32) = mut (0, [0; 16], [0; 16])
+  assert !s.has(5)
+  assert s.add(5)
+  assert s.add(21)
+  assert !s.add(5)
+  assert s.has(5) && s.has(21) && !s.has(37)
+  assert s.remove(5)
+  assert !s.remove(5)
+  assert !s.has(5) && s.has(21)
+  assert s.count == 1
+}
+
+test "full at seven eighths" {
+  data s: *mut RobinSet(8, u32, hash_u32, eq_u32) = mut (0, [0; 8], [0; 8])
+  for k in 7 {
+    assert s.add(k * 1000)
+  }
+  assert !s.add(99)
+  assert s.remove(3000)
+  assert s.add(99)
+  for k in 7 {
+    assert s.has(k * 1000) == (k != 3)
+  }
+}
+
+test "words" {
+  data s: *mut RobinSet(32, []u8, hash_bytes, eq_bytes) = mut (0, [0; 32], [""; 32])
+  for w in &["the", "quick", "brown", "fox", "jumps", "over", "the", "lazy", "dog"] {
+    s.add(w)
+  }
+  assert s.count == 8
+  assert s.has("fox") && s.has("lazy")
+  assert !s.has("cat") && !s.has("")
+  assert s.remove("the")
+  assert !s.has("the")
+}
+
+test "against an array of flags, with keys that crowd together" {
+  data s: *mut RobinSet(256, u32, hash_u32, eq_u32) = mut (0, [0; 256], [0; 256])
+  data flags = mut [false; 300]
+  let r: u32 = 17
+  for _ in 5000 {
+    r = r * 1664525 + 1013904223
+    let k = (r >> 10) % 300
+    if (r >> 4) % 3 == 0 {
+      assert s.remove(k) == flags[k]
+      flags[k] = false
+    } elif s.count < 224 || flags[k] {
+      assert s.add(k) != flags[k]
+      flags[k] = true
+    }
+  }
+  let count: u32 = 0
+  for k, f in flags {
+    assert s.has(k) == f
+    if f { count += 1 }
+  }
+  assert s.count == count
+  // Robin Hood keeps the probes short even this full.
+  assert s.longest_probe() < 16
+}

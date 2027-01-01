@@ -1,0 +1,198 @@
+// Poisson-disc sampling by Bridson's algorithm: random points no two of
+// which are closer than a radius, packed until no more fit.
+//
+// Uniform random points clump and leave holes; a jittered grid shows its
+// rows. Poisson-disc points look natural, as trees in a forest or stipples
+// in a drawing do. Bridson's algorithm makes them in linear time:
+//
+// 1. A background grid of cells r / sqrt(2) wide holds at most one point
+//    each, so checking a candidate means looking at the 5 x 5 cells around
+//    it, not at every point.
+// 2. An active list holds points that may still have room around them. Take
+//    one at random and try up to k candidates in the ring from r to 2r
+//    around it. The first that is far enough from every point is kept and
+//    made active; if none is, the point is done and leaves the list.
+//
+// Candidates in the ring are drawn by rejection from its bounding square,
+// which needs no sin or cos and wastes about 40% of the draws.
+
+def size = 100.0:f32         // the square sampled, size by size
+def radius = 4.0:f32
+def cell = 2.828427:f32      // radius / sqrt(2), rounded down: a cell's
+// diagonal is then under radius
+def cols = 36                // ceil(size / cell)
+def slots = cols * cols      // at most one point a cell
+def tries = 30
+
+type Point = (x: f32, y: f32)
+
+// The grid holds index + 1 of the point in each cell, 0 for none, and the
+// queue the indexes of the active points. Their element types say so, so
+// what is read from them indexes the points with no check.
+type Samples = (
+  count: u32,
+  active: u32,
+  rng: u64,
+  points: [slots]Point,
+  grid: [slots]u32#(slots + 1),
+  queue: [slots]u32#slots
+)
+
+// A 32-bit output of splitmix64.
+func next(s: *mut Samples) -> u32 {
+  s.rng += 0x9e3779b97f4a7c15
+  let z = s.rng
+  z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+  z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+  return ((z ^ (z >> 31)) >> 32) to u32
+}
+
+// A float in [0, 1).
+func unit(s: *mut Samples) -> f32 => (s.next() >> 8) to f32 / 16777216.0
+
+// The grid column or row of a coordinate in [0, size): the min proves it is
+// a column, whatever rounding did.
+func column(v: f32) -> u32#cols => min((v / cell) within u32, cols - 1)
+
+func cell_of(p: Point) -> u32#slots => column(p.y) * cols + column(p.x)
+
+// Whether p is in the square and at least radius from every point near it.
+func fits(s: *Samples, p: Point) -> bool {
+  return false when !(p.x >= 0.0 && p.x < size && p.y >= 0.0 && p.y < size)
+  let (cx, cy) = (column(p.x), column(p.y))
+  // A point two cells away may still be closer than radius; three cannot.
+  // The cells from two before to two after, counted from 2 up so that they
+  // stay unsigned; each is then compared back into the grid.
+  for dy in 5 {
+    for dx in 5 {
+      let x = cx + dx
+      let y = cy + dy
+      continue when x < 2 || y < 2 || x >= cols + 2 || y >= cols + 2
+      let slot = s.grid[(y - 2) * cols + (x - 2)]
+      if slot != 0 {
+        let q = s.points[slot - 1]
+        let (ex, ey) = (q.x - p.x, q.y - p.y)
+        return false when ex * ex + ey * ey < radius * radius
+      }
+    }
+  }
+  return true
+}
+
+// Adds p, which fits, to the points and the active list.
+func add(s: *mut Samples, p: Point) {
+  let i = s.count % slots
+  s.points[i] = p
+  s.grid[cell_of(p)] = i + 1
+  s.queue[s.active % slots] = i
+  s.count += 1
+  s.active += 1
+}
+
+// Fills the square with points from seed. Returns how many.
+func sample(s: *mut Samples, seed: u64) -> u32 {
+  s.rng = seed
+  s.count = 0
+  s.active = 0
+  s.grid[..] = 0
+  s.add(Point(s.unit() * size, s.unit() * size))
+  while s.active > 0 {
+    // An active point at random.
+    let k = ((s.next() as u64 * s.active) >> 32) to u32 % slots
+    let centre = s.points[s.queue[k]]
+    let placed = false
+    for _ in tries {
+      // A point in the ring from radius to 2 radius around the centre.
+      let dx = (s.unit() * 4.0 - 2.0) * radius
+      let dy = (s.unit() * 4.0 - 2.0) * radius
+      let d2 = dx * dx + dy * dy
+      continue when d2 < radius * radius || d2 > 4.0 * radius * radius
+      let p = Point(centre.x + dx, centre.y + dy)
+      if s.fits(p) {
+        s.add(p)
+        placed = true
+        break
+      }
+    }
+    if !placed {
+      // Done: the last active point takes its place in the list.
+      s.active -= 1
+      s.queue[k] = s.queue[s.active % slots]
+    }
+  }
+  return s.count
+}
+
+test "Poisson-disc sampling" {
+  data s: *mut Samples = mut (0, 0, 0, [Point(0.0, 0.0); slots], [0; slots], [0; slots])
+
+  func distance2(a: Point, b: Point) -> f32 {
+    let (dx, dy) = (a.x - b.x, a.y - b.y)
+    return dx * dx + dy * dy
+  }
+
+  test "the cells are small enough to hold one point each" {
+    assert cell * cell * 2.0 < radius * radius
+    assert (cols - 1) to f32 * cell < size && cols to f32 * cell >= size
+  }
+
+  test "no two points are closer than the radius" {
+    let n = s.sample(1)
+    for i in n {
+      let a = s.points[i % slots]
+      for j in i {
+        assert distance2(a, s.points[j % slots]) >= radius * radius
+      }
+    }
+  }
+
+  test "every point is in the square, and the square is well filled" {
+    let n = s.sample(2)
+    for p in s.points[..n] ?? s.points[..0] {
+      assert p.x >= 0.0 && p.x < size && p.y >= 0.0 && p.y < size
+    }
+    // Packed discs of radius r / 2 cover at most 91% of the area, and
+    // Bridson's reach about 65% to 75% of that: 380 to 500 points here.
+    assert n > 380 && n < 500
+  }
+
+  test "no gap is left where another point would fit" {
+    s.sample(3)
+    // Probe a fine grid: every probe is within 2 radius of some point, or
+    // a point would have been tried there.
+    for gy in 50 {
+      for gx in 50 {
+        let probe = Point(gx to f32 * 2.0 + 1.0, gy to f32 * 2.0 + 1.0)
+        let near = false
+        for p in s.points[..s.count] ?? s.points[..0] {
+          if distance2(probe, p) <= 4.0 * radius * radius {
+            near = true
+            break
+          }
+        }
+        assert near
+      }
+    }
+  }
+
+  test "the grid indexes every point in its cell" {
+    let n = s.sample(4)
+    let filled: u32 = 0
+    for c in s.grid {
+      if c != 0 { filled += 1 }
+    }
+    assert filled == n
+    for i in n {
+      let p = s.points[i % slots]
+      assert s.grid[cell_of(p)] == i + 1
+    }
+  }
+
+  test "the same seed gives the same points" {
+    let n = s.sample(9)
+    let first = s.points[(n - 1) % slots]
+    assert s.sample(9) == n
+    let again = s.points[(n - 1) % slots]
+    assert first.x == again.x && first.y == again.y
+  }
+}

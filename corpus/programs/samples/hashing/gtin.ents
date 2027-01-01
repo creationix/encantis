@@ -1,0 +1,138 @@
+// GS1 check digits: the last digit of every barcode number of the GTIN
+// family (EAN-8, UPC-A, EAN-13, GTIN-14) and of the SSCC-18 of a pallet.
+//
+// All of them weigh their digits 3 and 1 in turn from the right, the digit
+// before the check digit 3, and the check digit brings the total to a
+// multiple of 10. Only the length differs, so one function serves them all,
+// with the length given at compile time: each index is proven below it.
+//
+// Also here: UPC-E, the 8-digit zero-suppressed UPC on small packages, and
+// its expansion to the UPC-A it stands for, whose check digit it shares.
+
+export memory
+
+// The check digit of a payload of n digits, as a character, or 0 where the
+// payload has a character that isn't a digit
+export func check_digit(comptime n: u32, payload: *[n]u8) -> u8 {
+  let total: u32 = 0
+  for i, c in payload {
+    let d = c - '0'
+    return 0 when d >= 10
+    // The last digit of the payload, at n - 1, weighs 3
+    total += if (n - i) & 1 == 1 { 3 * d } else { d }
+  }
+  return '0' + ((10 - total % 10) % 10) as u8
+}
+
+// Whether code, of n digits, ends in its check digit
+export func is_valid(comptime n: u32, code: *[n]u8) -> bool {
+  let c = check_digit(code as *[n - 1]u8)
+  return c != 0 && c == code[n - 1]
+}
+
+// The EAN-13 of a UPC-A: a 0 in front. Its weights shift by one place,
+// but a 0 weighs nothing whatever its weight, so the check digit stays.
+export func ean13_of_upc(upc: *[12]u8, out: *mut [13]u8) {
+  out[0] = '0'
+  out[1..] = upc
+}
+
+// Where a UPC-E is expanded before it is known to be valid
+data expanded = mut [0:u8; 12]
+
+// Expands the UPC-E code e (its number system, 0 or 1, six digits, and its
+// check digit) to the 12-digit UPC-A it stands for. The last of the six says
+// where the zeros were taken from: 0 to 2 are the third digit of the
+// manufacturer, then four zeros; 3 and 4 the number of the manufacturer's
+// digits, then zeros; 5 to 9 the last digit of the product, after zeros.
+// The UPC-E's check digit is the one of the UPC-A, so it is checked there.
+// False, writing nothing, where e is no UPC-E.
+export func expand_upc_e(e: *[8]u8, out: *mut [12]u8) -> bool {
+  return false when e[0] != '0' && e[0] != '1'
+
+  let (d1, d2, d3, d4, d5, d6) = (e[1], e[2], e[3], e[4], e[5], e[6])
+  expanded[..] = if d6 <= '2' {
+    [e[0], d1, d2, d6, '0', '0', '0', '0', d3, d4, d5, e[7]]
+  } elif d6 == '3' {
+    [e[0], d1, d2, d3, '0', '0', '0', '0', '0', d4, d5, e[7]]
+  } elif d6 == '4' {
+    [e[0], d1, d2, d3, d4, '0', '0', '0', '0', '0', d5, e[7]]
+  } else {
+    [e[0], d1, d2, d3, d4, d5, '0', '0', '0', '0', d6, e[7]]
+  }
+  return false when !is_valid(expanded)
+  out[..] = expanded
+  return true
+}
+
+test "gtin" {
+  test "the check digits of known codes" {
+    assert check_digit("400638133393") == '1'    // EAN-13
+    assert check_digit("03600029145") == '2'     // UPC-A
+    assert check_digit("7351353") == '7'         // EAN-8
+  }
+
+  test "known codes are valid" {
+    assert is_valid("4006381333931")
+    assert is_valid("036000291452")
+    assert is_valid("73513537")
+  }
+
+  test "any wrong digit is caught" {
+    data code = mut "4006381333931"
+    for i in code.len {
+      let kept = code[i]
+      code[i] = if kept == '9' { '0' } else { kept + 1 }
+      assert !is_valid(code)
+      code[i] = kept
+    }
+    assert is_valid(code)
+  }
+
+  test "what isn't digits has no check digit" {
+    assert check_digit("40063813339x") == 0
+    assert !is_valid("400638133393x")
+    assert !is_valid("4006381333 31")
+  }
+
+  test "a GTIN-14 and an SSCC-18 close with their own digits" {
+    data gtin14 = mut "1001234567890?"
+    gtin14[13] = check_digit(gtin14 as *[13]u8)
+    assert is_valid(gtin14)
+    data sscc = mut "00614141123456789?"
+    sscc[17] = check_digit(sscc as *[17]u8)
+    assert is_valid(sscc)
+  }
+
+  test "a UPC-A in an EAN-13 keeps its check digit" {
+    data ean = mut [0:u8; 13]
+    ean13_of_upc("036000291452", ean)
+    assert ean[0] == '0' && ean[12] == '2'
+    assert is_valid(ean)
+  }
+
+  test "UPC-E expands by its last digit" {
+    data upc = mut [0:u8; 12]
+
+    func expands_to(e: *[8]u8, a: *[12]u8) -> bool {
+      return false when !expand_upc_e(e, upc)
+      for i in 12 {
+        return false when upc[i] != a[i]
+      }
+      return true
+    }
+
+    assert expands_to("06543217", "065100004327")
+    assert expands_to("04252614", "042100005264")
+    assert expands_to("01234531", "012300000451")
+    assert expands_to("01234543", "012340000053")
+    assert expands_to("01234558", "012345000058")
+  }
+
+  test "no UPC-E, no expansion" {
+    data upc = mut "............"
+    assert !expand_upc_e("06543218", upc)     // the wrong check digit
+    assert !expand_upc_e("26543217", upc)     // number system 2
+    assert upc[0] == '.'
+  }
+}

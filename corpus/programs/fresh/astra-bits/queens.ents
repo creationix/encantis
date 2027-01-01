@@ -1,0 +1,103 @@
+// Count placements, then recover any one by its zero-based rank in
+// column order. A subtree count skips a whole prefix of placements.
+// At most 15 rows, so a solution fits in a u64, four bits per row.
+type Width = u32#16
+type Attacks = (columns: u32, west: u32, east: u32)
+
+func vacant(a: Attacks, board: u32) -> u32 => board & ~(a.columns | a.west | a.east)
+
+// Project the threats onto the next row. A diagonal that leaves the
+// board keeps going away from it, so only vacant needs to clip.
+func place(a: Attacks, bit: u32) -> Attacks =>
+  Attacks(a.columns | bit, (a.west | bit) >> 1, (a.east | bit) << 1)
+
+func below(a: Attacks, board: u32) -> (count: u32) {
+  return 1 when a.columns == board
+  count = 0
+  let choices = a.vacant(board)
+  while choices != 0 {
+    let bit = choices & -choices
+    choices ^= bit
+    count += a.place(bit).below(board)
+  }
+}
+
+export func solutions(n: Width) -> u32 {
+  return 1 when n == 0
+  let board = (1:u32 << n) - 1
+  let empty = Attacks(0, 0, 0)
+  // Reflection pairs the outer columns. The middle maps to itself.
+  let half = n / 2
+  let pairs: u32 = 0
+  for col in half {
+    pairs += empty.place(1:u32 << col).below(board)
+  }
+  let middle = if n & 1 == 1 { empty.place(1:u32 << half).below(board) } else { 0 }
+  return 2 * pairs + middle
+}
+
+export enum Answer {
+  Placement(rows: u64)
+  Missing
+}
+
+export func nth(n: Width, rank: u32) -> Answer {
+  let board = (1:u32 << n) - 1
+  let a = Attacks(0, 0, 0)
+  let rows: u64 = 0
+  for row in n {
+    let choices = a.vacant(board)
+    loop {
+      return Missing when choices == 0
+      let bit = choices & -choices
+      choices ^= bit
+      let next = a.place(bit)
+      let size = next.below(board)
+      if rank < size {
+        rows |= ctz(bit) as u64 << (4 * row)
+        a = next
+        break
+      }
+      rank -= size
+    }
+  }
+  return if rank == 0 { Placement(rows) } else { Missing }
+}
+
+test "reflection counts even and odd boards" {
+  data counts = [1:u32, 1, 0, 0, 2, 10, 4, 40, 92, 352, 724]
+  for n, expected in counts { assert solutions(n) == expected }
+}
+
+test "the empty placement is distinct from failure" {
+  if let Placement(rows) = nth(0, 0) { assert rows == 0 } else { assert false }
+  if let Placement(_) = nth(0, 1) { assert false }
+  if let Placement(_) = nth(3, 0) { assert false }
+}
+
+test "row zero is in the low nibble" {
+  if let Placement(rows) = nth(4, 0) { assert rows == 0x2031 } else { assert false }
+  if let Placement(rows) = nth(4, 1) { assert rows == 0x1302 } else { assert false }
+  if let Placement(_) = nth(4, 2) { assert false }
+}
+
+test "all eight-queen solutions in strict order with no attacks" {
+  let previous: u32 = 0
+  for rank in 92 {
+    if let Placement(rows) = nth(8, rank) {
+      let key: u32 = 0
+      for row in 8 {
+        let x = (rows >> (4 * row)) & 15
+        assert x < 8
+        for other in row {
+          let y = (rows >> (4 * other)) & 15
+          assert x != y && max(x, y) - min(x, y) != row - other
+        }
+        key = key << 4 | x to u32
+      }
+      assert key > previous
+      previous = key
+    } else { assert false }
+  }
+  if let Placement(_) = nth(8, 92) { assert false }
+}

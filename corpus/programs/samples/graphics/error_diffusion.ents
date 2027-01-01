@@ -1,0 +1,167 @@
+// Error diffusion dithering: each pixel is set to the nearest grey the
+// output has, and what that got wrong is handed on to the pixels not yet
+// done, so that every neighbourhood keeps its average brightness.
+//
+// A kernel says where the error goes and in what shares. Floyd-Steinberg
+// passes on all of it, to four neighbours. Atkinson, from the first Macintosh,
+// passes on only 6/8, to six: highlights and shadows go flat, and the
+// midtones keep a crisp, open pattern. Both are data, a list of taps, so
+// another kernel is another table.
+//
+// Serpentine scanning goes right to left on every other row, with the
+// kernel mirrored, which breaks up the diagonal "worms" a raster scan makes.
+//
+// Errors to come are kept in a ring of three rows, as wide as the image and
+// two more each side so that taps past the edges land somewhere harmless.
+// The caller gives that ring, so nothing is allocated here. They are kept in
+// units of 1/divisor: each share is then exact, and a pixel rounds the total
+// it receives once. Dividing each share as it is handed on would truncate
+// it, and on a dark grey, where most errors are positive, lose about two
+// levels a pixel.
+
+type Tap = (dx: i32, dy: u32#3, share: i32)
+type Kernel = (taps: []Tap, divisor: i32)
+
+data floyd_steinberg: *Kernel = (&[(1, 0, 7), (-1, 1, 3), (0, 1, 5), (1, 1, 1)], 16)
+data atkinson: *Kernel = (&[(1, 0, 1), (2, 0, 1), (-1, 1, 1), (0, 1, 1), (1, 1, 1), (0, 2, 1)], 8)
+
+def pad = 2
+
+// a / b rounded to the nearest, halves up, for b above 0 and either sign
+// of a.
+func round_div(a: i32, b: i32) -> i32 {
+  let n = 2 * a + b
+  let d = 2 * b
+  return if n >= 0 { n / d } else { -((d - 1 - n) / d) }
+}
+
+// The nearest of `levels` greys spread evenly from 0 to 255, for a value
+// that diffused error may have pushed outside 0 to 255.
+func nearest_level(v: i32, levels: u32) -> u8 {
+  let steps = levels as i32 - 1
+  let level = min(max((v * steps + 127) / 255, 0), steps)
+  return ((level * 255 + steps / 2) / steps) as u8
+}
+
+export func diffuse(comptime w: u32, comptime h: u32, img: *mut [h][w]u8, ring: *mut [3][w + 2 * pad]i32, k: *Kernel, levels: u32, serpentine: bool) {
+  assert levels >= 2 && levels <= 256
+  ring[..] = [0; w + 2 * pad]
+  for y, &row in img {
+    let here = &ring[y % 3]
+    let backwards = serpentine && y % 2 == 1
+    for i in w {
+      let x = if backwards { w - 1 - i } else { i }
+      let col = x + pad
+      let old = row[x] as i32 + round_div(here[col], k.divisor)
+      let new = nearest_level(old, levels)
+      row[x] = new
+      let err = old - new as i32
+      for t in k.taps {
+        let dx = if backwards { -t.dx } else { t.dx }
+        if let cell = &ring[(y + t.dy) % 3][(col as i32 + dx) as u32] {
+          cell.* += err * t.share
+        }
+      }
+    }
+    // this row's errors are spent: its slot is the row after next
+    here[..] = 0
+  }
+}
+
+test "error diffusion" {
+  data img = mut [[0:u8; 32]; 16]
+  data ring = mut [[0:i32; 36]; 3]
+
+  func count(v: u8) -> (n: u32) {
+    n = 0
+    for &row in img {
+      for p in row {
+        if p == v { n += 1 }
+      }
+    }
+  }
+
+  test "the nearest level" {
+    assert nearest_level(-40, 2) == 0 && nearest_level(300, 2) == 255
+    assert nearest_level(127, 2) == 0 && nearest_level(128, 2) == 255
+    assert nearest_level(100, 4) == 85 && nearest_level(128, 4) == 170
+    assert nearest_level(77, 256) == 77
+  }
+
+  test "black, white and the levels themselves stay as they are" {
+    img[..] = [0; 32]
+    diffuse(img, ring, floyd_steinberg, 2, false)
+    assert count(0) == 512
+    img[..] = [255; 32]
+    diffuse(img, ring, atkinson, 2, true)
+    assert count(255) == 512
+    img[..] = [170; 32]
+    diffuse(img, ring, floyd_steinberg, 4, true)
+    assert count(170) == 512
+  }
+
+  test "two levels give only black and white" {
+    for y, &row in img {
+      for x, &p in row { p.* = (x * 8 + y) as u8 }
+    }
+    diffuse(img, ring, floyd_steinberg, 2, false)
+    assert count(0) + count(255) == 512
+  }
+
+  // All the error is handed on except what goes past the right, left and
+  // bottom edges, so the average is kept up to that: about half a level's
+  // step from each edge pixel, which a large image spreads thin.
+  test "floyd-steinberg keeps the average, either way it scans" {
+    data big = mut [[0:u8; 64]; 64]
+    data big_ring = mut [[0:i32; 68]; 3]
+    func big_mean() -> f32 {
+      let sum: u32 = 0
+      for &row in big {
+        for p in row { sum += p }
+      }
+      return sum to f32 / 4096.0
+    }
+    for g in 5 {
+      let grey = (g * 50 + 20) as u8
+      big[..] = [grey; 64]
+      diffuse(big, big_ring, floyd_steinberg, 2, false)
+      assert abs(big_mean() - grey to f32) < 2.0
+      big[..] = [grey; 64]
+      diffuse(big, big_ring, floyd_steinberg, 2, true)
+      assert abs(big_mean() - grey to f32) < 2.0
+    }
+  }
+
+  test "half grey is half lit, in a pattern with no long runs" {
+    img[..] = [128; 32]
+    diffuse(img, ring, floyd_steinberg, 2, true)
+    assert count(255) >= 250 && count(255) <= 262
+    for &row in img {
+      let run: u32 = 0
+      let last: u8 = 1
+      for p in row {
+        run = if p == last { run + 1 } else { 1 }
+        last = p
+        assert run <= 3
+      }
+    }
+  }
+
+  test "atkinson drops a quarter of the error: light greys go white" {
+    img[..] = [230; 32]
+    diffuse(img, ring, floyd_steinberg, 2, false)
+    let fs_dark = count(0)
+    img[..] = [230; 32]
+    diffuse(img, ring, atkinson, 2, false)
+    assert count(0) < fs_dark
+    assert fs_dark > 30
+  }
+
+  test "with every level available nothing changes" {
+    for y, &row in img {
+      for x, &p in row { p.* = (x * 7 + y * 13) as u8 }
+    }
+    diffuse(img, ring, atkinson, 256, true)
+    assert img[3][5] == 74 && img[15][31] == (31 * 7 + 15 * 13) as u8
+  }
+}

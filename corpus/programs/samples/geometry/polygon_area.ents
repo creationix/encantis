@@ -1,0 +1,150 @@
+// Area, orientation, perimeter and centroid of a simple polygon, given as its
+// vertices in order.
+//
+// The shoelace formula sums the cross products of consecutive vertices: each
+// is twice the signed area of the triangle the edge makes with the origin,
+// and the parts outside the polygon cancel. On an integer grid that sum is
+// exact, so twice the area is returned as an i64, and Pick's theorem then
+// counts the grid points inside without visiting any of them.
+
+type Point = (x: i32, y: i32)
+
+// Twice the signed area: positive for a counterclockwise polygon.
+func twice_area(ps: []Point) -> (sum: i64) {
+  sum = 0
+  let prev = ps[ps.len - 1] ?? Point(0, 0)
+  for p in ps {
+    sum += prev.x as i64 * p.y as i64 - p.x as i64 * prev.y as i64
+    prev = p
+  }
+}
+
+func area(ps: []Point) -> f64 => abs(twice_area(ps)) to f64 / 2.0
+
+func counterclockwise(ps: []Point) -> bool => twice_area(ps) > 0
+
+func gcd(a: u32, b: u32) -> u32 {
+  while b != 0 { (a, b) = (b, a % b) }
+  return a
+}
+
+// The grid points on the boundary: an edge from a to b passes through
+// gcd(|dx|, |dy|) of them, counting b but not a.
+func boundary_points(ps: []Point) -> (count: u64) {
+  count = 0
+  let prev = ps[ps.len - 1] ?? Point(0, 0)
+  for p in ps {
+    count += gcd(abs(p.x - prev.x) as u32, abs(p.y - prev.y) as u32)
+    prev = p
+  }
+}
+
+// The grid points strictly inside, by Pick's theorem: A = I + B/2 - 1, so
+// 2I = 2A - B + 2.
+func interior_points(ps: []Point) -> u64 {
+  return 0 when ps.len < 3
+  let a2 = abs(twice_area(ps)) as u64
+  return (a2 + 2 - boundary_points(ps)) / 2
+}
+
+func perimeter(ps: []Point) -> (total: f64) {
+  total = 0.0
+  let prev = ps[ps.len - 1] ?? Point(0, 0)
+  for p in ps {
+    let dx = (p.x - prev.x) to f64
+    let dy = (p.y - prev.y) to f64
+    total += sqrt(dx * dx + dy * dy)
+    prev = p
+  }
+}
+
+// The centre of mass of the polygon's area. Each edge's triangle with the
+// origin has its centroid a third of the way to the sum of its corners,
+// weighted by its signed area. A polygon with no area has no centroid, and
+// gives the origin.
+func centroid(ps: []Point) -> (x: f64, y: f64) {
+  let (cx, cy, a2) = (0.0:f64, 0.0:f64, 0.0:f64)
+  let prev = ps[ps.len - 1] ?? Point(0, 0)
+  for p in ps {
+    let w = (prev.x as i64 * p.y as i64 - p.x as i64 * prev.y as i64) to f64
+    cx += (prev.x + p.x) to f64 * w
+    cy += (prev.y + p.y) to f64 * w
+    a2 += w
+    prev = p
+  }
+  return (0.0, 0.0) when a2 == 0.0
+  return (cx / (3.0 * a2), cy / (3.0 * a2))
+}
+
+// Reverses the vertices in place, turning the polygon's direction around.
+func reverse(ps: []mut Point) {
+  let p = ps.ptr
+  let (i, j) = (0:u32, ps.len)
+  while i + 1 < j {
+    j -= 1
+    let t = p[i]
+    p[i] = p[j]
+    p[j] = t
+    i += 1
+  }
+}
+
+data square = [Point(0, 0), Point(4, 0), Point(4, 4), Point(0, 4)]
+data ell = [Point(0, 0), Point(6, 0), Point(6, 2), Point(2, 2), Point(2, 6), Point(0, 6)]
+
+test "a square" {
+  assert twice_area(square) == 32
+  assert area(square) == 16.0
+  assert counterclockwise(square)
+  assert perimeter(square) == 16.0
+  let c = centroid(square)
+  assert c.x == 2.0 && c.y == 2.0
+  assert boundary_points(square) == 16
+  assert interior_points(square) == 9
+}
+
+test "direction changes the sign, not the area" {
+  data cw = mut [Point(0, 0), Point(4, 0), Point(4, 4), Point(0, 4)]
+  reverse(cw)
+  assert cw[0].x == 0 && cw[0].y == 4
+  assert twice_area(cw) == -32
+  assert area(cw) == 16.0
+  assert !counterclockwise(cw)
+  let c = centroid(cw)
+  assert c.x == 2.0 && c.y == 2.0
+}
+
+test "a concave polygon" {
+  assert area(ell) == 20.0
+  let c = centroid(ell)
+  // Two rectangles: 6x2 at (3, 1) and 2x4 at (1, 4), weighted 12 and 8.
+  assert c.x == 2.2 && c.y == 2.2
+  assert perimeter(ell) == 24.0
+  assert interior_points(ell) == 9
+}
+
+test "a triangle with slanted edges" {
+  let t = &[Point(0, 0), Point(3, 1), Point(1, 3)]
+  assert twice_area(t) == 8
+  assert boundary_points(t) == 4           // the corners, and (2, 2)
+  assert interior_points(t) == 3           // (1, 1), (1, 2), (2, 1)
+  let p = perimeter(t)
+  assert p > 9.15 && p < 9.16              // 2 sqrt(10) + sqrt(8)
+}
+
+test "degenerate polygons" {
+  assert twice_area(&[]) == 0
+  assert area(&[Point(5, 5)]) == 0.0
+  assert area(&[Point(0, 0), Point(3, 3)]) == 0.0
+  assert perimeter(&[Point(0, 0), Point(3, 4)]) == 10.0    // there and back
+  let c = centroid(&[Point(0, 0), Point(1, 1), Point(2, 2)])
+  assert c.x == 0.0 && c.y == 0.0
+  assert interior_points(&[Point(0, 0), Point(3, 3)]) == 0
+}
+
+test "far from the origin the sum stays exact" {
+  let big = 1000000000
+  let r = &[Point(big, big), Point(big + 3, big), Point(big + 3, big + 2), Point(big, big + 2)]
+  assert twice_area(r) == 12
+  assert interior_points(r) == 2
+}

@@ -1,0 +1,261 @@
+// The closest pair among points: which two are nearest each other, and how
+// far apart they are, exactly.
+//
+//   let (d2, a, b) = closest_pair(points)     // d2: the square of the least distance
+//
+// By divide and conquer. The points are sorted into reading order, by x then
+// y, with an in-place heapsort; the set is halved at the median x, each half
+// is solved, and the lesser answer is checked against the strip of points
+// within that distance of the dividing line, sorted by y so that each point
+// needs only the few above it that are still within the distance. Every
+// comparison is of squared distances in i64, so the answer is exact; no
+// square root is taken until the caller wants one.
+//
+// The sorted copy and the strips are scratch from the bump stack at the
+// bottom: each recursion level takes room for one strip and gives it back by
+// defer on every way out. The strips along one path of the recursion lie on
+// top of each other, at most nine levels of 512 points, which is what the
+// scratch is sized for, and what closest_pair accepts.
+
+type Point = (x: i32, y: i32)
+
+// The square of the distance from p to q.
+func dist2(p: Point, q: Point) -> i64 =>
+  ((p.x as i64) - q.x) * ((p.x as i64) - q.x) + ((p.y as i64) - q.y) * ((p.y as i64) - q.y)
+
+// Reading order: by x, then by y.
+func before(p: Point, q: Point) -> bool => p.x < q.x || (p.x == q.x && p.y < q.y)
+
+// Sinks the heap rooted at root, of end points, whose largest is meant to be
+// at the root: it is swapped down while a child reads after it.
+func sift(xs: [*]mut Point, root: u32, end: u32) {
+  let at = root
+  loop {
+    let left = 2 * at + 1
+    break when left >= end
+    let right = left + 1
+    let child = if right < end && xs[left].before(xs[right]) { right } else { left }
+    break when !xs[at].before(xs[child])
+    xs.swap(at, child)
+    at = child
+  }
+}
+
+// Swaps two elements of xs.
+func swap(xs: [*]mut Point, i: u32, j: u32) {
+  let t = xs[i]
+  xs[i] = xs[j]
+  xs[j] = t
+}
+
+// Heapsort of xs[0..n] into reading order, in place: the heap is built from
+// the last parent up, then its root is swapped to the end of what is left,
+// again and again.
+func sort(xs: [*]mut Point, n: u32) {
+  let at: u32 = n / 2
+  while at > 0 {
+    at -= 1
+    sift(xs, at, n)
+  }
+  let end = n
+  while end > 1 {
+    end -= 1
+    xs.swap(0, end)
+    sift(xs, 0, end)
+  }
+}
+
+// Insertion sort of xs[0..n] by y, for the short strips.
+func sort_by_y(xs: [*]mut Point, n: u32) {
+  for i in n {
+    let x = xs[i]
+    let j = i
+    while j > 0 && x.y < xs[j - 1].y {
+      xs[j] = xs[j - 1]
+      j -= 1
+    }
+    xs[j] = x
+  }
+}
+
+data scratch = mut [0:u8; 65536]
+global top: u32 = 0
+
+// n bytes of scratch, 8-byte aligned. Traps when scratch has no room, and
+// leaves top as it was.
+func alloc(n: u32) -> u32 {
+  let at = (top + 7) & ~7:u32
+  assert n <= scratch.len - at
+  top = at + n
+  return (scratch as u32) + at
+}
+
+// Gives back everything taken since mark.
+func release(mark: u32) {
+  top = mark
+}
+
+// The closest pair of pts[lo..hi], in reading order: the square of their
+// distance and the two points. Each level takes room for one strip.
+func divide(pts: [*]Point, lo: u32, hi: u32) -> (best: i64, a: Point, b: Point) {
+  let n = hi - lo
+  if n <= 3 {
+    // Few points: every pair. A single point has no pair, and keeps the
+    // largest i64, to lose to anything.
+    best = 0x7fffffffffffffff
+    a = pts[lo]
+    b = pts[lo]
+    for i in n {
+      for k in n - i - 1 {
+        let p = pts[lo + i]
+        let q = pts[lo + i + 1 + k]
+        if p.dist2(q) < best {
+          (best, a, b) = (p.dist2(q), p, q)
+        }
+      }
+    }
+    return
+  }
+  let mid = lo + n / 2
+  let midx = pts[mid].x
+  let (dl, al, bl) = divide(pts, lo, mid)
+  let (dr, ar, br) = divide(pts, mid, hi)
+  if dl <= dr {
+    (best, a, b) = (dl, al, bl)
+  } else {
+    (best, a, b) = (dr, ar, br)
+  }
+
+  // The strip: points nearer the dividing line than best allows, by y.
+  let scope = top
+  defer release(scope)
+  let strip = alloc(n * sizeof(Point)) as [*]mut Point
+  let count: u32 = 0
+  for k in n {
+    let p = pts[lo + k]
+    let dx = (p.x as i64) - midx
+    if dx * dx < best {
+      strip[count] = p
+      count += 1
+    }
+  }
+  sort_by_y(strip, count)
+  // Each point against the ones above it, for as long as they are within
+  // best of it in y: a point nearer than that must lie in that band.
+  for i in count {
+    let j = i + 1
+    while j < count {
+      let dy = (strip[j].y as i64) - strip[i].y
+      break when dy * dy >= best
+      let d = strip[i].dist2(strip[j])
+      if d < best {
+        (best, a, b) = (d, strip[i], strip[j])
+      }
+      j += 1
+    }
+  }
+}
+
+// The closest pair of at least two points and at most 512, which is the most
+// the scratch takes: the two points, and the square of their distance.
+func closest_pair(points: []Point) -> (best: i64, a: Point, b: Point) {
+  assert points.len >= 2
+  assert points.len <= 512
+  let scope = top
+  defer release(scope)
+  let sorted = alloc(points.len * sizeof(Point)) as [*]mut Point
+  for i, p in points {
+    sorted[i] = p
+  }
+  sort(sorted, points.len)
+  return divide(sorted, 0, points.len)
+}
+
+test "the heapsort puts points into reading order" {
+  data xs = mut [Point(3, 1), Point(-1, 4), Point(3, 0), Point(0, 2), Point(-1, -7), Point(3, 2), Point(0, -1)]
+  (xs as [*]mut Point).sort(xs.len)
+  assert xs[0].x == -1 && xs[0].y == -7
+  assert xs[1].x == -1 && xs[1].y == 4
+  assert xs[2].x == 0 && xs[2].y == -1
+  assert xs[3].x == 0 && xs[3].y == 2
+  assert xs[4].y == 0 && xs[5].y == 1 && xs[6].y == 2
+  data two = mut [Point(9, 9), Point(1, 1)]
+  (two as [*]mut Point).sort(2)
+  assert two[0].x == 1 && two[1].x == 9
+  data one = mut [Point(9, 9)]
+  (one as [*]mut Point).sort(1)
+  assert one[0].x == 9
+}
+
+test "the closest pair, in a few shapes" {
+  let (d2, a, b) = closest_pair(&[Point(0, 0), Point(3, 4), Point(10, 10), Point(3, 5)])
+  assert d2 == 1 && a.dist2(b) == 1
+  // Two points, and two that coincide.
+  let (two, _, _) = closest_pair(&[Point(7, 1), Point(10, 5)])
+  assert two == 25
+  let (same, _, _) = closest_pair(&[Point(1, 1), Point(5, 5), Point(1, 1), Point(9, 9)])
+  assert same == 0
+  // Along a line: the nearest are not the first two in reading order, and
+  // the strip, not either half, holds them.
+  let line = closest_pair(&[Point(0, 0), Point(10, 0), Point(20, 0), Point(11, 0), Point(-5, 0)])
+  assert line.best == 1 && line.a.x + line.b.x == 21
+  // Down a line: every x is the same, so y decides the order.
+  let down = closest_pair(&[Point(0, 0), Point(0, 10), Point(0, 3), Point(0, 1)])
+  assert down.best == 1 && down.a.y + down.b.y == 1
+  // A square grid, spacing 1: many pairs as near as each other.
+  data grid = mut [Point(0, 0); 16]
+  for i in 16 {
+    grid[i] = Point((i % 4) as i32, (i / 4) as i32)
+  }
+  let cells = closest_pair(grid)
+  assert cells.best == 1 && cells.a.dist2(cells.b) == 1
+  assert top == 0
+}
+
+test "the strip finds pairs that lie across the dividing line" {
+  // Each half's closest pair is 5 apart; the two in the middle, one in each
+  // half, are 1 apart, and only the strip sees them.
+  let points = &[Point(0, 0), Point(5, 1), Point(10, 0), Point(5, 2)]
+  let (d2, a, b) = closest_pair(points)
+  assert d2 == 1 && a.x == 5 && b.x == 5
+  let tall = &[
+    Point(0, 0), Point(0, 9), Point(4, 3), Point(4, 5), Point(8, 0), Point(8, 9), Point(12, 4),
+  ]
+  let (td, ta, tb) = closest_pair(tall)
+  assert td == 4 && ta.x == 4 && tb.x == 4
+}
+
+test "against every pair, on points a generator scatters" {
+  // The nearest pair by looking at all of them, for a set too large to reason about.
+  func brute(points: []Point) -> (best: i64) {
+    best = 0x7fffffffffffffff
+    for i, p in points {
+      for j, q in points {
+        if i < j {
+          best = min(best, p.dist2(q))
+        }
+      }
+    }
+  }
+  let seed: u32 = 7
+  data cloud = mut [Point(0, 0); 96]
+  for i in cloud.len {
+    seed = seed * 1103515245 + 12345
+    let x = (seed >> 16) % 997
+    seed = seed * 1103515245 + 12345
+    let y = (seed >> 16) % 997
+    cloud[i] = Point(x as i32, y as i32)
+  }
+  let (fast, a, b) = closest_pair(cloud)
+  assert fast == brute(cloud)
+  assert a.dist2(b) == fast && fast > 0
+  // A dense cloud: rows two apart, each odd row shifted by one, so that the
+  // nearest pairs are diagonal, and many are equally near.
+  data dense = mut [Point(0, 0); 100]
+  for i in dense.len {
+    dense[i] = Point((i % 10) as i32 * 2 + ((i / 10) % 2) as i32, (i / 10) as i32)
+  }
+  let packed = closest_pair(dense)
+  assert packed.best == 2 && packed.best == brute(dense)
+  assert top == 0
+}

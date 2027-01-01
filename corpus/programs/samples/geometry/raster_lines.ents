@@ -1,0 +1,176 @@
+// Lines and circles drawn on a character grid, with integer arithmetic only.
+//
+// Bresenham's line steps along the longer axis one cell at a time and keeps
+// an error term: how far the true line is from the cell drawn, scaled so it
+// stays an integer. When the error passes half a cell, the other axis steps
+// too. The midpoint circle does the same for one eighth of a circle and
+// mirrors it into the other seven. Neither multiplies in its loop.
+//
+// The grid is text, one byte per cell, so a test can compare a drawing with a
+// picture of it.
+
+def size = 12
+
+data grid = mut [['.':u8; size]; size]
+
+func clear() { grid.u8[..] = '.' }
+
+// Sets the cell at (x, y) where it is on the grid; drawing past the edge is
+// clipped, one cell at a time.
+func plot(x: i32, y: i32, ink: u8) {
+  if x >= 0 && y >= 0 {
+    let (col, row) = (x as u32, y as u32)
+    if col < size && row < size { grid[row][col] = ink }
+  }
+}
+
+// Draws the line from (x0, y0) to (x1, y1), both ends included. Returns the
+// number of cells it stepped through, on the grid or not.
+func line(x0: i32, y0: i32, x1: i32, y1: i32, ink: u8) -> (cells: u32) {
+  let dx = abs(x1 - x0)
+  let dy = -abs(y1 - y0)
+  let sx = if x0 < x1 { 1 } else { -1 }
+  let sy = if y0 < y1 { 1 } else { -1 }
+  // err is dx + dy for the first cell, and tracks the same sum as we go.
+  let err = dx + dy
+  cells = 0
+  loop {
+    plot(x0, y0, ink)
+    cells += 1
+    break when x0 == x1 && y0 == y1
+    let e2 = 2 * err
+    if e2 >= dy {
+      err += dy
+      x0 += sx
+    }
+    if e2 <= dx {
+      err += dx
+      y0 += sy
+    }
+  }
+}
+
+// Draws the circle of radius r around (cx, cy).
+func circle(cx: i32, cy: i32, r: i32, ink: u8) {
+  let (x, y) = (r, 0)
+  let err = 1 - r
+  while x >= y {
+    // The eight points that mirror (x, y) across the axes and diagonals.
+    plot(cx + x, cy + y, ink)
+    plot(cx + y, cy + x, ink)
+    plot(cx - y, cy + x, ink)
+    plot(cx - x, cy + y, ink)
+    plot(cx - x, cy - y, ink)
+    plot(cx - y, cy - x, ink)
+    plot(cx + y, cy - x, ink)
+    plot(cx + x, cy - y, ink)
+    y += 1
+    if err < 0 {
+      err += 2 * y + 1
+    } else {
+      x -= 1
+      err += 2 * (y - x) + 1
+    }
+  }
+}
+
+// Whether the grid is the picture: a line break, then each row from the top
+// followed by a line break, as a string written over several lines is.
+func looks_like(picture: []u8) -> bool {
+  return false when picture.len != 1 + size * (size + 1)
+  for i, &row in grid {
+    for j, c in row {
+      return false when c != (picture[1 + i * (size + 1) + j] ?? 0)
+    }
+  }
+  return true
+}
+
+func inked(ink: u8) -> (n: u32) {
+  n = 0
+  for &row in grid {
+    for c in row { n += (c == ink) as u32 }
+  }
+}
+
+test "a shallow line" {
+  clear()
+  assert line(0, 0, 11, 4, '#') == 12
+  assert looks_like("
+##..........
+..###.......
+.....##.....
+.......###..
+..........##
+............
+............
+............
+............
+............
+............
+............
+")
+}
+
+test "a line is the same cells drawn either way" {
+  clear()
+  line(1, 2, 10, 9, 'a')
+  let forward = inked('a')
+  line(10, 9, 1, 2, 'b')
+  assert inked('a') == 0    // every cell drawn over
+  assert inked('b') == forward
+}
+
+test "straight and diagonal lines" {
+  clear()
+  assert line(0, 5, 11, 5, '-') == 12
+  assert line(5, 0, 5, 11, '|') == 12
+  assert line(0, 0, 11, 11, '\\') == 12
+  assert inked('-') == 11 && inked('|') == 11 && inked('\\') == 12
+  assert grid[5][5] == '\\'    // drawn last where all three cross
+  assert line(3, 3, 3, 3, '*') == 1
+  assert grid[3][3] == '*'
+}
+
+test "lines are clipped to the grid" {
+  clear()
+  assert line(-5, 6, 20, 6, '=') == 26
+  assert inked('=') == size
+}
+
+test "a circle" {
+  clear()
+  circle(5, 5, 4, 'o')
+  assert looks_like("
+............
+....ooo.....
+..oo...oo...
+..o.....o...
+.o.......o..
+.o.......o..
+.o.......o..
+..o.....o...
+..oo...oo...
+....ooo.....
+............
+............
+")
+}
+
+test "small circles" {
+  clear()
+  circle(5, 5, 0, '@')
+  assert inked('@') == 1
+  clear()
+  circle(5, 5, 1, '@')
+  assert inked('@') == 4    // the four neighbours: the corners are too far
+  assert grid[5][5] == '.' && grid[4][5] == '@' && grid[4][4] == '.'
+}
+
+test "a circle off the edge" {
+  clear()
+  circle(0, 0, 3, 'o')
+  assert grid[0][3] == 'o' && grid[3][0] == 'o' && grid[0][0] == '.'
+  assert inked('o') == 5    // the quarter on the grid: (3, 0), (3, 1), (2, 2), (1, 3), (0, 3)
+  assert grid[2][2] == 'o'
+}

@@ -1,0 +1,263 @@
+// A reader for comma-separated values as RFC 4180 writes them:
+//
+//   name,qty,note
+//   apple,3,"red, or green"
+//   "pear ""conference""",12,
+//
+// A field in quotes may hold commas, line breaks and quotes, each quote
+// doubled. Lines end in \n or \r\n, and the last one may have no end.
+//
+// The reader hands out each field as a slice of the input, with no copying:
+// a quoted field's slice is what is between its quotes, doubled quotes and
+// all. field_equals compares one with text as it reads, and unescape writes
+// its real text into a buffer, for when a copy is wanted.
+
+export enum Token {
+  Cell(text: []u8, quoted: bool, last: bool)   // last: the row ends after it
+  Bad(row: u32, col: u32)                      // where quoting went wrong, from 0
+  End
+}
+
+// Where the reader is, in registers: the input left, and the row and column
+// of the field it starts with.
+export type Csv = (rest: []u8, row: u32, col: u32)
+
+export func csv(text: []u8) -> Csv => Csv(text, 0, 0)
+
+// After a field: past its comma, or past the end of its line and on to the
+// next row, telling which.
+func after_field(r: Csv, at: u32) -> (after: Csv, last: bool) {
+  let c = r.rest[at] ?? '\n'
+  let skip: u32 = if c == '\r' && (r.rest[at + 1] ?? 0) == '\n' { 2 } else { 1 }
+  r.rest = r.rest[at + skip..] ?? ""
+  if c == ',' {
+    r.col += 1
+    return (r, false)
+  }
+  r.row += 1
+  r.col = 0
+  return (r, true)
+}
+
+// The next field of the input, and the reader after it.
+export func next(r: Csv) -> (tok: Token, after: Csv) {
+  return (End, r) when r.rest.len == 0
+  if (r.rest[0] ?? 0) != '"' {
+    // A plain field runs to a comma or a line's end. It may hold no quote.
+    for i, c in r.rest {
+      if c == ',' || c == '\n' || c == '\r' {
+        let (after: moved, last:) = r.after_field(i)
+        return (Cell(r.rest[..i], false, last), moved)
+      }
+      return (Bad(r.row, r.col), r) when c == '"'
+    }
+    return (Cell(r.rest, false, true), Csv("", r.row + 1, 0))
+  }
+  // A quoted field runs to the quote that is not doubled, which must be
+  // followed by a comma, a line's end or the end of the input.
+  let body = r.rest[1..] ?? ""
+  let i: u32 = 0
+  while i < body.len {
+    if (body[i] ?? 0) == '"' {
+      if (body[i + 1] ?? 0) == '"' {
+        i += 2
+        continue
+      }
+      let next_byte = body[i + 1] ?? '\n'
+      return (Bad(r.row, r.col), r) when next_byte != ',' && next_byte != '\n' && next_byte != '\r'
+      let (after: moved, last:) = r.after_field(i + 2)
+      return (Cell(body[..i] ?? "", true, last), moved)
+    }
+    i += 1
+  }
+  return (Bad(r.row, r.col), r)
+}
+
+// The real text of a field, its doubled quotes made single, in out. None
+// when out is too short; a field is never longer unescaped.
+export func unescape(text: []u8, quoted: bool, out: []mut u8) -> ?[]u8 {
+  let used: u32 = 0
+  let skip = false
+  for c in text {
+    if skip {
+      skip = false
+      continue
+    }
+    if let slot = &out[used] {
+      slot.* = c
+    } else {
+      return none
+    }
+    used += 1
+    skip = quoted && c == '"'
+  }
+  return out[..used]
+}
+
+// Whether a field's real text is s, without unescaping it first.
+export func field_equals(text: []u8, quoted: bool, s: []u8) -> bool {
+  let j: u32 = 0
+  let skip = false
+  for c in text {
+    if skip {
+      skip = false
+      continue
+    }
+    return false when j == s.len || c != (s[j] ?? 0)
+    j += 1
+    skip = quoted && c == '"'
+  }
+  return j == s.len
+}
+
+// The number of rows, or none where the quoting is wrong.
+export func count_rows(text: []u8) -> (rows: u32, ok: bool) {
+  let r = csv(text)
+  loop {
+    let (tok:, after:) = r.next()
+    r = after
+    if let Bad(_, _) = tok {
+      return (0, false)
+    } elif let End = tok {
+      return (r.row, true)
+    }
+  }
+}
+
+// The sum of the column titled `name` in the first row, its cells read as
+// whole numbers. ok is false when there is no such column, a cell there is
+// no number, or the quoting is wrong.
+export func sum_column(text: []u8, name: []u8) -> (total: i64, ok: bool) {
+  total = 0
+  let wanted: u32 = 0xFFFFFFFF
+  let r = csv(text)
+  loop {
+    let (tok:, after:) = r.next()
+    let (row:, col:) = r
+    r = after
+    if let Cell(cell, quoted, _) = tok {
+      if row == 0 {
+        if field_equals(cell, quoted, name) { wanted = col }
+      } elif col == wanted {
+        let (value:, ok: number) = parse_int(cell)
+        return (0, false) when !number
+        total += value
+      }
+    } elif let Bad(_, _) = tok {
+      return (0, false)
+    } elif let End = tok {
+      return (total, wanted != 0xFFFFFFFF)
+    }
+  }
+}
+
+func parse_int(s: []u8) -> (value: i64, ok: bool) {
+  let negative = (s[0] ?? 0) == '-'
+  let digits = if negative { s[1..] ?? "" } else { s }
+  value = 0
+  return (0, false) when digits.len == 0 || digits.len > 18
+  for c in digits {
+    return (0, false) when c < '0' || c > '9'
+    value = value * 10 + (c - '0')
+  }
+  return (if negative { -value } else { value }, true)
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+data fruit = "name,qty,note
+apple,3,\"red, or green\"
+\"pear \"\"conference\"\"\",12,
+kiwi,-1,\"two
+lines\"
+"
+
+test "reading" {
+  func is_cell(t: Token, text: []u8, last: bool) -> bool => if let Cell(cell, quoted, at_end) = t {
+    field_equals(cell, quoted, text) && at_end == last
+  } else {
+    false
+  }
+
+  test "fields in order, and where each row ends" {
+    let r = csv("a,b\r\nc,\n")
+    let (tok: t1, after: r1) = r.next()
+    let (tok: t2, after: r2) = r1.next()
+    let (tok: t3, after: r3) = r2.next()
+    let (tok: t4, after: r4) = r3.next()
+    let (tok: t5) = r4.next()
+    assert is_cell(t1, "a", false) && is_cell(t2, "b", true)
+    assert is_cell(t3, "c", false) && is_cell(t4, "", true)
+    assert if let End = t5 { true } else { false }
+    assert r4.row == 2
+  }
+
+  test "a last line with no end" {
+    let (tok: t1, after: r1) = csv("x,y").next()
+    let (tok: t2, after: r2) = r1.next()
+    assert is_cell(t1, "x", false) && is_cell(t2, "y", true)
+    assert if let End = r2.next().tok { true } else { false }
+  }
+
+  test "quoted fields hold commas, quotes and line breaks" {
+    let r = csv(fruit)
+    for _ in 5 {
+      r = r.next().after           // past the titles and "apple,3"
+    }
+    let (tok: note, after: r1) = r.next()
+    assert is_cell(note, "red, or green", true)
+    let (tok: pear) = r1.next()
+    assert is_cell(pear, "pear \"conference\"", false)
+    if let Cell(text, quoted, _) = pear {
+      assert quoted
+      assert same(text, "pear \"\"conference\"\"")
+    }
+    assert count_rows(fruit).rows == 4
+  }
+
+  test "bad quoting is found where it is" {
+    assert if let Bad(row, col) = csv("ab\"c").next().tok { row == 0 && col == 0 } else { false }
+    let (after: r) = csv("a,\"b\"c").next()
+    assert if let Bad(row, col) = r.next().tok { row == 0 && col == 1 } else { false }
+    assert if let Bad(_, _) = csv("\"never closed").next().tok { true } else { false }
+    assert !count_rows("x\n\"y\"z\n").ok
+  }
+
+  test "an empty input has no rows" {
+    assert if let End = csv("").next().tok { true } else { false }
+    let (rows:, ok:) = count_rows("")
+    assert ok && rows == 0
+  }
+}
+
+test "unescaping and comparing" {
+  data out = mut [0:u8; 32]
+  assert same(unescape("say \"\"hi\"\"", true, out) ?? "", "say \"hi\"")
+  assert same(unescape("as \"is\"", false, out) ?? "", "as \"is\"")
+  assert same(unescape("\"\"\"\"", true, out) ?? "", "\"\"")
+  assert same(unescape("", true, out) ?? "x", "")
+  data short = mut [0:u8; 3]
+  assert unescape("abcd", false, short) == none
+  assert unescape("a\"\"bc", true, short) == none    // "a\"bc" is four
+  assert same(unescape("a\"\"b", true, short) ?? "", "a\"b")
+  assert field_equals("a\"\"b", true, "a\"b")
+  assert !field_equals("a\"\"b", true, "a\"\"b")
+  assert !field_equals("ab", false, "abc")
+  assert !field_equals("abc", false, "ab")
+  assert field_equals("", true, "")
+}
+
+test "a column summed by its title" {
+  let (total:, ok:) = sum_column(fruit, "qty")
+  assert ok && total == 14
+  assert !sum_column(fruit, "weight").ok
+  assert !sum_column(fruit, "note").ok           // its cells are no numbers
+  let (total: t2, ok: ok2) = sum_column("n\n1\n\"2\"\n-10\n", "n")
+  assert ok2 && t2 == -7
+}

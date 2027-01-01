@@ -1,0 +1,247 @@
+// Timestamps as RFC 3339 writes them (the profile of ISO 8601 that JSON
+// APIs, logs and databases use), to and from Unix time in milliseconds:
+//
+//   2024-02-29                       midnight UTC
+//   2024-02-29T12:30:45Z             a time in UTC ('T' or a space, 'Z' or 'z')
+//   2024-02-29T12:30:45.123+05:30    with a fraction, at an offset from UTC
+//
+// Every field is checked, the day against its month in its year. A leap
+// second, :60, is taken as the first moment of the next minute, as Unix
+// time has no room for it. Digits of a fraction past milliseconds are cut.
+
+enum Parsed {
+  Millis(i64)
+  Invalid(at: u32)  // the offset of the field that is wrong
+}
+
+def ms_per_day = 86400000:i64
+
+// Days from 1970-01-01 to a date of the proleptic Gregorian calendar, for
+// any year: Howard Hinnant's days_from_civil, which counts in eras of 400
+// years so that it has no table and no loop.
+export func days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+  let y = if month <= 2 { year - 1 } else { year }
+  let era = (if y >= 0 { y } else { y - 399 }) / 400
+  let yoe = y - era * 400                                        // [0, 399]
+  let mp: i64 = if month > 2 { month - 3 } else { month + 9 }    // March is 0
+  let doy = (153 * mp + 2) / 5 + day - 1                         // [0, 365]
+  let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy                // [0, 146096]
+  return era * 146097 + doe - 719468
+}
+
+// The date of a day counted from 1970-01-01: civil_from_days, the inverse
+export func civil_from_days(z: i64) -> (year: i64, month: u32, day: u32) {
+  let shifted = z + 719468
+  let era = (if shifted >= 0 { shifted } else { shifted - 146096 }) / 146097
+  let doe = shifted - era * 146097
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp = (5 * doy + 2) / 153
+  day = (doy - (153 * mp + 2) / 5 + 1) to u32
+  month = (if mp < 10 { mp + 3 } else { mp - 9 }) to u32
+  year = yoe + era * 400 + if month <= 2 { 1 } else { 0 }
+}
+
+func is_leap(year: i64) -> bool => year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+
+func days_in(year: i64, month: u32) -> u32 =>
+  if month == 2 { if is_leap(year) { 29 } else { 28 } }
+  elif month == 4 || month == 6 || month == 9 || month == 11 { 30 }
+  else { 31 }
+
+def not_digits = 0xFFFFFFFF:u32
+
+// The number the n digits of s at `at` write, or not_digits
+func digits(s: []u8, at: u32, n: u32) -> u32 {
+  let value: u32 = 0
+  for k in n {
+    let c = s[at + k] ?? 0
+    return not_digits when c < '0' || c > '9'
+    value = value * 10 + (c - '0')
+  }
+  return value
+}
+
+export func parse(s: []u8) -> Parsed {
+  // YYYY-MM-DD
+  let year = digits(s, 0, 4)
+  return Invalid(0) when year == not_digits || (s[4] ?? 0) != '-'
+  let month = digits(s, 5, 2)
+  return Invalid(5) when month < 1 || month > 12 || (s[7] ?? 0) != '-'
+  let day = digits(s, 8, 2)
+  return Invalid(8) when day < 1 || day > days_in(year, month)
+  let date = days_from_civil(year, month, day) * ms_per_day
+  return Millis(date) when s.len == 10
+
+  // T or a space, then HH:MM:SS
+  let t = s[10] ?? 0
+  return Invalid(10) when t != 'T' && t != 't' && t != ' '
+  let hour = digits(s, 11, 2)
+  return Invalid(11) when hour > 23 || (s[13] ?? 0) != ':'
+  let minute = digits(s, 14, 2)
+  return Invalid(14) when minute > 59 || (s[16] ?? 0) != ':'
+  let second = digits(s, 17, 2)
+  return Invalid(17) when second > 60
+  let millis: u32 = 0
+  let i: u32 = 19
+
+  // .fraction, of at least one digit
+  if (s[i] ?? 0) == '.' {
+    i += 1
+    let start = i
+    let scale: u32 = 100
+    while let c = s[i] {
+      break when c < '0' || c > '9'
+      millis += (c - '0') * scale
+      scale /= 10
+      i += 1
+    }
+    return Invalid(start) when i == start
+  }
+
+  // Z, or +HH:MM or -HH:MM: the local time is that far ahead of UTC
+  let zone = s[i] ?? 0
+  let offset: i64 = 0
+  if zone == 'Z' || zone == 'z' {
+    i += 1
+  } elif zone == '+' || zone == '-' {
+    let oh = digits(s, i + 1, 2)
+    let om = digits(s, i + 4, 2)
+    return Invalid(i) when oh > 23 || om > 59 || (s[i + 3] ?? 0) != ':'
+    offset = ((oh * 60 + om) * 60000) as i64
+    if zone == '-' { offset = -offset }
+    i += 6
+  } else {
+    return Invalid(i)
+  }
+  return Invalid(i) when i != s.len
+
+  let time = ((hour * 60 + minute) * 60 + second) as i64 * 1000 + millis
+  return Millis(date + time - offset)
+}
+
+// Writes t as YYYY-MM-DDTHH:MM:SS.sssZ in out, which those 24 characters
+// fill. Years outside 0000 to 9999 have no such form: ok is false for them,
+// and out is left as it was.
+export func format(t: i64, out: *mut [24]u8) -> (text: []u8, ok: bool) {
+  // Division that rounds down, so that a moment before 1970 is in its day
+  let days = (if t >= 0 { t } else { t - ms_per_day + 1 }) / ms_per_day
+  let ms = (t - days * ms_per_day) to u32
+  let (year, month, day) = civil_from_days(days)
+  return (out[..], false) when year < 0 || year > 9999
+
+  put(out, 0, 4, year to u32)
+  put(out, 5, 2, month)
+  put(out, 8, 2, day)
+  put(out, 11, 2, ms / 3600000)
+  put(out, 14, 2, ms / 60000 % 60)
+  put(out, 17, 2, ms / 1000 % 60)
+  put(out, 20, 3, ms % 1000)
+  out[4] = '-'
+  out[7] = '-'
+  out[10] = 'T'
+  out[13] = ':'
+  out[16] = ':'
+  out[19] = '.'
+  out[23] = 'Z'
+  return (out[..], true)
+}
+
+// The n decimal digits of v at out[at], with zeros in front. at and n are
+// known when it compiles, so each index is a constant, checked then.
+func put(out: *mut [24]u8, comptime at: u32, comptime n: u32, v: u32) {
+  for k in n {
+    out[at + n - 1 - k] = '0' + (v % 10) as u8
+    v /= 10
+  }
+}
+
+test "timestamps" {
+  data text = mut [0:u8; 24]
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  func ms(s: []u8) -> i64 => if let Millis(t) = parse(s) { t } else { 0x7fffffffffffffff }
+
+  func invalid_at(s: []u8) -> u32 => if let Invalid(at) = parse(s) { at } else { 0xFFFFFFFF }
+
+  func written(t: i64) -> []u8 {
+    let (text: w, ok:) = format(t, text)
+    return if ok { w } else { "<none>" }
+  }
+
+  test "the calendar" {
+    assert days_from_civil(1970, 1, 1) == 0
+    assert days_from_civil(2000, 3, 1) == 11017
+    assert days_from_civil(1969, 12, 31) == -1
+    assert days_from_civil(1, 1, 1) == -719162
+    let (year, month, day) = civil_from_days(19782)
+    assert year == 2024 && month == 2 && day == 29
+    for z in &[-800000:i64, -1, 0, 59, 60, 10956, 2932896] {
+      let (y, m, d) = civil_from_days(z)
+      assert days_from_civil(y, m, d) == z
+    }
+  }
+
+  test "dates and times" {
+    assert ms("1970-01-01") == 0
+    assert ms("1970-01-01T00:00:00Z") == 0
+    assert ms("2024-02-29") == 1709164800000
+    assert ms("2024-02-29T12:30:45Z") == 1709209845000
+    assert ms("2024-02-29 12:30:45z") == 1709209845000
+    assert ms("2024-02-29T12:30:45.5Z") == 1709209845500
+    assert ms("2024-02-29T12:30:45.123456789Z") == 1709209845123
+    assert ms("1969-12-31T23:59:59.999Z") == -1
+    assert ms("0000-01-01T00:00:00Z") == -62167219200000
+  }
+
+  test "offsets from UTC" {
+    assert ms("2024-02-29T18:00:45+05:30") == 1709209845000
+    assert ms("2024-02-29T07:30:45-05:00") == 1709209845000
+    assert ms("2024-03-01T00:00:00+00:00") == ms("2024-03-01")
+  }
+
+  test "a leap second is the next minute's start" {
+    assert ms("2016-12-31T23:59:60Z") == ms("2017-01-01T00:00:00Z")
+  }
+
+  test "fields that are wrong" {
+    assert invalid_at("") == 0
+    assert invalid_at("24-02-29") == 0
+    assert invalid_at("2024-13-01") == 5
+    assert invalid_at("2024-00-01") == 5
+    assert invalid_at("2023-02-29") == 8
+    assert invalid_at("1900-02-29") == 8
+    assert invalid_at("2024-04-31") == 8
+    assert invalid_at("2024-02-29X") == 10
+    assert invalid_at("2024-02-29T24:00:00Z") == 11
+    assert invalid_at("2024-02-29T12:60:00Z") == 14
+    assert invalid_at("2024-02-29T12:30:61Z") == 17
+    assert invalid_at("2024-02-29T12:30:45") == 19
+    assert invalid_at("2024-02-29T12:30:45.Z") == 20
+    assert invalid_at("2024-02-29T12:30:45+5:30") == 19
+    assert invalid_at("2024-02-29T12:30:45Z ") == 20
+  }
+
+  test "written back" {
+    assert same(written(0), "1970-01-01T00:00:00.000Z")
+    assert same(written(1709209845123), "2024-02-29T12:30:45.123Z")
+    assert same(written(-1), "1969-12-31T23:59:59.999Z")
+    assert same(written(-62167219200000), "0000-01-01T00:00:00.000Z")
+    assert same(written(253402300799999), "9999-12-31T23:59:59.999Z")
+    assert same(written(253402300800000), "<none>")
+    assert same(written(-62167219200001), "<none>")
+  }
+
+  test "what is written reads back" {
+    for t in &[0:i64, 1, -1, 951782400000, 1709209845123, -2208988800000, 4102444799999] {
+      assert ms(written(t)) == t
+    }
+  }
+}

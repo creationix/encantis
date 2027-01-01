@@ -1,0 +1,167 @@
+// Bit-packed integer arrays with a frame of reference, as column stores and
+// search indexes keep their postings: a block of u32s is stored as its
+// smallest value (the reference) and then each value less the reference in
+// just as many bits as the largest difference needs. Values are packed
+// lowest bit first, back to back across byte boundaries, so the i-th one is
+// at bit i * width, and any one can be read without unpacking the rest.
+//
+// A block in memory is: the reference (4 bytes, little-endian), the width
+// (1 byte), the count (2 bytes), then the packed bits.
+
+export memory
+
+def header_len = 7
+def max_count = 65535
+
+// A block read back: its header, and the packed bits after it.
+export type Block = (reference: u32, width: u32#33, count: u32, bits: []u8)
+
+// How many bits x takes: 0 for 0, 32 for the top bit set.
+export func bits_needed(x: u32) -> u32#33 => min(32 - clz(x):u32, 32)
+
+// The bytes that count values of width bits take, rounded up.
+export func packed_len(count: u32, width: u32#33) -> u32 => ((count as u64 * width + 7) / 8) to u32
+
+// Packs each value of xs less reference into width bits of out, which has
+// exactly packed_len(xs.len, width) bytes. Bits above width are dropped.
+export func pack(xs: []u32, reference: u32, width: u32#33, out: []mut u8) {
+  assert out.len == packed_len(xs.len, width)
+  let mask = (1:u64 << width) - 1
+  let (acc, count, at):(u64, u32, u32) = (0, 0, 0)
+  let o = out.ptr
+  for x in xs {
+    acc |= ((x - reference) & mask) << count
+    count += width
+    while count >= 8 {
+      o[at] = acc to u8
+      acc >>= 8
+      count -= 8
+      at += 1
+    }
+  }
+  if count > 0 {
+    o[at] = acc to u8
+  }
+}
+
+// The i-th value of width bits packed in bits; ok is false past its end.
+export func get(bits: []u8, width: u32#33, i: u32) -> (value: u32, ok: bool) {
+  let start = i as u64 * width
+  let first = (start >> 3) to u32
+  let end = ((start + width + 7) >> 3) to u32
+  let bytes = if let b = bits[first..end] { b } else { return (0, false) }
+  // At most five bytes hold the value: gather them into one word.
+  let acc: u64 = 0
+  for k, b in bytes {
+    acc |= b as u64 << (8 * k)
+  }
+  return (((acc >> (start & 7)) & ((1:u64 << width) - 1)) to u32, true)
+}
+
+// Writes xs as a block, with the smallest value as reference and the width
+// the rest need, and gives it; none when out is too short or xs too long.
+export func encode_block(xs: []u32, out: []mut u8) -> ?[]u8 {
+  return none when xs.len > max_count
+  let (lo, hi) = (xs[0] ?? 0, 0:u32)
+  for x in xs {
+    lo = min(lo, x)
+    hi = max(hi, x)
+  }
+  let width = bits_needed(hi - lo)
+  let total = header_len + packed_len(xs.len, width)
+  let block = if let b = out[..total] { b } else { return none }
+  let p = block.ptr
+  for k in 4 {
+    p[k] = (lo >> (8 * k)) as u8
+  }
+  p[4] = width
+  p[5] = xs.len as u8
+  p[6] = (xs.len >> 8) as u8
+  pack(xs, lo, width, block[header_len..] ?? [])
+  return block
+}
+
+// Reads a block's header; ok is false when src is too short for it, or its
+// width is more than 32.
+export func read_block(src: []u8) -> (block: Block, ok: bool) {
+  let fail = (Block(0, 0, 0, ""), false)
+  return fail when src.len < header_len
+  let p = src.ptr
+  let reference = p[0] | (p[1]:u32 << 8) | (p[2]:u32 << 16) | (p[3]:u32 << 24)
+  let width = p[4]
+  return fail when width > 32
+  let count = p[5] | (p[6]:u32 << 8)
+  let bits = if let b = src[header_len..header_len + packed_len(count, width)] { b } else { return fail }
+  return (Block(reference, width, count, bits), true)
+}
+
+// The i-th value of a block; ok is false past its count.
+export func at(b: Block, i: u32) -> (value: u32, ok: bool) {
+  return (0, false) when i >= b.count
+  let (v, found) = get(b.bits, b.width, i)
+  return (b.reference + v, found)
+}
+
+test "bit packing" {
+  data buf = mut [0:u8; 1024]
+
+  test "widths" {
+    assert bits_needed(0) == 0
+    assert bits_needed(1) == 1
+    assert bits_needed(255) == 8
+    assert bits_needed(256) == 9
+    assert bits_needed(0xffffffff) == 32
+    assert packed_len(8, 3) == 3
+    assert packed_len(3, 3) == 2
+    assert packed_len(65535, 32) == 262140
+  }
+
+  test "three-bit values, lowest bit first" {
+    let out = buf[..3] ?? []
+    pack(&[1, 2, 3, 4, 5, 6, 7, 0], 0, 3, out)
+    // 1, 2 and the low 2 bits of 3 fill the first byte from bit 0 up:
+    // 11 010 001 is 0xd1.
+    assert (out[0] ?? 0) == 0xd1 && (out[1] ?? 0) == 0x58 && (out[2] ?? 0) == 0x1f
+    for i in 8 {
+      let (v, ok) = get(out, 3, i)
+      assert ok && v == (i + 1) % 8
+    }
+    assert !get(out, 3, 8).ok
+  }
+
+  test "a block of timestamps takes a few bits each" {
+    data stamps = [1700000000:u32, 1700000013, 1700000020, 1700000045, 1700000031]
+    let block = encode_block(stamps, buf) ?? []
+    assert block.len == header_len + 4     // 45 takes 6 bits: 30 bits
+    let (b, ok) = read_block(block)
+    assert ok && b.reference == 1700000000 && b.width == 6 && b.count == 5
+    for i, s in stamps {
+      let (v, found) = b.at(i)
+      assert found && v == s
+    }
+    assert !b.at(5).ok
+  }
+
+  test "equal values take no bits, and the widest take 32" {
+    let same = encode_block(&[9, 9, 9, 9], buf) ?? []
+    assert same.len == header_len
+    let (b, ok) = read_block(same)
+    assert ok && b.width == 0 && b.at(3).value == 9
+    let wide = encode_block(&[0, 0xffffffff, 12345], buf) ?? []
+    let (w, fine) = read_block(wide)
+    assert fine && w.width == 32 && w.at(1).value == 0xffffffff && w.at(2).value == 12345
+  }
+
+  test "an empty block" {
+    let empty = encode_block(&[], buf) ?? []
+    let (b, ok) = read_block(empty)
+    assert ok && b.count == 0 && !b.at(0).ok
+  }
+
+  test "bad blocks and short outputs are refused" {
+    assert !read_block(x"000000").ok
+    assert !read_block(x"00000000210100ffffffffff").ok      // a width of 33
+    assert !read_block(x"00000000080200ff").ok              // two bytes of values, one there
+    assert encode_block(&[1, 2, 3], buf[..7]) == none
+  }
+}

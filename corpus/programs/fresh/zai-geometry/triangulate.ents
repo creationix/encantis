@@ -1,0 +1,268 @@
+// A simple polygon cut into triangles, by ear clipping: again and again, a
+// corner that sticks out, with no other corner in the triangle it makes with
+// its two neighbours, is cut off as a triangle, until three corners are left.
+//
+//   data poly = [Point(0, 0), Point(4, 0), Point(4, 2), Point(2, 2), Point(2, 4), Point(0, 4)]
+//   data tris = mut [Triangle(Point(0, 0), Point(0, 0), Point(0, 0)); 4]
+//   poly.triangulate(tris)                 // four triangles: n corners give n - 2
+//
+// The polygon is a *[n]Point, so the count of its triangles is in the type
+// of the output, *mut [n - 2]Triangle, and every slot is filled: a corner
+// that lies on the line between its neighbours is clipped too, as a triangle
+// of no area, so that the count holds. The corners may run either way round.
+// While the polygon is cut, its corners are a doubly linked list of Node,
+// each knowing the corner before and after it, none at an end: the polygon
+// is the list read from its first corner to its last and back. The nodes are
+// taken from the bump stack at the bottom and given back by defer.
+//
+// Every test is a cross product in i64: a corner is an ear when its triangle
+// turns the polygon's way, and no other corner of the polygon is in that
+// triangle or on its side. A simple polygon always has an ear; a pass that
+// finds none traps, which only a polygon that crosses itself can do.
+
+type Point = (x: i32, y: i32)
+
+type Triangle = (a: Point, b: Point, c: Point)
+
+// A corner of the polygon while it is being cut.
+type Node = (at: Point, prev: ?*mut Node, next: ?*mut Node)
+
+// Twice the signed area of the triangle o-a-b: positive when o, a, b turn left.
+func cross(o: Point, a: Point, b: Point) -> i64 =>
+  (a.x as i64 - o.x) * (b.y as i64 - o.y) - (a.y as i64 - o.y) * (b.x as i64 - o.x)
+
+// Twice the signed area of a triangle: positive when its corners run counterclockwise.
+func triangle_area2(t: Triangle) -> i64 => t.a.cross(t.b, t.c)
+
+// Whether p is in the triangle a-b-c, run counterclockwise, or on its side.
+func in_triangle(p: Point, a: Point, b: Point, c: Point) -> bool =>
+  a.cross(b, p) >= 0 && b.cross(c, p) >= 0 && c.cross(a, p) >= 0
+
+// The corner before v, which is the last of the polygon when v is the first.
+func before(v: *mut Node, last: *mut Node) -> *mut Node => v.prev ?? last
+
+// The corner after v, which is the first of the polygon when v is the last.
+func after(v: *mut Node, first: *mut Node) -> *mut Node => v.next ?? first
+
+// Whether v is an ear: its corner does not turn the polygon's way inward,
+// and no other corner of the polygon lies in the triangle it makes with its
+// neighbours.
+func is_ear(v: *mut Node, first: *mut Node, last: *mut Node) -> bool {
+  let p = v.before(last)
+  let q = v.after(first)
+  return false when p.at.cross(v.at, q.at) < 0
+  let at: ?*mut Node = first
+  while let node = at {
+    if node != p && node != v && node != q {
+      return false when node.at.in_triangle(p.at, v.at, q.at)
+    }
+    at = node.next
+  }
+  return true
+}
+
+// The first ear from the first corner round: none when there is none.
+func find_ear(first: *mut Node, last: *mut Node) -> ?*mut Node {
+  let at: ?*mut Node = first
+  while let v = at {
+    return v when v.is_ear(first, last)
+    at = v.next
+  }
+  return none
+}
+
+data scratch = mut [0:u8; 8192]
+global top: u32 = 0
+
+// n bytes of scratch, 8-byte aligned. Traps when scratch has no room, and
+// leaves top as it was.
+func alloc(n: u32) -> u32 {
+  let at = (top + 7) & ~7:u32
+  assert n <= scratch.len - at
+  top = at + n
+  return (scratch as u32) + at
+}
+
+// Gives back everything taken since mark.
+func release(mark: u32) {
+  top = mark
+}
+
+// Twice the signed area of the polygon, by the shoelace formula.
+func polygon_area2(comptime n: u32, poly: *[n]Point) -> (twice: i64) {
+  twice = 0
+  for i in n {
+    twice += poly[i].x as i64 * poly[(i + 1) % n].y as i64
+    twice -= poly[(i + 1) % n].x as i64 * poly[i].y as i64
+  }
+}
+
+// Cuts the polygon into n - 2 triangles, counterclockwise, written to out.
+func triangulate(comptime n: u32, poly: *[n]Point, out: *mut [n - 2]Triangle) {
+  let scope = top
+  defer release(scope)
+  // The corners as a list, the first to the last, run counterclockwise: a
+  // clockwise polygon is listed backwards.
+  let ccw = polygon_area2(n, poly) > 0
+  let nodes = alloc(n * sizeof(Node)) as [*]mut Node
+  for i in n {
+    let at = if ccw { poly[i] } else { poly[n - 1 - i] }
+    nodes[i] = Node(at, none, none)
+  }
+  for i in n - 1 {
+    nodes[i].next = &nodes[i + 1]
+    nodes[i + 1].prev = &nodes[i]
+  }
+  let first = &nodes[0]
+  let last = &nodes[n - 1]
+  // Each pass cuts one corner off into a slot of out: n - 3 passes, leaving
+  // the last slot for the last three corners.
+  for k in n - 2 {
+    break when k == n - 3
+    let v = find_ear(first, last)
+    assert v != none
+    let p = v.before(last)
+    let q = v.after(first)
+    out[k] = Triangle(p.at, v.at, q.at)
+    // Unlink v: each neighbour that there is points past it, and an end of
+    // the list that it was moves on to its neighbour.
+    if let before_v = v.prev {
+      before_v.next = v.next
+    }
+    if let after_v = v.next {
+      after_v.prev = v.prev
+    }
+    if v == first {
+      first = q
+    }
+    if v == last {
+      last = p
+    }
+  }
+  out[n - 3] = Triangle(first.at, first.after(first).at, last.at)
+}
+
+// The triangles' areas, added: the polygon's own when they tile it.
+func tiled_area2(comptime m: u32, tris: *[m]Triangle) -> (twice: i64) {
+  twice = 0
+  for t in tris {
+    twice += t.triangle_area2()
+  }
+}
+
+test "a convex polygon, either way round" {
+  data square = [Point(0, 0), Point(4, 0), Point(4, 4), Point(0, 4)]
+  data tris = mut [Triangle(Point(0, 0), Point(0, 0), Point(0, 0)); 2]
+  square.triangulate(tris)
+  // The first corner is an ear: cut off with its neighbours, the last
+  // corner before it and the second after it.
+  assert tris[0].a.x == 0 && tris[0].a.y == 4
+  assert tris[0].b.x == 0 && tris[0].b.y == 0
+  assert tris[0].c.x == 4 && tris[0].c.y == 0
+  assert tris[1].a.x == 4 && tris[1].a.y == 0
+  assert tris[1].b.x == 4 && tris[1].b.y == 4
+  assert tris[1].c.x == 0 && tris[1].c.y == 4
+  assert tris.tiled_area2() == 32
+  data back = [Point(0, 0), Point(0, 4), Point(4, 4), Point(4, 0)]
+  back.triangulate(tris)
+  assert tris.tiled_area2() == 32
+  for t in tris {
+    assert t.triangle_area2() > 0
+  }
+  assert top == 0
+}
+
+test "a concave polygon: the notch is cut around" {
+  data ell = [Point(0, 0), Point(4, 0), Point(4, 2), Point(2, 2), Point(2, 4), Point(0, 4)]
+  data tris = mut [Triangle(Point(0, 0), Point(0, 0), Point(0, 0)); 4]
+  ell.triangulate(tris)
+  assert tris.tiled_area2() == 24                       // the L's area, 12
+  for t in tris {
+    assert t.triangle_area2() > 0                                // none is flat, none turned over
+  }
+  // No triangle has both (4, 2) and (0, 4): that diagonal leaves the L, so
+  // a tiling cannot use it. The reflex corner (2, 2) is where the cuts meet.
+  assert !spans(tris, Point(4, 2), Point(0, 4))
+  assert count_corner(tris, Point(2, 2)) >= 2
+  data cw = [Point(0, 0), Point(0, 4), Point(2, 4), Point(2, 2), Point(4, 2), Point(4, 0)]
+  cw.triangulate(tris)
+  assert tris.tiled_area2() == 24 && !spans(tris, Point(4, 2), Point(0, 4))
+  assert top == 0
+}
+
+// Whether p is a corner of the triangle.
+func has(t: Triangle, p: Point) -> bool =>
+  (t.a.x == p.x && t.a.y == p.y) || (t.b.x == p.x && t.b.y == p.y) || (t.c.x == p.x && t.c.y == p.y)
+
+// How many of the triangles have p for a corner.
+func count_corner(comptime m: u32, tris: *[m]Triangle, p: Point) -> (times: u32) {
+  times = 0
+  for t in tris {
+    times += t.has(p) as u32
+  }
+}
+
+// Whether some triangle has both p and q among its corners: the segment
+// between them is a diagonal the triangulation uses.
+func spans(comptime m: u32, tris: *[m]Triangle, p: Point, q: Point) -> bool {
+  for t in tris {
+    return true when t.has(p) && t.has(q)
+  }
+  return false
+}
+
+test "a corner on a line with its neighbours gives a flat triangle" {
+  // (2, 0) lies on the bottom edge, between its neighbours, and is the first
+  // ear: it is cut off as a triangle of no area, so the count still holds.
+  data flat = [Point(2, 0), Point(4, 0), Point(4, 4), Point(0, 4), Point(0, 0)]
+  data tris = mut [Triangle(Point(0, 0), Point(0, 0), Point(0, 0)); 3]
+  flat.triangulate(tris)
+  assert tris.tiled_area2() == 32
+  assert tris[0].a.x == 0 && tris[0].b.x == 2 && tris[0].c.x == 4 && tris[0].c.y == 0
+  assert count_flat(tris) == 1
+  for t in tris {
+    assert t.triangle_area2() >= 0
+  }
+  // Three corners: the polygon itself, as one triangle.
+  data tri = [Point(1, 1), Point(5, 1), Point(1, 4)]
+  data one = mut [Triangle(Point(0, 0), Point(0, 0), Point(0, 0)); 1]
+  tri.triangulate(one)
+  assert one[0].a.x == 1 && one[0].b.x == 5 && one[0].c.y == 4
+  assert one.tiled_area2() == 12
+  assert top == 0
+}
+
+func count_flat(comptime m: u32, tris: *[m]Triangle) -> (flats: u32) {
+  flats = 0
+  for t in tris {
+    flats += (t.triangle_area2() == 0) as u32
+  }
+}
+
+test "a polygon whose first corners are not ears" {
+  // A square with a notch bitten into its top edge: (0, 0) and (4, 0) both
+  // have (2, 1) in their triangles, so the first ear is (4, 4).
+  data bitten = [Point(0, 0), Point(4, 0), Point(4, 4), Point(2, 1), Point(0, 4)]
+  data tris = mut [Triangle(Point(0, 0), Point(0, 0), Point(0, 0)); 3]
+  bitten.triangulate(tris)
+  assert tris[0].a.x == 4 && tris[0].a.y == 0
+  assert tris[0].b.x == 4 && tris[0].b.y == 4
+  assert tris[0].c.x == 2 && tris[0].c.y == 1
+  assert tris.tiled_area2() == 20                       // 16 less the bite of 6
+  for t in tris {
+    assert t.triangle_area2() > 0
+  }
+  // A star of five points, all run round: ten corners, eight triangles.
+  data star = [
+    Point(0, 6), Point(-1, 2), Point(-5, 1), Point(-2, -1), Point(-3, -5),
+    Point(0, -3), Point(3, -5), Point(2, -1), Point(5, 1), Point(1, 2),
+  ]
+  data rays = mut [Triangle(Point(0, 0), Point(0, 0), Point(0, 0)); 8]
+  star.triangulate(rays)
+  assert rays.tiled_area2() == star.polygon_area2()
+  assert rays.tiled_area2() == 76
+  for t in rays {
+    assert t.triangle_area2() > 0
+  }
+  assert top == 0
+}

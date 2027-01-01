@@ -1,0 +1,121 @@
+// One buffer, two stacks growing toward each other: what lives for the whole
+// level of a game (or the whole run of a compiler pass) is taken from the
+// bottom, and scratch for a single frame from the top. Neither side needs a
+// fixed share: the buffer is full only when they meet. Each side frees by
+// going back to a mark, which defer does on every way out of a scope.
+
+data buffer = mut [0:u8; 1024]
+global low: u32 = 0                         // the bottom stack's top
+global high: u32 = 1024                     // where the top stack has reached down to
+
+func room() -> u32 => high - low
+
+// n bytes from the bottom, 8-byte aligned, or none when the stacks would meet.
+func take_low(n: u32) -> ?[]mut u8 {
+  let start = (low + 7) & ~7:u32
+  return none when start > high || n > high - start
+  low = start + n
+  return buffer[start..low]
+}
+
+// n bytes from the top, 8-byte aligned, or none when the stacks would meet.
+func take_high(n: u32) -> ?[]mut u8 {
+  return none when n > high - low
+  let start = (high - n) & ~7:u32
+  return none when start < low
+  high = start
+  return buffer[start..start + n]
+}
+
+func low_mark() -> u32 => low
+func high_mark() -> u32 => high
+func free_low(m: u32) { low = m }
+func free_high(m: u32) { high = m }
+
+// Sums the bytes of s by copying them into scratch first, as a stand-in for
+// any work that needs a frame's worth of temporary memory.
+func scratch_sum(s: []u8) -> (total: u32) {
+  let m = high_mark()
+  defer free_high(m)
+  total = 0
+  if let tmp = take_high(s.len) {
+    tmp[..] = s
+    for b in tmp { total += b }
+  }
+}
+
+test "the two sides grow toward each other" {
+  free_low(0)
+  free_high(buffer.len)
+  let level = take_low(100)
+  let frame = take_high(100)
+  assert level != none && frame != none
+  assert level.ptr as u32 == buffer as u32
+  assert (frame.ptr as u32) + 100 <= (buffer as u32) + buffer.len
+  assert (frame.ptr as u32) % 8 == 0
+  assert room() == (frame.ptr as u32 - buffer as u32) - 100
+}
+
+test "a level frees what it took from the bottom when it ends" {
+  free_low(0)
+  free_high(buffer.len)
+  func play_level(tiles: u32) -> bool {
+    let m = low_mark()
+    defer free_low(m)
+    let map = take_low(tiles)
+    return false when map == none
+    map[..] = 1
+    return true
+  }
+  take_low(3)
+  let before = low_mark()
+  assert play_level(200)
+  assert low_mark() == before
+  assert !play_level(5000)
+  assert low_mark() == before
+}
+
+test "a frame's scratch is gone after the frame" {
+  free_low(0)
+  free_high(buffer.len)
+  take_low(10)
+  let before = room()
+  assert scratch_sum("abc") == 'a' + 'b' + 'c'
+  assert room() == before
+}
+
+test "the buffer is full when the stacks meet, whichever side asks" {
+  free_low(0)
+  free_high(buffer.len)
+  assert take_low(496) != none
+  assert take_high(496) != none
+  assert room() == 32
+  assert take_low(40) == none
+  assert take_high(40) == none
+  assert take_low(32) != none
+  assert room() == 0
+  assert take_high(0) != none && take_low(0) != none
+  assert take_high(1) == none && take_low(1) == none
+}
+
+test "the bottom keeps what it holds while frames come and go" {
+  free_low(0)
+  free_high(buffer.len)
+  let keep = take_low(16)
+  assert keep != none
+  keep[..] = 0x5A
+  for _ in 100 {
+    assert scratch_sum("frame after frame") > 0
+  }
+  for b in keep { assert b == 0x5A }
+  assert high == buffer.len
+}
+
+test "a frame too large for the room left takes nothing" {
+  free_low(0)
+  free_high(buffer.len)
+  take_low(1000)
+  let before = room()
+  assert scratch_sum("this needs more than the 24 bytes there are") == 0
+  assert room() == before
+}

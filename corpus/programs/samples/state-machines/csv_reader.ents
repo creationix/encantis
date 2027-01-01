@@ -1,0 +1,165 @@
+// A reader of comma-separated values, as RFC 4180 writes them: fields split
+// by commas, records by line breaks, and a field in double quotes may hold
+// commas, line breaks and quotes, a quote written twice.
+//
+// It is a pull reader: each call of `next` walks the bytes of one field
+// through four states and gives it back, with whether it ended its record.
+// A plain field is a slice of the text itself, copied nowhere; a quoted one
+// is copied into the reader's scratch, without its quotes, so that "" can
+// become ". The caller loops with `while let Cell(...) = r.next()`.
+
+enum Field {
+  Cell(text: []u8, ends_record: bool)
+  Done
+  Malformed(at: u32)       // the offset of the byte that broke the rules
+}
+
+enum Lex {
+  Start        // nothing of the field read yet
+  Plain        // in a field with no quotes
+  Quoted       // inside the quotes
+  QuoteSeen    // a quote inside the quotes: the end, or the first of ""
+}
+
+// `owed` is set after a comma: a field follows, even where the text ends.
+type Reader = (text: []u8, at: u32, owed: bool, scratch: []mut u8)
+
+export func reader(text: []u8, scratch: []mut u8) -> Reader => (text, 0, false, scratch)
+
+// The next field of the text.
+export func next(r: *mut Reader) -> Field {
+  let rest = r.text[r.at..] ?? ""
+  if rest.len == 0 {
+    return Done when !r.owed
+    r.owed = false
+    return Cell("", true)
+  }
+  let state = Start
+  let kept: u32 = 0     // bytes of a quoted field in scratch
+
+  // Adds c to the quoted field; false when the scratch is full.
+  func keep(c: u8) -> bool {
+    if let slot = &r.scratch[kept] {
+      slot.* = c
+      kept += 1
+      return true
+    }
+    return false
+  }
+
+  for i, c in rest {
+    if state == Quoted {
+      if c == '"' {
+        state = QuoteSeen
+      } elif !keep(c) {
+        return Malformed(r.at + i)
+      }
+      continue
+    }
+    if c == ',' || c == '\n' {
+      r.at += i + 1
+      r.owed = c == ','
+      let ends_record = c == '\n'
+      if state == Plain {
+        return Cell(rest[..i], ends_record)
+      } elif state == QuoteSeen {
+        return Cell(r.scratch[..kept] ?? "", ends_record)
+      }
+      return Cell("", ends_record)
+    }
+    if state == Start {
+      state = if c == '"' { Quoted } else { Plain }
+    } elif state == Plain {
+      return Malformed(r.at + i) when c == '"'
+    } elif state == QuoteSeen {
+      // only the second quote of "" may follow a closing quote
+      return Malformed(r.at + i) when c != '"' || !keep('"')
+      state = Quoted
+    }
+  }
+  // the text ended inside the field
+  let at = r.at
+  r.at = r.text.len
+  r.owed = false
+  if state == Plain { return Cell(rest, true) }
+  if state == QuoteSeen { return Cell(r.scratch[..kept] ?? "", true) }
+  return Malformed(at + rest.len)
+}
+
+test "the csv reader" {
+  data scratch = mut [0:u8; 32]
+  data held: *mut Reader = mut ("", 0, false, scratch)
+
+  // A reader of text, in memory where `next` can move it along.
+  func open(text: []u8) -> *mut Reader {
+    held.* = reader(text, scratch)
+    return held
+  }
+
+  func eq(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+  // Whether the next field is `want`, ending its record where `last` says.
+  func cell(r: *mut Reader, want: []u8, last: bool) -> bool {
+    if let Cell(text:, ends_record:) = r.next() {
+      return eq(text, want) && ends_record == last
+    }
+    return false
+  }
+  func done(r: *mut Reader) -> bool => if let Done = r.next() { true } else { false }
+  func bad_at(r: *mut Reader) -> u32 => if let Malformed(at) = r.next() { at } else { 0 }
+
+  test "plain fields and records" {
+    let r = open("name,age\nada,36\n")
+    assert r.cell("name", false) && r.cell("age", true)
+    assert r.cell("ada", false) && r.cell("36", true)
+    assert r.done() && r.done()
+  }
+
+  test "quotes hold commas, line breaks and quotes" {
+    let r = open("\"a,b\",\"say \"\"hi\"\"\"\n\"two\nlines\"")
+    assert r.cell("a,b", false)
+    assert r.cell("say \"hi\"", true)
+    assert r.cell("two\nlines", true)
+    assert r.done()
+  }
+
+  test "empty fields, and one owed at the end" {
+    let r = open(",x,,\"\"\n,")
+    assert r.cell("", false) && r.cell("x", false) && r.cell("", false)
+    assert r.cell("", true)
+    assert r.cell("", false) && r.cell("", true)
+    assert r.done()
+  }
+
+  test "no line break after the last record" {
+    let r = open("1,2")
+    assert r.cell("1", false) && r.cell("2", true) && r.done()
+    let empty = open("")
+    assert empty.done()
+  }
+
+  test "what breaks the rules, and where" {
+    assert open("ab\"c").bad_at() == 2
+    let r = open("x,\"ab\"c")
+    assert r.cell("x", false) && r.bad_at() == 6
+    assert open("\"never closed").bad_at() == 13
+    // a quoted field longer than the scratch
+    assert open("\"0123456789012345678901234567890123\"").bad_at() == 33
+  }
+
+  test "a whole file in a loop" {
+    let r = open("a,b,c\n1,2,3\n4,\"5,5\",6\n")
+    let fields: u32 = 0
+    let records: u32 = 0
+    while let Cell(ends_record:) = r.next() {
+      fields += 1
+      if ends_record { records += 1 }
+    }
+    assert fields == 9 && records == 3
+  }
+}

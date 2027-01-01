@@ -1,0 +1,202 @@
+// Two check digits that catch what Luhn misses: Damm's and Verhoeff's.
+//
+// Both catch every single-digit error and every swap of neighbouring digits,
+// Luhn's 09 and 90 included, with one decimal check digit and no X. Each
+// walks the digits through a table of 100 entries.
+//
+// - Damm's (2004) table is a quasigroup of order 10 that is weakly totally
+//   anti-symmetric: the interim digit starts at 0, and each digit moves it to
+//   the entry at row interim, column digit. The check digit is the last
+//   interim digit, and a number with its check digit ends at 0.
+// - Verhoeff's (1969) works in the dihedral group D5, the symmetries of a
+//   pentagon, whose product isn't commutative: so it notices order. Each
+//   digit is permuted by its place from the right first, as a swap of two
+//   digits would otherwise cancel out.
+//
+// The tables hold u8#10s, digits known below 10, so an entry read from one
+// indexes the next with no check.
+
+export memory
+
+data damm: *[10][10]u8#10 = [
+  [0, 3, 1, 7, 5, 9, 8, 6, 4, 2],
+  [7, 0, 9, 2, 1, 5, 4, 8, 6, 3],
+  [4, 2, 0, 6, 8, 7, 1, 3, 5, 9],
+  [1, 7, 5, 0, 9, 8, 3, 4, 2, 6],
+  [6, 1, 2, 3, 0, 4, 5, 9, 7, 8],
+  [3, 6, 7, 4, 2, 0, 9, 5, 8, 1],
+  [5, 8, 6, 9, 7, 2, 0, 1, 3, 4],
+  [8, 9, 4, 5, 3, 6, 2, 0, 1, 7],
+  [9, 4, 3, 8, 6, 1, 7, 2, 0, 5],
+  [2, 5, 8, 1, 4, 3, 6, 7, 9, 0],
+]
+
+// Where a walk over the digits of s ends: its interim digit, or NotDigits
+// where s has a character that isn't a digit
+enum Walk { Interim(u8#10), NotDigits }
+
+func damm_walk(s: []u8) -> Walk {
+  let interim: u8#10 = 0
+  for c in s {
+    let d = c - '0'
+    return NotDigits when d >= 10
+    interim = damm[interim][d]
+  }
+  return Interim(interim)
+}
+
+// The Damm check digit of payload, a character, or 0 where payload isn't
+// digits
+export func damm_check(payload: []u8) -> u8 {
+  if let Interim(d) = damm_walk(payload) {
+    return '0' + d
+  }
+  return 0
+}
+
+export func damm_valid(s: []u8) -> bool {
+  if let Interim(d) = damm_walk(s) {
+    return s.len > 1 && d == 0
+  }
+  return false
+}
+
+// Verhoeff's multiplication table of D5: 0 to 4 are rotations, 5 to 9
+// reflections
+data d5: *[10][10]u8#10 = [
+  [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+  [1, 2, 3, 4, 0, 6, 7, 8, 9, 5],
+  [2, 3, 4, 0, 1, 7, 8, 9, 5, 6],
+  [3, 4, 0, 1, 2, 8, 9, 5, 6, 7],
+  [4, 0, 1, 2, 3, 9, 5, 6, 7, 8],
+  [5, 9, 8, 7, 6, 0, 4, 3, 2, 1],
+  [6, 5, 9, 8, 7, 1, 0, 4, 3, 2],
+  [7, 6, 5, 9, 8, 2, 1, 0, 4, 3],
+  [8, 7, 6, 5, 9, 3, 2, 1, 0, 4],
+  [9, 8, 7, 6, 5, 4, 3, 2, 1, 0],
+]
+
+// The permutation of a digit at each place from the right, which repeats
+// every 8 places
+data places: *[8][10]u8#10 = [
+  [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+  [1, 5, 7, 6, 2, 8, 3, 0, 9, 4],
+  [5, 8, 0, 3, 7, 9, 6, 1, 4, 2],
+  [8, 9, 1, 6, 0, 4, 3, 5, 2, 7],
+  [9, 4, 5, 3, 1, 2, 6, 8, 7, 0],
+  [4, 2, 8, 6, 5, 7, 3, 9, 0, 1],
+  [2, 7, 9, 3, 8, 0, 6, 4, 1, 5],
+  [7, 0, 4, 6, 9, 1, 3, 2, 5, 8],
+]
+
+// The inverse of each element of D5
+data inverse: *[10]u8#10 = [0, 4, 3, 2, 1, 5, 6, 7, 8, 9]
+
+// The product of the digits of s, from the right, the rightmost at place
+// first: 1 when s is a payload whose check digit is still to come, at
+// place 0
+func verhoeff_walk(s: []u8, first: u32) -> Walk {
+  let product: u8#10 = 0
+  let p = s.ptr
+  for k in s.len {
+    let d = p[s.len - 1 - k] - '0'
+    return NotDigits when d >= 10
+    product = d5[product][places[(k + first) % 8][d]]
+  }
+  return Interim(product)
+}
+
+// The Verhoeff check digit of payload, a character, or 0 where payload isn't
+// digits: the inverse of its product, so that the whole's is 0
+export func verhoeff_check(payload: []u8) -> u8 {
+  if let Interim(product) = verhoeff_walk(payload, 1) {
+    return '0' + inverse[product]
+  }
+  return 0
+}
+
+export func verhoeff_valid(s: []u8) -> bool {
+  if let Interim(product) = verhoeff_walk(s, 0) {
+    return s.len > 1 && product == 0
+  }
+  return false
+}
+
+test "damm and verhoeff" {
+  test "the examples of their inventors' descriptions" {
+    assert damm_check("572") == '4'
+    assert damm_valid("5724")
+    assert !damm_valid("5723")
+    assert verhoeff_check("236") == '3'
+    assert verhoeff_valid("2363")
+    assert !verhoeff_valid("2364")
+    assert verhoeff_check("12345") == '1'
+    assert verhoeff_valid("123451")
+  }
+
+  test "what isn't digits is refused" {
+    assert damm_check("57a") == 0
+    assert verhoeff_check("2 3") == 0
+    assert !damm_valid("")
+    assert !verhoeff_valid("")
+    assert !damm_valid("0")
+  }
+
+  test "Damm's table is a Latin square with zeros on its diagonal" {
+    for i in 10 {
+      assert damm[i][i] == 0
+      let rows: u32 = 0
+      let columns: u32 = 0
+      for j in 10 {
+        rows |= 1:u32 << damm[i][j]
+        columns |= 1:u32 << damm[j][i]
+      }
+      assert rows == 0x3ff && columns == 0x3ff
+    }
+  }
+
+  test "each element of D5 times its inverse is 0" {
+    for i in 10 {
+      assert d5[i][inverse[i]] == 0
+      assert d5[inverse[i]][i] == 0
+    }
+  }
+
+  test "every single-digit error is caught" {
+    // The same payload, closed with each check digit
+    data dn = mut "31415926?"
+    data vn = mut "31415926?"
+    dn[8] = damm_check(dn[..8])
+    vn[8] = verhoeff_check(vn[..8])
+    assert damm_valid(dn) && verhoeff_valid(vn)
+    for i in 9 {
+      let (dk, vk) = (dn[i], vn[i])
+      for k in 9 {
+        dn[i] = '0' + ((dk - '0' + 1 + k) % 10)
+        vn[i] = '0' + ((vk - '0' + 1 + k) % 10)
+        assert !damm_valid(dn)
+        assert !verhoeff_valid(vn)
+      }
+      dn[i] = dk
+      vn[i] = vk
+    }
+  }
+
+  test "every swap of two different neighbours is caught, 09 and 90 too" {
+    data pair = mut "1234ab5678"
+    for a in 10 {
+      for b in 10 {
+        continue when a == b
+        pair[4] = '0' + a
+        pair[5] = '0' + b
+        let body = pair[..]
+        let (dc, vc) = (damm_check(body), verhoeff_check(body))
+        pair[4] = '0' + b
+        pair[5] = '0' + a
+        // With the digits swapped, the check digit no longer fits
+        assert damm_check(body) != dc
+        assert verhoeff_check(body) != vc
+      }
+    }
+  }
+}

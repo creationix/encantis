@@ -1,0 +1,116 @@
+// Edit distance between strings, and "did you mean ...?" suggestions from it.
+//
+// The Levenshtein distance is the fewest one-byte insertions, deletions and
+// substitutions that turn a into b. It's computed a row of the table at a
+// time, so it needs b.len + 1 numbers of scratch, not a.len times b.len, and
+// with a limit it stops as soon as every way through the table has passed it:
+// a suggester comparing one word with a hundred rejects most of them early.
+
+// What distance returns when the strings are further apart than the limit
+def too_far = 0xFFFFFFFF:u32
+
+// The distance from a to b, or too_far when it's more than limit. row is
+// scratch of at least b.len + 1 numbers.
+export func distance(a: []u8, b: []u8, row: []mut u32, limit: u32) -> u32 {
+  assert row.len > b.len             // else the scratch is too short: a caller's bug
+  // the lengths alone need this many insertions or deletions
+  let gap = if a.len > b.len { a.len - b.len } else { b.len - a.len }
+  return too_far when gap > limit
+
+  // r[j] is the distance from the first i bytes of a to the first j of b;
+  // before any of a, that's j insertions
+  let p = row.ptr                    // every j below is at most b.len
+  for j in b.len + 1 { p[j] = j }
+  for i, x in a {
+    let diagonal = p[0]              // the cell up and to the left
+    p[0] = i + 1
+    let best = p[0]                  // the least in this row
+    for j, y in b {
+      let above = p[j + 1]
+      let cost: u32 = if x == y { 0 } else { 1 }
+      let cell = min(min(above + 1, p[j] + 1), diagonal + cost)
+      diagonal = above
+      p[j + 1] = cell
+      best = min(best, cell)
+    }
+    // the distance can only grow from the least of a row
+    return too_far when best > limit
+  }
+  let d = p[b.len]
+  return if d > limit { too_far } else { d }
+}
+
+// The candidate nearest word, and its distance, among those at most limit
+// away: none when there are none. Ties go to the first. row is scratch of
+// at least one more than the longest candidate.
+export func suggest(word: []u8, candidates: [][]u8, row: []mut u32, limit: u32) -> (best: ?[]u8, dist: u32) {
+  best = none
+  dist = too_far
+  for c in candidates {
+    // a match closer than the best so far is all that's wanted now
+    let bound = if dist == too_far { limit } else { dist - 1 }
+    let d = distance(word, c, row, bound)
+    if d != too_far {
+      best = c
+      dist = d
+      break when d == 0
+    }
+  }
+}
+
+test "edit distance" {
+  data row = mut [0:u32; 64]
+
+  func dist(a: []u8, b: []u8) -> u32 => distance(a, b, row, 100)
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  test "the classic pairs" {
+    assert dist("kitten", "sitting") == 3
+    assert dist("flaw", "lawn") == 2
+    assert dist("saturday", "sunday") == 3
+    assert dist("intention", "execution") == 5
+  }
+
+  test "edges" {
+    assert dist("", "") == 0
+    assert dist("abc", "") == 3
+    assert dist("", "abc") == 3
+    assert dist("same", "same") == 0
+    assert dist("a", "b") == 1
+  }
+
+  test "it is symmetric" {
+    assert dist("kitten", "sitting") == dist("sitting", "kitten")
+    assert dist("ab", "ba") == 2 && dist("ba", "ab") == 2
+  }
+
+  test "bytes, not codepoints" {
+    assert dist("café", "cafe") == 2      // é is two bytes, against one
+  }
+
+  test "a limit stops early" {
+    assert distance("kitten", "sitting", row, 3) == 3
+    assert distance("kitten", "sitting", row, 2) == too_far
+    assert distance("a", "abcdefgh", row, 3) == too_far     // by the lengths alone
+    assert distance("abcdefgh", "zyxwvuts", row, 1) == too_far
+  }
+
+  test "suggestions" {
+    data commands = ["status":[]u8, "commit", "checkout", "branch", "rebase", "stash"]
+    let (best:, dist: d) = suggest("comit", commands, row, 2)
+    assert same(best ?? "", "commit") && d == 1
+    let (best: b2) = suggest("stats", commands, row, 2)
+    assert same(b2 ?? "", "status")       // 1 from status, before stash's 2
+    let (best: b3, dist: d3) = suggest("branch", commands, row, 2)
+    assert same(b3 ?? "", "branch") && d3 == 0
+    let (best: b4, dist: d4) = suggest("xyzzy", commands, row, 2)
+    assert b4 == none && d4 == too_far
+  }
+}

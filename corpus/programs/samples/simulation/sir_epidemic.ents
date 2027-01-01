@@ -1,0 +1,143 @@
+// The SIR model of an epidemic: a population split into the susceptible,
+// the infected and the recovered, as shares of the whole. Each day an
+// infected person meets enough people to infect `beta` of the susceptible
+// they meet, and recovers at a rate `gamma`:
+//
+//   s' = -beta s i      i' = beta s i - gamma i      r' = gamma i
+//
+// The equations are stepped with fourth-order Runge-Kutta, which keeps the
+// three shares adding up to one to within rounding, at steps far larger than
+// plain Euler would stand. The state is a struct of three f64s and lives in
+// registers throughout: no memory is touched until a run records its curve.
+
+type Sir = (s: f64, i: f64, r: f64)
+type Disease = (beta: f64, gamma: f64)
+
+func add(a: Sir, b: Sir) -> Sir => Sir(a.s + b.s, a.i + b.i, a.r + b.r)
+func scale(a: Sir, k: f64) -> Sir => Sir(a.s * k, a.i * k, a.r * k)
+func total(a: Sir) -> f64 => a.s + a.i + a.r
+
+// The basic reproduction number: how many each case infects in a
+// population with no immunity.
+func r0(d: Disease) -> f64 => d.beta / d.gamma
+
+// The rate of change of each share.
+func rates(p: Sir, d: Disease) -> Sir {
+  let infections = d.beta * p.s * p.i
+  let recoveries = d.gamma * p.i
+  return Sir(-infections, infections - recoveries, recoveries)
+}
+
+// One step of dt days.
+func step(p: Sir, d: Disease, dt: f64) -> Sir {
+  let k1 = rates(p, d)
+  let k2 = rates(p.add(k1.scale(dt / 2.0)), d)
+  let k3 = rates(p.add(k2.scale(dt / 2.0)), d)
+  let k4 = rates(p.add(k3.scale(dt)), d)
+  let sum = k1.add(k2.scale(2.0)).add(k3.scale(2.0)).add(k4)
+  return p.add(sum.scale(dt / 6.0))
+}
+
+// A population with a share `seed` infected and `vaccinated` immune from the
+// start.
+func outbreak(seed: f64, vaccinated: f64) -> Sir => Sir(1.0 - seed - vaccinated, seed, vaccinated)
+
+// Runs `days` days in steps of dt, writing the infected share at the end of
+// each day to `curve` where it has room. Gives the day the infected share
+// was highest, that share, and the state at the end.
+func run(p: Sir, d: Disease, dt: f64, days: u32, curve: []mut f64) -> (peak_day: u32, peak: f64, last: Sir) {
+  let per_day = nearest(1.0 / dt) to u32
+  peak_day = 0
+  peak = p.i
+  for day in days {
+    for _ in per_day {
+      p = step(p, d, dt)
+    }
+    if let slot = &curve[day] {
+      slot.* = p.i
+    }
+    if p.i > peak {
+      peak = p.i
+      peak_day = day + 1
+    }
+  }
+  last = p
+}
+
+func near(a: f64, b: f64, tolerance: f64) -> bool => abs(a - b) <= tolerance
+
+test "sir epidemic" {
+  func flu() -> Disease => Disease(0.5, 0.25)    // R0 = 2
+  func mild() -> Disease => Disease(0.2, 0.25)   // R0 = 0.8
+
+  test "a step keeps the population whole" {
+    let p = outbreak(0.01, 0.0)
+    for _ in 1000 {
+      p = step(p, flu(), 0.1)
+      assert near(p.total(), 1.0, 1.0e-12)
+      assert p.s >= 0.0 && p.i >= 0.0 && p.r >= 0.0
+    }
+  }
+
+  test "nobody infected stays nobody infected" {
+    let p = step(outbreak(0.0, 0.0), flu(), 1.0)
+    assert p.s == 1.0 && p.i == 0.0 && p.r == 0.0
+  }
+
+  test "below a reproduction number of one the outbreak dies away" {
+    assert r0(mild()) < 1.0
+    let (peak_day:, peak:, last:) = run(outbreak(0.01, 0.0), mild(), 0.1, 200, &[])
+    assert peak_day == 0
+    assert peak == 0.01
+    assert last.i < 0.0001
+    assert last.s > 0.95
+  }
+
+  test "the final size matches its equation" {
+    // With R0 = 2 the share never infected solves ln s = R0 (s - 1) + ln s0,
+    // whose root near here is 0.2032.
+    let (last:) = run(outbreak(0.000001, 0.0), flu(), 0.1, 400, &[])
+    assert near(last.s, 0.2032, 0.001)
+    assert near(last.r, 0.7968, 0.001)
+    assert near(last.s, exp(r0(flu()) * (last.s - 1.0)), 0.001)
+  }
+
+  test "infections peak when the susceptible fall to one over R0" {
+    data curve = mut [0.0:f64; 200]
+    let p = outbreak(0.0001, 0.0)
+    let (peak_day:, peak:) = run(p, flu(), 0.05, 200, curve)
+    assert peak_day > 0
+    assert (curve[peak_day - 1] ?? -1.0) == peak
+    // the curve rises to the peak and falls after it
+    for k in 199 {
+      let later = curve[k + 1]
+      if k + 1 < peak_day { assert later > curve[k] }
+      if k + 1 > peak_day { assert later < curve[k] }
+    }
+    // On the peak day the susceptible share is close to 1 / R0.
+    let s = p
+    for _ in peak_day * 20 {
+      s = step(s, flu(), 0.05)
+    }
+    assert near(s.s, 1.0 / r0(flu()), 0.02)
+  }
+
+  test "vaccinating past the herd threshold stops the outbreak" {
+    // The threshold is 1 - 1/R0: half, for R0 = 2.
+    let (peak_day:, last:) = run(outbreak(0.001, 0.55), flu(), 0.1, 300, &[])
+    assert peak_day == 0
+    assert last.r < 0.56
+    let (peak:) = run(outbreak(0.001, 0.3), flu(), 0.1, 300, &[])
+    assert peak > 0.01
+  }
+}
+
+// e^x by its series, for the small |x| the tests need.
+func exp(x: f64) -> (sum: f64) {
+  let term = 1.0
+  sum = 1.0
+  for k in 40 {
+    term *= x / (k + 1) to f64
+    sum += term
+  }
+}

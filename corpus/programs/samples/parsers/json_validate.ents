@@ -1,0 +1,303 @@
+// A strict JSON validator (RFC 8259): it says whether text is exactly one
+// JSON value, and if not, what is wrong and at which byte. It's what a
+// server runs on a request body before it trusts it, so it accepts nothing
+// a lenient parser would: no trailing commas, no comments, no single
+// quotes, no leading zeros, no raw control characters in strings, no
+// invalid UTF-8, and nesting only as deep as max_depth.
+//
+// Each function takes the text and the offset to start at, and gives back
+// the offset where it stopped: past what it read when the why is Fine, at
+// the problem when not. Nothing is allocated and nothing is built.
+
+enum Why {
+  Fine
+  Unexpected       // no value, or no token that may come here, starts here
+  Unclosed         // the text ends inside a string, an array or an object
+  BadEscape        // a backslash followed by what JSON has no escape for
+  ControlChar      // a byte below 0x20 in a string: it must be escaped
+  BadUtf8          // bytes that are not UTF-8
+  BadNumber        // a number not written as JSON writes them
+  TooDeep          // arrays and objects nested past max_depth
+  Trailing         // something after the value
+}
+
+type Step = (at: u32, why: Why)
+
+def max_depth = 256
+
+func is_digit(c: u8) -> bool => c >= '0' && c <= '9'
+
+func is_hex(c: u8) -> bool => is_digit(c) || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+
+// Past the blanks JSON allows between tokens
+func skip_blanks(s: []u8, at: u32) -> u32 {
+  while let c = s[at] {
+    break when c != ' ' && c != '\t' && c != '\n' && c != '\r'
+    at += 1
+  }
+  return at
+}
+
+// Whether byte i of s is a continuation byte between lo and hi
+func cont(s: []u8, i: u32, lo: u8, hi: u8) -> bool {
+  let c = s[i] ?? 0
+  return c >= lo && c <= hi
+}
+
+// The length of the UTF-8 sequence at i, whose first byte is 0x80 or above;
+// 0 where it is not UTF-8: an overlong form, a surrogate, past U+10FFFF, or
+// cut short
+func utf8_len(s: []u8, i: u32) -> u32 {
+  let c = s[i] ?? 0
+  if c >= 0xC2 && c <= 0xDF {
+    return if cont(s, i + 1, 0x80, 0xBF) { 2 } else { 0 }
+  }
+  if c >= 0xE0 && c <= 0xEF {
+    let lo: u8 = if c == 0xE0 { 0xA0 } else { 0x80 }  // not overlong
+    let hi: u8 = if c == 0xED { 0x9F } else { 0xBF }  // not a surrogate
+    return if cont(s, i + 1, lo, hi) && cont(s, i + 2, 0x80, 0xBF) { 3 } else { 0 }
+  }
+  if c >= 0xF0 && c <= 0xF4 {
+    let lo: u8 = if c == 0xF0 { 0x90 } else { 0x80 }  // not overlong
+    let hi: u8 = if c == 0xF4 { 0x8F } else { 0xBF }  // not past U+10FFFF
+    let ok = cont(s, i + 1, lo, hi) && cont(s, i + 2, 0x80, 0xBF) && cont(s, i + 3, 0x80, 0xBF)
+    return if ok { 4 } else { 0 }
+  }
+  return 0
+}
+
+// A string, at its opening quote
+func string(s: []u8, at: u32) -> Step {
+  let i = at + 1
+  loop {
+    return Step(i, Unclosed) when i >= s.len
+    let c = s[i]
+    return Step(i + 1, Fine) when c == '"'
+    return Step(i, ControlChar) when c < 0x20
+    if c == '\\' {
+      let e = s[i + 1] ?? 0
+      if e == 'u' {
+        for k in 4 {
+          return Step(i, BadEscape) when !is_hex(s[i + 2 + k] ?? 0)
+        }
+        i += 6
+      } elif e == '"' || e == '\\' || e == '/' || e == 'b' || e == 'f' || e == 'n' || e == 'r' || e == 't' {
+        i += 2
+      } else {
+        return Step(i, if i + 1 >= s.len { Unclosed } else { BadEscape })
+      }
+    } elif c >= 0x80 {
+      let n = utf8_len(s, i)
+      return Step(i, BadUtf8) when n == 0
+      i += n
+    } else {
+      i += 1
+    }
+  }
+}
+
+// Past the digits at i, of which there must be at least one
+func digits(s: []u8, i: u32) -> Step {
+  return Step(i, BadNumber) when !is_digit(s[i] ?? 0)
+  while is_digit(s[i] ?? 0) { i += 1 }
+  return Step(i, Fine)
+}
+
+// -? (0 | [1-9][0-9]*) (. [0-9]+)? ([eE] [+-]? [0-9]+)?
+func number(s: []u8, at: u32) -> Step {
+  let i = at
+  if (s[i] ?? 0) == '-' { i += 1 }
+  if (s[i] ?? 0) == '0' {
+    i += 1
+    return Step(i, BadNumber) when is_digit(s[i] ?? 0)  // a leading zero
+  } else {
+    let whole = digits(s, i)
+    return whole when whole.why != Fine
+    i = whole.at
+  }
+  if (s[i] ?? 0) == '.' {
+    let frac = digits(s, i + 1)
+    return frac when frac.why != Fine
+    i = frac.at
+  }
+  let e = s[i] ?? 0
+  if e == 'e' || e == 'E' {
+    i += 1
+    let sign = s[i] ?? 0
+    if sign == '+' || sign == '-' { i += 1 }
+    return digits(s, i)
+  }
+  return Step(i, Fine)
+}
+
+// true, false or null: word, exactly
+func word(s: []u8, at: u32, w: []u8) -> Step {
+  for k, c in w {
+    return Step(at + k, Unexpected) when (s[at + k] ?? 0) != c
+  }
+  return Step(at + w.len, Fine)
+}
+
+// What may come after an element or a member: a comma, or the closer. why
+// is not Fine for anything else, and more is true after a comma.
+func separator(s: []u8, from: u32, closer: u8) -> (at: u32, why: Why, more: bool) {
+  let i = skip_blanks(s, from)
+  let c = s[i] ?? 0
+  return (i + 1, Fine, true) when c == ','
+  return (i + 1, Fine, false) when c == closer
+  return (i, if i >= s.len { Unclosed } else { Unexpected }, false)
+}
+
+// An array, at its '['
+func array(s: []u8, at: u32, depth: u32) -> Step {
+  let i = skip_blanks(s, at + 1)
+  return Step(i + 1, Fine) when (s[i] ?? 0) == ']'
+  loop {
+    let element = value(s, i, depth)
+    return element when element.why != Fine
+    let (at: next, why:, more:) = separator(s, element.at, ']')
+    return Step(next, why) when why != Fine || !more
+    i = next
+  }
+}
+
+// An object, at its '{'
+func object(s: []u8, at: u32, depth: u32) -> Step {
+  let i = skip_blanks(s, at + 1)
+  return Step(i + 1, Fine) when (s[i] ?? 0) == '}'
+  loop {
+    i = skip_blanks(s, i)
+    if (s[i] ?? 0) != '"' {
+      return Step(i, if i >= s.len { Unclosed } else { Unexpected })
+    }
+    let name = string(s, i)
+    return name when name.why != Fine
+    i = skip_blanks(s, name.at)
+    if (s[i] ?? 0) != ':' {
+      return Step(i, if i >= s.len { Unclosed } else { Unexpected })
+    }
+    let member = value(s, i + 1, depth)
+    return member when member.why != Fine
+    let (at: next, why:, more:) = separator(s, member.at, '}')
+    return Step(next, why) when why != Fine || !more
+    i = next
+  }
+}
+
+// One value, after any blanks before it
+func value(s: []u8, at: u32, depth: u32) -> Step {
+  let i = skip_blanks(s, at)
+  return Step(i, if depth > 0 { Unclosed } else { Unexpected }) when i >= s.len
+  let c = s[i]
+  if c == '{' || c == '[' {
+    return Step(i, TooDeep) when depth >= max_depth
+    return if c == '{' { object(s, i, depth + 1) } else { array(s, i, depth + 1) }
+  }
+  return string(s, i) when c == '"'
+  return number(s, i) when c == '-' || is_digit(c)
+  return word(s, i, "true") when c == 't'
+  return word(s, i, "false") when c == 'f'
+  return word(s, i, "null") when c == 'n'
+  return Step(i, Unexpected)
+}
+
+// Whether s is one JSON value, with only blanks around it. at is where the
+// problem is, or s.len when there is none.
+export func validate(s: []u8) -> Step {
+  let whole = value(s, 0, 0)
+  return whole when whole.why != Fine
+  let end = skip_blanks(s, whole.at)
+  return Step(end, if end < s.len { Trailing } else { Fine })
+}
+
+test "json validation" {
+  func valid(s: []u8) -> bool => validate(s).why == Fine
+
+  // The problem with s and where it is
+  func wrong(s: []u8, why: Why, at: u32) -> bool {
+    let step = validate(s)
+    return step.why == why && step.at == at
+  }
+
+  test "every kind of value" {
+    assert valid("null")
+    assert valid(" true ")
+    assert valid("false")
+    assert valid("0")
+    assert valid("-0.5e-3")
+    assert valid("12E+2")
+    assert valid("\"\"")
+    assert valid("[]")
+    assert valid("{}")
+    assert valid("[1, \"two\", [3], {\"four\": 4}]")
+    assert valid("{\"a\": {\"b\": [true, false, null]}, \"c\": -1.25}")
+    assert valid("\t\r\n [ \n ] \n")
+  }
+
+  test "strings and their escapes" {
+    assert valid("\"a\\\"b\\\\c\\/d\\b\\f\\n\\r\\t\"")
+    assert valid("\"\\u00e9\\uD83D\\uDE00\"")
+    assert valid("\"café ☃ 😀\"")
+    assert wrong("\"\\x41\"", BadEscape, 1)
+    assert wrong("\"\\u12G4\"", BadEscape, 1)
+    assert wrong("\"tab\there\"", ControlChar, 4)
+    assert wrong("\"open", Unclosed, 5)
+    assert wrong("\"open\\", Unclosed, 5)
+  }
+
+  test "UTF-8, strictly" {
+    assert wrong("\"\xC0\xAF\"", BadUtf8, 1)             // an overlong /
+    assert wrong("\"\xED\xA0\x80\"", BadUtf8, 1)         // a surrogate
+    assert wrong("\"\xF4\x90\x80\x80\"", BadUtf8, 1)     // past U+10FFFF
+    assert wrong("\"ab\xE2\x98\"", BadUtf8, 3)           // cut short
+    assert wrong("\"\x80\"", BadUtf8, 1)                 // a lone continuation
+    assert valid("\"\xF4\x8F\xBF\xBF\"")                 // U+10FFFF itself
+  }
+
+  test "numbers as JSON writes them" {
+    assert wrong("01", BadNumber, 1)
+    assert wrong("-", BadNumber, 1)
+    assert wrong("1.", BadNumber, 2)
+    assert wrong(".5", Unexpected, 0)
+    assert wrong("1e", BadNumber, 2)
+    assert wrong("+1", Unexpected, 0)
+    assert wrong("1.5e+", BadNumber, 5)
+    assert wrong("-01", BadNumber, 2)
+  }
+
+  test "what lenient parsers let through" {
+    assert wrong("[1, 2,]", Unexpected, 6)
+    assert wrong("{\"a\": 1,}", Unexpected, 8)
+    assert wrong("{'a': 1}", Unexpected, 1)
+    assert wrong("{a: 1}", Unexpected, 1)
+    assert wrong("[1 2]", Unexpected, 3)
+    assert wrong("// c\n1", Unexpected, 0)
+    assert wrong("tru", Unexpected, 3)
+    assert wrong("nul", Unexpected, 3)
+    assert wrong("True", Unexpected, 0)
+  }
+
+  test "what is missing, and what is left over" {
+    assert wrong("", Unexpected, 0)
+    assert wrong("   ", Unexpected, 3)
+    assert wrong("[1, 2", Unclosed, 5)
+    assert wrong("{\"a\"", Unclosed, 4)
+    assert wrong("{\"a\":", Unclosed, 5)
+    assert wrong("[", Unclosed, 1)
+    assert wrong("[[1],", Unclosed, 5)
+    assert wrong("{\"a\": 1", Unclosed, 7)
+    assert wrong("1 2", Trailing, 2)
+    assert wrong("{} x", Trailing, 3)
+    assert validate("[1]").at == 3
+  }
+
+  test "nesting has a limit" {
+    data deep = mut [0:u8; 600]
+    deep[0..256] = '['
+    deep[256..512] = ']'
+    assert valid(deep[..512])
+    deep[0..257] = '['
+    deep[257..514] = ']'
+    assert wrong(deep[..514], TooDeep, 256)
+  }
+}

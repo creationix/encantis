@@ -1,0 +1,54 @@
+// A 16-bit square map in Morton order. Descending one quadtree level
+// appends a pair of bits, so each tile occupies one interval on disk.
+export type Point = (x: u16, y: u16)
+export type Tile = (first: u32, last: u32, depth: u8)
+
+func spread(v: u16) -> u32 {
+  let x: u32 = v
+  x = (x | x << 8) & 0x00ff00ff
+  x = (x | x << 4) & 0x0f0f0f0f
+  x = (x | x << 2) & 0x33333333
+  return (x | x << 1) & 0x55555555
+}
+
+func compact(x: u32) -> u16 {
+  x &= 0x55555555
+  x = (x | x >> 1) & 0x33333333
+  x = (x | x >> 2) & 0x0f0f0f0f
+  x = (x | x >> 4) & 0x00ff00ff
+  return (x | x >> 8) as u16
+}
+
+export func code(p: Point) -> u32 => spread(p.x) | spread(p.y) << 1
+
+export func locate(key: u32) -> Point => Point(compact(key), compact(key >> 1))
+
+// The smallest tile covering both points. Inclusive ends let the root
+// reach the final key. Shift a wider one for the root's 32 free bits.
+export func cover(a: Point, b: Point) -> Tile {
+  let key = a.code()
+  let depth = clz(key ^ b.code()) / 2
+  let suffix = ((1:u64 << (32 - 2 * depth)) - 1) to u32
+  return Tile(key & ~suffix, key | suffix, depth)
+}
+
+test "x changes first within each quadrant" {
+  assert Point(3, 2).code() == 13
+  assert Point(0xffff, 0).code() == 0x55555555
+  assert Point(0, 0xffff).code() == 0xaaaaaaaa
+  for i in 65536 {
+    let p = Point(i, 65535 - i)
+    let q = p.code().locate()
+    assert p.x == q.x && p.y == q.y
+  }
+}
+
+test "a point, a quadrant boundary and the whole map" {
+  let p = Point(7, 7)
+  let t = p.cover(p)
+  assert t.depth == 16 && t.first == 63 && t.last == 63
+  t = p.cover(Point(4, 6))
+  assert t.depth == 14 && t.first == 48 && t.last == 63
+  t = Point(32767, 0).cover(Point(32768, 0))
+  assert t.depth == 0 && t.first == 0 && t.last == 0xffffffff
+}

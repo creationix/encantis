@@ -1,0 +1,162 @@
+// A decoder of Morse code as it comes off a telegraph key: a run of
+// durations, the key down for so long, then up for so long. How long each
+// lasts, counted in dot lengths, is the whole of the message:
+//
+//   down   1 a dot, 3 a dash
+//   up     1 between the marks of a letter, 3 between letters, 7 between
+//          words
+//
+// People don't key to the millisecond, so the decoder splits each at the
+// midpoints: a press of 2 or more is a dash, a gap of 2 to 4 ends a letter
+// and one of 5 or more ends a word too.
+//
+// A letter is found by walking a binary tree as the marks arrive: from the
+// root, a dot goes left and a dash right. Laid out as a heap, node n's
+// children are 2n and 2n + 1, so the walk is a number doubled (and one
+// added for a dash) and the tree is one string. Four marks reach every
+// letter; a fifth leaves the tree, and the letter is '?'.
+
+def depth = 32        // the nodes of four levels, from 1
+def room = 64
+
+// Node 1 is the root, where no mark has been keyed; 0 is no node.
+data tree: *[depth]u8 = "??ETIANMSURWDKGOHVF?L?PJBXCYZQ??"
+
+// `node` is where the walk of the letter being keyed is, and `in_word`
+// whether a letter was written since the last space: a word gap writes a
+// space only then, so two gaps in a row write one.
+type Decoder = (node: u32, in_word: bool, len: u32#(room + 1))
+
+data dec: *mut Decoder = mut (1, false, 0)
+data out = mut [0:u8; room]
+
+export func text() -> []u8 => out[..dec.len]
+
+export func reset() {
+  dec.* = Decoder(1, false, 0)
+}
+
+func emit(c: u8) {
+  let n = dec.len
+  return when n >= room
+  out[n] = c
+  dec.len = n + 1
+}
+
+// The letter the marks so far spell, if any were keyed.
+func end_letter() {
+  let node = dec.node
+  return when node == 1
+  emit(if node < depth { tree[node] } else { '?' })
+  dec.node = 1
+  dec.in_word = true
+}
+
+// The key went down for `units` dot lengths.
+export func down(units: u32) {
+  let dash: u32 = if units >= 2 { 1 } else { 0 }
+  // past the tree it stays past it: only its end matters now
+  dec.node = if dec.node < depth { dec.node * 2 + dash } else { depth }
+}
+
+// The key was up for `units` dot lengths.
+export func up(units: u32) {
+  return when units < 2
+  end_letter()
+  if units >= 5 && dec.in_word {
+    emit(' ')
+    dec.in_word = false
+  }
+}
+
+// The message ended: the letter being keyed is finished.
+export func finish() {
+  end_letter()
+}
+
+test "morse" {
+  func eq(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    let other = b[..a.len]
+    for i, c in a {
+      return false when c != other[i]
+    }
+    return true
+  }
+
+  // Keys `code`, written with . and - for the marks, one space between
+  // letters and / between words, with every duration exact.
+  func key(code: []u8) {
+    for i, c in code {
+      if c == '.' || c == '-' {
+        down(if c == '.' { 1 } else { 3 })
+        // the gap after a mark, unless a letter or word gap follows
+        let next = code[i + 1] ?? ' '
+        if next == '.' || next == '-' { up(1) }
+      } elif c == ' ' {
+        up(3)
+      } elif c == '/' {
+        up(7)
+      }
+    }
+    finish()
+  }
+
+  test "letters and words" {
+    reset()
+    key("... --- ...")
+    assert eq(text(), "SOS")
+    reset()
+    key(".... .. / - .... . .-. .")
+    assert eq(text(), "HI THERE")
+  }
+
+  test "every letter of the tree" {
+    reset()
+    key(".- -... -.-. -.. . ..-. --. .... .. .--- -.- .-.. -- -. --- .--. --.- .-. ... - ..- ...- .-- -..- -.-- --..")
+    assert eq(text(), "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+  }
+
+  test "sloppy timing is read at the midpoints" {
+    reset()
+    // a long dot, a short dash, a short letter gap, a long word gap
+    down(1)
+    up(1)
+    down(2)
+    up(2)
+    down(4)
+    up(6)
+    down(1)
+    finish()
+    assert eq(text(), "AT E")
+  }
+
+  test "too many marks is a letter it doesn't know" {
+    reset()
+    key("..... .-")
+    assert eq(text(), "?A")
+    reset()
+    key("..-- .")
+    assert eq(text(), "?E")
+  }
+
+  test "gaps with nothing keyed add nothing" {
+    reset()
+    up(7)
+    up(3)
+    finish()
+    assert text().len == 0
+    key(". / / .")
+    assert eq(text(), "E E")
+  }
+
+  test "the message stops at the room it has" {
+    reset()
+    for _ in room + 10 {
+      down(1)
+      up(3)
+    }
+    assert dec.len == room
+    assert (text()[room - 1] ?? 0) == 'E'
+  }
+}

@@ -1,0 +1,174 @@
+// Holidays that are defined by a rule rather than a date: "the fourth
+// Thursday of November", "the last Monday of May", and fixed dates that are
+// observed on a weekday when they fall on a weekend.
+//
+// The rules are an enum, and the calendar a table of them in data, here the
+// United States federal holidays as 5 U.S.C. 6103 lists them. A holiday on a
+// Saturday is observed the Friday before, and one on a Sunday the Monday
+// after; so New Year's Day of 2028, a Saturday, is observed on 31 December
+// 2027, in the year before.
+
+// Weekdays count from Monday, 0, to Sunday, 6
+def monday = 0
+def thursday = 3
+def saturday = 5
+def sunday = 6
+
+enum Rule {
+  Fixed(month: u8, day: u8)                 // the same date each year
+  Nth(month: u8, weekday: u8, n: u8)        // the nth weekday of a month, from 1
+  Last(month: u8, weekday: u8)              // the last weekday of a month
+}
+
+type Holiday = (name: []u8, rule: Rule)
+
+data federal = [
+  Holiday("New Year's Day", Fixed(1, 1)),
+  Holiday("Birthday of Martin Luther King, Jr.", Nth(1, monday, 3)),
+  Holiday("Washington's Birthday", Nth(2, monday, 3)),
+  Holiday("Memorial Day", Last(5, monday)),
+  Holiday("Juneteenth National Independence Day", Fixed(6, 19)),
+  Holiday("Independence Day", Fixed(7, 4)),
+  Holiday("Labor Day", Nth(9, monday, 1)),
+  Holiday("Columbus Day", Nth(10, monday, 2)),
+  Holiday("Veterans Day", Fixed(11, 11)),
+  Holiday("Thanksgiving Day", Nth(11, thursday, 4)),
+  Holiday("Christmas Day", Fixed(12, 25)),
+]
+
+type Date = (year: i32, month: u8, day: u8)
+
+data month_days = [31:u8, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+func is_leap(year: i32) -> bool => year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+
+func days_in_month(year: i32, month: u8) -> u8 {
+  return 29 when month == 2 && is_leap(year)
+  return month_days[month - 1] ?? 0
+}
+
+// Days since 1970-01-01, for years from 1970 on (the federal holidays'
+// rules are younger than that)
+func days_since_epoch(d: Date) -> i32 {
+  let y = d.year - 1
+  let days_to_year = 365 * y + y / 4 - y / 100 + y / 400 - 719162
+  let before_month: i32 = 0
+  for m in d.month - 1 { before_month += days_in_month(d.year, (m + 1) as u8) }
+  return days_to_year + before_month + d.day - 1
+}
+
+// The weekday of a date: 1970-01-01 was a Thursday
+func weekday(d: Date) -> u8 => ((days_since_epoch(d) + 3) % 7) as u8
+
+// The date of a rule's day in year
+export func apply(rule: Rule, year: i32) -> Date {
+  if let Fixed(month:, day:) = rule {
+    return Date(year, month, day)
+  } elif let Nth(month:, weekday: wanted, n:) = rule {
+    let first = weekday(Date(year, month, 1))
+    let to_first = (wanted + 7 - first) % 7
+    return Date(year, month, 1 + to_first + 7 * (n - 1))
+  } elif let Last(month:, weekday: wanted) = rule {
+    let last_day = days_in_month(year, month)
+    let last = weekday(Date(year, month, last_day))
+    return Date(year, month, last_day - (last + 7 - wanted) % 7)
+  }
+}
+
+// The day before or after a date, within the year or across its end
+func step(d: Date, forward: bool) -> Date {
+  if forward {
+    return Date(d.year, d.month, d.day + 1) when d.day < days_in_month(d.year, d.month)
+    return Date(d.year, d.month + 1, 1) when d.month < 12
+    return Date(d.year + 1, 1, 1)
+  }
+  return Date(d.year, d.month, d.day - 1) when d.day > 1
+  return Date(d.year - 1, 12, 31) when d.month == 1
+  return Date(d.year, d.month - 1, days_in_month(d.year, d.month - 1))
+}
+
+// The day a holiday is observed: a Saturday moves to the Friday before, a
+// Sunday to the Monday after
+export func observed(d: Date) -> Date {
+  let w = weekday(d)
+  return step(d, false) when w == saturday
+  return step(d, true) when w == sunday
+  return d
+}
+
+// The holiday observed on a date, if there is one; the rule of the
+// year after is looked at too, for a New Year's Day observed on 31 December
+export func holiday_on(d: Date) -> ?*Holiday {
+  for &holiday in federal {
+    for k in 2 {
+      let day_off = observed(apply(holiday.rule, d.year + k as i32))
+      return holiday when same(day_off, d)
+    }
+  }
+  return none
+}
+
+export func is_holiday(d: Date) -> bool => holiday_on(d) != none
+
+// The holidays observed from a to b, both included
+export func count_between(a: Date, b: Date) -> (count: u32) {
+  count = 0
+  let d = a
+  let last = days_since_epoch(b)
+  while days_since_epoch(d) <= last {
+    if is_holiday(d) { count += 1 }
+    d = step(d, true)
+  }
+}
+
+func same(a: Date, b: Date) -> bool => a.year == b.year && a.month == b.month && a.day == b.day
+
+func starts_with(s: []u8, prefix: []u8) -> bool {
+  return false when prefix.len > s.len
+  for i, c in prefix {
+    return false when c != (s[i] ?? 0)
+  }
+  return true
+}
+
+test "rules give their dates" {
+  assert same(apply(Nth(11, thursday, 4), 2026), Date(2026, 11, 26))    // Thanksgiving
+  assert same(apply(Nth(11, thursday, 4), 2024), Date(2024, 11, 28))
+  assert same(apply(Last(5, monday), 2026), Date(2026, 5, 25))          // Memorial Day
+  assert same(apply(Last(5, monday), 2021), Date(2021, 5, 31))          // on the 31st itself
+  assert same(apply(Nth(9, monday, 1), 2026), Date(2026, 9, 7))         // Labor Day
+  assert same(apply(Nth(9, monday, 1), 2025), Date(2025, 9, 1))         // on the 1st itself
+  assert same(apply(Nth(1, monday, 3), 2027), Date(2027, 1, 18))        // King's birthday
+  assert same(apply(Last(2, sunday), 2026), Date(2026, 2, 22))
+  assert same(apply(Last(2, sunday), 2032), Date(2032, 2, 29))          // a leap day
+}
+
+test "a holiday on a weekend is observed on a weekday" {
+  assert same(observed(Date(2026, 7, 4)), Date(2026, 7, 3))             // a Saturday
+  assert same(observed(Date(2027, 7, 4)), Date(2027, 7, 5))             // a Sunday
+  assert same(observed(Date(2026, 12, 25)), Date(2026, 12, 25))         // a Friday
+  assert same(observed(Date(2028, 1, 1)), Date(2027, 12, 31))           // into the year before
+  assert same(observed(Date(2023, 1, 1)), Date(2023, 1, 2))
+}
+
+test "what holiday is on a day" {
+  let thanksgiving = holiday_on(Date(2026, 11, 26)) ?? &federal[0]
+  assert starts_with(thanksgiving.name, "Thanksgiving")
+  assert is_holiday(Date(2027, 12, 31))          // New Year's Day of 2028, observed
+  assert is_holiday(Date(2026, 7, 3))
+  assert !is_holiday(Date(2026, 7, 4))           // the Saturday itself
+  assert !is_holiday(Date(2026, 11, 27))
+  assert holiday_on(Date(2026, 3, 17)) == none
+}
+
+test "eleven holidays a year" {
+  assert count_between(Date(2026, 1, 1), Date(2026, 12, 31)) == 11
+  // 2027 observes both its own New Year's Day and 2028's
+  assert count_between(Date(2027, 1, 1), Date(2027, 12, 31)) == 12
+  assert count_between(Date(2028, 1, 1), Date(2028, 12, 31)) == 10
+  for k in 30 {
+    let year = 1990 + k as i32
+    let count = count_between(Date(year, 1, 1), Date(year, 12, 31))
+    assert count >= 10 && count <= 12
+  }
+}

@@ -1,0 +1,84 @@
+// American Soundex: names that sound alike get the same four-byte code, so a
+// search for "Robert" finds "Rupert". The code is the first letter and three
+// digits for the consonant sounds after it:
+//
+//   1  b f p v      2  c g j k q s x z      3  d t
+//   4  l            5  m n                  6  r
+//
+// Vowels and y separate two equal digits (both count), h and w don't (the
+// second is dropped), and the code is padded with 0s.
+
+// The digit of each letter, a to z; 0 for the ones that have none.
+data digits = "01230120022455012623010202"
+
+type Code = [4]u8
+
+func upper(c: u8) -> u8 => if c >= 'a' && c <= 'z' { c - 32 } else { c }
+
+// The letter's index from 0 to 25, or 26 or more for a byte that is not a
+// letter: a byte below 'A' wraps round to a large one.
+func letter(c: u8) -> u8 => upper(c) - 'A'
+
+export func soundex(name: []u8) -> Code {
+  let code: Code = ['0', '0', '0', '0']
+  let n: u32 = 0
+  let previous: u8 = 0          // the digit of the last letter, h and w aside
+  for c in name {
+    let k = letter(c)
+    continue when k >= 26
+    let d = digits[k]
+    if n == 0 {
+      code[0] = upper(c)
+      n = 1
+    } elif d != '0' && d != previous {
+      // code is held in registers, where only a constant index reaches a
+      // byte of it.
+      if n == 1 {
+        code[1] = d
+      } elif n == 2 {
+        code[2] = d
+      } else {
+        code[3] = d
+      }
+      n += 1
+    }
+    break when n == 4
+    // A vowel or y resets, so a repeat after it counts; h and w don't.
+    if k != 'H' - 'A' && k != 'W' - 'A' { previous = d }
+  }
+  return code
+}
+
+func same(a: Code, b: Code) -> bool => a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]
+
+export func sounds_alike(a: []u8, b: []u8) -> bool => same(soundex(a), soundex(b))
+
+// Whether the code of name is the four bytes of want.
+func is(name: []u8, want: *[4]u8) -> bool => same(soundex(name), want.*)
+
+test "codes" {
+  assert is("Robert", "R163")
+  assert is("Rupert", "R163")
+  assert is("Rubin", "R150")
+  assert is("Ashcraft", "A261")       // s and c are joined across the h
+  assert is("Ashcroft", "A261")
+  assert is("Tymczak", "T522")        // z and k are split by the vowel a
+  assert is("Pfister", "P236")        // f has the P's digit, and is dropped
+  assert is("Honeyman", "H555")
+  assert is("Lee", "L000")
+  assert is("washington", "W252")
+}
+
+test "bytes that are not letters" {
+  assert is("O'Hara", "O600")
+  assert is("  van-Dyke", "V532")
+  assert is("", "0000")
+  assert is("123", "0000")
+}
+
+test "sounding alike" {
+  assert sounds_alike("Smith", "Smyth")
+  assert !sounds_alike("Catherine", "Kathryn")   // the first letter stays
+  assert sounds_alike("Jackson", "Jaxon")
+  assert !sounds_alike("Jackson", "Johnson")
+}

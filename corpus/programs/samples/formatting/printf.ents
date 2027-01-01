@@ -1,0 +1,433 @@
+// A printf: a template of text and %-conversions, filled from a list of
+// arguments into a caller's buffer.
+//
+//   %[flags][width][.precision]conversion
+//
+// flags:  -  left-justify in the width       0  pad numbers with zeros
+//         +  a sign on positive numbers too   (space) a space for the sign
+//         #  0x, 0o or 0b before x, X, o and b
+// conversions: d i (signed), u (unsigned), x X o b (in base 16, 8, 2),
+//              c (a byte), s (bytes), f (a decimal), and %% for a %.
+//
+// Each argument says what it is, so a mismatch is found rather than read as
+// the wrong bits: it is written into the output as %!d(bad), a missing
+// argument as %!d(missing) and an unknown conversion as %!q, in the manner of
+// Go, and each is counted in the result.
+
+enum Arg {
+  Int(i64)
+  Uint(u64)
+  Float(f64)
+  Str([]u8)
+  Char(u8)
+}
+
+// A writer over a caller's buffer. What doesn't fit is counted but not
+// written, as snprintf does, so len is always what the whole text needed.
+type Out = (buf: []mut u8, len: u32)
+
+func put(o: *mut Out, b: u8) {
+  if let slot = &o.buf[o.len] { slot.* = b }
+  o.len += 1
+}
+
+func put_all(o: *mut Out, s: []u8) {
+  for b in s { o.put(b) }
+}
+
+func repeat(o: *mut Out, b: u8, n: u32) {
+  for _ in n { o.put(b) }
+}
+
+// One conversion, as parsed from the template.
+type Spec = (
+  left: bool,
+  zero: bool,
+  plus: bool,
+  space: bool,
+  alt: bool,
+  width: u32,
+  precision: u32,
+  has_precision: bool,
+  conv: u8
+)
+
+func is_digit(c: u8) -> bool => c >= '0' && c <= '9'
+
+// Reads a conversion from t, just after its %. Returns it and where the
+// template goes on. A template that ends inside it gives a conv of 0.
+func parse_spec(t: []u8, start: u32) -> (spec: Spec, next: u32) {
+  spec = Spec(false, false, false, false, false, 0, 0, false, 0)
+  let i = start
+  while let c = t[i] {
+    if c == '-' {
+      spec.left = true
+    } elif c == '0' {
+      spec.zero = true
+    } elif c == '+' {
+      spec.plus = true
+    } elif c == ' ' {
+      spec.space = true
+    } elif c == '#' {
+      spec.alt = true
+    } else {
+      break
+    }
+    i += 1
+  }
+  while let c = t[i] {
+    break when !is_digit(c)
+    spec.width = spec.width * 10 + (c - '0')
+    i += 1
+  }
+  if (t[i] ?? 0) == '.' {
+    spec.has_precision = true
+    i += 1
+    while let c = t[i] {
+      break when !is_digit(c)
+      spec.precision = spec.precision * 10 + (c - '0')
+      i += 1
+    }
+  }
+  if let c = t[i] {
+    spec.conv = c
+    i += 1
+  }
+  next = i
+}
+
+// The parts of a converted value: a sign or prefix, zeros, then the digits
+// or text. Written into the width, padded as the flags say.
+func emit(o: *mut Out, spec: Spec, prefix: []u8, zeros: u32, body: []u8) {
+  let used = prefix.len + zeros + body.len
+  let room = if spec.width > used { spec.width - used } else { 0 }
+  // The 0 flag moves the padding between the sign and the digits.
+  let pad_zeros = spec.zero && !spec.left && room > 0
+  if !spec.left && !pad_zeros { o.repeat(' ', room) }
+  o.put_all(prefix)
+  o.repeat('0', zeros + if pad_zeros { room } else { 0 })
+  o.put_all(body)
+  if spec.left { o.repeat(' ', room) }
+}
+
+data lower = "0123456789abcdef"
+data upper = "0123456789ABCDEF"
+
+// Room for the digits of any u64 in any base from 2: 64 binary digits.
+data digits = mut [0:u8; 64]
+
+// The digits of n in a base from 2 to 16, at the end of `digits`. With
+// precision 0, zero has no digits at all, as in C.
+func integer_digits(n: u64, base: u32#17, upper_case: bool, spec: Spec) -> []u8 {
+  assert base >= 2
+  return digits[64..] when n == 0 && spec.has_precision && spec.precision == 0
+  let table = if upper_case { upper } else { lower }
+  let i: u32#65 = 64
+  while i > 0 {
+    let at = i - 1
+    digits[at] = table[(n % base) to u32#16]
+    i = at
+    n /= base
+    break when n == 0
+  }
+  return digits[i..]
+}
+
+// What goes before a number's digits for its sign: -, +, a space or nothing.
+func sign_prefix(negative: bool, spec: Spec) -> []u8 => if negative { "-" } elif spec.plus { "+" } elif spec.space { " " } else { "" }
+
+// An integer, signed or not, in a base.
+func put_integer(o: *mut Out, negative: bool, magnitude: u64, base: u32#17, spec: Spec) {
+  let body = integer_digits(magnitude, base, spec.conv == 'X', spec)
+  let prefix = sign_prefix(negative, spec)
+  if spec.alt && magnitude != 0 {
+    prefix = if spec.conv == 'x' { "0x" } elif spec.conv == 'X' { "0X" } elif spec.conv == 'o' { "0o" } elif spec.conv == 'b' { "0b" } else { prefix }
+  }
+  // A precision is a least number of digits, and turns off the 0 flag.
+  let zeros = if spec.has_precision && spec.precision > body.len { spec.precision - body.len } else { 0 }
+  if spec.has_precision { spec.zero = false }
+  o.emit(spec, prefix, zeros, body)
+}
+
+def two_to_64 = 18446744073709551616.0
+def infinity = 1.0e308 * 10.0
+
+// The places of %f: at most 19, as a u64 holds the fraction's digits.
+def max_places = 19
+
+// Room for a u64's 20 digits, a point and 19 places.
+data number = mut [0:u8; 40]
+
+// A float as %f writes it, rounded to even on an exact tie. The fraction,
+// scaled by 2^64, is a u64, and each digit is the high word of it times 10.
+// Returns false, having written nothing, for a value of 2^64 or more, or a
+// precision past max_places.
+func put_float(o: *mut Out, x: f64, spec: Spec) -> bool {
+  let places = if spec.has_precision { spec.precision } else { 6 }
+  let negative = x asbits u64 >> 63 != 0
+  let a = abs(x)
+  let prefix = sign_prefix(negative, spec)
+  if a != a || a == infinity {
+    // No zeros for these: they are words, not digits.
+    spec.zero = false
+    o.emit(spec, if a != a { "" } else { prefix }, 0, if a != a { "nan" } else { "inf" })
+    return true
+  }
+  return false when a >= two_to_64 || places > max_places
+
+  let whole = trunc(a)
+  let int_part = whole to u64
+  let frac = ((a - whole) * two_to_64) to u64
+  let fraction: u64 = 0
+  let limit: u64 = 1
+  for _ in places {
+    fraction = fraction * 10 + mul_hi(frac, 10)
+    frac *= 10
+    limit *= 10
+  }
+  let half = 0x8000000000000000:u64
+  let odd = (if places == 0 { int_part } else { fraction }) % 2 == 1
+  if frac > half || (frac == half && odd) {
+    fraction += 1
+    if fraction == limit {
+      fraction = 0
+      int_part += 1
+    }
+  }
+
+  // The fraction's digits from the right, then the point, then the integer
+  // part's: all within `number`, which holds the longest.
+  // After the check above, places is below 20: each index is proven.
+  for k in places {
+    number[39 - k] = '0' + (fraction % 10) as u8
+    fraction /= 10
+  }
+  let i: u32#41 = 40 - places
+  if places > 0 || spec.alt {
+    number[39 - places] = '.'
+    i = 39 - places
+  }
+  while i > 0 {
+    let at = i - 1
+    number[at] = '0' + (int_part % 10) as u8
+    i = at
+    int_part /= 10
+    break when int_part == 0
+  }
+  o.emit(spec, prefix, 0, number[i..])
+  return true
+}
+
+// Text: %s writes at most `precision` bytes of it, and %c one byte.
+func put_text(o: *mut Out, s: []u8, spec: Spec) {
+  let body = if spec.has_precision { s[..spec.precision] ?? s } else { s }
+  spec.zero = false
+  o.emit(spec, "", 0, body)
+}
+
+// Writes an error for a conversion in place of its value.
+func put_error(o: *mut Out, conv: u8, why: []u8) {
+  o.put_all("%!")
+  o.put(conv)
+  o.put_all(why)
+}
+
+// Fills template with args into o. Returns the number of conversions that
+// went wrong, arguments left over among them.
+export func format(o: *mut Out, template: []u8, args: []Arg) -> (errors: u32) {
+  errors = 0
+  let next_arg: u32 = 0
+  let i: u32 = 0
+  while let c = template[i] {
+    i += 1
+    if c != '%' {
+      o.put(c)
+      continue
+    }
+    let (spec:, next:) = parse_spec(template, i)
+    i = next
+    let conv = spec.conv
+    if conv == '%' {
+      o.put('%')
+      continue
+    }
+
+    let known = conv == 'd' || conv == 'i' || conv == 'u' || conv == 'x' || conv == 'X' || conv == 'o' || conv == 'b' || conv == 'c' || conv == 's' || conv == 'f'
+    if conv == 0 {
+      o.put_all("%!(end)")
+      errors += 1
+      continue
+    } elif !known {
+      o.put_error(conv, "")
+      errors += 1
+      continue
+    }
+    let arg: Arg
+    if let a = args[next_arg] {
+      arg = a
+      next_arg += 1
+    } else {
+      o.put_error(conv, "(missing)")
+      errors += 1
+      continue
+    }
+
+    let base: u32#17 = if conv == 'x' || conv == 'X' { 16 } elif conv == 'o' { 8 } elif conv == 'b' { 2 } else { 10 }
+    let integral = conv != 'c' && conv != 's' && conv != 'f'
+    let done = false
+    if let Int(n) = arg {
+      if integral {
+        // Negated as a u64, so the most negative i64 keeps its magnitude.
+        let negative = n < 0 && base == 10 && conv != 'u'
+        let m = if negative { 0 - n as u64 } else { n as u64 }
+        o.put_integer(negative, m, base, spec)
+        done = true
+      }
+    } elif let Uint(n) = arg {
+      if integral {
+        o.put_integer(false, n, base, spec)
+        done = true
+      }
+    } elif let Float(x) = arg {
+      if conv == 'f' {
+        done = o.put_float(x, spec)
+      }
+    } elif let Str(s) = arg {
+      if conv == 's' {
+        o.put_text(s, spec)
+        done = true
+      }
+    } elif let Char(b) = arg {
+      if conv == 'c' {
+        o.put_text(&[b], spec)
+        done = true
+      }
+    }
+    if !done {
+      o.put_error(conv, "(bad)")
+      errors += 1
+    }
+  }
+  if next_arg < args.len {
+    errors += args.len - next_arg
+  }
+}
+
+test "printf" {
+  data space = mut [0:u8; 128]
+  data out = mut Out(space, 0)
+  data failures = mut 0:u32
+
+  // The text format writes, from a fresh start.
+  func fmt(template: []u8, args: []Arg) -> []u8 {
+    out.len = 0
+    failures.* = out.format(template, args)
+    return out.buf[..out.len] ?? "<too long>"
+  }
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  test "plain text and %%" {
+    assert same(fmt("hello", &[]), "hello")
+    assert same(fmt("", &[]), "")
+    assert same(fmt("100%%", &[]), "100%")
+  }
+
+  test "signed and unsigned decimals" {
+    assert same(fmt("%d", &[Int(42)]), "42")
+    assert same(fmt("%i|%d", &[Int(-7), Int(0)]), "-7|0")
+    assert same(fmt("%u", &[Uint(18446744073709551615)]), "18446744073709551615")
+    assert same(fmt("%d", &[Int(-9223372036854775808)]), "-9223372036854775808")
+    assert same(fmt("%+d %+d", &[Int(5), Int(-5)]), "+5 -5")
+    assert same(fmt("% d", &[Int(5)]), " 5")
+  }
+
+  test "width and the flags that pad" {
+    assert same(fmt("[%5d]", &[Int(42)]), "[   42]")
+    assert same(fmt("[%-5d]", &[Int(42)]), "[42   ]")
+    assert same(fmt("[%05d]", &[Int(-42)]), "[-0042]")
+    assert same(fmt("[%-05d]", &[Int(42)]), "[42   ]")
+    assert same(fmt("[%2d]", &[Int(12345)]), "[12345]")
+  }
+
+  test "precision of integers" {
+    assert same(fmt("%.3d", &[Int(7)]), "007")
+    assert same(fmt("[%6.3d]", &[Int(-7)]), "[  -007]")
+    assert same(fmt("[%06.3d]", &[Int(7)]), "[   007]")
+    assert same(fmt("[%.0d]", &[Int(0)]), "[]")
+  }
+
+  test "other bases" {
+    assert same(fmt("%x %X", &[Uint(255), Uint(255)]), "ff FF")
+    assert same(fmt("%#x %#X %#o %#b", &[Uint(255), Uint(255), Uint(8), Uint(5)]), "0xff 0XFF 0o10 0b101")
+    assert same(fmt("%#x", &[Uint(0)]), "0")
+    assert same(fmt("%#010x", &[Uint(48879)]), "0x0000beef")
+    assert same(fmt("%x", &[Int(-1)]), "ffffffffffffffff")
+    assert same(fmt("%08b", &[Uint(5)]), "00000101")
+  }
+
+  test "text" {
+    assert same(fmt("%s, %s!", &[Str("hello"), Str("world")]), "hello, world!")
+    assert same(fmt("[%8s]", &[Str("right")]), "[   right]")
+    assert same(fmt("[%-8s]", &[Str("left")]), "[left    ]")
+    assert same(fmt("[%.3s]", &[Str("truncated")]), "[tru]")
+    assert same(fmt("[%05s]", &[Str("ab")]), "[   ab]")
+    assert same(fmt("%c%c%c", &[Char('a'), Char('b'), Char('c')]), "abc")
+    assert same(fmt("[%3c]", &[Char('x')]), "[  x]")
+  }
+
+  test "floats" {
+    assert same(fmt("%f", &[Float(3.14159)]), "3.141590")
+    assert same(fmt("%.2f", &[Float(3.14159)]), "3.14")
+    assert same(fmt("%.0f %.0f", &[Float(0.5), Float(1.5)]), "0 2")
+    assert same(fmt("%#.0f", &[Float(3.0)]), "3.")
+    assert same(fmt("[%8.3f]", &[Float(-1.5)]), "[  -1.500]")
+    assert same(fmt("[%08.3f]", &[Float(-1.5)]), "[-001.500]")
+    assert same(fmt("[%-8.1f]", &[Float(2.25)]), "[2.2     ]")
+    assert same(fmt("%+.1f", &[Float(0.0)]), "+0.0")
+    assert same(fmt("%.2f", &[Float(-0.0)]), "-0.00")
+    assert same(fmt("%.2f", &[Float(9.999)]), "10.00")
+    assert same(fmt("%.19f", &[Float(0.1)]), "0.1000000000000000056")
+  }
+
+  test "nan and infinity are words" {
+    assert same(fmt("%f %f", &[Float(infinity), Float(-infinity)]), "inf -inf")
+    assert same(fmt("[%05f]", &[Float(infinity - infinity)]), "[  nan]")
+  }
+
+  test "mistakes are shown and counted" {
+    assert same(fmt("%d", &[]), "%!d(missing)")
+    assert failures.* == 1
+    assert same(fmt("%d", &[Str("seven")]), "%!d(bad)")
+    assert same(fmt("%s", &[Int(7)]), "%!s(bad)")
+    assert same(fmt("%q", &[Int(7)]), "%!q")
+    assert failures.* == 2
+    assert same(fmt("%f", &[Float(1.0e20)]), "%!f(bad)")
+    assert same(fmt("%.20f", &[Float(1.0)]), "%!f(bad)")
+    assert same(fmt("%d", &[Int(1), Int(2)]), "1")
+    assert failures.* == 1
+    assert same(fmt("ok %d", &[Int(1)]), "ok 1")
+    assert failures.* == 0
+  }
+
+  test "a template that ends in a conversion" {
+    assert same(fmt("50%", &[]), "50%!(end)")
+    assert failures.* == 1
+    assert same(fmt("%-08.", &[Int(1)]), "%!(end)")
+    assert failures.* == 2
+  }
+
+  test "a buffer too short keeps counting" {
+    data small = mut [0:u8; 4]
+    data short = mut Out(small, 0)
+    assert short.format("%d apples", &[Int(12)]) == 0
+    assert short.len == 9
+    assert same(small, "12 a")
+  }
+}

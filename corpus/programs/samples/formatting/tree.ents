@@ -1,0 +1,169 @@
+// A tree drawn as the `tree` command draws a directory:
+//
+//   src
+//   ├── main.ents
+//   ├── lib
+//   │   ├── text.ents
+//   │   └── io.ents
+//   └── README.md
+//
+// Each line starts with what the levels above it leave: a bar where a level
+// still has children to come, blanks where it is done. That prefix grows as
+// the drawing goes down a level and shrinks as it comes back, so it is kept
+// in a buffer, and each level puts back the length it found with a defer,
+// on every way out of it.
+
+// A node names its first child and its next sibling, by index; none is 0,
+// which is always the root, as the root is no one's child or sibling.
+type Node = (name: []u8, child: u32, next: u32)
+
+def none_index = 0
+
+// Box-drawing pieces, each three bytes of UTF-8 but one column.
+data branch = "├── "
+data last_branch = "└── "
+data bar = "│   "
+data blank = "    "
+
+// The prefix of the current line.
+def max_prefix = 256
+
+data prefix = mut [0:u8; max_prefix]
+global prefix_len: u32 = 0
+
+func set_prefix_len(n: u32) {
+  prefix_len = n
+}
+
+// Adds piece to the prefix. A tree too deep for it traps, as the copy into a
+// range that doesn't fit does.
+func push_prefix(piece: []u8) {
+  let end = prefix_len + piece.len
+  prefix[prefix_len..end] = piece
+  prefix_len = end
+}
+
+// A writer over a caller's buffer. What doesn't fit is counted but not
+// written, and text() is then none.
+type Out = (buf: []mut u8, len: u32)
+
+func put_all(o: *mut Out, s: []u8) {
+  for b in s {
+    if let slot = &o.buf[o.len] { slot.* = b }
+    o.len += 1
+  }
+}
+
+func text(o: *Out) -> ?[]u8 => o.buf[..o.len]
+
+// The children of node, each on its own line, and theirs below them, after
+// the prefix with piece added to it for this level.
+func children(o: *mut Out, nodes: []Node, node: Node, piece: []u8) {
+  let mark = prefix_len
+  defer set_prefix_len(mark)
+  push_prefix(piece)
+
+  let at = node.child
+  while at != none_index {
+    // An index past the table is drawn as ? and ends its level.
+    let child = nodes[at] ?? Node("?", none_index, none_index)
+    let last = child.next == none_index
+    o.put_all(prefix[..prefix_len] ?? "")
+    o.put_all(if last { last_branch } else { branch })
+    o.put_all(child.name)
+    o.put_all("\n")
+    // Below a last child nothing more comes at this level: no bar.
+    o.children(nodes, child, if last { blank } else { bar })
+    at = child.next
+  }
+}
+
+// Draws the tree whose root is nodes[0].
+export func draw(o: *mut Out, nodes: []Node) {
+  if let root = nodes[0] {
+    o.put_all(root.name)
+    o.put_all("\n")
+    o.children(nodes, root, "")
+  }
+}
+
+test "tree" {
+  data space = mut [0:u8; 1024]
+  data out = mut Out(space, 0)
+
+  func same(a: ?[]u8, b: []u8) -> bool {
+    let s = a ?? "<too long>"
+    return false when s.len != b.len
+    for i, c in s {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  func drawn(nodes: []Node) -> ?[]u8 {
+    out.len = 0
+    out.draw(nodes)
+    return out.text()
+  }
+
+  test "a root alone" {
+    assert same(drawn(&[Node("only", 0, 0)]), "only\n")
+    assert same(drawn(&[]), "")
+  }
+
+  test "one level" {
+    data flat = [Node("root", 1, 0), Node("a", 0, 2), Node("b", 0, 3), Node("c", 0, 0)]
+    assert same(drawn(flat), "root
+├── a
+├── b
+└── c
+")
+  }
+
+  test "a directory" {
+    data src = [
+      Node("src", 1, 0),
+      Node("main.ents", 0, 2),
+      Node("lib", 3, 5),
+      Node("text.ents", 0, 4),
+      Node("io.ents", 0, 0),
+      Node("README.md", 0, 0),
+    ]
+    assert same(drawn(src), "src
+├── main.ents
+├── lib
+│   ├── text.ents
+│   └── io.ents
+└── README.md
+")
+  }
+
+  test "a last child's children have no bar beside them" {
+    data deep = [
+      Node("a", 1, 0),
+      Node("b", 2, 4),
+      Node("c", 0, 3),
+      Node("d", 0, 0),
+      Node("e", 5, 0),
+      Node("f", 6, 0),
+      Node("g", 0, 0),
+    ]
+    assert same(drawn(deep), "a
+├── b
+│   ├── c
+│   └── d
+└── e
+    └── f
+        └── g
+")
+  }
+
+  test "the prefix is back to empty after each drawing" {
+    data two = [Node("x", 1, 0), Node("y", 2, 0), Node("z", 0, 0)]
+    assert same(drawn(two), "x
+└── y
+    └── z
+")
+    assert prefix_len == 0
+  }
+}

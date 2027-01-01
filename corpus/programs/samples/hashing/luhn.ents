@@ -1,0 +1,213 @@
+// The Luhn check digit (ISO/IEC 7812), on payment card numbers, IMEIs and
+// many national identifiers, with a check of a card number as a person types
+// it: grouped by spaces or hyphens, of a known network and length.
+//
+// From the right, the check digit counts as itself, the digit before it
+// twice (9 taken away when that passes 9, which sums its two digits), the one
+// before that as itself, and so on: a number is valid when the total ends
+// in 0. It catches every error of one digit and most swaps of two next to
+// each other (all but 09 and 90).
+
+export memory
+
+// Each digit doubled, with its two digits summed: 7 is 14, which is 5
+data doubled = [0:u8, 2, 4, 6, 8, 1, 3, 5, 7, 9]
+
+// What a walk over the digits found
+enum Digits {
+  Sums(plain: u32, twice: u32, count: u32)
+  NotDigit(at: u32)
+}
+
+// The Luhn sums of the digits of s, with spaces and hyphens between groups
+// passed over. Walking from the left, the last digit's place isn't known
+// until the end, so both totals are kept: plain, where the digit seen last
+// is the one counted as itself, and twice, where it is the one doubled. Each
+// digit swaps them, as each moves every digit before it one place left.
+func digits(s: []u8) -> Digits {
+  let plain: u32 = 0
+  let twice: u32 = 0
+  let count: u32 = 0
+  for i, c in s {
+    continue when c == ' ' || c == '-'
+    let d = c - '0'        // a u8: below 10 only for a digit, as it wraps
+    if d < 10 {
+      (plain, twice) = (twice + d, plain + doubled[d])
+      count += 1
+    } else {
+      return NotDigit(i)
+    }
+  }
+  return Sums(plain, twice, count)
+}
+
+// Whether the digits of s end in a correct Luhn check digit
+export func is_valid(s: []u8) -> bool {
+  if let Sums(plain:, count:) = digits(s) {
+    return count > 1 && plain % 10 == 0
+  }
+  return false
+}
+
+// The check digit to append to payload, as a character, or 0 where payload
+// has a character that is no digit
+export func check_digit(payload: []u8) -> u8 {
+  if let Sums(twice:) = digits(payload) {
+    // After the check digit, the payload's last digit is doubled
+    return '0' + ((10 - twice % 10) % 10) as u8
+  }
+  return 0
+}
+
+enum Network { Visa, Mastercard, Amex, Discover, Unknown }
+
+// The number of the first n digits of s, passing over separators
+func prefix(s: []u8, n: u32) -> (value: u32) {
+  value = 0
+  let taken: u32 = 0
+  for c in s {
+    break when taken == n
+    continue when c == ' ' || c == '-'
+    value = value * 10 + (c - '0')
+    taken += 1
+  }
+}
+
+// The card network a number's leading digits name, for a number digits has
+// accepted
+export func network(s: []u8) -> Network {
+  let p2 = prefix(s, 2)
+  let p3 = prefix(s, 3)
+  let p4 = prefix(s, 4)
+  if p2 / 10 == 4 {
+    return Visa
+  } elif p2 == 34 || p2 == 37 {
+    return Amex
+  } elif (p2 >= 51 && p2 <= 55) || (p4 >= 2221 && p4 <= 2720) {
+    return Mastercard
+  } elif p4 == 6011 || p2 == 65 || (p3 >= 644 && p3 <= 649) {
+    return Discover
+  }
+  return Unknown
+}
+
+// Whether a count of digits is one the network issues
+func length_ok(n: Network, count: u32) -> bool => if let Visa = n {
+  count == 13 || count == 16 || count == 19
+} elif let Mastercard = n {
+  count == 16
+} elif let Amex = n {
+  count == 15
+} elif let Discover = n {
+  count >= 16 && count <= 19
+} elif let Unknown = n {
+  count >= 12 && count <= 19
+}
+
+// What is wrong with a card number, as a form would say it
+enum Verdict {
+  Valid(Network)
+  BadChar(at: u32)
+  WrongLength(count: u32)
+  WrongCheck
+}
+
+export func check_card(s: []u8) -> Verdict {
+  let found = digits(s)
+  if let NotDigit(at) = found {
+    return BadChar(at)
+  } elif let Sums(plain:, count:) = found {
+    let n = network(s)
+    if !length_ok(n, count) {
+      return WrongLength(count)
+    } elif plain % 10 != 0 {
+      return WrongCheck
+    }
+    return Valid(n)
+  }
+}
+
+test "luhn" {
+  test "the classic example" {
+    assert is_valid("79927398713")
+    assert !is_valid("79927398710")
+    assert check_digit("7992739871") == '3'
+  }
+
+  test "separators are passed over" {
+    assert is_valid("4111 1111 1111 1111")
+    assert is_valid("4111-1111-1111-1111")
+    assert !is_valid("4111 1111 1111 1112")
+  }
+
+  test "anything but digits and separators is refused" {
+    assert !is_valid("4111 1111 1111 111x")
+    assert check_digit("12a") == 0
+    if let NotDigit(at) = digits("12 3/4") {
+      assert at == 4
+    } else {
+      assert false
+    }
+  }
+
+  test "one digit, or none, is never valid" {
+    assert !is_valid("")
+    assert !is_valid("0")
+    assert !is_valid("  ")
+    assert is_valid("00")
+  }
+
+  test "every single-digit error is caught" {
+    data number = mut "4539578763621486"
+    assert is_valid(number)
+    for i in number.len {
+      let kept = number[i]
+      for k in 9 {
+        number[i] = '0' + ((kept - '0' + 1 + k) % 10)
+        assert !is_valid(number)
+      }
+      number[i] = kept
+    }
+    assert is_valid(number)
+  }
+
+  test "swaps of neighbours are caught, but for 09 and 90" {
+    assert !is_valid("79927398731")       // 1 and 3 swapped
+    assert is_valid("0000000091")
+    assert is_valid("0000000901")         // 09 and 90 sum alike
+  }
+
+  test "a check digit appended makes a valid number" {
+    data payloads: [][]u8 = ["0", "1", "222100000000000", "453957876362148", "37828224631000"]
+    data number = mut [0:u8; 20]
+    for payload in payloads {
+      let n = payload.len
+      number[..n] = payload
+      number[n..n + 1] = check_digit(payload)
+      assert is_valid(number[..n + 1] ?? "")
+    }
+  }
+
+  // Whether s is a valid card of the network
+  func valid_as(s: []u8, expected: Network) -> bool {
+    if let Valid(n) = check_card(s) {
+      return n == expected
+    }
+    return false
+  }
+
+  test "card numbers get their network" {
+    assert valid_as("4111 1111 1111 1111", Visa)
+    assert valid_as("5555 5555 5555 4444", Mastercard)
+    assert valid_as("2221 0000 0000 0009", Mastercard)
+    assert valid_as("3782 822463 10005", Amex)
+    assert valid_as("6011 1111 1111 1117", Discover)
+    assert !valid_as("6011 1111 1111 1117", Visa)
+  }
+
+  test "what is wrong is said" {
+    assert if let WrongCheck = check_card("4111 1111 1111 1112") { true } else { false }
+    assert if let WrongLength(count) = check_card("3782 822463 100050") { count == 16 } else { false }
+    assert if let BadChar(at) = check_card("4111 1111 1111 111O") { at == 18 } else { false }
+  }
+}

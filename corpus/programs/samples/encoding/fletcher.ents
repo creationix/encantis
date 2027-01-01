@@ -1,0 +1,100 @@
+// Fletcher's checksums: two running sums of the input's words, modulo
+// 2^k - 1, where a word is k/2 bits. Fletcher-16 sums bytes, Fletcher-32
+// little-endian 16-bit words, Fletcher-64 32-bit ones. The second sum
+// weighs each word by how far it is from the end, so unlike a plain sum it
+// notices words in the wrong order.
+//
+// The width of a word is a type parameter, so the three are one function,
+// copied for each. A last partial word is padded with zero bytes.
+
+export memory
+
+func fletcher(comptime W: int, bytes: []u8) -> (low: u64, high: u64) {
+  let size = sizeof(W)
+  let modulus: u64 = (1:u64 << (8 * size)) - 1
+  low = 0
+  high = 0
+  // The whole words, read in place, in the machine's (little-endian) order
+  for w in view(W, bytes) {
+    low = (low + w to u64) % modulus
+    high = (high + low) % modulus
+  }
+  // The bytes after them, as one more word, the missing bytes zero
+  let tail = bytes.len % size
+  if tail != 0 {
+    let word: u64 = 0
+    for k in tail {
+      word |= (bytes[bytes.len - tail + k] ?? 0) as u64 << (8 * k)
+    }
+    low = (low + word) % modulus
+    high = (high + low) % modulus
+  }
+}
+
+export func fletcher16(bytes: []u8) -> u16 {
+  let (low:, high:) = fletcher(u8, bytes)
+  return (high << 8 | low) to u16
+}
+
+export func fletcher32(bytes: []u8) -> u32 {
+  let (low:, high:) = fletcher(u16, bytes)
+  return (high << 16 | low) to u32
+}
+
+export func fletcher64(bytes: []u8) -> u64 {
+  let (low:, high:) = fletcher(u32, bytes)
+  return high << 32 | low
+}
+
+// The two bytes to append to a message so that its Fletcher-16 comes out
+// zero: what a receiver checks for, as in the OSI transport protocol.
+export func fletcher16_check_bytes(bytes: []u8) -> (c0: u8, c1: u8) {
+  let (low:, high:) = fletcher(u8, bytes)
+  let a = 255 - (low + high) % 255
+  let b = 255 - (low + a) % 255
+  return (a to u8, b to u8)
+}
+
+test "fletcher" {
+  test "Fletcher-16" {
+    assert fletcher16("abcde") == 0xC8F0
+    assert fletcher16("abcdef") == 0x2057
+    assert fletcher16("abcdefgh") == 0x0627
+    assert fletcher16("") == 0
+  }
+
+  test "Fletcher-32, odd lengths padded" {
+    assert fletcher32("abcde") == 0xF04FC729
+    assert fletcher32("abcdef") == 0x56502D2A
+    assert fletcher32("abcdefgh") == 0xEBE19591
+  }
+
+  test "Fletcher-64" {
+    assert fletcher64("abcde") == 0xC8C6C527646362C6
+    assert fletcher64("abcdef") == 0xC8C72B276463C8C6
+    assert fletcher64("abcdefgh") == 0x312E2B28CCCAC8C6
+  }
+
+  test "the order of the words matters" {
+    assert fletcher16("ab") != fletcher16("ba")
+    assert fletcher32("abcd") != fletcher32("cdab")
+  }
+
+  test "a message with its check bytes sums to zero" {
+    data msg = mut "a transport header\x00\x00"
+    let body = msg[..18]
+    let (c0:, c1:) = fletcher16_check_bytes(body)
+    msg[18] = c0
+    msg[19] = c1
+    let (low:, high:) = fletcher(u8, msg)
+    assert low == 0 && high == 0
+    msg[3] ^= 0x20
+    assert fletcher16(msg) != 0
+  }
+
+  // A sum of 0xff bytes is 0 modulo 255, so Fletcher-16 can't tell a byte
+  // of 0x00 from one of 0xff: the known weakness of a modulus of 2^k - 1
+  test "0x00 and 0xff look the same to Fletcher-16" {
+    assert fletcher16(x"00 01") == fletcher16(x"ff 01")
+  }
+}

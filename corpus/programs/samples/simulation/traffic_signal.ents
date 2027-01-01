@@ -1,0 +1,173 @@
+// The signals at a crossroads of a north-south road and an east-west one,
+// and the queues of cars at its four approaches, stepped one second at a
+// time.
+//
+// Two controllers are compared. A fixed-time one gives each road the same
+// green every cycle, busy or not. An actuated one, as most real signals are,
+// watches detectors in the road: it holds a green at least `min_green`, goes
+// on holding it while cars keep coming (and the other road waits no longer
+// than `max_green`), and never turns a road green that nobody is waiting on.
+//
+// Each green is followed by a yellow and then a moment of all-red, so that
+// the two roads are never both moving: the tests check that for every
+// second of a long run.
+
+enum Light {
+  Green(ns: bool, held: u32)
+  Yellow(ns: bool, left: u32)
+  AllRed(next_ns: bool, left: u32)
+}
+
+type Timing = (min_green: u32, max_green: u32, yellow: u32, all_red: u32, actuated: bool)
+
+// Cars waiting at each approach: north, south, east, west.
+type Queues = (n: u32, s: u32, e: u32, w: u32)
+
+type Junction = (light: Light, q: Queues, passed: u32, delay: u64, longest: u32)
+
+func junction() -> Junction => Junction(Green(true, 0), Queues(0, 0, 0, 0), 0, 0, 0)
+
+func waiting_ns(q: Queues) -> u32 => q.n + q.s
+func waiting_ew(q: Queues) -> u32 => q.e + q.w
+
+// Whether the north-south road may drive this second, and the east-west.
+func moving(l: Light) -> (north_south: bool, east_west: bool) {
+  if let Green(ns:) = l { return (ns, !ns) }
+  // a yellow is still a go for those already at the line
+  if let Yellow(ns:) = l { return (ns, !ns) }
+  return (false, false)
+}
+
+// The light after one more second.
+func next_light(l: Light, q: Queues, t: Timing) -> Light {
+  if let Green(ns, held) = l {
+    let shown = held + 1
+    let here = if ns { waiting_ns(q) } else { waiting_ew(q) }
+    let there = if ns { waiting_ew(q) } else { waiting_ns(q) }
+    let change = if !t.actuated {
+      shown >= t.max_green
+    } else {
+      // gap-out: nobody left here, and someone waiting there; or max-out
+      shown >= t.min_green && there > 0 && (here == 0 || shown >= t.max_green)
+    }
+    return if change { Yellow(ns, t.yellow) } else { Green(ns, shown) }
+  } elif let Yellow(ns, left) = l {
+    return if left > 1 { Yellow(ns, left - 1) } else { AllRed(!ns, t.all_red) }
+  } elif let AllRed(next_ns, left) = l {
+    return if left > 1 { AllRed(next_ns, left - 1) } else { Green(next_ns, 0) }
+  }
+}
+
+// One second: the arrivals join their queues, the road with a go lets one
+// car from each of its approaches through, and the light moves on. The
+// junction is a few numbers, so it is passed and returned in registers.
+func tick(j: Junction, arrivals: Queues, t: Timing) -> Junction {
+  let q = j.q
+  q = Queues(q.n + arrivals.n, q.s + arrivals.s, q.e + arrivals.e, q.w + arrivals.w)
+  let (ns, ew) = moving(j.light)
+  func release(waiting: u32, go: bool) -> u32 {
+    return waiting when !go || waiting == 0
+    j.passed += 1
+    return waiting - 1
+  }
+  q = Queues(release(q.n, ns), release(q.s, ns), release(q.e, ew), release(q.w, ew))
+  let queued = waiting_ns(q) + waiting_ew(q)
+  j.delay += queued
+  j.longest = max(j.longest, max(max(q.n, q.s), max(q.e, q.w)))
+  j.q = q
+  j.light = next_light(j.light, q, t)
+  return j
+}
+
+// Arrivals that repeat: on each approach, a car every `every` seconds (0
+// for none), offset so the four don't all come at once.
+func arrivals(second: u32, every: Queues) -> Queues {
+  func one(period: u32, offset: u32) -> u32 => if period > 0 && (second + offset) % period == 0 { 1 } else { 0 }
+  return Queues(one(every.n, 0), one(every.s, 1), one(every.e, 2), one(every.w, 3))
+}
+
+// Runs `seconds` seconds of the pattern, checking each that the two roads
+// never have a go at once. Gives the junction as it ends.
+func simulate(t: Timing, every: Queues, seconds: u32) -> (j: Junction) {
+  j = junction()
+  for s in seconds {
+    j = tick(j, arrivals(s, every), t)
+    let (ns, ew) = moving(j.light)
+    assert !(ns && ew)
+  }
+}
+
+test "traffic signal" {
+  func fixed() -> Timing => Timing(20, 20, 3, 1, false)
+  func actuated() -> Timing => Timing(5, 40, 3, 1, true)
+
+  test "a fixed plan cycles green, yellow, all-red, then the other road" {
+    let l = Green(true, 0)
+    let q = Queues(0, 0, 0, 0)
+    for _ in 20 {
+      l = next_light(l, q, fixed())
+    }
+    assert if let Yellow(ns, left) = l { ns && left == 3 } else { false }
+    for _ in 3 {
+      l = next_light(l, q, fixed())
+    }
+    assert if let AllRed(next_ns, left) = l { !next_ns && left == 1 } else { false }
+    l = next_light(l, q, fixed())
+    assert if let Green(ns, held) = l { !ns && held == 0 } else { false }
+  }
+
+  test "yellow lets the road finish, all-red stops everyone" {
+    let (ns, ew) = moving(Yellow(false, 2))
+    assert !ns && ew
+    let stopped = moving(AllRed(true, 1))
+    assert !stopped.north_south && !stopped.east_west
+  }
+
+  test "the actuated signal never serves an empty road" {
+    let j = simulate(actuated(), Queues(4, 5, 0, 0), 600)
+    assert if let Green(ns:) = j.light { ns } else { false }
+    assert j.q.n + j.q.s <= 2
+  }
+
+  test "the actuated signal holds a green while cars keep coming, up to its max" {
+    // A car every second from the north: the green never gaps out, so the
+    // waiting east-west car is served when the max is reached.
+    let l = Green(true, 0)
+    let busy = Queues(1, 0, 1, 0)
+    let seconds: u32 = 0
+    while if let Green(ns:) = l { ns } else { false } {
+      l = next_light(l, busy, actuated())
+      seconds += 1
+    }
+    assert seconds == actuated().max_green
+  }
+
+  test "a green gaps out once its road is clear" {
+    let l = Green(true, 0)
+    let clear = Queues(0, 0, 2, 0)
+    let seconds: u32 = 0
+    while if let Green(_, _) = l { true } else { false } {
+      l = next_light(l, clear, actuated())
+      seconds += 1
+    }
+    assert seconds == actuated().min_green
+  }
+
+  test "under a light, even load both controllers keep up" {
+    let even = Queues(10, 10, 10, 10)
+    let f = simulate(fixed(), even, 3600)
+    let a = simulate(actuated(), even, 3600)
+    // 360 cars per approach in the hour, less the few still queued
+    assert f.passed + waiting_ns(f.q) + waiting_ew(f.q) == 1440
+    assert a.passed + waiting_ns(a.q) + waiting_ew(a.q) == 1440
+    assert f.longest < 20 && a.longest < 20
+  }
+
+  test "with a busy main road and a quiet side road, actuated wins" {
+    let lopsided = Queues(3, 3, 30, 0)
+    let f = simulate(fixed(), lopsided, 3600)
+    let a = simulate(actuated(), lopsided, 3600)
+    assert a.delay < f.delay
+    assert a.longest <= f.longest
+  }
+}

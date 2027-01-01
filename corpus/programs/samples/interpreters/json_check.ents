@@ -1,0 +1,243 @@
+// A JSON validator, run as a pushdown automaton: a state saying what may
+// come next, and a stack of the arrays and objects still open. It never
+// recurses, so a deeply nested document can't exhaust the engine's stack;
+// it is refused only when it nests past the stack here, with an error that
+// says so.
+//
+// It follows RFC 8259 exactly: numbers without leading zeros or a bare '.',
+// strings with only the standard escapes and no raw control bytes, and
+// nothing but whitespace after the one top-level value. It checks; it
+// builds nothing. The first error is reported by its offset and a reason.
+
+enum Verdict {
+  Valid
+  Invalid(at: u32, why: []u8)
+}
+
+// What the automaton is ready to read.
+enum Want {
+  Value          // any value
+  FirstValue     // a value, or ']' straight after '['
+  Key            // a string key
+  FirstKey       // a key, or '}' straight after '{'
+  Colon
+  Next           // ',' or the close of the innermost container, or the end
+}
+
+def object = 'o'
+def array = 'a'
+
+data open = mut [0:u8; 128]
+
+func is_digit(c: u8) -> bool => c >= '0' && c <= '9'
+func is_hex(c: u8) -> bool => is_digit(c) || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+func is_space(c: u8) -> bool => c == ' ' || c == '\t' || c == '\n' || c == '\r'
+
+// The offset after the string that starts at `at` (its opening quote), or
+// the offset of what is wrong with it, with a reason.
+func string(text: []u8, at: u32) -> (end: u32, why: []u8) {
+  let i = at + 1
+  while let c = text[i] {
+    if c == '"' { return (i + 1, "") }
+    if c < 0x20 { return (i, "control character in a string") }
+    if c == '\\' {
+      let e = text[i + 1] ?? 0
+      if e == 'u' {
+        for k in 4 {
+          return (i, "\\u needs four hex digits") when !is_hex(text[i + 2 + k] ?? 0)
+        }
+        i += 6
+        continue
+      }
+      let simple = e == '"' || e == '\\' || e == '/' || e == 'b' || e == 'f' || e == 'n' || e == 'r' || e == 't'
+      return (i, "unknown escape") when !simple
+      i += 2
+      continue
+    }
+    i += 1
+  }
+  return (at, "unterminated string")
+}
+
+// The offset after the number at `at`, or the offset of what is wrong.
+func number(text: []u8, at: u32) -> (end: u32, why: []u8) {
+  let i = at
+  func digits() -> u32 {
+    let start = i
+    while is_digit(text[i] ?? 0) { i += 1 }
+    return i - start
+  }
+  if (text[i] ?? 0) == '-' { i += 1 }
+  let first = text[i] ?? 0
+  return (i, "expected a digit") when !is_digit(first)
+  if first == '0' {
+    i += 1
+    return (i, "no leading zeros") when is_digit(text[i] ?? 0)
+  } else {
+    digits()
+  }
+  if (text[i] ?? 0) == '.' {
+    i += 1
+    return (i, "expected a digit after .") when digits() == 0
+  }
+  let e = text[i] ?? 0
+  if e == 'e' || e == 'E' {
+    i += 1
+    let sign = text[i] ?? 0
+    if sign == '+' || sign == '-' { i += 1 }
+    return (i, "expected a digit in the exponent") when digits() == 0
+  }
+  return (i, "")
+}
+
+func starts_with(text: []u8, at: u32, word: []u8) -> bool {
+  for k, c in word {
+    return false when (text[at + k] ?? 0) != c
+  }
+  return true
+}
+
+export func check(text: []u8) -> Verdict {
+  let depth: u32#(open.len + 1) = 0
+  let want = Value
+  let i: u32 = 0
+  loop {
+    while is_space(text[i] ?? 0) { i += 1 }
+    let c = text[i] ?? 0
+    let at_end = i >= text.len
+
+    // An empty container closes just as a full one does after its last
+    // value: leave the bracket for Next to read.
+    if c == '}' && want == FirstKey || c == ']' && want == FirstValue {
+      want = Next
+    }
+
+    if want == Next {
+      if depth == 0 {
+        return Valid when at_end
+        return Invalid(i, "expected the end")
+      }
+      let inner = open[depth - 1]
+      if c == ',' {
+        want = if inner == object { Key } else { Value }
+        i += 1
+      } elif c == '}' && inner == object || c == ']' && inner == array {
+        depth -= 1
+        i += 1
+      } else {
+        return Invalid(i, if inner == object { "expected , or }" } else { "expected , or ]" })
+      }
+      continue
+    }
+
+    if want == Colon {
+      return Invalid(i, "expected :") when c != ':'
+      i += 1
+      want = Value
+      continue
+    }
+
+    if want == Key || want == FirstKey {
+      return Invalid(i, "expected a string key") when c != '"'
+      let (end, why) = string(text, i)
+      return Invalid(end, why) when why.len > 0
+      i = end
+      want = Colon
+      continue
+    }
+
+    // A value.
+    return Invalid(i, "expected a value, found the end") when at_end
+    if c == '{' || c == '[' {
+      return Invalid(i, "nested too deeply") when depth >= open.len
+      open[depth] = if c == '{' { object } else { array }
+      depth += 1
+      i += 1
+      want = if c == '{' { FirstKey } else { FirstValue }
+      continue
+    }
+    let end: u32 = i
+    let why: []u8 = ""
+    if c == '"' {
+      (end, why) = string(text, i)
+    } elif c == '-' || is_digit(c) {
+      (end, why) = number(text, i)
+    } elif starts_with(text, i, "true") {
+      end = i + 4
+    } elif starts_with(text, i, "false") {
+      end = i + 5
+    } elif starts_with(text, i, "null") {
+      end = i + 4
+    } else {
+      return Invalid(i, "expected a value")
+    }
+    return Invalid(end, why) when why.len > 0
+    i = end
+    want = Next
+  }
+}
+
+test "json" {
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a { return false when c != (b[i] ?? 0) }
+    return true
+  }
+  func valid(text: []u8) -> bool => if let Valid = check(text) { true } else { false }
+  func invalid(text: []u8, at: u32, why: []u8) -> bool =>
+    if let Invalid(at: where, why: said) = check(text) { where == at && same(said, why) } else { false }
+
+  test "scalars" {
+    assert valid("0") && valid("-0") && valid("12.5e-3") && valid("1E10") && valid("-7.25")
+    assert valid("true") && valid("false") && valid("null")
+    assert valid("\"\"") && valid("\"tab\\tquote\\\"slash\\/\"") && valid("\"\\u00e9\"")
+    assert valid("  42  \n")
+  }
+
+  test "containers" {
+    assert valid("[]") && valid("{}") && valid("[ ]") && valid("{ }")
+    assert valid("[1, 2, 3]")
+    assert valid("{\"a\": 1, \"b\": [true, null, {\"c\": \"d\"}]}")
+    assert valid("[[[[[]]]]]")
+    assert valid("[{}, {\"x\": []}, [{}]]")
+  }
+
+  test "numbers follow the grammar" {
+    assert invalid("01", 1, "no leading zeros")
+    assert invalid("1.", 2, "expected a digit after .")
+    assert invalid(".5", 0, "expected a value")
+    assert invalid("-", 1, "expected a digit")
+    assert invalid("1e", 2, "expected a digit in the exponent")
+    assert invalid("+1", 0, "expected a value")
+  }
+
+  test "strings follow the grammar" {
+    assert invalid("\"abc", 0, "unterminated string")
+    assert invalid("\"a\\qb\"", 2, "unknown escape")
+    assert invalid("\"\\u12g4\"", 1, "\\u needs four hex digits")
+    assert invalid("\"line\nbreak\"", 5, "control character in a string")
+  }
+
+  test "structure" {
+    assert invalid("[1, 2", 5, "expected , or ]")
+    assert invalid("[1 2]", 3, "expected , or ]")
+    assert invalid("[1,]", 3, "expected a value")
+    assert invalid("{\"a\" 1}", 5, "expected :")
+    assert invalid("{\"a\": 1,}", 8, "expected a string key")
+    assert invalid("{1: 2}", 1, "expected a string key")
+    assert invalid("[1}", 2, "expected , or ]")
+    assert invalid("{\"a\": 1]", 7, "expected , or }")
+    assert invalid("1 2", 2, "expected the end")
+    assert invalid("", 0, "expected a value, found the end")
+    assert invalid("[", 1, "expected a value, found the end")
+    assert invalid("nul", 0, "expected a value")
+  }
+
+  test "deep nesting is refused without recursion" {
+    data deep = mut [0:u8; 258]
+    deep[..129] = '['
+    deep[129..] = ']'
+    assert invalid(deep, 128, "nested too deeply")
+    assert valid(deep[1..257])
+  }
+}

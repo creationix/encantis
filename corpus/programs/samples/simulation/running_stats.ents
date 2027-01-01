@@ -1,0 +1,124 @@
+// Statistics a simulation gathers as it runs, without keeping its samples:
+// the count, mean, variance and extremes of a stream of numbers, and a
+// histogram of them.
+//
+// The mean and variance are Welford's: each sample moves the mean by its
+// share of the difference, and adds to a sum of squared differences. The
+// obvious sum of squares less the square of the sum cancels away all its
+// digits when the mean is large beside the spread, as a clock reading in
+// seconds is beside its jitter; Welford's doesn't. The tests show both.
+//
+// The statistics are generic over the float type, f32 or f64: the copy for
+// each has that type's own arithmetic, and no conversion.
+
+func Stats(comptime T: float) -> type => (count: u32, mean: T, m2: T, lo: T, hi: T)
+
+func stats(comptime T: float) -> Stats(T) => Stats(T)(0, 0.0, 0.0, 0.0, 0.0)
+
+func add(comptime T: float, s: *mut Stats(T), x: T) {
+  s.count += 1
+  let delta = x - s.mean
+  s.mean += delta / s.count to T
+  s.m2 += delta * (x - s.mean)
+  if s.count == 1 {
+    s.lo = x
+    s.hi = x
+  } else {
+    s.lo = min(s.lo, x)
+    s.hi = max(s.hi, x)
+  }
+}
+
+// The sample variance, with n - 1 below: 0 for fewer than two samples.
+func variance(comptime T: float, s: *Stats(T)) -> T => if s.count < 2 { 0.0 } else { s.m2 / (s.count - 1) to T }
+
+func deviation(comptime T: float, s: *Stats(T)) -> T => sqrt(variance(s))
+
+// A histogram of `bins` equal bins over [lo, hi), with a count for samples
+// below and above the range.
+func Histogram(comptime bins: u32) -> type => (lo: f64, hi: f64, under: u32, over: u32, counts: [bins]u32)
+
+func tally(comptime bins: u32, h: *mut Histogram(bins), x: f64) {
+  if x < h.lo {
+    h.under += 1
+  } elif x >= h.hi {
+    h.over += 1
+  } else {
+    let k = ((x - h.lo) / (h.hi - h.lo) * bins to f64) to u32
+    // rounding can put the largest values one past the last bin
+    h.counts[min(k, bins - 1)] += 1
+  }
+}
+
+// The bin holding the most samples.
+func mode(comptime bins: u32, h: *Histogram(bins)) -> (bin: u32#bins) {
+  bin = 0
+  for k, c in h.counts {
+    if c > h.counts[bin] { bin = k }
+  }
+}
+
+func near(a: f64, b: f64, tolerance: f64) -> bool => abs(a - b) <= tolerance
+
+test "running stats" {
+  data s64 = mut Stats(f64)(0, 0.0, 0.0, 0.0, 0.0)
+  data s32 = mut Stats(f32)(0, 0.0, 0.0, 0.0, 0.0)
+
+  test "nothing yet, and one sample" {
+    s64.* = stats(f64)
+    assert s64.count == 0 && s64.variance() == 0.0
+    s64.add(7.0)
+    assert s64.mean == 7.0 && s64.variance() == 0.0
+    assert s64.lo == 7.0 && s64.hi == 7.0
+  }
+
+  test "the mean and spread of a known set" {
+    s64.* = stats(f64)
+    for x in &[2.0:f64, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0] {
+      s64.add(x)
+    }
+    assert s64.count == 8
+    assert s64.mean == 5.0
+    assert near(s64.variance(), 32.0 / 7.0, 1.0e-12)
+    assert s64.lo == 2.0 && s64.hi == 9.0
+  }
+
+  test "the same in f32" {
+    s32.* = stats(f32)
+    for x in &[2.0:f32, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0] {
+      s32.add(x)
+    }
+    assert s32.mean == 5.0
+    assert abs(s32.deviation() - 2.13809:f32) < 1.0e-4
+  }
+
+  test "a large mean doesn't drown a small spread" {
+    // Readings of about a thousand, alternately 0.002 apart, in f32, whose
+    // 24 bits leave the spread in the last few. The naive formula loses it
+    // entirely; Welford's keeps its size.
+    s32.* = stats(f32)
+    let sum: f32 = 0.0
+    let squares: f32 = 0.0
+    for k in 1000 {
+      let x = 1000.0:f32 + (k % 2) to f32 * 0.002
+      s32.add(x)
+      sum += x
+      squares += x * x
+    }
+    let naive = (squares - sum * sum / 1000.0) / 999.0
+    let welford = s32.variance()
+    let truth: f32 = 0.000001001
+    assert abs(welford - truth) < 0.0000001
+    assert abs(naive - truth) > 0.00001
+  }
+
+  test "a histogram counts each bin and the tails" {
+    data h = mut Histogram(4)(0.0, 1.0, 0, 0, [0; 4])
+    for x in &[-0.5, 0.1, 0.2, 0.3, 0.6, 0.99, 1.0, 2.0] {
+      h.tally(x)
+    }
+    assert h.under == 1 && h.over == 2
+    assert h.counts[0] == 2 && h.counts[1] == 1 && h.counts[2] == 1 && h.counts[3] == 1
+    assert h.mode() == 0
+  }
+}

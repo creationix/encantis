@@ -1,0 +1,92 @@
+// Maintain the reduction of a moving window even when the operation has
+// no inverse. Each stack entry caches the fold from that entry down.
+// Keep only the latest window header, since earlier copies share its cells.
+// join must be associative, but the order of its operands matters.
+
+export func Entry(comptime T: type) -> type => (item: T, fold: T)
+
+export func Window(comptime n: u32, comptime T: type, comptime join: (T, T) -> T) -> type =>
+  (cells: *mut [n]Entry(T), left: u32#(n + 1), right: u32#(n + 1))
+
+// New items grow from the left. The oldest item is at right, unless
+// that stack is empty. The gap between the two stacks is free.
+export func window(comptime n: u32, comptime T: type, cells: *mut [n]Entry(T), comptime join: (T, T) -> T) -> Window(n, T, join) =>
+  Window(n, T, join)(cells, 0, n)
+
+export func push(comptime n: u32, comptime T: type, comptime join: (T, T) -> T, w: Window(n, T, join), x: T) -> Window(n, T, join) {
+  let i = w.left
+  assert i < w.right
+  let value = if i == 0 { x } else { join(w.cells[i - 1].fold, x) }
+  w.cells[i] = Entry(T)(x, value)
+  w.left = i + 1
+  return w
+}
+
+// Reversing the stack reverses the side we join on. Each item crosses
+// the gap at most once, even when the two stacks fill the array.
+export func shift(comptime n: u32, comptime T: type, comptime join: (T, T) -> T, w: Window(n, T, join)) -> Window(n, T, join) {
+  if w.right == n {
+    while w.left > 0 {
+      let i = w.left - 1
+      let x = w.cells[i].item
+      let r = w.right
+      let value = if r < n { join(x, w.cells[r].fold) } else { x }
+      assert r > 0
+      w.cells[r - 1] = Entry(T)(x, value)
+      w.right = r - 1
+      w.left = i
+    }
+  }
+  let r = w.right
+  assert r < n
+  w.right = r + 1
+  return w
+}
+
+// Empty windows use a caller's default, so join needs no identity.
+export func fold(comptime n: u32, comptime T: type, comptime join: (T, T) -> T, w: Window(n, T, join), fallback: T) -> T {
+  let (left:, right:, cells:) = w
+  if right < n {
+    let front = cells[right].fold
+    return front when left == 0
+    return join(front, cells[left - 1].fold)
+  }
+  return fallback when left == 0
+  return cells[left - 1].fold
+}
+
+func low(a: i16, b: i16) -> i16 => min(a, b)
+
+test "running minimum survives duplicates and an empty window" {
+  data slots = mut [Entry(i16)(0, 0); 3]
+  let w = window(slots, low)
+  assert w.fold(42) == 42
+  w = w.push(-5).push(6).push(-5)
+  assert w.fold(0) == -5
+  w = w.shift().push(7)
+  assert w.fold(0) == -5
+  w = w.shift().shift()
+  assert w.fold(0) == 7
+  assert w.shift().fold(42) == 42
+}
+
+// Compose affine transforms in travel order.
+type Transform = (scale: i32, bias: i32)
+func then(a: Transform, b: Transform) -> Transform =>
+  Transform(a.scale * b.scale, a.bias * b.scale + b.bias)
+
+test "composition preserves FIFO order across a transfer" {
+  data cells = mut [Entry(Transform)((1, 0), (1, 0)); 4]
+  let identity = Transform(1, 0)
+  let double = Transform(2, 0)
+  let inc = Transform(1, 1)
+  let w = window(cells, then).push(inc).push(double).push(inc).push(double)
+  assert w.fold(identity).bias == 6
+  w = w.shift().push(inc)
+  let f = w.fold(identity)
+  assert f.scale == 4 && f.bias == 3
+  w = w.shift().shift().push(double)
+  assert w.fold(identity).bias == 2
+  w = w.shift().shift()
+  assert w.fold(identity).scale == 2 && w.fold(identity).bias == 0
+}

@@ -1,0 +1,142 @@
+// A routing table: IPv4 prefixes such as 10.1.0.0/16, each with a route,
+// and a lookup that finds the route of the longest prefix an address
+// matches, as a router does for every packet.
+//
+// It is a binary trie on the address bits, highest first: a prefix of
+// length k is the node k steps down, and a lookup walks down the address,
+// remembering the last route it passed. A walk is at most 32 steps,
+// whatever the table holds.
+
+def pool_size = 512
+
+type Node = (child: [2]?*mut Node, route: u32, has_route: bool)
+
+data pool = mut [Node([none, none], 0, false); pool_size]
+global used: u32 = 1                 // pool[0] is the root, the prefix /0
+
+func blank() -> Node => Node([none, none], 0, false)
+
+// Bit `depth` of an address, counting from the highest: 0 or 1.
+func bit(addr: u32, depth: u32#32) -> u32#2 => (addr >> (31 - depth)) & 1
+
+export func ip(a: u8, b: u8, c: u8, d: u8) -> u32 => a as u32 << 24 | b as u32 << 16 | c as u32 << 8 | d
+
+// Adds or replaces the route of prefix/len. False when the pool is full;
+// the nodes it took before it ran out stay, holding no route, which changes
+// no lookup. Bits of prefix past len are ignored.
+export func insert(prefix: u32, len: u32#33, route: u32) -> bool {
+  let node = &pool[0]
+  for depth in len {
+    let b = bit(prefix, depth)
+    if let next = node.child[b] {
+      node = next
+    } else {
+      let made = &pool[used]
+      return false when made == none
+      used += 1
+      made.* = blank()
+      node.child[b] = made
+      node = made
+    }
+  }
+  node.route = route
+  node.has_route = true
+  return true
+}
+
+// Removes the route of prefix/len. False where there was none. The nodes
+// stay, for a route that comes back.
+export func remove(prefix: u32, len: u32#33) -> bool {
+  let node = &pool[0]
+  for depth in len {
+    let next = node.child[bit(prefix, depth)]
+    return false when next == none
+    node = next
+  }
+  return false when !node.has_route
+  node.has_route = false
+  return true
+}
+
+// The route of the longest prefix that addr matches, and whether there is
+// one at all.
+export func lookup(addr: u32) -> (found: bool, route: u32) {
+  found = false
+  route = 0
+  func passing(node: *Node) {
+    if node.has_route { (found, route) = (true, node.route) }
+  }
+  let node = &pool[0]
+  for depth in 32 {
+    passing(node)
+    let next = node.child[bit(addr, depth)]
+    return when next == none
+    node = next
+  }
+  passing(node)                      // a host route, /32
+}
+
+export func clear() {
+  used = 1
+  pool[0] = blank()
+}
+
+func route_of(addr: u32) -> u32 {
+  let (found, route) = lookup(addr)
+  return if found { route } else { 0xFFFFFFFF }
+}
+
+test "the longest prefix wins" {
+  clear()
+  assert insert(ip(10, 0, 0, 0), 8, 1)
+  assert insert(ip(10, 1, 0, 0), 16, 2)
+  assert insert(ip(10, 1, 2, 0), 24, 3)
+  assert route_of(ip(10, 9, 9, 9)) == 1
+  assert route_of(ip(10, 1, 9, 9)) == 2
+  assert route_of(ip(10, 1, 2, 200)) == 3
+  assert route_of(ip(11, 0, 0, 0)) == 0xFFFFFFFF
+}
+
+test "a default route and a host route" {
+  clear()
+  assert insert(0, 0, 99)                          // 0.0.0.0/0 matches all
+  assert insert(ip(192, 168, 1, 7), 32, 5)
+  assert route_of(ip(8, 8, 8, 8)) == 99
+  assert route_of(ip(192, 168, 1, 7)) == 5
+  assert route_of(ip(192, 168, 1, 6)) == 99
+  assert route_of(0xFFFFFFFF) == 99
+}
+
+test "removing a route falls back to a shorter one" {
+  clear()
+  insert(ip(172, 16, 0, 0), 12, 4)
+  insert(ip(172, 16, 5, 0), 24, 6)
+  assert remove(ip(172, 16, 5, 0), 24)
+  assert !remove(ip(172, 16, 5, 0), 24)
+  assert !remove(ip(172, 17, 0, 0), 16)            // never added
+  assert route_of(ip(172, 16, 5, 1)) == 4
+  assert insert(ip(172, 16, 5, 0), 24, 8)          // back, on the same nodes
+  assert route_of(ip(172, 16, 5, 1)) == 8
+}
+
+test "bits past the length are ignored, and a route can be replaced" {
+  clear()
+  insert(ip(10, 1, 2, 3), 8, 1)
+  assert route_of(ip(10, 200, 0, 0)) == 1
+  insert(ip(10, 0, 0, 0), 8, 2)
+  assert route_of(ip(10, 200, 0, 0)) == 2
+  assert used == 9
+}
+
+test "a full pool refuses a prefix" {
+  clear()
+  // Each /32 below 0.0.0.0/16 shares the first 16 nodes and needs 16 more.
+  let added: u32 = 0
+  for i in 64 {
+    if insert(i << 8, 32, i) { added += 1 }
+  }
+  assert added < 64
+  assert used <= pool_size
+  assert route_of(0) == 0
+  assert route_of((added - 1) << 8) == added - 1
+}

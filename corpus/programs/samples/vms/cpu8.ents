@@ -1,0 +1,228 @@
+// An 8-bit accumulator machine, the kind of CPU the first home computers
+// had: one register A, a program counter, a zero and a carry flag, and 256
+// bytes of memory holding both the program and its data. Every address is
+// a u8, so no access can miss memory and none is checked: the pc wraps
+// from 255 to 0 as the real chips' did.
+//
+//   0x00 hlt            stop
+//   0x01 lda n          A = n                       (immediate)
+//   0x02 ld  a          A = mem[a]
+//   0x03 st  a          mem[a] = A
+//   0x04 add a          A += mem[a], carry out
+//   0x05 sub a          A -= mem[a], carry when it borrows
+//   0x06 adc a          A += mem[a] + carry, carry out
+//   0x07 and a, 0x08 or a, 0x09 xor a
+//   0x0a jmp a          pc = a
+//   0x0b jz a, 0x0c jnz a, 0x0d jc a     jump when the flag says so
+//   0x0e shl, 0x0f shr  shift A by one, the bit shifted out to carry
+//   0x10 ldi a          A = mem[mem[a]]             (indirect)
+//   0x11 sti a          mem[mem[a]] = A
+//
+// Every instruction that writes A sets the zero flag from it.
+
+def hlt = 0x00:u8
+def lda = 0x01:u8
+def ld = 0x02:u8
+def st = 0x03:u8
+def add = 0x04:u8
+def sub = 0x05:u8
+def adc = 0x06:u8
+def and = 0x07:u8
+def or = 0x08:u8
+def xor = 0x09:u8
+def jmp = 0x0a:u8
+def jz = 0x0b:u8
+def jnz = 0x0c:u8
+def jc = 0x0d:u8
+def shl = 0x0e:u8
+def shr = 0x0f:u8
+def ldi = 0x10:u8
+def sti = 0x11:u8
+
+type Cpu = (a: u8, pc: u8, zero: bool, carry: bool, halted: bool, cycles: u32)
+
+data mem = mut [0:u8; 256]
+
+// Loads a program at address 0 and clears the rest of memory.
+export func load(program: []u8) {
+  mem[..] = 0
+  if let dest = mem[..program.len] { dest[..] = program }
+}
+
+// Runs one instruction: the CPU after it. The state is a value, six
+// registers' worth held in wasm locals, so a step reads and writes no
+// memory but the machine's own. An opcode it doesn't know halts it.
+export func step(cpu: Cpu) -> Cpu {
+  return cpu when cpu.halted
+
+  // The byte after the opcode, moving past it
+  func operand() -> u8 {
+    let b = mem[cpu.pc]
+    cpu.pc += 1
+    return b
+  }
+  func result(v: u8) {
+    cpu.a = v
+    cpu.zero = v == 0
+  }
+
+  let op = mem[cpu.pc]
+  cpu.pc += 1
+  cpu.cycles += 1
+  if op == hlt {
+    cpu.halted = true
+  } elif op == lda {
+    result(operand())
+  } elif op == ld {
+    result(mem[operand()])
+  } elif op == st {
+    mem[operand()] = cpu.a
+  } elif op == add || op == adc {
+    // The sum in a u16, where the ninth bit is the carry
+    let cin: u16 = if op == adc && cpu.carry { 1 } else { 0 }
+    let sum = cpu.a as u16 + mem[operand()] + cin
+    cpu.carry = sum > 0xff
+    result(sum as u8)
+  } elif op == sub {
+    let b = mem[operand()]
+    cpu.carry = b > cpu.a
+    result(cpu.a - b)
+  } elif op == and {
+    result(cpu.a & mem[operand()])
+  } elif op == or {
+    result(cpu.a | mem[operand()])
+  } elif op == xor {
+    result(cpu.a ^ mem[operand()])
+  } elif op == jmp || op == jz || op == jnz || op == jc {
+    let target = operand()
+    if op == jmp || op == jz && cpu.zero || op == jnz && !cpu.zero || op == jc && cpu.carry {
+      cpu.pc = target
+    }
+  } elif op == shl {
+    cpu.carry = cpu.a & 0x80 != 0
+    result(cpu.a << 1)
+  } elif op == shr {
+    cpu.carry = cpu.a & 1 != 0
+    result(cpu.a >> 1)
+  } elif op == ldi {
+    result(mem[mem[operand()]])
+  } elif op == sti {
+    mem[mem[operand()]] = cpu.a
+  } else {
+    cpu.halted = true
+  }
+  return cpu
+}
+
+// Runs from address 0 until the CPU halts or has run `fuel` instructions.
+export func run(fuel: u32) -> (cpu: Cpu) {
+  cpu = Cpu(0, 0, false, false, false, 0)
+  for _ in fuel {
+    break when cpu.halted
+    cpu = step(cpu)
+  }
+}
+
+test "load, add, store, halt" {
+  // 2 + 3 into address 0x20
+  load(&[lda, 2, st, 0x21, lda, 3, add, 0x21, st, 0x20, hlt])
+  let cpu = run(100)
+  assert cpu.halted && cpu.cycles == 6
+  assert mem[0x20] == 5 && cpu.a == 5
+  assert !cpu.zero && !cpu.carry
+}
+
+test "carry and zero from an 8-bit add" {
+  load(&[lda, 0xff, st, 0x30, lda, 1, add, 0x30, hlt])
+  let cpu = run(100)
+  assert cpu.a == 0 && cpu.zero && cpu.carry
+  // 2 - 3 borrows: 0xff, with carry set
+  load(&[lda, 3, st, 0x30, lda, 2, sub, 0x30, hlt])
+  let borrowed = run(100)
+  assert borrowed.a == 0xff && borrowed.carry && !borrowed.zero
+}
+
+test "a 16-bit add from two 8-bit ones, the carry between them" {
+  // 0x01ff + 0x0001 = 0x0200, little-endian at 0x40 and 0x42, into 0x44
+  load(&[
+    ld, 0x40, add, 0x42, st, 0x44,
+    ld, 0x41, adc, 0x43, st, 0x45,
+    hlt
+  ])
+  mem[0x40] = 0xff
+  mem[0x41] = 0x01
+  mem[0x42] = 0x01
+  mem[0x43] = 0x00
+  run(100)
+  assert mem[0x44] == 0x00 && mem[0x45] == 0x02
+}
+
+test "a loop: multiply by repeated addition" {
+  // 0x50 = 7 * 6. 0x51 counts down from 6; 0x52 holds 1; 0x53 holds 7
+  load(&[
+    lda, 0, st, 0x50,                  // 0: product = 0
+    ld, 0x51, jz, 22,                  // 4: done when the count is 0
+    ld, 0x50, add, 0x53, st, 0x50,     // 8: product += 7
+    ld, 0x51, sub, 0x52, st, 0x51,     // 14: count -= 1
+    jmp, 4,                            // 20
+    hlt                                // 22
+  ])
+  mem[0x51] = 6
+  mem[0x52] = 1
+  mem[0x53] = 7
+  let cpu = run(1000)
+  assert cpu.halted
+  assert mem[0x50] == 42 && mem[0x51] == 0
+}
+
+test "shifts put the bit shifted out in carry" {
+  load(&[lda, 0x81, shl, hlt])
+  let cpu = run(10)
+  assert cpu.a == 0x02 && cpu.carry
+  load(&[lda, 0x81, shr, hlt])
+  let cpu2 = run(10)
+  assert cpu2.a == 0x40 && cpu2.carry
+  load(&[lda, 0x40, shr, hlt])
+  assert !run(10).carry
+}
+
+test "indirect loads and stores walk a table" {
+  // Copies the 3 bytes at 0x60 to 0x70 through pointers at 0x80 and 0x81
+  load(&[
+    ldi, 0x80, sti, 0x81,              // 0: *dst = *src
+    ld, 0x80, add, 0x82, st, 0x80,     // 4: src += 1
+    ld, 0x81, add, 0x82, st, 0x81,     // 10: dst += 1
+    ld, 0x83, sub, 0x82, st, 0x83,     // 16: count -= 1
+    jnz, 0, hlt                        // 22
+  ])
+  mem[0x80] = 0x60
+  mem[0x81] = 0x70
+  mem[0x82] = 1
+  mem[0x83] = 3
+  mem[0x60] = 'a'
+  mem[0x61] = 'b'
+  mem[0x62] = 'c'
+  run(1000)
+  assert mem[0x70] == 'a' && mem[0x71] == 'b' && mem[0x72] == 'c'
+  assert mem[0x73] == 0
+}
+
+test "the pc wraps, and an unknown opcode halts" {
+  // jmp 0xff, where lda takes its operand from address 0, past the end:
+  // the opcode of the jmp. The pc is then 1, at the jmp's operand, 0xff,
+  // which is no opcode
+  load(&[jmp, 0xff])
+  mem[0xff] = lda
+  let cpu = run(10)
+  assert cpu.a == jmp
+  assert cpu.halted && cpu.pc == 2 && cpu.cycles == 3
+  // A halted CPU stays as it is
+  let after = step(cpu)
+  assert after.cycles == 3 && after.pc == 2
+}
+
+test "running out of fuel leaves the CPU running" {
+  load(&[jmp, 0])
+  let cpu = run(50)
+  assert !cpu.halted && cpu.cycles == 50
+}

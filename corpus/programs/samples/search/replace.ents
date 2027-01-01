@@ -1,0 +1,105 @@
+// Find and replace, into a buffer the caller gives.
+//
+// The search is the plain one: look for the needle's first byte, then
+// compare the rest. For the short needles of everyday text that beats the
+// cleverer algorithms, which spend longer setting up than it spends
+// searching. Matches don't overlap: after one, the search goes on past it,
+// as an editor's "replace all" does.
+
+// The first index at or after from where needle occurs in s, or s.len.
+export func index_of(s: []u8, needle: []u8, from: u32) -> u32 {
+  let first = if let c = needle[0] { c } else { return min(from, s.len) }
+  let rest = needle[1..] ?? ""
+  let tail = s[from..] ?? ""
+  for i, c in tail {
+    continue when c != first
+    let after = tail[i + 1..] ?? ""
+    let candidate = after[..rest.len] ?? ""
+    if candidate.len == rest.len && same(candidate, rest) { return from + i }
+  }
+  return s.len
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  let other = b[..a.len]
+  for i, c in a {
+    return false when c != other[i]
+  }
+  return true
+}
+
+// How many times needle occurs in s without overlapping.
+export func count(s: []u8, needle: []u8) -> (n: u32) {
+  n = 0
+  return when needle.len == 0
+  let at = index_of(s, needle, 0)
+  while at < s.len {
+    n += 1
+    at = index_of(s, needle, at + needle.len)
+  }
+}
+
+// s with every needle replaced by with, written to out: the part of out it
+// filled, or none when out is too small, with out then holding what fit. An
+// empty needle replaces nothing.
+export func replace_all(s: []u8, needle: []u8, with: []u8, out: []mut u8) -> ?[]u8 {
+  let filled: u32 = 0
+  // Copies bytes to the end of what is filled, or says they don't fit.
+  func put(bytes: []u8) -> bool {
+    let room = out[filled..] ?? []
+    let dest = room[..bytes.len] ?? []
+    return false when dest.len != bytes.len
+    dest[..] = bytes
+    filled += bytes.len
+    return true
+  }
+  let from: u32 = 0
+  if needle.len > 0 {
+    let at = index_of(s, needle, 0)
+    while at < s.len {
+      return none when !put(s[from..at] ?? "") || !put(with)
+      from = at + needle.len
+      at = index_of(s, needle, from)
+    }
+  }
+  return none when !put(s[from..] ?? "")
+  return out[..filled]
+}
+
+test "index_of" {
+  assert index_of("hello world", "o", 0) == 4
+  assert index_of("hello world", "o", 5) == 7
+  assert index_of("hello world", "world", 0) == 6
+  assert index_of("hello world", "worlds", 0) == 11
+  assert index_of("hello world", "", 3) == 3
+  assert index_of("hello", "", 9) == 5
+  assert index_of("aab", "ab", 0) == 1
+  assert index_of("abc", "c", 9) == 3
+}
+
+test "count" {
+  assert count("aaaa", "aa") == 2            // not overlapping
+  assert count("one two one", "one") == 2
+  assert count("abc", "") == 0
+  assert count("", "a") == 0
+}
+
+test "replace_all" {
+  data out = mut [0:u8; 32]
+  assert same(replace_all("a cat, a hat", "at", "og", out) ?? "!", "a cog, a hog")
+  assert same(replace_all("aaaa", "aa", "b", out) ?? "!", "bb")
+  assert same(replace_all("x-y-z", "-", "", out) ?? "!", "xyz")
+  assert same(replace_all("x-y-z", "-", " -> ", out) ?? "!", "x -> y -> z")
+  assert same(replace_all("none here", "zz", "y", out) ?? "!", "none here")
+  assert same(replace_all("abc", "", "y", out) ?? "!", "abc")
+  assert same(replace_all("", "a", "y", out) ?? "!", "")
+}
+
+test "replace_all into too small a buffer" {
+  data small = mut [0:u8; 4]
+  assert replace_all("abc", "b", "XYZ", small) == none
+  assert same(small[..], "aXYZ")             // what fit
+  assert replace_all("abcd", "z", "y", small) != none
+  assert replace_all("abcde", "z", "y", small) == none
+}

@@ -1,0 +1,18 @@
+type Row = (id: u32, cells: [4]u8)
+data rows = [Row(1, [1, 2, 3, 4]), Row(2, [5, 6, 7, 8])]
+func sum(r: *Row) -> u32 {
+  let t: u32 = 0
+  for c in r.cells { t += c }
+  return t
+}
+func all() -> u32 {
+  let t: u32 = 0
+  for i in rows.len {
+    for c in rows[i].cells { t += c }
+  }
+  return t
+}
+test "t" {
+  assert sum(&rows[1]) == 26
+  assert all() == 36
+}

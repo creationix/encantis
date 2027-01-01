@@ -1,0 +1,214 @@
+// A trie of lowercase words, for prefix questions a hash set can't answer:
+// how many words start with "re", and what is the first of them in
+// alphabetical order (an autocomplete).
+//
+// Each node has a link for each of the 26 letters, a ?*mut Node that is none
+// where no word goes on with that letter, and counts the words that pass
+// through it. Nodes come from a pool in data and are never freed one by one:
+// a removed word only lowers the counts, and `clear` empties the pool.
+//
+// A byte is a letter after `c >= 'a' && c <= 'z'`, and then `c - 'a'` is
+// below 26 and indexes a node's links with no check.
+
+def letters = 26
+def pool_size = 256
+
+type Node = (next: [letters]?*mut Node, words: u32, ends: bool)
+
+data pool = mut [Node([none; letters], 0, false); pool_size]
+global used: u32 = 1                 // pool[0] is the root
+
+func root() -> *mut Node => &pool[0]
+
+func is_letter(c: u8) -> bool => c >= 'a' && c <= 'z'
+
+// The node a run of letters leads to, or none where it leaves the trie or
+// holds a byte that is no letter.
+func walk(prefix: []u8) -> ?*mut Node {
+  let node = root()
+  for c in prefix {
+    return none when c < 'a' || c > 'z'
+    let next = node.next[c - 'a']
+    return none when next == none
+    node = next
+  }
+  return node
+}
+
+export func contains(word: []u8) -> bool {
+  if let node = walk(word) { return node.ends }
+  return false
+}
+
+// The number of words that start with prefix, the empty one included.
+export func count_prefix(prefix: []u8) -> u32 {
+  if let node = walk(prefix) { return node.words }
+  return 0
+}
+
+// The nodes a word needs that the trie doesn't have yet.
+func missing(word: []u8) -> (count: u32) {
+  count = 0
+  let node: ?*mut Node = root()
+  for c in word {
+    if let n = node {
+      if c >= 'a' && c <= 'z' { node = n.next[c - 'a'] }
+    }
+    if node == none { count += 1 }
+  }
+}
+
+// Adds word. False, with nothing changed, for a word that is there already,
+// one with a byte that is no letter, or one the pool has no room for.
+export func insert(word: []u8) -> bool {
+  return false when contains(word)
+  for c in word {
+    return false when !is_letter(c)
+  }
+  return false when missing(word) > pool_size - used
+  let at = root()
+  at.words += 1
+  for c in word {
+    if c >= 'a' && c <= 'z' {
+      if let next = at.next[c - 'a'] {
+        at = next
+      } else {
+        let made = &pool[used]
+        return false when made == none       // room was counted: not reached
+        used += 1
+        made.* = Node([none; letters], 0, false)
+        at.next[c - 'a'] = made
+        at = made
+      }
+      at.words += 1
+    }
+  }
+  at.ends = true
+  return true
+}
+
+// Removes word. False where it was not there.
+export func remove(word: []u8) -> bool {
+  return false when !contains(word)
+  let at = root()
+  at.words -= 1
+  for c in word {
+    if c >= 'a' && c <= 'z' {
+      if let next = at.next[c - 'a'] { at = next }
+    }
+    at.words -= 1
+  }
+  at.ends = false
+  return true
+}
+
+// The first word in alphabetical order that starts with prefix, written
+// into out; empty where there is none or it doesn't fit.
+export func complete(prefix: []u8, out: []mut u8) -> []u8 {
+  let found = walk(prefix)
+  return "" when found == none
+  let node = found
+  return "" when node.words == 0 || prefix.len > out.len
+  out[..prefix.len] = prefix
+  let len = prefix.len
+  // Take the word that ends here, else go down the lowest letter with words
+  // below it.
+  loop {
+    return out[..len] ?? "" when node.ends
+    do down {
+      for i, link in node.next {
+        if let child = link {
+          if child.words > 0 {
+            if let slot = &out[len] { slot.* = 'a' + i as u8 } else { return "" }
+            len += 1
+            node = child
+            break down
+          }
+        }
+      }
+      return ""                    // the counts said a word is below: not reached
+    }
+  }
+}
+
+export func clear() {
+  used = 1
+  pool[0] = Node([none; letters], 0, false)
+}
+
+test "words in and out" {
+  clear()
+  assert insert("tea")
+  assert insert("ten")
+  assert insert("to")
+  assert insert("inn")
+  assert !insert("tea")            // there already
+  assert contains("ten") && contains("to")
+  assert !contains("te")           // a prefix, no word
+  assert !contains("tens")
+  assert !contains("")
+  assert remove("ten")
+  assert !remove("ten")
+  assert !contains("ten") && contains("tea")
+}
+
+test "counting the words with a prefix" {
+  clear()
+  for w in &["re", "read", "reads", "red", "rot", "z"] { assert insert(w) }
+  assert count_prefix("") == 6
+  assert count_prefix("r") == 5
+  assert count_prefix("re") == 4
+  assert count_prefix("rea") == 2
+  assert count_prefix("x") == 0
+  assert count_prefix("readsy") == 0
+  assert remove("read")
+  assert count_prefix("rea") == 1
+  assert count_prefix("") == 5
+}
+
+test "the empty word" {
+  clear()
+  assert insert("")
+  assert contains("")
+  assert !insert("")
+  assert count_prefix("") == 1
+  assert used == 1
+}
+
+test "autocomplete gives the first word in order" {
+  clear()
+  data out = mut [0:u8; 16]
+  for w in &["band", "banana", "bandit", "can", "candle"] { assert insert(w) }
+  let w = complete("ban", out)
+  assert w.len == 6 && (w[3] ?? 0) == 'a' && (w[5] ?? 0) == 'a'   // banana
+  assert complete("band", out).len == 4        // the prefix is a word itself
+  assert complete("bandi", out).len == 6
+  assert complete("c", out).len == 3
+  assert complete("x", out).len == 0
+  assert complete("", out).len == 6            // banana, the first of all
+  assert complete("bandi", out[..3]).len == 0  // doesn't fit
+  assert complete("bandi", out[..5]).len == 0
+  assert remove("banana")
+  assert complete("ban", out).len == 4         // band now
+}
+
+test "bytes that are no letters are refused" {
+  clear()
+  assert !insert("Tea")
+  assert !insert("a-b")
+  assert count_prefix("") == 0
+  assert used == 1                 // nothing was taken from the pool
+  assert !contains("a b")
+}
+
+test "a full pool refuses a word, and changes nothing" {
+  clear()
+  data long = mut [0:u8; pool_size]
+  long[..] = 'q'
+  assert insert(long[..pool_size - 1])         // a node for each letter
+  assert used == pool_size
+  assert !insert("x")
+  assert count_prefix("") == 1
+  assert insert(long[..pool_size - 2])         // a prefix needs no node
+  assert count_prefix("qq") == 2
+}

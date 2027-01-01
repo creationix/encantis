@@ -1,0 +1,48 @@
+// Reduce each complete block of samples to its two extrema in time
+// order. A plotter can connect the pairs without reversing a spike.
+// Samples must be ordered (no NaNs). Ties use the first occurrence.
+// Leave a partial block for the next read along with any complete
+// blocks the output could not hold.
+
+export func peaks(comptime T: ord, comptime n: u32, block: *[n]T) -> [2]T {
+  let lo: u32#n = 0
+  let hi: u32#n = lo
+  for i, sample in block {
+    if sample < block[lo] { lo = i }
+    if sample > block[hi] { hi = i }
+  }
+  return if lo < hi { [block[lo], block[hi]] } else { [block[hi], block[lo]] }
+}
+
+// The output may start at the input address for in-place reduction.
+export func decimate(comptime n: u32, src: []i16, out: []mut [2]i16) -> (pairs: u32, rest: []i16) {
+  assert n >= 2
+  pairs = 0
+  for i, &block in view([n]i16, src) {
+    break when i >= out.len
+    out[i] = peaks(block)
+    pairs += 1
+  }
+  rest = src[pairs * n..] ?? []
+}
+
+test "keep the first dip or peak even when it recurs" {
+  let rising = peaks(&[4:i16, -7, 9, -7])
+  let falling = peaks(&[9.0:f32, -1.0, 9.0])
+  let flat = peaks(&[4:u8, 4])
+  assert rising[0] == -7 && rising[1] == 9
+  assert falling[0] == 9.0 && falling[1] == -1.0
+  assert flat[0] == 4 && flat[1] == 4
+}
+
+test "compact in place and resume from a borrowed remainder" {
+  data samples = mut [2:i16, 9, 1, -4, 7, 0, 8]
+  let dst = view([2]i16, samples[..])
+  let (n, tail) = decimate(3, samples, dst[..1])
+  assert n == 1 && tail.len == 4 && tail.ptr == samples[3..].ptr
+  assert samples[0] == 9 && samples[1] == 1
+  let (more, rest) = decimate(3, tail, dst[1..])
+  assert more == 1 && rest.len == 1 && rest[0] == 8
+  assert samples[2] == -4 && samples[3] == 7
+  assert decimate(3, rest, dst[..0]).pairs == 0
+}

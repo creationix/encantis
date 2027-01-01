@@ -1,0 +1,289 @@
+// Durations as people write them in configuration files and on command
+// lines: "1h30m", "1.5s", "-250ms", "2d12h". It reads and writes the form
+// Go's time.ParseDuration and Duration.String use, with days added, so a
+// value written by one program reads back in another.
+//
+// A duration is a count of nanoseconds in an i64: about 292 years either
+// way. Fractions are exact: "0.1s" is 100000000ns, not the nearest float.
+
+enum Parsed {
+  Nanos(i64)
+  Invalid(at: u32)  // where the text stops being a duration
+  TooLong           // past the range of an i64 of nanoseconds
+}
+
+type Unit = (name: []u8, nanos: u64)
+
+def microsecond = 1000:u64
+def millisecond = 1000000:u64
+def second = 1000000000:u64
+def minute = 60000000000:u64
+def hour = 3600000000000:u64
+
+data units = [
+  Unit("ns", 1), Unit("us", microsecond), Unit("µs", microsecond),
+  Unit("ms", millisecond), Unit("s", second), Unit("m", minute),
+  Unit("h", hour), Unit("d", 24 * hour),
+]
+
+// The nanoseconds of the unit called name, 0 for none
+func unit_nanos(name: []u8) -> u64 {
+  for &unit in units {
+    return unit.nanos when same(unit.name, name)
+  }
+  return 0
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+func is_digit(c: u8) -> bool => c >= '0' && c <= '9'
+
+// The value of decimal digits, and false where it passes a u64
+func decimal(digits: []u8) -> (value: u64, ok: bool) {
+  value = 0
+  for c in digits {
+    let d: u64 = c - '0'
+    return (0, false) when value > (0xffffffffffffffff - d) / 10
+    value = value * 10 + d
+  }
+  return (value, true)
+}
+
+// nanos times the fraction 0.digits, rounded down, exactly. Horner's rule
+// from the last digit: rounding (d * nanos + x) / 10 down at each step
+// rounds the whole sum down, so no step needs more than a u64, however
+// many digits there are.
+func fraction_of(nanos: u64, digits: []u8) -> (part: u64) {
+  part = 0
+  for k in digits.len {
+    let c = digits[digits.len - 1 - k] ?? '0'
+    part = ((c - '0') * nanos + part) / 10
+  }
+}
+
+// The largest magnitude: that of the most negative i64
+def limit = 0x8000000000000000:u64
+
+// Reads a duration: an optional sign, then one or more numbers each with a
+// unit ("1h30m", not "1h 30m"). A lone "0" needs no unit.
+export func parse(s: []u8) -> Parsed {
+  let rest = s
+  func at() -> u32 => s.len - rest.len
+
+  // The digits at the front of rest, taken off it
+  func digits() -> []u8 {
+    let n: u32 = 0
+    for c in rest {
+      break when !is_digit(c)
+      n += 1
+    }
+    let taken = rest[..n] ?? ""
+    rest = rest[n..] ?? ""
+    return taken
+  }
+
+  let sign = rest[0] ?? 0
+  let negative = sign == '-'
+  if negative || sign == '+' { rest = rest[1..] ?? "" }
+  return Nanos(0) when same(rest, "0")
+  return Invalid(at()) when rest.len == 0
+
+  let total: u64 = 0
+  while rest.len > 0 {
+    let start = at()
+    let whole = digits()
+    let frac: []u8 = ""
+    if (rest[0] ?? 0) == '.' {
+      rest = rest[1..] ?? ""
+      frac = digits()
+    }
+    return Invalid(start) when whole.len == 0 && frac.len == 0
+
+    // The unit runs to the next digit or '.'
+    let name_at = at()
+    let name_len: u32 = 0
+    for c in rest {
+      break when is_digit(c) || c == '.'
+      name_len += 1
+    }
+    let nanos = unit_nanos(rest[..name_len] ?? "")
+    return Invalid(name_at) when nanos == 0
+    rest = rest[name_len..] ?? ""
+
+    let (count, ok) = decimal(whole)
+    return TooLong when !ok || count > limit / nanos
+    let part = count * nanos + fraction_of(nanos, frac)
+    return TooLong when part > limit - total
+    total += part
+  }
+  return TooLong when total == limit && !negative
+  return Nanos(if negative { 0 - total as i64 } else { total as i64 })
+}
+
+// Bytes written into a buffer; what doesn't fit is dropped, and len still
+// counts it, so a caller can tell the text was cut and by how much.
+type Out = (buf: []mut u8, len: u32)
+
+func put(o: *mut Out, c: u8) {
+  if let p = &o.buf[o.len] { p.* = c }
+  o.len += 1
+}
+
+func put_text(o: *mut Out, s: []u8) {
+  for c in s { o.put(c) }
+}
+
+func put_u64(o: *mut Out, n: u64) {
+  if n >= 10 { o.put_u64(n / 10) }
+  o.put('0' + (n % 10) as u8)
+}
+
+// The digits of frac, a fraction of 10^places, after a '.', without the
+// zeros it ends in; nothing at all for 0
+func put_fraction(o: *mut Out, frac: u64, places: u32) {
+  return when frac == 0
+  while frac % 10 == 0 {
+    frac /= 10
+    places -= 1
+  }
+  o.put('.')
+  let width: u32 = 1
+  let n = frac
+  while n >= 10 {
+    n /= 10
+    width += 1
+  }
+  for _ in places - width { o.put('0') }
+  o.put_u64(frac)
+}
+
+// Writes d as Go does: "1h30m0s", "1.5s", "250ms", "0s". Under a second it
+// takes the largest unit below it; from a second on, hours, minutes and
+// seconds, leaving out the hours (and minutes) while they are 0.
+export func format(d: i64, o: *mut Out) {
+  if d == 0 {
+    o.put_text("0s")
+    return
+  }
+  if d < 0 { o.put('-') }
+  let n = if d < 0 { 0 - d as u64 } else { d as u64 }  // the most negative too
+  if n < microsecond {
+    o.put_u64(n)
+    o.put_text("ns")
+  } elif n < millisecond {
+    o.put_u64(n / microsecond)
+    o.put_fraction(n % microsecond, 3)
+    o.put_text("µs")
+  } elif n < second {
+    o.put_u64(n / millisecond)
+    o.put_fraction(n % millisecond, 6)
+    o.put_text("ms")
+  } else {
+    let hours = n / hour
+    let minutes = n % hour / minute
+    if hours > 0 {
+      o.put_u64(hours)
+      o.put('h')
+    }
+    if hours > 0 || minutes > 0 {
+      o.put_u64(minutes)
+      o.put('m')
+    }
+    o.put_u64(n % minute / second)
+    o.put_fraction(n % second, 9)
+    o.put('s')
+  }
+}
+
+test "duration" {
+  data space = mut [0:u8; 64]
+  data out: *mut Out = mut (space, 0)
+
+  func nanos(s: []u8) -> i64 => if let Nanos(n) = parse(s) { n } else { 0x7fffffffffffffff }
+  func invalid_at(s: []u8) -> u32 => if let Invalid(at) = parse(s) { at } else { 0xffffffff }
+  func too_long(s: []u8) -> bool => if let TooLong = parse(s) { true } else { false }
+
+  // d as format writes it, in space
+  func text(d: i64) -> []u8 {
+    out.* = Out(space, 0)
+    format(d, out)
+    return space[..out.len] ?? space
+  }
+
+  test "each unit, and several together" {
+    assert nanos("0") == 0
+    assert nanos("7ns") == 7
+    assert nanos("3us") == 3000 && nanos("3µs") == 3000
+    assert nanos("250ms") == 250000000
+    assert nanos("1s") == 1000000000
+    assert nanos("1h30m") == 5400000000000
+    assert nanos("2d12h") == 216000000000000
+    assert nanos("1m1s1ms1us1ns") == 61001001001
+    assert nanos("-2m") == -120000000000
+    assert nanos("+5s") == 5000000000
+  }
+
+  test "fractions are exact" {
+    assert nanos("1.5h") == 5400000000000
+    assert nanos("0.1s") == 100000000
+    assert nanos(".5s") == 500000000
+    assert nanos("1.s") == 1000000000
+    assert nanos("1.000000001s") == 1000000001
+    assert nanos("0.0000000019s") == 1  // digits past a nanosecond are cut
+    assert nanos("1.00000000000000000000001s") == 1000000000
+  }
+
+  test "what is not a duration" {
+    assert invalid_at("") == 0
+    assert invalid_at("-") == 1
+    assert invalid_at("10") == 2    // no unit
+    assert invalid_at("5x") == 1
+    assert invalid_at("1h 30m") == 1
+    assert invalid_at("h") == 0
+    assert invalid_at("1h.") == 2
+    assert invalid_at("1..5s") == 2
+  }
+
+  test "the range of an i64" {
+    assert nanos("2562047h47m16.854775807s") == 0x7fffffffffffffff
+    assert too_long("2562047h47m16.854775808s")
+    assert nanos("-2562047h47m16.854775808s") == -0x7fffffffffffffff - 1
+    assert too_long("-2562047h47m16.854775809s")
+    assert too_long("99999999999999999999ns")
+    assert too_long("300000000h")
+  }
+
+  test "written as Go writes it" {
+    assert same(text(0), "0s")
+    assert same(text(1), "1ns")
+    assert same(text(1500), "1.5µs")
+    assert same(text(250000000), "250ms")
+    assert same(text(1000000000), "1s")
+    assert same(text(1500000000), "1.5s")
+    assert same(text(61000000000), "1m1s")
+    assert same(text(5400000000000), "1h30m0s")
+    assert same(text(3600000000001), "1h0m0.000000001s")
+    assert same(text(-90000000000), "-1m30s")
+    assert same(text(-0x7fffffffffffffff - 1), "-2562047h47m16.854775808s")
+  }
+
+  test "what is written reads back" {
+    data samples = [0:i64, 1, 999, 1001, 123456789, 59999999999, 86400000000000, -3723000000004]
+    for d in samples {
+      assert nanos(text(d)) == d
+    }
+  }
+
+  test "a short buffer is cut, and the length says so" {
+    out.* = Out(space[..3], 0)
+    format(5400000000000, out)
+    assert out.len == 7
+    assert same(space[..3] ?? "", "1h3")
+  }
+}

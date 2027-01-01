@@ -1,0 +1,90 @@
+// Exact orientation tests for points on an integer grid.
+//
+// Almost every geometric algorithm asks one question over and over: going
+// from a to b, is c to the left, to the right, or straight ahead? The answer
+// is the sign of the cross product (b - a) × (c - a). With coordinates that
+// are i32, each difference fits 33 bits and each product 66, so the cross
+// product is computed in i64 after the differences: that keeps it exact for
+// coordinates up to ±2^30, where floats would round and give the wrong sign
+// for points that are nearly collinear.
+
+type Point = (x: i32, y: i32)
+
+enum Turn {
+  Left
+  Right
+  Straight
+}
+
+// Twice the signed area of the triangle abc: positive when it turns left
+// (counterclockwise), negative when it turns right, zero when it is flat.
+func cross(a: Point, b: Point, c: Point) -> i64 {
+  let (ux, uy) = ((b.x - a.x) as i64, (b.y - a.y) as i64)
+  let (vx, vy) = ((c.x - a.x) as i64, (c.y - a.y) as i64)
+  return ux * vy - uy * vx
+}
+
+func turn(a: Point, b: Point, c: Point) -> Turn {
+  let d = cross(a, b, c)
+  return if d > 0 { Left } elif d < 0 { Right } else { Straight }
+}
+
+func collinear(a: Point, b: Point, c: Point) -> bool => cross(a, b, c) == 0
+
+// Whether p lies on the closed segment ab: on its line, and inside the box
+// the segment spans.
+func on_segment(p: Point, a: Point, b: Point) -> bool {
+  return false when !collinear(a, b, p)
+  return p.x >= min(a.x, b.x) && p.x <= max(a.x, b.x) && p.y >= min(a.y, b.y) && p.y <= max(a.y, b.y)
+}
+
+// The sign as a number, handy for comparing the sides of two points.
+func side(a: Point, b: Point, c: Point) -> i32 {
+  let t = turn(a, b, c)
+  return if let Left = t { 1 } elif let Right = t { -1 } elif let Straight = t { 0 }
+}
+
+// Whether c and d are strictly on opposite sides of the line through a and b.
+func separates(a: Point, b: Point, c: Point, d: Point) -> bool => side(a, b, c) * side(a, b, d) < 0
+
+test "turns" {
+  let (o, e, n) = (Point(0, 0), Point(1, 0), Point(0, 1))
+  assert cross(o, e, n) == 1
+  assert cross(o, n, e) == -1
+  assert side(o, e, n) == 1
+  assert side(o, n, e) == -1
+  assert side(o, e, Point(5, 0)) == 0
+  assert side(o, e, Point(-5, 0)) == 0      // behind a is still on the line
+}
+
+test "twice the area" {
+  assert cross(Point(0, 0), Point(4, 0), Point(0, 3)) == 12
+  assert cross(Point(2, 2), Point(2, 2), Point(7, -3)) == 0    // a point twice is flat
+}
+
+test "exact where floats would round" {
+  // Each product is near 2^60, past the 53 bits of an f64, and they differ
+  // by one.
+  let big = 1 << 30
+  let (a, b, c) = (Point(0, 0), Point(big, big - 1), Point(big - 1, big - 2))
+  assert cross(a, b, c) == -1
+  assert !collinear(a, b, c)
+  assert side(a, b, c) == -1
+  assert cross(Point(-big, 0), Point(big - 1, 0), Point(0, big - 1)) == (2 * (big as i64) - 1) * (big - 1)
+}
+
+test "on a segment" {
+  let (a, b) = (Point(0, 0), Point(6, 3))
+  assert on_segment(Point(2, 1), a, b)
+  assert on_segment(a, a, b) && on_segment(b, a, b)
+  assert !on_segment(Point(8, 4), a, b)      // on the line, past the end
+  assert !on_segment(Point(2, 2), a, b)
+  assert on_segment(Point(3, 3), Point(3, 3), Point(3, 3))
+}
+
+test "separation" {
+  let (a, b) = (Point(0, 0), Point(10, 0))
+  assert separates(a, b, Point(3, 2), Point(5, -1))
+  assert !separates(a, b, Point(3, 2), Point(5, 1))
+  assert !separates(a, b, Point(3, 0), Point(5, -1))    // one on the line
+}

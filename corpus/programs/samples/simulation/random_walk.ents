@@ -1,0 +1,146 @@
+// Random walks, the simplest model of diffusion, checked against the answers
+// known for them.
+//
+// Gambler's ruin: a gambler with `start` coins bets one coin at a time on a
+// fair coin until broke or holding `goal`. They reach the goal with
+// probability start / goal, after start * (goal - start) bets on average.
+//
+// A walker on a square grid steps north, south, east or west at random. Its
+// squared distance from the start grows, on average, by exactly one each
+// step: the mark of diffusion, where distance grows as the square root of
+// time, not in proportion to it.
+
+type Pos = (x: i32, y: i32)
+
+data moves: *[4]Pos = [Pos(1, 0), Pos(-1, 0), Pos(0, 1), Pos(0, -1)]
+
+global seed: u32 = 1
+
+func reseed(s: u32) {
+  seed = if s == 0 { 1 } else { s }
+}
+
+func random() -> u32 {
+  seed ^= seed << 13
+  seed ^= seed >> 17
+  seed ^= seed << 5
+  return seed
+}
+
+// One game: whether the gambler reached the goal, and how many bets it took.
+func gamble(start: u32, goal: u32) -> (won: bool, bets: u32) {
+  assert start <= goal
+  let coins = start
+  bets = 0
+  while coins > 0 && coins < goal {
+    // the top bit of the generator, the best of a xorshift's bits
+    if random() >> 31 == 1 { coins += 1 } else { coins -= 1 }
+    bets += 1
+  }
+  won = coins == goal
+}
+
+// The share of `games` games won, and the mean number of bets.
+func ruin(start: u32, goal: u32, games: u32) -> (wins: f64, mean_bets: f64) {
+  let won: u32 = 0
+  let bets: u64 = 0
+  for _ in games {
+    let g = gamble(start, goal)
+    if g.won { won += 1 }
+    bets += g.bets
+  }
+  wins = won to f64 / games to f64
+  mean_bets = bets to f64 / games to f64
+}
+
+func step(p: Pos) -> Pos {
+  let m = moves[random() >> 30]
+  return Pos(p.x + m.x, p.y + m.y)
+}
+
+func distance2(p: Pos) -> u32 => (p.x * p.x + p.y * p.y) as u32
+
+// Walks every walker `steps` steps from where it is.
+func walk(walkers: []mut Pos, steps: u32) {
+  for &w in walkers {
+    let p = w.*
+    for _ in steps {
+      p = step(p)
+    }
+    w.* = p
+  }
+}
+
+// The mean squared distance of the walkers from the origin.
+func spread(walkers: []Pos) -> f64 {
+  let total: u64 = 0
+  for w in walkers {
+    total += distance2(w)
+  }
+  return total to f64 / walkers.len to f64
+}
+
+func near(a: f64, b: f64, tolerance: f64) -> bool => abs(a - b) <= tolerance
+
+test "random walk" {
+  data walkers = mut [Pos(0, 0); 2000]
+
+  test "a game that starts at either end is already over" {
+    reseed(1)
+    let broke = gamble(0, 10)
+    assert !broke.won && broke.bets == 0
+    let rich = gamble(10, 10)
+    assert rich.won && rich.bets == 0
+  }
+
+  test "one coin from the goal of two takes one bet" {
+    reseed(2)
+    for _ in 100 {
+      assert gamble(1, 2).bets == 1
+    }
+  }
+
+  test "the chance of winning is start over goal" {
+    reseed(3)
+    let (wins:) = ruin(3, 10, 20000)
+    assert near(wins, 0.3, 0.015)
+    reseed(4)
+    let even = ruin(5, 10, 20000)
+    assert near(even.wins, 0.5, 0.015)
+  }
+
+  test "a game lasts start times what is left to win" {
+    reseed(5)
+    let (mean_bets:) = ruin(3, 10, 20000)
+    assert near(mean_bets, 21.0, 0.6)
+  }
+
+  test "the four moves are equally likely" {
+    reseed(6)
+    let p = Pos(0, 0)
+    for _ in 40000 {
+      p = step(p)
+    }
+    // the mean of 40000 steps, each 1 long, drifts about sqrt(40000) = 200
+    assert abs(p.x) < 800 && abs(p.y) < 800
+  }
+
+  test "a walker's squared distance grows by one a step" {
+    reseed(7)
+    walkers[..] = Pos(0, 0)
+    walk(walkers, 25)
+    assert near(spread(walkers), 25.0, 2.0)
+    walk(walkers, 75)
+    assert near(spread(walkers), 100.0, 7.0)
+  }
+
+  test "each step changes the distance's parity" {
+    reseed(8)
+    walkers[..] = Pos(0, 0)
+    walk(walkers, 7)
+    for w in walkers {
+      assert (abs(w.x) + abs(w.y)) % 2 == 1
+      assert abs(w.x) + abs(w.y) <= 7
+    }
+  }
+}

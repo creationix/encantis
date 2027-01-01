@@ -1,0 +1,260 @@
+// Ascii85 (btoa), the base-85 encoding of Adobe's PostScript and PDF: four
+// bytes, read as a big-endian u32, become five digits of 85, each written as
+// the character '!' + digit, so that the alphabet runs from '!' to 'u' and
+// never meets a quote or a space. Five characters carry four bytes where
+// base64's four carry three, and all of them are printable.
+//
+//   "Man "   ->  9jqo^          0x4d616e20 ->  24, 73, 80, 78, 61 ->  '9' 'j' 'q' 'o' '^'
+//   "Man"    ->  9jqo           the last 1 to 3 bytes are one character more than bytes
+//   00 00 00 00  ->  z          a zero group has a character of its own
+//
+// The decoder takes whitespace as nothing, a '~>' as the end (as in PDF's
+// <~...~> delimiters, whose start it takes too), and is strict otherwise: a
+// character outside the alphabet, a 'z' inside another group, a group too
+// large for four bytes, or a single character left over are all refused, at
+// the place where they are.
+
+def base = 85
+def top = 52200625                      // 85 to the fourth, the first digit's weight
+
+// The four bytes at the start of src as a big-endian number, with zeros for
+// the ones missing: the padding of a last short group.
+func load_be(src: []u8) -> (word: u32) {
+  word = 0
+  for b in src {
+    word = word << 8 | b
+  }
+}
+
+// word's five digits of 85, the first one first, into out, which has room
+// for all five.
+func put_group(word: u32, out: []mut u8) {
+  let div: u32 = top
+  for k in out.len {
+    out[k] = '!' + ((word / div) % base) as u8
+    div /= base
+  }
+}
+
+// The four bytes of word, big-endian, into out, which has room for all four.
+func put_word(word: u32, out: []mut u8) {
+  for k in out.len {
+    out[k] = (word >> (8 * (3 - k))) to u8
+  }
+}
+
+// input as Ascii85: the characters written, or none when out has no room.
+func encode(input: []u8, out: []mut u8) -> ?[]mut u8 {
+  let src = input
+  let rest = out
+  while src.len >= 4 {
+    let word = load_be(src[..4])
+    if word == 0 {
+      return none when rest.len == 0
+      rest[0] = 'z'
+      rest = rest[1..]
+    } else {
+      return none when rest.len < 5
+      put_group(word, rest[..5])
+      rest = rest[5..]
+    }
+    src = src[4..]
+  }
+  if src.len > 0 {
+    // Padded with zeros to four bytes, the group gives src.len + 1 characters
+    return none when rest.len < 5
+    let word = load_be(src) << (8 * (4 - src.len))
+    put_group(word, rest[..5])
+    rest = rest[src.len + 1..]          // fewer than five: src.len is below 4
+  }
+  return out[..out.len - rest.len]
+}
+
+enum Status {
+  Whole
+  NoRoom                               // out filled before input was done
+  Bad(at: u32)                         // the character that is not Ascii85
+}
+
+// The bytes of the Ascii85 characters in input: the bytes written, and how
+// it ended.
+func decode(input: []u8, out: []mut u8) -> (written: u32, status: Status) {
+  // The opening delimiter, when there is one
+  let src = if input.len >= 2 && input[0] == '<' && input[1] == '~' { input[2..] } else { input }
+  let base_at = input.len - src.len    // where src starts in input
+  let rest = out
+  let acc: u64 = 0                     // the digits of the group so far
+  let count: u32 = 0                   // and how many of them
+  for i, c in src {
+    continue when c == ' ' || c == '\t' || c == '\n' || c == '\r'
+    let at = base_at + i
+    if c == '~' {
+      // The end of the data, '>' after it: the group being read is the last
+      let after = src[i + 1] ?? 0
+      return (out.len - rest.len, Bad(at)) when after != '>'
+      return (out.len - rest.len, Bad(at)) when count == 1
+      break
+    }
+    if c == 'z' {
+      return (out.len - rest.len, Bad(at)) when count != 0     // a group of its own
+      return (out.len - rest.len, NoRoom) when rest.len < 4
+      rest[..4] = 0
+      rest = rest[4..]
+      continue
+    }
+    return (out.len - rest.len, Bad(at)) when c < '!' || c > 'u'
+    acc = acc * base + ((c - '!') as u64)
+    count += 1
+    if count == 5 {
+      return (out.len - rest.len, Bad(at)) when acc > 0xffffffff
+      return (out.len - rest.len, NoRoom) when rest.len < 4
+      put_word(acc to u32, rest[..4])
+      rest = rest[4..]
+      acc = 0
+      count = 0
+    }
+  }
+  // The input ended: a short group is padded with the largest digit, and
+  // gives one byte fewer than its characters; one character alone is nothing
+  return (out.len - rest.len, Bad(input.len - 1)) when count == 1
+  if count > 0 {
+    // A short group is padded with the largest digit, and gives one byte
+    // fewer than the characters it had
+    let have = count
+    while count < 5 {
+      acc = acc * base + base - 1      // as u64 arithmetic: base - 1 is the digit 'u'
+      count += 1
+    }
+    return (out.len - rest.len, NoRoom) when rest.len < have - 1
+    put_word(acc to u32, rest[..have - 1])
+    rest = rest[have - 1..]
+  }
+  return (out.len - rest.len, Whole)
+}
+
+test "the characters of the alphabet" {
+  assert '!' + 0 == '!' && '!' + 84 == 'u'
+  assert top == 85 * 85 * 85 * 85
+  assert top * base == 4437053125:u64 && top * base > 0xffffffff:u64   // five digits reach past four bytes
+}
+
+test "Ascii85" {
+  data buf = mut [0:u8; 4096]
+  data back = mut [0:u8; 4096]
+
+  // Whether a and b hold the same bytes
+  func eq(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  func is_whole(s: Status) -> bool => if let Whole = s { true } else { false }
+  func is_bad(s: Status, at: u32) -> bool => if let Bad(x) = s { x == at } else { false }
+  func is_no_room(s: Status) -> bool => if let NoRoom = s { true } else { false }
+
+  // Whether input encodes to code, and code decodes to input
+  func round_trips(input: []u8, code: []u8) -> bool {
+    let packed = encode(input, buf) ?? []
+    let (n, s) = decode(code, back)
+    return eq(packed, code) && is_whole(s) && n == input.len && eq(back[..n] ?? [], input)
+  }
+
+  test "the known vectors" {
+    assert round_trips("", "")
+    assert round_trips("M", "9`")
+    assert round_trips("Ma", "9jn")
+    assert round_trips("Man", "9jqo")
+    assert round_trips("Man ", "9jqo^")
+    assert round_trips("Man is d", "9jqo^BlbD-")
+  }
+
+  test "a zero group is a z" {
+    assert round_trips(x"00000000", "z")
+    assert round_trips(x"00000000 00000000", "zz")
+    assert round_trips(x"00000000 4d616e20", "z9jqo^")
+    assert round_trips(x"00000000 00000000 0000", "zz!!!")
+    // A short zero group is not: it has no z, and its characters are !s
+    assert round_trips(x"00", "!!")
+    assert round_trips(x"000000", "!!!!")
+    assert round_trips(x"00000000 00", "z!!")
+  }
+
+  // Whether input packs and comes back, whatever its characters
+  func both_ways(input: []u8) -> bool {
+    let packed = encode(input, buf) ?? []
+    let (n, s) = decode(packed, back)
+    return is_whole(s) && n == input.len && eq(back[..n] ?? [], input)
+  }
+
+  test "the largest and smallest groups" {
+    assert round_trips(x"ffffffff", "s8W-!")
+    assert round_trips(x"00000001", "!!!!\"")
+    assert round_trips(x"ffffffff ffffffff", "s8W-!s8W-!")
+    assert both_ways(x"ffffff") && both_ways(x"ffff") && both_ways(x"ff")
+    assert both_ways(x"01") && both_ways(x"0100") && both_ways(x"010000")
+  }
+
+  test "every length round trips, random or zero" {
+    data sample = mut [0:u8; 64]
+    for len in 65 {
+      let part = sample[..len] ?? []
+      for i in part.len {
+        part[i] = (i * 37 + len * 11 + 7) as u8
+      }
+      assert both_ways(part)
+      for i in part.len {
+        part[i] = 0
+      }
+      assert both_ways(part)
+    }
+  }
+
+  test "whitespace is nothing, and ~> ends the data" {
+    let (n, s) = decode("9j qo^", back)
+    assert is_whole(s) && n == 4 && eq(back[..n] ?? [], "Man ")
+    let (m, t) = decode("<~9jqo^~>", back)
+    assert is_whole(t) && m == 4
+    let (k, u) = decode("9jqo^~> whatever follows", back)
+    assert is_whole(u) && k == 4
+    let (j, v) = decode("9jqo^~>\n\t 9jqo^", back)
+    assert is_whole(v) && j == 4
+    let (h, w) = decode("~>", back)
+    assert is_whole(w) && h == 0
+    let (g, x) = decode(" \t\n\r", back)
+    assert is_whole(x) && g == 0
+    let (f, y) = decode("<~", back)
+    assert is_whole(y) && f == 0
+    // A short group before the end
+    let (d, z) = decode("9jqo^9jq~>", back)
+    assert is_whole(z) && d == 6
+  }
+
+  test "what is not Ascii85 is refused at its place" {
+    assert is_bad(decode("9jqo^9", back).1, 5)               // one character over at the end
+    assert is_bad(decode("9jqo^~", back).1, 5)               // the end without its >
+    assert is_bad(decode("9~>", back).1, 1)                  // one character, then the end
+    assert is_bad(decode("9jqoz", back).1, 4)                // a z inside a group
+    assert is_bad(decode("9jqo^v", back).1, 5)               // past 'u'
+    assert is_bad(decode("é", back).1, 0)                    // a byte past ASCII
+    assert is_bad(decode("9jqo^\x1f", back).1, 5)            // below '!'
+    assert is_bad(decode("s8W-\"", back).1, 4)               // one past what four bytes hold
+    // The place is counted from the start, the delimiter included
+    assert is_bad(decode("<~9jqo^9", back).1, 7)
+  }
+
+  test "an output too short" {
+    assert encode("Man ", buf[..4] ?? []) == none
+    assert (encode("Man ", buf[..5] ?? []) ?? []).len == 5
+    assert encode("M", buf[..1] ?? []) == none
+    assert encode(x"00000000", buf[..0] ?? []) == none
+    let (n, s) = decode("9jqo^9jqo^", back[..7] ?? [])
+    assert is_no_room(s) && n == 4
+    let (m, t) = decode("9jqo", back[..2] ?? [])
+    assert is_no_room(t) && m == 0                  // three bytes wanted, two there
+    let (k, u) = decode("z", back[..3] ?? [])
+    assert is_no_room(u) && k == 0
+  }
+}

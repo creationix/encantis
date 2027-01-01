@@ -1,0 +1,197 @@
+// A printf-style formatter. The format string is a little program: its
+// bytes are copied to the output, and each directive takes the next argument
+// and writes it.
+//
+//   %d  a signed integer      %u  an unsigned one     %x %X  hex
+//   %s  a string              %c  one byte            %%     a '%'
+//
+// Between the % and the letter may come flags and a width: `-` pads on the
+// right instead of the left, `0` pads a number with zeros after its sign,
+// and the width is the least number of bytes it takes: "%-6s|%05d" of "ab"
+// and -42 is "ab    |-0042".
+//
+// The arguments are enum values, so a directive can check that it got the
+// kind it wants: %d of a string is an error, not a misread of its bytes.
+
+enum Arg {
+  Int(i64)
+  Uint(u64)
+  Str([]u8)
+  Char(u8)
+}
+
+enum Formatted {
+  Written(len: u32)
+  BadDirective(at: u32)
+  MissingArg(at: u32)
+  WrongArg(at: u32)
+  ExtraArgs(count: u32)
+  Overflow
+}
+
+type Spec = (left: bool, zeros: bool, width: u32)
+
+// Room for the digits of any u64 in any base from 10 up.
+data scratch = mut [0:u8; 20]
+
+// The digits of v in base `base`, written to the end of scratch: the slice
+// of it they fill. Valid until the next call.
+func digits(v: u64, base: u64, upper: bool) -> []u8 {
+  let i: u32 = scratch.len
+  loop {
+    let d = (v % base) to u8
+    i -= 1
+    if let slot = &scratch[i] {
+      slot.* = if d < 10 { '0' + d } elif upper { 'A' + d - 10 } else { 'a' + d - 10 }
+    }
+    v /= base
+    break when v == 0 || i == 0
+  }
+  return scratch[i..] ?? []
+}
+
+// Formats `args` by `fmt` into out.
+export func format(out: []mut u8, fmt: []u8, args: []Arg) -> Formatted {
+  let n: u32 = 0
+  let full = false
+  func put(c: u8) {
+    if let slot = &out[n] { slot.* = c } else { full = true }
+    n += 1
+  }
+  func pad(count: u32, c: u8) {
+    for _ in count { put(c) }
+  }
+
+  // A number: an optional sign, then its digits, padded to the width.
+  func number(spec: Spec, negative: bool, body: []u8) {
+    let len = body.len + if negative { 1 } else { 0 }
+    let fill = if spec.width > len { spec.width - len } else { 0 }
+    if !spec.left && !spec.zeros { pad(fill, ' ') }
+    if negative { put('-') }
+    if !spec.left && spec.zeros { pad(fill, '0') }
+    for c in body { put(c) }
+    if spec.left { pad(fill, ' ') }
+  }
+
+  func text(spec: Spec, body: []u8) {
+    let fill = if spec.width > body.len { spec.width - body.len } else { 0 }
+    if !spec.left { pad(fill, ' ') }
+    for c in body { put(c) }
+    if spec.left { pad(fill, ' ') }
+  }
+
+  let next_arg: u32 = 0
+  let i: u32 = 0
+  while let c = fmt[i] {
+    let start = i
+    i += 1
+    if c != '%' {
+      put(c)
+      continue
+    }
+    let spec = Spec(false, false, 0)
+    while let f = fmt[i] {
+      if f == '-' { spec.left = true }
+      elif f == '0' { spec.zeros = true }
+      else { break }
+      i += 1
+    }
+    while let d = fmt[i] {
+      break when d < '0' || d > '9'
+      spec.width = spec.width * 10 + (d - '0')
+      return BadDirective(start) when spec.width > 1000
+      i += 1
+    }
+    let kind = fmt[i] ?? 0
+    i += 1
+    if kind == '%' {
+      put('%')
+      continue
+    }
+    return BadDirective(start) when kind != 'd' && kind != 'u' && kind != 'x' && kind != 'X' && kind != 's' && kind != 'c'
+    let arg: Arg
+    if let a = args[next_arg] { arg = a } else { return MissingArg(start) }
+    next_arg += 1
+
+    if kind == 'd' {
+      if let Int(v) = arg {
+        // The magnitude as a u64, so the most negative i64 has one too.
+        let magnitude: u64 = if v < 0 { 0 - v as u64 } else { v as u64 }
+        number(spec, v < 0, digits(magnitude, 10, false))
+      } else { return WrongArg(start) }
+    } elif kind == 'u' || kind == 'x' || kind == 'X' {
+      let v: u64
+      if let Uint(u) = arg { v = u }
+      elif let Int(s) = arg {
+        // An Int that is not negative is a fine unsigned number.
+        return WrongArg(start) when s < 0
+        v = s as u64
+      } else { return WrongArg(start) }
+      let base: u64 = if kind == 'u' { 10 } else { 16 }
+      number(spec, false, digits(v, base, kind == 'X'))
+    } elif kind == 's' {
+      if let Str(s) = arg { text(spec, s) } else { return WrongArg(start) }
+    } else {
+      if let Char(ch) = arg { text(spec, &[ch]) } else { return WrongArg(start) }
+    }
+  }
+  return ExtraArgs(args.len - next_arg) when next_arg < args.len
+  return Overflow when full
+  return Written(n)
+}
+
+test "format" {
+  data out = mut [0:u8; 128]
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a { return false when c != (b[i] ?? 0) }
+    return true
+  }
+  func gives(fmt: []u8, args: []Arg, want: []u8) -> bool =>
+    if let Written(n) = format(out, fmt, args) { same(out[..n] ?? "", want) } else { false }
+
+  test "plain text and %%" {
+    assert gives("hello", &[], "hello")
+    assert gives("100%%", &[], "100%")
+    assert gives("", &[], "")
+  }
+
+  test "integers" {
+    assert gives("%d", &[Int(0)], "0")
+    assert gives("%d + %d = %d", &[Int(2), Int(-5), Int(-3)], "2 + -5 = -3")
+    assert gives("%d", &[Int(-9223372036854775807 - 1)], "-9223372036854775808")
+    assert gives("%u", &[Uint(18446744073709551615)], "18446744073709551615")
+    assert gives("%x %X", &[Uint(0xbeef), Int(48879)], "beef BEEF")
+    assert gives("%u", &[Int(7)], "7")
+  }
+
+  test "strings and bytes" {
+    assert gives("<%s>", &[Str("abc")], "<abc>")
+    assert gives("%c%c", &[Char('o'), Char('k')], "ok")
+    assert gives("%s", &[Str("")], "")
+  }
+
+  test "widths and flags" {
+    assert gives("[%5d]", &[Int(42)], "[   42]")
+    assert gives("[%-5d]", &[Int(42)], "[42   ]")
+    assert gives("[%05d]", &[Int(-42)], "[-0042]")
+    assert gives("[%08x]", &[Uint(0xff)], "[000000ff]")
+    assert gives("%-6s|%05d", &[Str("ab"), Int(-42)], "ab    |-0042")
+    assert gives("[%3s]", &[Str("toolong")], "[toolong]")
+    assert gives("[%3c]", &[Char('x')], "[  x]")
+    assert gives("[%2d]", &[Int(-123)], "[-123]")
+  }
+
+  test "mistakes are reported, not guessed at" {
+    assert if let BadDirective(at) = format(out, "ab%q", &[]) { at == 2 } else { false }
+    assert if let BadDirective(at) = format(out, "trailing %", &[]) { at == 9 } else { false }
+    assert if let MissingArg(at) = format(out, "%d and %d", &[Int(1)]) { at == 7 } else { false }
+    assert if let WrongArg(at) = format(out, "%d", &[Str("1")]) { at == 0 } else { false }
+    assert if let WrongArg(at) = format(out, "%u", &[Int(-1)]) { at == 0 } else { false }
+    assert if let WrongArg(at) = format(out, "%s", &[Char('c')]) { at == 0 } else { false }
+    assert if let ExtraArgs(count) = format(out, "%d", &[Int(1), Int(2), Int(3)]) { count == 2 } else { false }
+    data small = mut [0:u8; 3]
+    assert if let Overflow = format(small, "%5d", &[Int(1)]) { true } else { false }
+  }
+}

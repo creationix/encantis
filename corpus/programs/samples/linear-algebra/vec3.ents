@@ -1,0 +1,184 @@
+// Three-dimensional vectors of f64, and the constructions built from them:
+// the cross and triple products, the angle-free tests a geometry kernel uses,
+// and an orthonormal basis around a direction, which a camera or a shading
+// frame needs. A Vec3 is three f64s in registers.
+
+type Vec3 = (x: f64, y: f64, z: f64)
+
+// Three vectors at right angles to each other, each of length 1.
+type Basis = (u: Vec3, v: Vec3, w: Vec3)
+
+func add(a: Vec3, b: Vec3) -> Vec3 => Vec3(a.x + b.x, a.y + b.y, a.z + b.z)
+func sub(a: Vec3, b: Vec3) -> Vec3 => Vec3(a.x - b.x, a.y - b.y, a.z - b.z)
+func scale(v: Vec3, k: f64) -> Vec3 => Vec3(v.x * k, v.y * k, v.z * k)
+func dot(a: Vec3, b: Vec3) -> f64 => a.x * b.x + a.y * b.y + a.z * b.z
+
+func cross(a: Vec3, b: Vec3) -> Vec3 => Vec3(
+  a.y * b.z - a.z * b.y,
+  a.z * b.x - a.x * b.z,
+  a.x * b.y - a.y * b.x
+)
+
+// a · (b × c): the signed volume of the box the three vectors span, which is
+// zero when they lie in one plane.
+func triple(a: Vec3, b: Vec3, c: Vec3) -> f64 => a.dot(b.cross(c))
+
+func length(v: Vec3) -> f64 => v.dot(v).sqrt()
+
+enum Direction {
+  // The zero vector, or one too short to point anywhere reliably.
+  Degenerate
+  Unit(v: Vec3)
+}
+
+// v at length 1. A vector shorter than shortest has no direction worth
+// trusting, and the caller has to say what it does then.
+func direction(v: Vec3, shortest: f64) -> Direction {
+  let n = v.length()
+  return Degenerate when n < shortest
+  return Unit(v.scale(1.0 / n))
+}
+
+// The normal of the triangle a, b, c, facing the side from which the corners
+// run counterclockwise. Its length is twice the triangle's area.
+func normal(a: Vec3, b: Vec3, c: Vec3) -> Vec3 => b.sub(a).cross(c.sub(a))
+
+func triangle_area(a: Vec3, b: Vec3, c: Vec3) -> f64 => normal(a, b, c).length() * 0.5
+
+// Whether the four points lie in one plane, within eps of volume.
+func coplanar(a: Vec3, b: Vec3, c: Vec3, d: Vec3, eps: f64) -> bool =>
+  abs(triple(b.sub(a), c.sub(a), d.sub(a))) <= eps
+
+// An orthonormal basis whose w is the unit vector n. The helper axis is the
+// one of x and y least parallel to n, so the cross product never vanishes.
+func basis(n: Vec3) -> Basis {
+  let helper = if abs(n.x) > 0.9 { Vec3(0.0, 1.0, 0.0) } else { Vec3(1.0, 0.0, 0.0) }
+  let u = helper.cross(n)
+  u = u.scale(1.0 / u.length())
+  return Basis(u, n.cross(u), n)
+}
+
+// Below this length a leftover vector counts as nothing left.
+def tiny = 1.0e-12
+
+enum Frame {
+  // One of the vectors lies in the span of the ones before it.
+  Dependent
+  Orthonormal(b: Basis)
+}
+
+// Turns three independent vectors into an orthonormal basis by Gram-Schmidt:
+// each loses its parts along the ones before it, and what is left is scaled
+// to length 1. The modified form subtracts one part at a time from what is
+// left, which loses less to rounding than subtracting both from the original.
+func orthonormalize(a: Vec3, b: Vec3, c: Vec3) -> Frame {
+  if let Unit(u) = direction(a, tiny) {
+    if let Unit(v) = direction(b.sub(u.scale(u.dot(b))), tiny) {
+      let c1 = c.sub(u.scale(u.dot(c)))
+      c1 = c1.sub(v.scale(v.dot(c1)))
+      if let Unit(w) = direction(c1, tiny) {
+        return Orthonormal(Basis(u, v, w))
+      }
+    }
+  }
+  return Dependent
+}
+
+func close(a: f64, b: f64) -> bool => abs(a - b) < 1.0e-12
+
+func same(a: Vec3, b: Vec3) -> bool => close(a.x, b.x) && close(a.y, b.y) && close(a.z, b.z)
+
+// Each axis has length 1 and is at right angles to the others.
+func orthonormal(b: Basis) -> bool =>
+  close(b.u.dot(b.u), 1.0) && close(b.v.dot(b.v), 1.0) && close(b.w.dot(b.w), 1.0) &&
+  close(b.u.dot(b.v), 0.0) && close(b.v.dot(b.w), 0.0) && close(b.u.dot(b.w), 0.0)
+
+test "the cross product of the axes" {
+  let x = Vec3(1.0, 0.0, 0.0)
+  let y = Vec3(0.0, 1.0, 0.0)
+  let z = Vec3(0.0, 0.0, 1.0)
+  assert same(x.cross(y), z)
+  assert same(y.cross(z), x)
+  assert same(z.cross(x), y)
+  assert same(y.cross(x), z.scale(-1.0))
+  assert same(x.cross(x), Vec3(0.0, 0.0, 0.0))
+}
+
+test "a cross product is at right angles to both" {
+  let a = Vec3(1.0, 2.0, 3.0)
+  let b = Vec3(-4.0, 0.5, 2.0)
+  let c = a.cross(b)
+  assert close(c.dot(a), 0.0)
+  assert close(c.dot(b), 0.0)
+}
+
+test "the triple product is a volume" {
+  let x = Vec3(2.0, 0.0, 0.0)
+  let y = Vec3(0.0, 3.0, 0.0)
+  let z = Vec3(0.0, 0.0, 4.0)
+  assert triple(x, y, z) == 24.0
+  assert triple(y, x, z) == -24.0
+  assert triple(x, y, x.add(y)) == 0.0
+}
+
+test "direction refuses the zero vector" {
+  if let Unit(v) = direction(Vec3(0.0, 3.0, 4.0), 1.0e-12) {
+    assert same(v, Vec3(0.0, 0.6, 0.8))
+  } else {
+    assert false
+  }
+  if let Unit(v) = direction(Vec3(0.0, 0.0, 0.0), 1.0e-12) {
+    assert false
+  }
+  if let Unit(v) = direction(Vec3(1.0e-13, 0.0, 0.0), 1.0e-12) {
+    assert false
+  }
+}
+
+test "a triangle's normal and area" {
+  let a = Vec3(0.0, 0.0, 0.0)
+  let b = Vec3(4.0, 0.0, 0.0)
+  let c = Vec3(0.0, 3.0, 0.0)
+  let n = normal(a, b, c)
+  assert n.x == 0.0 && n.y == 0.0 && n.z == 12.0
+  assert triangle_area(a, b, c) == 6.0
+  assert normal(a, c, b).z == -12.0
+  assert triangle_area(a, b, b) == 0.0
+}
+
+test "coplanar points" {
+  let a = Vec3(0.0, 0.0, 1.0)
+  let b = Vec3(1.0, 0.0, 1.0)
+  let c = Vec3(0.0, 1.0, 1.0)
+  assert coplanar(a, b, c, Vec3(5.0, -7.0, 1.0), 1.0e-12)
+  assert !coplanar(a, b, c, Vec3(5.0, -7.0, 1.5), 1.0e-12)
+}
+
+test "a basis around any direction" {
+  assert orthonormal(basis(Vec3(0.0, 0.0, 1.0)))
+  assert orthonormal(basis(Vec3(1.0, 0.0, 0.0)))
+  let s = 1.0 / 3.0.sqrt()
+  let b = basis(Vec3(s, s, s))
+  assert orthonormal(b)
+  assert same(b.w, Vec3(s, s, s))
+  // Right-handed: u × v is w.
+  assert same(b.u.cross(b.v), b.w)
+}
+
+test "Gram-Schmidt" {
+  if let Orthonormal(b) = orthonormalize(Vec3(1.0, 1.0, 0.0), Vec3(1.0, 0.0, 1.0), Vec3(0.0, 1.0, 1.0)) {
+    assert orthonormal(b)
+    let h = 0.5.sqrt()
+    assert same(b.u, Vec3(h, h, 0.0))
+  } else {
+    assert false
+  }
+  // The third is the sum of the first two: it adds no direction of its own.
+  if let Orthonormal(b) = orthonormalize(Vec3(1.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0), Vec3(1.0, 1.0, 0.0)) {
+    assert false
+  }
+  // The second is twice the first.
+  if let Orthonormal(b) = orthonormalize(Vec3(1.0, 2.0, 3.0), Vec3(2.0, 4.0, 6.0), Vec3(0.0, 0.0, 1.0)) {
+    assert false
+  }
+}

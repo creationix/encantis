@@ -1,0 +1,183 @@
+// Sprites on a framebuffer: copying a small image onto the canvas at any
+// position, partly off it or not, mirrored or not, with its transparent
+// pixels left out. And the dirty rectangle, the one region that changed
+// this frame, which is all a host needs to send to the screen.
+//
+// A sprite's size is known only when it runs, so it is a slice of pixels
+// and its width and height. The canvas's size is comptime. Clipping works on
+// rectangles first, so the copy loops never test a pixel's position: they
+// walk the part of the sprite that lands on the canvas, and nothing else.
+//
+// Pixels are 0xAARRGGBB, and alpha 0 is transparent: a colour key, not
+// blending, as a sprite engine for pixel art does it.
+
+type Sprite = (w: u32, h: u32, pixels: []u32)
+type Rect = (x: i32, y: i32, w: i32, h: i32)
+
+enum Overlap {
+  Area(r: Rect)
+  Disjoint
+}
+
+enum Flip {
+  Upright
+  Mirrored     // left to right
+  Upturned     // top to bottom
+  Rotated      // both: half a turn
+}
+
+export func intersect(a: Rect, b: Rect) -> Overlap {
+  let x0 = max(a.x, b.x)
+  let y0 = max(a.y, b.y)
+  let x1 = min(a.x + a.w, b.x + b.w)
+  let y1 = min(a.y + a.h, b.y + b.h)
+  return Disjoint when x1 <= x0 || y1 <= y0
+  return Area(Rect(x0, y0, x1 - x0, y1 - y0))
+}
+
+// The smallest rectangle holding both. An empty one (no width or height)
+// adds nothing, so a frame's dirty area can start empty.
+export func union(a: Rect, b: Rect) -> Rect {
+  return b when a.w <= 0 || a.h <= 0
+  return a when b.w <= 0 || b.h <= 0
+  let x0 = min(a.x, b.x)
+  let y0 = min(a.y, b.y)
+  return Rect(x0, y0, max(a.x + a.w, b.x + b.w) - x0, max(a.y + a.h, b.y + b.h) - y0)
+}
+
+// Draws s with its top left at (x, y), flipped as asked, and gives the area
+// of the canvas it covered, which may be nothing.
+export func blit(comptime w: u32, comptime h: u32, img: *mut [h][w]u32, s: Sprite, x: i32, y: i32, flip: Flip) -> Rect {
+  if let Area(r) = intersect(Rect(x, y, s.w as i32, s.h as i32), Rect(0, 0, w as i32, h as i32)) {
+    let mirrored = if let Mirrored = flip { true } elif let Rotated = flip { true } else { false }
+    let upturned = if let Upturned = flip { true } elif let Rotated = flip { true } else { false }
+    for j in r.h as u32 {
+      // Inside the clip every position is on the canvas; the comparisons
+      // say so to the compiler, and cost less than a check on each index.
+      let cy = r.y as u32 + j
+      continue when cy >= h
+      let row = &img[cy]
+      let sy = (r.y - y) as u32 + j
+      let from_row = if upturned { s.h - 1 - sy } else { sy }
+      for i in r.w as u32 {
+        let cx = r.x as u32 + i
+        continue when cx >= w
+        let sx = (r.x - x) as u32 + i
+        let from_col = if mirrored { s.w - 1 - sx } else { sx }
+        // a sprite whose slice is shorter than w · h has nothing past its end
+        let p = s.pixels[from_row * s.w + from_col] ?? 0
+        if p >> 24 != 0 { row[cx] = p }
+      }
+    }
+    return r
+  }
+  return Rect(0, 0, 0, 0)
+}
+
+test "sprites" {
+  data img = mut [[0:u32; 16]; 10]
+  // a 3 × 2 sprite: an arrow pointing right, its corners transparent
+  data arrow_pixels = [
+    0xff0000aa:u32, 0xff0000bb, 0x00000000,
+    0xff0000dd, 0xff0000ee, 0xff0000ff,
+  ]
+  func arrow() -> Sprite => Sprite(3, 2, arrow_pixels)
+
+  func clear() { img[..] = [0; 16] }
+  func count() -> (n: u32) {
+    n = 0
+    for &row in img {
+      for p in row {
+        if p != 0 { n += 1 }
+      }
+    }
+  }
+
+  test "rectangles" {
+    if let Area(r) = intersect(Rect(0, 0, 10, 10), Rect(5, 7, 10, 10)) {
+      assert r.x == 5 && r.y == 7 && r.w == 5 && r.h == 3
+    } else {
+      assert false
+    }
+    if let Disjoint = intersect(Rect(0, 0, 4, 4), Rect(4, 0, 4, 4)) {} else { assert false }
+    if let Disjoint = intersect(Rect(0, 0, 4, 4), Rect(1, 1, 0, 3)) {} else { assert false }
+    let u = union(Rect(1, 2, 3, 4), Rect(-1, 5, 2, 2))
+    assert u.x == -1 && u.y == 2 && u.w == 5 && u.h == 5
+    let e = union(Rect(0, 0, 0, 0), Rect(3, 3, 1, 1))
+    assert e.x == 3 && e.w == 1
+  }
+
+  test "a blit copies the opaque pixels and skips the transparent" {
+    clear()
+    let r = blit(img, arrow(), 4, 5, Upright)
+    assert r.x == 4 && r.y == 5 && r.w == 3 && r.h == 2
+    assert img[5][4] == 0xff0000aa && img[5][5] == 0xff0000bb && img[5][6] == 0
+    assert img[6][4] == 0xff0000dd && img[6][6] == 0xff0000ff
+    assert count() == 5
+  }
+
+  test "transparent pixels keep what was under them" {
+    clear()
+    img[5][6] = 0xff123456
+    blit(img, arrow(), 4, 5, Upright)
+    assert img[5][6] == 0xff123456
+  }
+
+  test "flips" {
+    clear()
+    blit(img, arrow(), 0, 0, Mirrored)
+    assert img[0][0] == 0 && img[0][1] == 0xff0000bb && img[0][2] == 0xff0000aa
+    assert img[1][0] == 0xff0000ff
+    clear()
+    blit(img, arrow(), 0, 0, Upturned)
+    assert img[0][0] == 0xff0000dd && img[1][0] == 0xff0000aa && img[1][2] == 0
+    clear()
+    blit(img, arrow(), 0, 0, Rotated)
+    assert img[0][0] == 0xff0000ff && img[1][0] == 0 && img[1][2] == 0xff0000aa
+  }
+
+  test "clipped at every edge" {
+    clear()
+    let left = blit(img, arrow(), -2, 3, Upright)
+    assert left.x == 0 && left.w == 1
+    assert img[3][0] == 0 && img[4][0] == 0xff0000ff     // only the last column shows
+    let bottom = blit(img, arrow(), 8, 9, Upright)
+    assert bottom.h == 1 && img[9][8] == 0xff0000aa
+    let corner = blit(img, arrow(), 15, -1, Mirrored)
+    assert corner.w == 1 && corner.h == 1 && img[0][15] == 0xff0000ff
+    assert count() == 4
+  }
+
+  test "a sprite wholly off the canvas draws nothing and dirties nothing" {
+    clear()
+    let a = blit(img, arrow(), -3, 0, Upright)
+    let b = blit(img, arrow(), 16, 0, Upright)
+    let c = blit(img, arrow(), 2, 100, Rotated)
+    assert count() == 0
+    let dirty = union(union(a, b), c)
+    assert dirty.w == 0 && dirty.h == 0
+  }
+
+  test "a frame's dirty area covers every blit" {
+    clear()
+    let dirty = Rect(0, 0, 0, 0)
+    dirty = union(dirty, blit(img, arrow(), 2, 2, Upright))
+    dirty = union(dirty, blit(img, arrow(), 9, 6, Mirrored))
+    dirty = union(dirty, blit(img, arrow(), 14, -1, Upright))
+    assert dirty.x == 2 && dirty.y == 0 && dirty.w == 14 && dirty.h == 8
+    for y, &row in img {
+      for x, p in row {
+        if p != 0 {
+          let (xi, yi) = (x as i32, y as i32)
+          assert xi >= dirty.x && xi < dirty.x + dirty.w && yi >= dirty.y && yi < dirty.y + dirty.h
+        }
+      }
+    }
+  }
+
+  test "a sprite whose pixels are short draws what it has" {
+    clear()
+    blit(img, Sprite(3, 2, arrow_pixels[0..4]), 0, 0, Upright)
+    assert img[0][0] == 0xff0000aa && img[1][0] == 0xff0000dd && img[1][1] == 0
+  }
+}

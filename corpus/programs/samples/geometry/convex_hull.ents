@@ -1,0 +1,169 @@
+// The convex hull of points on an integer grid, by Andrew's monotone chain.
+//
+// Sort the points by x, then by y. Walk them left to right, keeping a chain
+// that only turns left: each point pops the ones that would make the chain
+// turn right or go straight, then joins it. That is the lower hull. The same
+// walk right to left gives the upper hull, and together they are the hull,
+// counterclockwise, starting from the lowest-leftmost point. It takes
+// O(n log n) for the sort and O(n) for the walks, and with exact integer
+// turns it has no trouble with collinear or repeated points.
+
+type Point = (x: i32, y: i32)
+
+func cross(o: Point, a: Point, b: Point) -> i64 =>
+  (a.x - o.x) as i64 * (b.y - o.y) as i64 - (a.y - o.y) as i64 * (b.x - o.x) as i64
+
+func before(a: Point, b: Point) -> bool => a.x < b.x || (a.x == b.x && a.y < b.y)
+
+// Sorts the points in place. Shell sort: short, in place, and quick enough
+// for the few thousand points a hull usually sees.
+func sort_points(ps: []mut Point) {
+  let p = ps.ptr
+  let gap = ps.len / 2
+  while gap > 0 {
+    for k in ps.len - gap {
+      let i = k + gap
+      let x = p[i]
+      while i >= gap && before(x, p[i - gap]) {
+        p[i] = p[i - gap]
+        i -= gap
+      }
+      p[i] = x
+    }
+    gap /= 2
+  }
+}
+
+// Drops repeats from sorted points, moving the distinct ones to the front,
+// and returns how many there are.
+func dedup(ps: []mut Point) -> (n: u32) {
+  let p = ps.ptr
+  n = min(ps.len, 1)
+  for i in ps.len {
+    let q = p[i]
+    let last = p[n - 1]
+    if q.x != last.x || q.y != last.y {
+      p[n] = q
+      n += 1
+    }
+  }
+}
+
+// Sorts pts and writes their hull to hull, counterclockwise with no point
+// twice and none in the middle of an edge. Returns how many points it wrote.
+// hull needs room for one more point than pts has.
+func convex_hull(pts: []mut Point, hull: []mut Point) -> (count: u32) {
+  assert hull.len > pts.len
+  count = 0
+  sort_points(pts)
+  let n = dedup(pts)
+  return when n == 0
+
+  let h = hull.ptr
+  func add(p: Point, floor: u32) {
+    // Pop while the last two and p don't turn left, keeping the chain that
+    // is already done (floor points) in place.
+    while count > floor && cross(h[count - 2], h[count - 1], p) <= 0 {
+      count -= 1
+    }
+    h[count] = p
+    count += 1
+  }
+
+  let p = pts.ptr    // the n distinct points, sorted
+  for i in n { add(p[i], 1) }
+  let lower = count
+  for k in n - 1 { add(p[n - 2 - k], lower) }
+  // The walk ends where it began, at the first point, which is there twice
+  // unless the hull is that one point.
+  count = max(count - 1, 1)
+}
+
+// Whether the points are a convex polygon, counterclockwise, with every turn
+// a strict left turn.
+func is_convex(ps: []Point) -> bool {
+  let n = ps.len
+  return true when n < 3
+  for i, b in ps {
+    let a = ps[(i + n - 1) % n] ?? b
+    let c = ps[(i + 1) % n] ?? b
+    return false when cross(a, b, c) <= 0
+  }
+  return true
+}
+
+data work = mut [Point(0, 0); 32]
+data out = mut [Point(0, 0); 33]
+
+// Copies the points into work and returns the hull of them, a slice of out.
+func hull_of(ps: []Point) -> []Point {
+  let pts = work[..ps.len] ?? work[..0]
+  pts[..] = ps
+  let n = convex_hull(pts, out)
+  return out[..n] ?? out[..0]
+}
+
+func has(ps: []Point, p: Point) -> bool {
+  for q in ps {
+    return true when q.x == p.x && q.y == p.y
+  }
+  return false
+}
+
+test "a square with points inside" {
+  let h = hull_of(&[Point(1, 1), Point(0, 0), Point(2, 0), Point(1, 2), Point(2, 2), Point(0, 2), Point(1, 0)])
+  assert h.len == 4
+  let first = h[0] ?? Point(9, 9)
+  assert first.x == 0 && first.y == 0
+  let second = h[1] ?? Point(9, 9)
+  assert second.x == 2 && second.y == 0      // counterclockwise: right along the bottom
+  assert has(h, Point(2, 2)) && has(h, Point(0, 2))
+  assert !has(h, Point(1, 0))                 // in the middle of an edge
+  assert !has(h, Point(1, 1))
+  assert is_convex(h)
+}
+
+test "small and flat inputs" {
+  assert hull_of(&[]).len == 0
+  let one = hull_of(&[Point(5, -3)])
+  assert one.len == 1 && (one[0] ?? Point(0, 0)).x == 5
+  assert hull_of(&[Point(4, 4), Point(4, 4), Point(4, 4)]).len == 1
+  let line = hull_of(&[Point(0, 0), Point(3, 3), Point(1, 1), Point(2, 2)])
+  assert line.len == 2                        // the two ends
+  assert has(line, Point(0, 0)) && has(line, Point(3, 3))
+  assert hull_of(&[Point(0, 0), Point(0, 5)]).len == 2
+}
+
+test "a triangle in any order" {
+  let h = hull_of(&[Point(0, 4), Point(-3, -1), Point(3, -1)])
+  assert h.len == 3
+  assert is_convex(h)
+  let start = h[0] ?? Point(0, 0)
+  assert start.x == -3 && start.y == -1
+}
+
+test "points on a circle are all on the hull" {
+  let ring = &[
+    Point(5, 0), Point(4, 3), Point(3, 4), Point(0, 5), Point(-3, 4), Point(-4, 3),
+    Point(-5, 0), Point(-4, -3), Point(-3, -4), Point(0, -5), Point(3, -4), Point(4, -3),
+    Point(0, 0), Point(1, 2), Point(-2, 1),
+  ]
+  let h = hull_of(ring)
+  assert h.len == 12
+  assert is_convex(h)
+  assert !has(h, Point(0, 0))
+}
+
+test "a full grid has only its corners on the hull" {
+  data grid = mut [Point(0, 0); 25]
+  for i in 25 { grid[i] = Point((i % 5) as i32, (i / 5) as i32) }
+  let h = hull_of(grid)
+  assert h.len == 4
+  assert has(h, Point(0, 0)) && has(h, Point(4, 0)) && has(h, Point(4, 4)) && has(h, Point(0, 4))
+}
+
+test "is_convex sees a dent and the wrong direction" {
+  assert is_convex(&[Point(0, 0), Point(4, 0), Point(4, 4), Point(0, 4)])
+  assert !is_convex(&[Point(0, 0), Point(0, 4), Point(4, 4), Point(4, 0)])      // clockwise
+  assert !is_convex(&[Point(0, 0), Point(4, 0), Point(2, 1), Point(4, 4), Point(0, 4)])
+}

@@ -1,0 +1,147 @@
+// 2x2 matrices of f32, held in registers: four floats in, four floats out.
+// Enough for 2D linear maps (rotation, shear, scale), for solving a pair of
+// linear equations, and for the principal axes of a 2D point cloud, whose
+// covariance is a symmetric 2x2 matrix.
+
+type Vec2 = (x: f32, y: f32)
+
+// Row-major: the matrix [a b; c d].
+type Mat2 = (a: f32, b: f32, c: f32, d: f32)
+
+func identity() -> Mat2 => Mat2(1.0, 0.0, 0.0, 1.0)
+
+func mul(m: Mat2, n: Mat2) -> Mat2 => Mat2(
+  m.a * n.a + m.b * n.c,
+  m.a * n.b + m.b * n.d,
+  m.c * n.a + m.d * n.c,
+  m.c * n.b + m.d * n.d
+)
+
+func apply(m: Mat2, v: Vec2) -> Vec2 => Vec2(m.a * v.x + m.b * v.y, m.c * v.x + m.d * v.y)
+
+func transpose(m: Mat2) -> Mat2 => Mat2(m.a, m.c, m.b, m.d)
+
+func det(m: Mat2) -> f32 => m.a * m.d - m.b * m.c
+
+func trace(m: Mat2) -> f32 => m.a + m.d
+
+enum Inverse {
+  // The determinant is zero: the map flattens the plane onto a line.
+  Singular
+  Inverted(m: Mat2)
+}
+
+func inverse(m: Mat2) -> Inverse {
+  let k = det(m)
+  return Singular when k == 0.0
+  let r = 1.0 / k
+  return Inverted(Mat2(m.d * r, -m.b * r, -m.c * r, m.a * r))
+}
+
+enum Solution {
+  NoUnique
+  Point(p: Vec2)
+}
+
+// The v with m v = rhs, by Cramer's rule: each coordinate is the determinant
+// with that column replaced by rhs, over the determinant of m.
+func solve(m: Mat2, rhs: Vec2) -> Solution {
+  let k = det(m)
+  return NoUnique when k == 0.0
+  let x = (rhs.x * m.d - m.b * rhs.y) / k
+  let y = (m.a * rhs.y - rhs.x * m.c) / k
+  return Point(Vec2(x, y))
+}
+
+// The eigenvalues of a symmetric matrix [a b; b d], largest first. They are
+// real, and the square root's argument is a sum of squares, never negative.
+func symmetric_eigenvalues(a: f32, b: f32, d: f32) -> (hi: f32, lo: f32) {
+  let mean = (a + d) * 0.5
+  let half = (a - d) * 0.5
+  let r = (half * half + b * b).sqrt()
+  return (mean + r, mean - r)
+}
+
+func rotation(c: f32, s: f32) -> Mat2 => Mat2(c, -s, s, c)
+func shear_x(k: f32) -> Mat2 => Mat2(1.0, k, 0.0, 1.0)
+func scaling(sx: f32, sy: f32) -> Mat2 => Mat2(sx, 0.0, 0.0, sy)
+
+func near(m: Mat2, n: Mat2) -> bool =>
+  abs(m.a - n.a) < 1.0e-6 && abs(m.b - n.b) < 1.0e-6 && abs(m.c - n.c) < 1.0e-6 && abs(m.d - n.d) < 1.0e-6
+
+test "identity is neutral" {
+  let m = Mat2(1.0, 2.0, 3.0, 4.0)
+  assert near(m.mul(identity()), m)
+  assert near(identity().mul(m), m)
+  let v = identity().apply(Vec2(5.0, -6.0))
+  assert v.x == 5.0 && v.y == -6.0
+}
+
+test "products do not commute" {
+  let m = Mat2(1.0, 2.0, 3.0, 4.0)
+  let n = Mat2(0.0, 1.0, 1.0, 0.0)
+  assert near(m.mul(n), Mat2(2.0, 1.0, 4.0, 3.0))
+  assert near(n.mul(m), Mat2(3.0, 4.0, 1.0, 2.0))
+}
+
+test "the determinant of a product is the product of determinants" {
+  let m = Mat2(2.0, 1.0, 7.0, 4.0)
+  let n = Mat2(3.0, -1.0, 2.0, 5.0)
+  assert det(m) == 1.0
+  assert det(n) == 17.0
+  assert det(m.mul(n)) == 17.0
+  assert det(m.transpose()) == det(m)
+  assert trace(m) == 6.0
+}
+
+test "inverse undoes the map" {
+  let m = Mat2(4.0, 7.0, 2.0, 6.0)
+  if let Inverted(inv) = inverse(m) {
+    assert near(m.mul(inv), identity())
+    assert near(inv.mul(m), identity())
+  } else {
+    assert false
+  }
+  if let Inverted(inv) = inverse(Mat2(1.0, 2.0, 2.0, 4.0)) {
+    assert false
+  }
+}
+
+test "solve a pair of equations" {
+  // x + y = 10 and x - y = 2
+  if let Point(p) = solve(Mat2(1.0, 1.0, 1.0, -1.0), Vec2(10.0, 2.0)) {
+    assert p.x == 6.0 && p.y == 4.0
+  } else {
+    assert false
+  }
+  // Two parallel lines never meet.
+  if let Point(p) = solve(Mat2(1.0, 1.0, 2.0, 2.0), Vec2(1.0, 5.0)) {
+    assert false
+  }
+}
+
+test "rotations keep area, shears too, scalings multiply it" {
+  let h: f32 = 0.70710678
+  assert abs(det(rotation(h, h)) - 1.0) < 1.0e-6
+  assert det(shear_x(3.0)) == 1.0
+  assert det(scaling(2.0, 3.0)) == 6.0
+  // A quarter turn twice is a half turn.
+  let q = rotation(0.0, 1.0)
+  assert near(q.mul(q), scaling(-1.0, -1.0))
+  let v = q.apply(Vec2(1.0, 0.0))
+  assert v.x == 0.0 && v.y == 1.0
+  // A rotation's inverse is its transpose.
+  let r = rotation(0.6, 0.8)
+  assert near(r.mul(r.transpose()), identity())
+}
+
+test "eigenvalues of symmetric matrices" {
+  let (hi:, lo:) = symmetric_eigenvalues(2.0, 1.0, 2.0)
+  assert hi == 3.0 && lo == 1.0
+  let diag = symmetric_eigenvalues(5.0, 0.0, -2.0)
+  assert diag.hi == 5.0 && diag.lo == -2.0
+  // Their sum is the trace and their product the determinant.
+  let e = symmetric_eigenvalues(4.0, 2.0, 1.0)
+  assert abs(e.hi + e.lo - 5.0) < 1.0e-5
+  assert abs(e.hi * e.lo - 0.0) < 1.0e-5
+}

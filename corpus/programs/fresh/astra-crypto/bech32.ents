@@ -1,0 +1,109 @@
+// Identify the checksum of a Bech32 or Bech32m string. This layer knows
+// about the alphabet and separator, leaving payload rules to its caller.
+
+export memory
+
+data digits = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+data generators = [0x3b6a57b2:u32, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3]
+
+func between(comptime T: ord, x: T, low: T, high: T) -> bool => low <= x && x <= high
+
+func lower(c: u8) -> u8 => if between(c, 'A', 'Z') { c + 32 } else { c }
+
+func push(sum: u32, symbol: u32#32) -> u32 {
+  let top = sum >> 25
+  let next = ((sum & 0x1ffffff) << 5) ^ symbol
+  for i, g in generators {
+    if (top >> i & 1) != 0 { next ^= g }
+  }
+  return next
+}
+
+enum Check {
+  Bech32(prefix: []u8, payload: []u8)
+  Bech32m(prefix: []u8, payload: []u8)
+  Invalid
+}
+
+func inspect(text: []u8) -> Check {
+  return Invalid when !between(text.len, 8, 90)
+  let upper = false
+  let small = false
+  let sep: u32 = 0
+  for i, c in text {
+    return Invalid when !between(c, 33, 126)
+    if c == '1' { sep = i }
+    if between(c, 'A', 'Z') { upper = true }
+    if between(c, 'a', 'z') { small = true }
+  }
+  return Invalid when upper && small
+  // The last '1' separates a nonempty prefix from at least six symbols.
+  return Invalid when sep == 0 || sep >= text.len
+  let prefix = text[..sep]
+  let suffix = text[sep + 1..] ?? ""
+  return Invalid when suffix.len < 6
+
+  let sum: u32 = 1
+  for c in prefix { sum = sum.push(lower(c) >> 5) }
+  sum = sum.push(0)
+  for c in prefix { sum = sum.push(lower(c) & 31) }
+  for c in suffix {
+    do found {
+      for i, digit in digits {
+        if digit == lower(c) {
+          sum = sum.push(i)
+          break found
+        }
+      }
+      return Invalid
+    }
+  }
+
+  let data_part = suffix[..suffix.len - 6]
+  return Bech32(prefix, data_part) when sum == 1
+  return Bech32m(prefix, data_part) when sum == 0x2bc830a3
+  return Invalid
+}
+
+// Return the BIP number for valid input. Keep the original slices in
+// inspect so callers that need the payload can use it without copying.
+export func standard(text: []u8) -> u32 {
+  let check = inspect(text)
+  return if let Bech32(_, _) = check {
+    173
+  } elif let Bech32m(_, _) = check {
+    350
+  } elif let Invalid = check {
+    0
+  }
+}
+
+test "BIP 173 and BIP 350 distinguish the same empty payload" {
+  assert standard("A12UEL5L") == 173
+  assert standard("a12uel5l") == 173
+  assert standard("A1LQFN3A") == 350
+  assert standard("a1lqfn3a") == 350
+  assert standard("?1v759aa") == 350
+  assert standard("?1ezyfcl") == 173
+}
+
+test "full alphabets and a separator in the prefix" {
+  if let Bech32(hrp, body) = inspect("abcdef1qpzry9x8gf2tvdw0s3jn54khce6mua7lmqqqxw") {
+    assert hrp.len == 6 && body.len == 32
+    for i, c in body { assert (digits[i] ?? 0) == c }
+  } else { assert false }
+  assert standard("abcdef1l7aum6echk45nj3s0wdvt2fg8x9yrzpqzd3ryx") == 350
+  assert standard("an83characterlonghumanreadablepartthatcontainsthetheexcludedcharactersbioandnumber11sg7hg6") == 350
+}
+
+test "BIP invalid strings, mixed case and a damaged check symbol" {
+  assert standard("") == 0
+  assert standard(" 1nwldj5") == 0
+  assert standard("x1b4n0q5v") == 0
+  assert standard("y1b0jsk6g") == 0
+  assert standard("1qzzfhee") == 0
+  assert standard("li1dgmt3") == 0
+  assert standard("A12ueL5L") == 0
+  assert standard("a1lqfn3q") == 0
+  assert standard("an84characterslonghumanreadablepartthatcontainsthenumber1andtheexcludedcharactersbio1569pvx") == 0
+}

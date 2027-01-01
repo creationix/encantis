@@ -1,0 +1,153 @@
+// A Turing machine: a table of rules, a tape of symbols and a head. Each
+// step finds the rule for the current state and the symbol under the head,
+// writes, moves, and changes state, until the machine enters the halting
+// state H. States and symbols are bytes, so a machine is written as text
+// and its tape reads as text: '_' is the blank.
+//
+// The tape is 1024 cells, with the input written from the middle; a machine
+// that walks off either end stops with OffTape rather than wrapping, since
+// wrapping would join the two ends of what should be an endless tape.
+
+enum Move { Left, Right, Stay }
+
+type Rule = (state: u8, read: u8, write: u8, move: Move, next: u8)
+
+enum Halt {
+  Halted(steps: u32)
+  NoRule(state: u8, read: u8)
+  OffTape(steps: u32)
+  TooLong
+}
+
+def blank = '_'
+def halt_state = 'H'
+def origin = 512
+
+data tape = mut [blank:u8; 1024]
+
+func find(rules: []Rule, state: u8, read: u8) -> ?*Rule {
+  for &r in rules {
+    return r when r.state == state && r.read == read
+  }
+  return none
+}
+
+// Runs rules from state A with input on the tape, the head on its first
+// symbol, for at most `limit` steps.
+export func run(rules: []Rule, input: []u8, limit: u32) -> Halt {
+  tape[..] = blank
+  if let cells = tape[origin..origin + input.len] { cells[..] = input }
+  let head: u32 = origin
+  let state: u8 = 'A'
+  for step in limit {
+    if let cell = &tape[head] {
+      let read = cell.*
+      if let r = find(rules, state, read) {
+        cell.* = r.write
+        state = r.next
+        if let Left = r.move { head -= 1 } elif let Right = r.move { head += 1 }
+        return Halted(step + 1) when state == halt_state
+      } else {
+        return NoRule(state, read)
+      }
+    } else {
+      return OffTape(step)
+    }
+  }
+  return TooLong
+}
+
+// The tape from its first non-blank cell to its last, empty when all blank.
+export func written() -> []u8 {
+  let first: u32 = 0
+  let last = tape.len
+  while first < last && tape[first] == blank { first += 1 }
+  while last > first && (tape[last - 1] ?? blank) == blank { last -= 1 }
+  return tape[first..last] ?? ""
+}
+
+export func count(symbol: u8) -> (n: u32) {
+  n = 0
+  for c in tape {
+    if c == symbol { n += 1 }
+  }
+}
+
+// The busy beavers: of all machines of their number of states on symbols
+// _ and 1, the ones that write the most 1s before halting on a blank tape.
+data beaver2 = [
+  Rule('A', '_', '1', Right, 'B'), Rule('A', '1', '1', Left, 'B'),
+  Rule('B', '_', '1', Left, 'A'), Rule('B', '1', '1', Right, 'H'),
+]
+
+data beaver3 = [
+  Rule('A', '_', '1', Right, 'B'), Rule('A', '1', '1', Right, 'H'),
+  Rule('B', '_', '_', Right, 'C'), Rule('B', '1', '1', Right, 'B'),
+  Rule('C', '_', '1', Left, 'C'), Rule('C', '1', '1', Left, 'A'),
+]
+
+data beaver4 = [
+  Rule('A', '_', '1', Right, 'B'), Rule('A', '1', '1', Left, 'B'),
+  Rule('B', '_', '1', Left, 'A'), Rule('B', '1', '_', Left, 'C'),
+  Rule('C', '_', '1', Right, 'H'), Rule('C', '1', '1', Left, 'D'),
+  Rule('D', '_', '1', Right, 'D'), Rule('D', '1', '_', Right, 'A'),
+]
+
+// Adds one to a binary number: walk right to its end, then carry left.
+data increment = [
+  Rule('A', '0', '0', Right, 'A'), Rule('A', '1', '1', Right, 'A'),
+  Rule('A', '_', '_', Left, 'C'),
+  Rule('C', '1', '0', Left, 'C'),
+  Rule('C', '0', '1', Stay, 'H'), Rule('C', '_', '1', Stay, 'H'),
+]
+
+// Adds two unary numbers, 111+11: the + becomes a 1 and the last 1 goes.
+data unary_add = [
+  Rule('A', '1', '1', Right, 'A'), Rule('A', '+', '1', Right, 'A'),
+  Rule('A', '_', '_', Left, 'B'),
+  Rule('B', '1', '_', Stay, 'H'),
+]
+
+test "turing machines" {
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a { return false when c != (b[i] ?? 0) }
+    return true
+  }
+  func halts_in(rules: []Rule, input: []u8, steps: u32) -> bool =>
+    if let Halted(n) = run(rules, input, 100000) { n == steps } else { false }
+
+  test "busy beavers" {
+    assert halts_in(beaver2, "", 6)
+    assert count('1') == 4
+    assert halts_in(beaver3, "", 14)
+    assert count('1') == 6
+    assert halts_in(beaver4, "", 107)
+    assert count('1') == 13
+  }
+
+  test "binary increment" {
+    // Four steps right, one to turn back, two carries, and the 0 that takes it
+    assert halts_in(increment, "1011", 8)
+    assert same(written(), "1100")
+    assert halts_in(increment, "111", 8)
+    assert same(written(), "1000")
+    assert halts_in(increment, "0", 3)
+    assert same(written(), "1")
+  }
+
+  test "unary addition" {
+    assert halts_in(unary_add, "111+11", 8)
+    assert same(written(), "11111")
+    assert count('1') == 5
+  }
+
+  test "machines that don't halt" {
+    // No rule for a 0 in state A
+    assert if let NoRule(state, read) = run(unary_add, "10", 100) { state == 'A' && read == '0' } else { false }
+    // Walks right forever: off the tape after the 512 cells to its end
+    data walker = [Rule('A', '_', '_', Right, 'A')]
+    assert if let OffTape(steps) = run(walker, "", 10000) { steps == 512 } else { false }
+    assert if let TooLong = run(walker, "", 100) { true } else { false }
+  }
+}

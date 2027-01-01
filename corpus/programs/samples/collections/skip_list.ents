@@ -1,0 +1,224 @@
+// An ordered set as a skip list (Pugh, 1990): a sorted linked list with
+// express lanes. Each node is in the lists of levels 0 up to its height, and
+// half of the nodes of each level are in the one above, chosen at random, so
+// a search runs along the top level and drops a level each time it would
+// overshoot: about log2(count) steps, with no rebalancing ever.
+//
+// The nodes come from a pool of n in the header, and a removed one goes on a
+// free list, linked through its level 0 link. A link is a ?*mut Node: the
+// head's links and each node's are the same array type, so a search holds
+// the address of whichever it is at, and inserting after the head needs no
+// case of its own.
+//
+//   data s: *mut SkipList(256, u32) = mut (0x2545F491, 0, none, [none; max_level], [(0, 0, [none; max_level]); 256])
+
+// The most levels a node is in: enough for 2^max_level nodes at the expected cost.
+def max_level = 8
+
+export func Node(comptime K: ord) -> type => (key: K, height: u32#(max_level + 1), next: [max_level]?*mut Node(K))
+
+export func SkipList(comptime n: u32, comptime K: ord) -> type => (rng: u32, used: u32#(n + 1), free: ?*mut Node(K), head: [max_level]?*mut Node(K), pool: [n]Node(K))
+
+// A height from 1 to max_level, each one half as likely as the one below:
+// one more than the trailing zeros of a random word, capped.
+func random_height(comptime n: u32, comptime K: ord, s: *mut SkipList(n, K)) -> u32#(max_level + 1) {
+  // xorshift32
+  let x = s.rng
+  x ^= x << 13
+  x ^= x >> 17
+  x ^= x << 5
+  s.rng = x
+  return min(ctz(x) + 1, max_level)
+}
+
+// A node from the free list or the pool, or none when every one is in use.
+func take_node(comptime n: u32, comptime K: ord, s: *mut SkipList(n, K)) -> ?*mut Node(K) {
+  let recycled = s.free
+  if recycled != none {
+    s.free = recycled.next[0]
+    return recycled
+  }
+  let used = s.used
+  return none when used >= n
+  s.used = used + 1
+  return &s.pool[used]
+}
+
+// The node with the smallest key at or above key, or none.
+export func ceiling(comptime n: u32, comptime K: ord, s: *mut SkipList(n, K), key: K) -> ?*mut Node(K) {
+  let links = &s.head
+  for l in max_level {
+    let level = max_level - 1 - l
+    while let next = links[level] {
+      break when next.key >= key
+      links = &next.next
+    }
+  }
+  return links[0]
+}
+
+export func contains(comptime n: u32, comptime K: ord, s: *mut SkipList(n, K), key: K) -> bool {
+  if let node = s.ceiling(key) {
+    return node.key == key
+  }
+  return false
+}
+
+// Adds key. False where it was already there, or the pool is used up.
+export func insert(comptime n: u32, comptime K: ord, s: *mut SkipList(n, K), key: K) -> bool {
+  return false when s.contains(key)
+  let node = s.take_node()
+  return false when node == none
+  let height = s.random_height()
+  node.* = (key, height, [none; max_level])
+  // Down from the top: at each level the node goes in after the last link
+  // whose node is below key, where it is in that level at all.
+  let links = &s.head
+  for l in max_level {
+    let level = max_level - 1 - l
+    while let next = links[level] {
+      break when next.key >= key
+      links = &next.next
+    }
+    if level < height {
+      node.next[level] = links[level]
+      links[level] = node
+    }
+  }
+  return true
+}
+
+// Removes key. False where it was not there.
+export func remove(comptime n: u32, comptime K: ord, s: *mut SkipList(n, K), key: K) -> bool {
+  let found: ?*mut Node(K) = none
+  let links = &s.head
+  for l in max_level {
+    let level = max_level - 1 - l
+    while let next = links[level] {
+      if next.key == key {
+        // Unlinked here: the search goes on down from the same place.
+        links[level] = next.next[level]
+        found = next
+        break
+      }
+      break when next.key > key
+      links = &next.next
+    }
+  }
+  return false when found == none
+  found.next[0] = s.free
+  s.free = found
+  return true
+}
+
+// The keys in order, as many as out holds.
+export func keys(comptime n: u32, comptime K: ord, s: *SkipList(n, K), out: []mut K) -> (written: u32) {
+  written = 0
+  let at = s.head[0]
+  while let node = at {
+    if let slot = &out[written] {
+      slot.* = node.key
+    } else {
+      return
+    }
+    written += 1
+    at = node.next[0]
+  }
+}
+
+// Whether each level is in order, and holds only nodes of its height or
+// more. For the tests.
+func well_formed(comptime n: u32, comptime K: ord, s: *SkipList(n, K)) -> bool {
+  for level in max_level {
+    let at = s.head[level]
+    while let node = at {
+      return false when node.height <= level
+      let next = node.next[level]
+      if let after = next {
+        return false when after.key <= node.key
+      }
+      at = next
+    }
+  }
+  return true
+}
+
+test "insert, find and remove" {
+  data s: *mut SkipList(16, i32) = mut (0x2545F491, 0, none, [none; max_level], [(0, 0, [none; max_level]); 16])
+  data out = mut [0:i32; 16]
+  for k in &[30:i32, -5, 12, 7, 30, 100] {
+    s.insert(k)
+  }
+  assert s.used == 5
+  let got = out[..s.keys(out)] ?? out
+  assert got.len == 5
+  assert (got[0] ?? 0) == -5 && (got[1] ?? 0) == 7 && (got[4] ?? 0) == 100
+  assert s.contains(12) && !s.contains(13)
+  let above = s.ceiling(13)
+  assert above != none && above.key == 30
+  assert s.ceiling(101) == none
+  assert s.remove(12)
+  assert !s.remove(12)
+  assert !s.contains(12)
+  assert s.keys(out) == 4
+  assert s.well_formed()
+}
+
+test "a removed node is used again" {
+  data s: *mut SkipList(2, u8) = mut (7, 0, none, [none; max_level], [(0, 0, [none; max_level]); 2])
+  assert s.insert(1)
+  assert s.insert(2)
+  assert !s.insert(3)
+  assert s.remove(1)
+  assert s.insert(3)
+  assert s.contains(2) && s.contains(3) && !s.contains(1)
+  assert s.remove(2) && s.remove(3)
+  assert s.head[0] == none
+  assert s.insert(9)
+  assert s.insert(8)
+  assert s.used == 2
+}
+
+test "heights are spread as they should be" {
+  data s: *mut SkipList(1, u32) = mut (0x2545F491, 0, none, [none; max_level], [(0, 0, [none; max_level])])
+  data seen = mut [0:u32; max_level + 1]
+  for _ in 4096 {
+    seen[s.random_height()] += 1
+  }
+  assert seen[0] == 0
+  // About half as many at each height as at the one below it.
+  for h in max_level - 2 {
+    let below = seen[h + 1]
+    let above = seen[h + 2]
+    assert above * 3 > below && above * 3 < below * 2
+  }
+}
+
+test "many keys, against an array of flags" {
+  data s: *mut SkipList(200, u32) = mut (99, 0, none, [none; max_level], [(0, 0, [none; max_level]); 200])
+  data flags = mut [false; 200]
+  data out = mut [0:u32; 200]
+  let r: u32 = 5
+  for _ in 2000 {
+    r = r * 1664525 + 1013904223
+    let key = (r >> 12) % 200
+    if (r >> 3) % 3 == 0 {
+      assert s.remove(key) == flags[key]
+      flags[key] = false
+    } else {
+      assert s.insert(key) != flags[key]
+      flags[key] = true
+    }
+  }
+  assert s.well_formed()
+  let got = out[..s.keys(out)] ?? out
+  let i: u32 = 0
+  for key, f in flags {
+    assert s.contains(key) == f
+    if f {
+      assert (got[i] ?? 999) == key
+      i += 1
+    }
+  }
+  assert i == got.len
+}

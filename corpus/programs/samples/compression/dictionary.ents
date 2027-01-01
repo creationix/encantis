@@ -1,0 +1,166 @@
+// Dictionary encoding of a column of strings, as Parquet and column stores
+// do: each distinct string is stored once, and the column becomes a list of
+// one-byte codes into the dictionary. A column of country names or log
+// levels, with few distinct values, shrinks to a byte a row.
+//
+// Entries are found by an FNV-1a hash in a table of 512 slots with linear
+// probing, at most half full. The dictionary holds the strings' slices, not
+// copies: the text they point to must outlive it.
+
+export memory
+
+def max_entries = 256
+def slot_count = 512
+
+export type Entry = (text: []u8, uses: u32)
+
+data entries: *mut [max_entries]Entry = mut [Entry("", 0); max_entries]
+global entry_count: u32#257 = 0
+
+// Each slot is 0 for empty, or an entry's code plus one.
+data slots = mut [0:u16; slot_count]
+
+export func clear() {
+  slots[..] = 0
+  entry_count = 0
+}
+
+func fnv1a(text: []u8) -> (h: u32) {
+  h = 2166136261
+  for c in text {
+    h = (h ^ c) * 16777619
+  }
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? ~c)
+  }
+  return true
+}
+
+// The slot that holds text, or the empty slot where it would go.
+func slot_for(text: []u8) -> *mut u16 {
+  let h = fnv1a(text)
+  // The table is never more than half full, so the probe ends.
+  loop {
+    let slot = &slots[h % slot_count]
+    let held = slot.*
+    if held == 0 {
+      return slot
+    }
+    let e = &entries[(held - 1) % max_entries]
+    return slot when same(e.text, text)
+    h += 1
+  }
+}
+
+// The entry for text, or none when it is not in the dictionary.
+export func lookup(text: []u8) -> ?*mut Entry {
+  let held = slot_for(text).*
+  return none when held == 0
+  return &entries[(held - 1) % max_entries]
+}
+
+// The code of text, adding it when it is new. Gives false for the code when
+// the dictionary is full.
+export func intern(text: []u8) -> (code: u8, ok: bool) {
+  let slot = slot_for(text)
+  if slot.* == 0 {
+    // A local, as a comparison narrows a local and not a global.
+    let n = entry_count
+    return (0, false) when n >= max_entries
+    entries[n] = Entry(text, 0)
+    entry_count = n + 1
+    slot.* = entry_count
+  }
+  let index = (slot.* -1) % max_entries
+  entries[index].uses += 1
+  return (index as u8, true)
+}
+
+// The string of a code, or none for a code not in the dictionary.
+export func text_of(code: u8) -> ?[]u8 {
+  return none when code >= entry_count
+  return entries[code].text
+}
+
+// Codes a column into codes, one for each row; false when it has more
+// distinct values than a byte can code.
+export func encode_column(rows: [][]u8, codes: []mut u8) -> bool {
+  assert codes.len == rows.len
+  clear()
+  // As many codes as rows: each index is in range, and written unchecked.
+  let out = codes.ptr
+  for i, row in rows {
+    let (code, ok) = intern(row)
+    return false when !ok
+    out[i] = code
+  }
+  return true
+}
+
+// What the column costs coded, in bytes: a byte a row, and each distinct
+// string once with a byte for its length.
+export func coded_size(rows: u32) -> (bytes: u32) {
+  bytes = rows
+  for i in entry_count {
+    bytes += 1 + entries[i].text.len
+  }
+}
+
+test "dictionary" {
+  data rows: [][]u8 = ["info", "warn", "info", "info", "error", "warn", "info", "debug", "info", "info"]
+  data codes = mut [0:u8; 10]
+
+  test "a column becomes codes" {
+    assert encode_column(rows, codes)
+    assert entry_count == 4
+    assert codes[0] == 0 && codes[1] == 1 && codes[2] == 0 && codes[4] == 2 && codes[7] == 3
+    for i, code in codes {
+      assert same(text_of(code) ?? "?", rows[i] ?? "")
+    }
+    let raw: u32 = 0
+    for row in rows {
+      raw += row.len
+    }
+    assert coded_size(rows.len) < raw
+  }
+
+  test "lookups count the uses" {
+    assert encode_column(rows, codes)
+    if let e = lookup("info") {
+      assert e.uses == 6
+    } else {
+      assert false
+    }
+    assert lookup("trace") == none
+    assert text_of(4) == none
+  }
+
+  test "the empty string is a value like any other" {
+    clear()
+    assert intern("").code == 0
+    assert intern("x").code == 1
+    assert intern("").code == 0
+    assert same(text_of(0) ?? "?", "")
+  }
+
+  test "256 distinct values fit and the 257th does not" {
+    clear()
+    data names = mut [0:u8; 512]
+    for i in 256 {
+      names[2 * i] = (i >> 4) as u8 + 'a'
+      names[2 * i + 1] = (i & 15) as u8 + 'a'
+    }
+    for i in 256 {
+      let (code, ok) = intern(names[2 * i..2 * i + 2] ?? [])
+      assert ok && code == i
+    }
+    assert !intern("zz").ok
+    let (code, ok) = intern("ap")
+    assert ok && code == 15
+    assert same(text_of(255) ?? "", "pp")
+  }
+}

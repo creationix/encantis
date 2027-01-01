@@ -1,0 +1,158 @@
+// A connection that keeps itself up: it dials, waits a while for an answer,
+// and when the dial fails or the line drops it waits longer each time
+// before dialling again, doubling the wait up to a ceiling, and gives up
+// after a number of attempts in a row.
+//
+// The machine is a pure function, `step`, from a state and an event to the
+// next state and an action for the caller to carry out. It holds no timer
+// and reads no clock: the caller passes the time in every event, so a test
+// can replay an hour of flaky network in a microsecond, and the same
+// function runs in a browser, a server or a test unchanged.
+
+enum Conn {
+  Idle
+  Dialling(attempt: u32, deadline: u64)
+  Up(since: u64)
+  Backoff(attempt: u32, until: u64)
+  GaveUp
+}
+
+enum Event {
+  Start
+  Stop
+  Opened          // the other end answered
+  Failed          // the dial failed, or the open line broke
+  Tick            // time passed; nothing else happened
+}
+
+enum Action { Wait, Dial, Hangup, Report }
+
+def dial_timeout = 3000:u64
+def first_wait = 250:u64
+def longest_wait = 8000:u64
+def attempts = 6
+
+// How long to wait after the nth attempt in a row failed (n from 1):
+// 250 ms, then 500, 1000, ..., at most 8 seconds.
+export func wait_after(n: u32) -> u64 {
+  let wait = first_wait
+  for _ in n - 1 {
+    wait *= 2
+    return longest_wait when wait >= longest_wait
+  }
+  return wait
+}
+
+// After the nth attempt failed: back off, or give up.
+func failed(n: u32, now: u64) -> (next: Conn, act: Action) {
+  return (GaveUp, Report) when n >= attempts
+  return (Backoff(n, now + wait_after(n)), Wait)
+}
+
+// The machine: where it goes on an event at the time `now`, in ms, and
+// what the caller does about it.
+export func step(c: Conn, e: Event, now: u64) -> (next: Conn, act: Action) {
+  // Stop and Start mean the same in every state, so they come first.
+  if let Stop = e {
+    return if let Idle = c { (Idle, Wait) } else { (Idle, Hangup) }
+  }
+  if let Start = e {
+    if let Idle = c { return (Dialling(1, now + dial_timeout), Dial) }
+    if let GaveUp = c { return (Dialling(1, now + dial_timeout), Dial) }
+    return (c, Wait)
+  }
+  if let Dialling(attempt:, deadline:) = c {
+    if let Opened = e { return (Up(now), Wait) }
+    if let Failed = e { return failed(attempt, now) }
+    if now >= deadline {
+      (next, act) = failed(attempt, now)
+      // a dial still ringing is hung up before the wait
+      if act == Wait { act = Hangup }
+      return
+    }
+  } elif let Up = c {
+    // a line that drops starts the count again: it was working
+    if let Failed = e { return failed(1, now) }
+  } elif let Backoff(attempt:, until:) = c {
+    if now >= until { return (Dialling(attempt + 1, now + dial_timeout), Dial) }
+  }
+  return (c, Wait)
+}
+
+test "the retrying connection" {
+  // A run of events at one time each, keeping the state between them.
+  data state = mut [Idle]
+  func at(e: Event, now: u64) -> Action {
+    let (next:, act:) = step(state[0], e, now)
+    state[0] = next
+    return act
+  }
+  func conn() -> Conn => state[0]
+  // The attempt it is on, or 0 where it is on none.
+  func tries() -> u32 {
+    if let Dialling(attempt:) = conn() { return attempt }
+    if let Backoff(attempt:) = conn() { return attempt }
+    return 0
+  }
+
+  test "the waits double up to the ceiling" {
+    assert wait_after(1) == 250
+    assert wait_after(2) == 500
+    assert wait_after(5) == 4000
+    assert wait_after(6) == 8000
+    assert wait_after(40) == 8000
+  }
+
+  test "it dials, and stays up" {
+    assert at(Start, 0) == Dial
+    assert at(Tick, 1000) == Wait
+    assert at(Opened, 1200) == Wait
+    assert if let Up(since) = conn() { since == 1200 } else { false }
+    assert at(Start, 1300) == Wait
+    assert at(Tick, 99999) == Wait
+  }
+
+  test "a dropped line backs off, then dials again" {
+    assert at(Failed, 100000) == Wait
+    assert tries() == 1
+    assert at(Tick, 100249) == Wait
+    assert at(Tick, 100250) == Dial
+    assert tries() == 2
+    assert at(Failed, 100300) == Wait
+    assert if let Backoff(until:) = conn() { until == 100800 } else { false }
+  }
+
+  test "a dial that never answers times out" {
+    assert at(Tick, 100800) == Dial
+    assert tries() == 3
+    assert at(Tick, 103799) == Wait
+    assert at(Tick, 103800) == Hangup
+    assert if let Backoff(attempt:, until:) = conn() { attempt == 3 && until == 104800 } else { false }
+  }
+
+  test "six failures in a row and it gives up" {
+    let now: u64 = 104800
+    // fail each dial but the last, which is left ringing
+    loop {
+      if at(Tick, now) == Dial {
+        break when tries() == attempts
+        at(Failed, now)
+      }
+      now += 1000
+    }
+    assert if let Dialling = conn() { true } else { false }
+    assert at(Failed, now) == Report
+    assert if let GaveUp = conn() { true } else { false }
+    assert at(Tick, now + 60000) == Wait
+  }
+
+  test "start after giving up, and stop from anywhere" {
+    assert at(Start, 0) == Dial
+    assert tries() == 1
+    assert at(Stop, 10) == Hangup
+    assert if let Idle = conn() { true } else { false }
+    assert at(Stop, 20) == Wait
+    assert at(Opened, 30) == Wait
+    assert if let Idle = conn() { true } else { false }
+  }
+}

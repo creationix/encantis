@@ -1,0 +1,193 @@
+// A month laid out as a calendar page, as the Unix cal command prints it:
+//
+//      December 2026
+//   Mo Tu We Th Fr Sa Su
+//       1  2  3  4  5  6
+//    7  8  9 10 11 12 13
+//   14 15 16 17 18 19 20
+//   21 22 23 24 25 26 27
+//   28 29 30 31
+//
+// The page is a fixed grid of 8 lines of 20 characters and a newline: the
+// title, the weekday names, and up to six weeks (a month of 30 or 31 days
+// that starts on the last day or two of the week needs all six). Every
+// line and column index is ranged, so the writes into the grid need no
+// checks. The week starts on Monday, as ISO 8601 and most of the world have
+// it, or on Sunday, as in the United States.
+
+def width = 20
+def lines = 8
+type Page = [lines][width + 1]u8
+
+data month_names: [][]u8 = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+]
+data day_abbrevs = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+data month_days = [31:u32, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+// Sakamoto's month offsets, for the weekday of a date
+data month_offsets = [0:u32, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4]
+
+func is_leap(year: u32) -> bool => year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+
+// The weekday of a date, 0 for Monday to 6 for Sunday
+func weekday(year: u32, month: u32#12, day: u32) -> u32#7 {
+  let y = if month < 2 { year - 1 } else { year }
+  return (y + y / 4 - y / 100 + y / 400 + month_offsets[month] + day + 6) % 7
+}
+
+// Writes n right-aligned in two columns at line[col], col at most width - 2
+func put_day(line: *mut [width + 1]u8, col: u32#(width - 1), n: u32) {
+  line[col] = if n >= 10 { '0' + (n / 10 % 10) as u8 } else { ' ' }
+  line[col + 1] = '0' + (n % 10) as u8
+}
+
+// Lays out month (1 to 12) of year on page, with the week starting on
+// Monday or on Sunday, and returns the number of lines used, 7 or 8, or 0
+// for a month that isn't one. Years are from 1 to 9999.
+export func render(year: u32, month: u32, sunday_first: bool, page: *mut Page) -> u32 {
+  return 0 when month < 1 || month > 12 || year < 1 || year > 9999
+  let m = month - 1
+  for i in lines {
+    page[i][..width] = ' '
+    page[i][width] = '\n'
+  }
+
+  // The title, centred: the name, a space, and the year
+  let name = month_names[m] ?? "?"
+  let year_digits: u32 = if year >= 1000 { 4 } elif year >= 100 { 3 } elif year >= 10 { 2 } else { 1 }
+  let title_len = name.len + 1 + year_digits
+  let title = (&page[0]) as [*]mut u8 + (width - title_len) / 2
+  for i, c in name { title[i] = c }
+  let y = year
+  for i in year_digits {
+    title[title_len - 1 - i] = '0' + (y % 10) as u8
+    y /= 10
+  }
+
+  // The weekday names, in the order the week starts
+  let first_column: u32 = if sunday_first { 6 } else { 0 }
+  for col in 7 {
+    let abbrev = day_abbrevs[(first_column + col) % 7]
+    page[1][col * 3] = abbrev[0]
+    page[1][col * 3 + 1] = abbrev[1]
+  }
+
+  // The days, a week to a line, from the column of the 1st
+  let days = month_days[m] + if m == 1 && is_leap(year) { 1 } else { 0 }
+  let col: u32#7 = (weekday(year, m, 1) + 7 - first_column) % 7
+  let line: u32 = 2
+  for d in days {
+    if line < lines { put_day(&page[line], col * 3, d + 1) }
+    if col < 6 {
+      col += 1
+    } else {
+      col = 0
+      line += 1
+    }
+  }
+  return if col == 0 { line } else { line + 1 }
+}
+
+// The page's lines, joined: the first used lines of the grid, each ended by
+// its newline, with the spaces at their ends kept
+export func text(page: *Page, used: u32) -> []u8 => (page as *[lines * (width + 1)]u8)[..min(used, lines) * (width + 1)]
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+// Whether the page's text is the expected lines, each with its newline
+func shows(page: *Page, used: u32, expected: [][]u8) -> bool {
+  return false when used != expected.len
+  let all = text(page, used)
+  for i, line in expected {
+    let at = i * (width + 1)
+    return false when !same(all[at..at + width] ?? "", line) || (all[at + width] ?? 0) != '\n'
+  }
+  return true
+}
+
+test "calendar pages" {
+  data page: *mut Page = mut [[0; 21]; 8]
+
+  test "December 2026, Monday first" {
+    let used = render(2026, 12, false, page)
+    assert used == 7
+    assert text(page, used).len == 7 * 21
+    assert shows(page, used, &[
+      "   December 2026    ",
+      "Mo Tu We Th Fr Sa Su",
+      "    1  2  3  4  5  6",
+      " 7  8  9 10 11 12 13",
+      "14 15 16 17 18 19 20",
+      "21 22 23 24 25 26 27",
+      "28 29 30 31         ",
+    ])
+  }
+
+  test "the same month, Sunday first" {
+    assert shows(page, render(2026, 12, true, page), &[
+      "   December 2026    ",
+      "Su Mo Tu We Th Fr Sa",
+      "       1  2  3  4  5",
+      " 6  7  8  9 10 11 12",
+      "13 14 15 16 17 18 19",
+      "20 21 22 23 24 25 26",
+      "27 28 29 30 31      ",
+    ])
+  }
+
+  test "a month that needs six weeks" {
+    // August 2026 starts on a Saturday
+    assert shows(page, render(2026, 8, false, page), &[
+      "    August 2026     ",
+      "Mo Tu We Th Fr Sa Su",
+      "                1  2",
+      " 3  4  5  6  7  8  9",
+      "10 11 12 13 14 15 16",
+      "17 18 19 20 21 22 23",
+      "24 25 26 27 28 29 30",
+      "31                  ",
+    ])
+  }
+
+  test "a February of four whole weeks" {
+    // February 2021 starts on a Monday and has 28 days
+    assert shows(page, render(2021, 2, false, page), &[
+      "   February 2021    ",
+      "Mo Tu We Th Fr Sa Su",
+      " 1  2  3  4  5  6  7",
+      " 8  9 10 11 12 13 14",
+      "15 16 17 18 19 20 21",
+      "22 23 24 25 26 27 28",
+    ])
+  }
+
+  test "leap days and short years" {
+    assert shows(page, render(2024, 2, true, page), &[
+      "   February 2024    ",
+      "Su Mo Tu We Th Fr Sa",
+      "             1  2  3",
+      " 4  5  6  7  8  9 10",
+      "11 12 13 14 15 16 17",
+      "18 19 20 21 22 23 24",
+      "25 26 27 28 29      ",
+    ])
+    // July 812 starts on a Sunday: its 1st is alone on the first week's line
+    assert render(812, 7, false, page) == 8
+    assert same(&page[0], "      July 812      \n")
+    assert same(&page[2], "                   1\n")
+    assert same(&page[7], "30 31               \n")
+  }
+
+  test "no such month" {
+    assert render(2026, 0, false, page) == 0
+    assert render(2026, 13, false, page) == 0
+    assert render(0, 1, false, page) == 0
+  }
+}

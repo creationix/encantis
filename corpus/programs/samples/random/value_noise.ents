@@ -1,0 +1,174 @@
+// Value noise in two dimensions, built on a positional hash.
+//
+// A positional hash is a random number generator with no state: the n-th
+// number of a seed's stream is hash(n, seed), reached directly, in any order,
+// from any thread, with nothing to save or restore. Squirrel Eiserloh's
+// Squirrel3 is one, of a few multiplications and shifts. Two dimensions fold
+// into one position with a large prime.
+//
+// Value noise gives each lattice point such a number in [0, 1], and the
+// noise between points is the four around it blended by a smoothstep. It is
+// cheaper than gradient noise and blockier; summed in octaves it makes
+// passable terrain and clouds. With a period, the lattice wraps, and the
+// noise tiles seamlessly.
+
+def noise1 = 0xb5297a4d:u32
+def noise2 = 0x68e31da4:u32
+def noise3 = 0x1b56c4e9:u32
+def row_prime = 198491317:u32
+
+// Squirrel3: 32 well-mixed bits for a position and a seed.
+func squirrel(position: u32, seed: u32) -> u32 {
+  let m = position * noise1 + seed
+  m ^= m >> 8
+  m += noise2
+  m ^= m << 8
+  m *= noise3
+  m ^= m >> 8
+  return m
+}
+
+// The hash of a lattice point, as a number in [0, 1].
+func lattice(x: i32, y: i32, seed: u32) -> f32 {
+  let h = squirrel(x as u32 + row_prime * y as u32, seed)
+  return (h >> 8) to f32 / 16777215.0
+}
+
+// 3t^2 - 2t^3: flat at both ends, so the noise has no creases at the lines
+// of the lattice.
+inline func smooth(t: f32) -> f32 => t * t * (3.0 - 2.0 * t)
+
+inline func lerp(a: f32, b: f32, t: f32) -> f32 => a + (b - a) * t
+
+// n wrapped into [0, period), for a positive period; negative n too.
+func wrap(n: i32, period: i32) -> i32 {
+  let r = n % period
+  return if r < 0 { r + period } else { r }
+}
+
+// Noise at (x, y), in [0, 1]. A period of 0 never repeats; any other repeats
+// every `period` units along both axes.
+export func value_noise(x: f32, y: f32, seed: u32, period: i32) -> f32 {
+  let fx = floor(x)
+  let fy = floor(y)
+  let x0 = fx within i32
+  let y0 = fy within i32
+  let (x1, y1) = (x0 + 1, y0 + 1)
+  if period > 0 {
+    (x0, x1) = (wrap(x0, period), wrap(x1, period))
+    (y0, y1) = (wrap(y0, period), wrap(y1, period))
+  }
+  let tx = smooth(x - fx)
+  let ty = smooth(y - fy)
+  let top = lerp(lattice(x0, y0, seed), lattice(x1, y0, seed), tx)
+  let bottom = lerp(lattice(x0, y1, seed), lattice(x1, y1, seed), tx)
+  return lerp(top, bottom, ty)
+}
+
+// Octaves of value noise, each at twice the frequency and half the amplitude
+// of the last, and its own seed so the octaves don't line up. Normalized to
+// [0, 1]. A period doubles with each octave, so the sum tiles as the first.
+export func clouds(x: f32, y: f32, seed: u32, octaves: u32, period: i32) -> (total: f32) {
+  total = 0.0
+  let amplitude: f32 = 1.0
+  let weight: f32 = 0.0
+  let scale: f32 = 1.0
+  for i in octaves {
+    total += amplitude * value_noise(x * scale, y * scale, seed + i, period)
+    weight += amplitude
+    amplitude *= 0.5
+    scale *= 2.0
+    period *= 2
+  }
+  if weight > 0.0 { total /= weight }
+}
+
+// A random-access stream of numbers: the index is the state.
+type Stream = (seed: u32, index: u32)
+
+func next(s: *mut Stream) -> u32 {
+  let r = squirrel(s.index, s.seed)
+  s.index += 1
+  return r
+}
+
+test "value noise" {
+  test "the hash is a function of position and seed alone" {
+    assert squirrel(7, 1) == squirrel(7, 1)
+    assert squirrel(7, 1) != squirrel(8, 1)
+    assert squirrel(7, 1) != squirrel(7, 2)
+  }
+
+  test "a stream can be replayed from any index" {
+    data s = mut Stream(99, 0)
+    let first = s.next()
+    for _ in 41 { s.next() }
+    let later = s.next()
+    s.index = 42
+    assert s.next() == later
+    s.index = 0
+    assert s.next() == first
+  }
+
+  test "neighbouring positions share no obvious bits" {
+    // Over many neighbours, each output bit differs about half the time.
+    let flips: u32 = 0
+    for i in 1000 {
+      flips += popcnt(squirrel(i, 5) ^ squirrel(i + 1, 5))
+    }
+    assert flips > 15000 && flips < 17000
+  }
+
+  test "at a lattice point the noise is that point's value" {
+    for i in 10 {
+      let x = i as i32 - 5
+      assert value_noise(x to f32, 3.0, 17, 0) == lattice(x, 3, 17)
+    }
+  }
+
+  test "noise stays in [0, 1], and its mean is near a half" {
+    let sum: f32 = 0.0
+    for i in 1000 {
+      let t = i to f32 * 0.137
+      let v = value_noise(t, t * 0.71 - 20.0, 3, 0)
+      assert v >= 0.0 && v <= 1.0
+      sum += v
+    }
+    let mean = sum / 1000.0
+    assert mean > 0.4 && mean < 0.6
+  }
+
+  test "noise is continuous across a lattice line" {
+    let left = value_noise(4.9999, 2.5, 8, 0)
+    let right = value_noise(5.0001, 2.5, 8, 0)
+    assert abs(left - right) < 0.001
+  }
+
+  test "with a period the noise tiles" {
+    // Points on a grid of eighths, so that t + 8 is exact in an f32 and
+    // the tiles should agree to the bit.
+    for i in 50 {
+      let t = i to f32 * 0.375
+      let a = value_noise(t, 1.0 + t, 11, 8)
+      assert a == value_noise(t + 8.0, 1.0 + t, 11, 8)
+      assert a == value_noise(t, 1.0 + t - 16.0, 11, 8)
+      let c = clouds(t, t * 0.5, 11, 4, 8)
+      assert c == clouds(t + 8.0, t * 0.5, 11, 4, 8)
+    }
+  }
+
+  test "different seeds give different noise" {
+    let differ: u32 = 0
+    for i in 20 {
+      let t = i to f32 * 0.5 + 0.25
+      if value_noise(t, t, 1, 0) != value_noise(t, t, 2, 0) { differ += 1 }
+    }
+    assert differ == 20
+  }
+
+  test "wrap handles negative coordinates" {
+    assert wrap(-1, 8) == 7
+    assert wrap(-8, 8) == 0
+    assert wrap(9, 8) == 1
+  }
+}

@@ -1,0 +1,205 @@
+// Fills triangles into a small framebuffer, as a GPU does: for each pixel of
+// the triangle's bounding box, test its centre against the three edges.
+//
+// Vertices are in fixed point with 4 bits of subpixel precision, so a
+// triangle can sit between pixels and still be drawn exactly. An edge
+// function, the cross product of an edge with the vector to the sample, is
+// positive on the inside of a counterclockwise triangle. A sample exactly on
+// an edge belongs to the triangle only if the edge is a top or a left edge:
+// that rule gives each pixel on an edge shared by two triangles to exactly
+// one of them, so a mesh is drawn with no gaps and no pixel drawn twice,
+// which matters as soon as it is blended.
+//
+// The edge functions are stepped, not recomputed: moving one pixel right
+// adds a constant to each, and one row down another.
+
+export memory
+
+def width = 32
+def height = 24
+def sub = 16    // subpixels per pixel
+
+// One byte per pixel, rows from the top.
+data frame = mut [[0:u8; width]; height]
+
+// A vertex in subpixels: x right, y down.
+type Vertex = (x: i32, y: i32)
+
+// One edge, from a to b: its value at a sample and its steps.
+type Edge = (w: i32, step_x: i32, step_y: i32)
+
+export func frame_ptr() -> u32 => frame as u32
+
+func clear(color: u8) { frame.u8[..] = color }
+
+// The edge function of the edge a to b at the pixel centre (px, py), less
+// one where the edge doesn't own the samples on it, so that ">= 0" is the
+// whole test. The triangle winds clockwise as seen on the screen, y down, so
+// its inside is on the right of each edge: a top edge (flat, with the inside
+// below) runs to the right, and a left edge runs up.
+func edge(a: Vertex, b: Vertex, px: i32, py: i32) -> Edge {
+  let (dx, dy) = (b.x - a.x, b.y - a.y)
+  let w = dx * (py - a.y) - dy * (px - a.x)
+  let top_left = (dy == 0 && dx > 0) || dy < 0
+  return (if top_left { w } else { w - 1 }, -dy * sub, dx * sub)
+}
+
+// Twice the signed area, in subpixels squared.
+func area2(a: Vertex, b: Vertex, c: Vertex) -> i32 => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+
+// In one axis, the first pixel whose centre is at or past v, kept on the
+// screen: the centre of pixel k is at k * sub + sub / 2.
+func first_pixel(v: i32, limit: u32) -> u32 {
+  let k = (v - sub / 2 + sub - 1) >> 4    // a shift rounds down, as / doesn't
+  return min(max(k, 0) as u32, limit)
+}
+
+// One past the last pixel whose centre is at or before v, kept on the screen.
+func end_pixel(v: i32, limit: u32) -> u32 {
+  let k = ((v - sub / 2) >> 4) + 1
+  return min(max(k, 0) as u32, limit)
+}
+
+// Draws the triangle abc with color, adding color to what is there so that
+// overdraw shows. Either winding is accepted. Returns how many pixels it
+// wrote.
+func fill_triangle(a: Vertex, b: Vertex, c: Vertex, color: u8) -> (drawn: u32) {
+  drawn = 0
+  let area = area2(a, b, c)
+  return when area == 0
+  // Make it wind clockwise on the screen, so that inside is where all three
+  // edge functions are positive.
+  if area < 0 { (b, c) = (c, b) }
+
+  let x0 = first_pixel(min(min(a.x, b.x), c.x), width)
+  let y0 = first_pixel(min(min(a.y, b.y), c.y), height)
+  let x1 = end_pixel(max(max(a.x, b.x), c.x), width)
+  let y1 = end_pixel(max(max(a.y, b.y), c.y), height)
+  return when x1 <= x0 || y1 <= y0
+
+  let (cx, cy) = (x0 as i32 * sub + sub / 2, y0 as i32 * sub + sub / 2)
+  let e0 = edge(b, c, cx, cy)
+  let e1 = edge(c, a, cx, cy)
+  let e2 = edge(a, b, cx, cy)
+
+  // The ranges are on the screen by construction; if let says so.
+  let rows = frame[y0..y1] ?? frame[..0]
+  for &row in rows {
+    let span = row[x0..x1] ?? row[..0]
+    let (w0, w1, w2) = (e0.w, e1.w, e2.w)
+    for &px in span {
+      // All three are at least 0 exactly when no sign bit is set.
+      if (w0 | w1 | w2) >= 0 {
+        px.* += color
+        drawn += 1
+      }
+      (w0, w1, w2) = (w0 + e0.step_x, w1 + e1.step_x, w2 + e2.step_x)
+    }
+    e0.w += e0.step_y
+    e1.w += e1.step_y
+    e2.w += e2.step_y
+  }
+}
+
+// A vertex at a pixel corner.
+func at(x: i32, y: i32) -> Vertex => (x * sub, y * sub)
+
+// How many pixels hold each value.
+func count(value: u8) -> (n: u32) {
+  n = 0
+  for &row in frame {
+    for p in row { n += (p == value) as u32 }
+  }
+}
+
+test "a right triangle leaves out the centres on its bottom-right edge" {
+  clear(0)
+  // Corners (0, 0), (8, 0), (0, 8). The centres (i + 0.5, j + 0.5) with
+  // i + j < 7 are inside, 7 + 6 + ... + 1 of them; the 8 with i + j = 7 lie
+  // on the diagonal, which is neither a top nor a left edge.
+  assert fill_triangle(at(0, 0), at(0, 8), at(8, 0), 1) == 28
+  assert count(1) == 28
+  assert frame[0][6] == 1 && frame[0][7] == 0 && frame[6][0] == 1 && frame[7][0] == 0
+  // Its mirror has the diagonal as a top-left edge, and takes those 8.
+  assert fill_triangle(at(8, 0), at(0, 8), at(8, 8), 1) == 36
+  assert count(2) == 0 && count(1) == 64
+}
+
+test "either winding draws the same pixels" {
+  clear(0)
+  let n = fill_triangle(at(2, 1), at(20, 5), at(7, 19), 1)
+  clear(0)
+  assert fill_triangle(at(2, 1), at(7, 19), at(20, 5), 1) == n
+  assert n > 0
+}
+
+test "two triangles of a square share their diagonal without overlap" {
+  clear(0)
+  let (a, b, c, d) = (at(3, 2), at(13, 2), at(13, 12), at(3, 12))
+  let n = fill_triangle(a, b, c, 1) + fill_triangle(a, c, d, 1)
+  assert n == 100
+  assert count(1) == 100
+  assert count(2) == 0
+}
+
+test "a fan around a centre in subpixels covers each pixel once" {
+  clear(0)
+  // Centre and corners off the pixel grid: every edge cuts samples at odd
+  // places, and the top-left rule still gives each to one triangle.
+  let o = Vertex(165, 121)
+  let (p, q, r, s) = (Vertex(37, 20), Vertex(300, 41), Vertex(281, 290), Vertex(12, 233))
+  fill_triangle(o, p, q, 1)
+  fill_triangle(o, q, r, 1)
+  fill_triangle(o, r, s, 1)
+  fill_triangle(o, s, p, 1)
+  assert count(2) == 0 && count(3) == 0 && count(4) == 0
+  let split = count(1)
+  clear(0)
+  fill_triangle(p, q, r, 1)
+  fill_triangle(p, r, s, 1)
+  assert count(2) == 0
+  assert count(1) == split    // the same quad cut another way
+}
+
+test "a shared vertical edge through the centres goes to its right side" {
+  clear(0)
+  // The edge is at x = 5.5, through the centres of column 5.
+  let (top, bottom) = (Vertex(88, 0), Vertex(88, 160))
+  fill_triangle(at(0, 0), top, bottom, 1)
+  fill_triangle(top, at(10, 10), bottom, 2)
+  assert count(3) == 0 && count(4) == 0
+  assert frame[5][5] == 2 && frame[9][5] == 2    // the left edge of the second
+  assert frame[5][4] == 1
+}
+
+test "a shared horizontal edge through the centres goes to the triangle below" {
+  clear(0)
+  // The edge is at y = 5.5, through the centres of row 5.
+  let (left, right) = (Vertex(0, 88), Vertex(160, 88))
+  fill_triangle(at(5, 0), right, left, 1)
+  fill_triangle(left, right, at(5, 11), 2)
+  assert count(3) == 0
+  assert frame[5][5] == 2 && frame[5][2] == 2    // the top edge of the second
+  assert frame[4][5] == 1
+}
+
+test "degenerate and offscreen triangles draw nothing" {
+  clear(0)
+  assert fill_triangle(at(1, 1), at(5, 5), at(9, 9), 1) == 0
+  assert fill_triangle(at(3, 3), at(3, 3), at(3, 3), 1) == 0
+  assert fill_triangle(at(-20, -20), at(-10, -20), at(-10, -5), 1) == 0
+  assert fill_triangle(at(40, 30), at(60, 30), at(50, 50), 1) == 0
+  assert count(0) == width * height
+}
+
+test "a triangle larger than the screen is clipped to it" {
+  clear(0)
+  assert fill_triangle(at(-100, -100), at(200, -100), at(-100, 200), 3) == width * height
+  assert count(3) == width * height
+}
+
+test "a thin sliver between centres draws nothing" {
+  clear(0)
+  // Between the centres of row 0 (y = 8) and row 1 (y = 24).
+  assert fill_triangle(Vertex(0, 10), Vertex(400, 10), Vertex(0, 20), 1) == 0
+}

@@ -1,0 +1,197 @@
+// The Burrows-Wheeler transform, the heart of bzip2. Sort every rotation of
+// a block of text, and keep the last column: bytes that precede similar
+// contexts end up next to each other, so the column is full of runs, which
+// move-to-front and run-length coding then shrink. With the row where the
+// original text landed (the primary index), the transform can be undone.
+//
+// The forward transform sorts rotation start positions with a heap sort,
+// comparing rotations byte by byte: O(n log n) comparisons of up to n bytes
+// each, fine for the small blocks this is for. The inverse is linear, with
+// the LF mapping: the k-th occurrence of a byte in the last column is the
+// k-th occurrence of it in the first.
+
+export memory
+
+// Where each byte value's rows start in the first column, and how many of
+// it have been seen so far: the LF mapping's two tables.
+data starts = mut [0:u32; 256]
+data seen = mut [0:u32; 256]
+
+// Transforms text into last, using rows (as many as text has bytes) for the
+// sorted rotations, and gives the primary index.
+export func bwt_encode(text: []u8, last: []mut u8, rows: []mut u32) -> (primary: u32) {
+  let n = text.len
+  assert last.len == n && rows.len == n
+  primary = 0
+  return when n == 0
+
+  // Every index below reaches a byte of text or an element of rows, which
+  // the lengths asserted above bound; they go through the bare pointers.
+  let t = text.ptr
+  let r = rows.ptr
+
+  // Whether the rotation starting at a sorts before the one at b.
+  func before(a: u32, b: u32) -> bool {
+    for _ in n {
+      let (x, y) = (t[a], t[b])
+      return x < y when x != y
+      a = if a + 1 == n { 0 } else { a + 1 }
+      b = if b + 1 == n { 0 } else { b + 1 }
+    }
+    return false
+  }
+
+  func swap(i: u32, j: u32) {
+    let (a, b) = (r[i], r[j])
+    r[i] = b
+    r[j] = a
+  }
+
+  // Lets the row at i sink below its larger children, in a heap of size.
+  func sift_down(i: u32, size: u32) {
+    loop {
+      let child = 2 * i + 1
+      break when child >= size
+      if child + 1 < size && before(r[child], r[child + 1]) {
+        child += 1
+      }
+      break when !before(r[i], r[child])
+      swap(i, child)
+      i = child
+    }
+  }
+
+  for i in n {
+    r[i] = i
+  }
+  for k in n / 2 {
+    sift_down(n / 2 - 1 - k, n)
+  }
+  for k in n - 1 {
+    let end = n - 1 - k
+    swap(0, end)
+    sift_down(0, end)
+  }
+
+  // The last byte of the rotation at s is the one before s.
+  let out = last.ptr
+  for i in n {
+    let s = r[i]
+    if s == 0 {
+      primary = i
+      out[i] = t[n - 1]
+    } else {
+      out[i] = t[s - 1]
+    }
+  }
+}
+
+// Undoes bwt_encode: last and primary give back text, using lf (as many as
+// last has bytes) for the mapping. Gives false, writing nothing, when
+// primary is not a row.
+export func bwt_decode(last: []u8, primary: u32, text: []mut u8, lf: []mut u32) -> bool {
+  let n = last.len
+  assert text.len == n && lf.len == n
+  // An empty block has no rows, and decodes whatever primary says.
+  return n == 0 when primary >= n
+
+  starts[..] = 0
+  for c in last {
+    starts[c] += 1
+  }
+  let sum: u32 = 0
+  for c in 256 {
+    let count = starts[c]
+    starts[c] = sum
+    sum += count
+  }
+
+  // The row of the rotation that begins with the last byte of row i.
+  seen[..] = 0
+  let map = lf.ptr
+  for i, c in last {
+    map[i] = starts[c] + seen[c]
+    seen[c] += 1
+  }
+
+  // Walk backwards from the original row, a byte at a time.
+  let (l, out) = (last.ptr, text.ptr)
+  let row = primary
+  for k in n {
+    out[n - 1 - k] = l[row]
+    row = map[row]
+  }
+  return true
+}
+
+test "burrows-wheeler" {
+  data last = mut [0:u8; 256]
+  data back = mut [0:u8; 256]
+  data rows = mut [0:u32; 256]
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, x in a {
+      return false when x != (b[i] ?? ~x)
+    }
+    return true
+  }
+
+  // Transforms text, checks the last column is expected (when one is
+  // given) and that it comes back, and gives the primary index.
+  func check(text: []u8, expected: ?[]u8) -> u32 {
+    let n = text.len
+    let (l, b, r) = (last[..n] ?? [], back[..n] ?? [], rows[..n] ?? [])
+    let primary = bwt_encode(text, l, r)
+    if let e = expected {
+      assert same(l, e)
+    }
+    assert bwt_decode(l, primary, b, r)
+    assert same(b, text)
+    return primary
+  }
+
+  test "banana" {
+    assert check("banana", "nnbaaa") == 3
+  }
+
+  test "the classic example" {
+    assert check("^BANANA|", "BNN^AA|A") == 6
+  }
+
+  // How many bytes of s are the same as the one after them.
+  func pairs(s: []u8) -> (count: u32) {
+    count = 0
+    let prev = ~(s[0] ?? 0)
+    for c in s {
+      if c == prev { count += 1 }
+      prev = c
+    }
+  }
+
+  test "runs gather in the last column" {
+    let text = "she sells sea shells by the sea shore"
+    check(text, none)
+    assert pairs(text) == 2
+    assert pairs(last[..text.len] ?? []) > 3 * pairs(text)
+  }
+
+  test "repeated and single bytes" {
+    assert check("aaaa", "aaaa") == 3
+    assert check("x", "x") == 0
+    assert check("abab", "bbaa") <= 1    // rows 0 and 1 are the same rotation
+    check("", "")
+  }
+
+  test "every byte value" {
+    data all = mut [0:u8; 256]
+    for i in 256 {
+      all[i] = (i * 167) as u8
+    }
+    check(all, none)
+  }
+
+  test "a primary index out of range is refused" {
+    assert !bwt_decode("nnbaaa", 6, back[..6], rows[..6])
+  }
+}

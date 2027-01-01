@@ -1,0 +1,147 @@
+// Where a point sits relative to a triangle: in it, on a side, at a corner,
+// or out. The question behind interpolating a colour or a normal across a
+// triangle, and behind every test that uses three cross products to avoid
+// dividing by one.
+//
+//   if let Interior = p.in_triangle(a, b, c) { ... }
+//   elif let OnSide(1) = p.in_triangle(a, b, c) { ... }     // the side from b to c
+//   elif let AtCorner(2) = p.in_triangle(a, b, c) { ... }   // the corner c
+//   elif let Outside = p.in_triangle(a, b, c) { ... }
+//
+// The answer is read off the barycentric coordinates, `barycentric`: the
+// point's weight at each corner, as three fractions that sum to one. Each
+// weight is a cross product over the triangle's twice-area, so a weight is
+// negative exactly where the point is beyond the opposite side, zero on that
+// side, and one at the corner itself. The signs are the same whichever way
+// the corners run, as a fraction keeps its denominator positive. The triangle
+// must have area: one that has none has no barycentric coordinates, and the
+// call traps.
+
+type Point = (x: i32, y: i32)
+
+// A fraction in lowest terms, its denominator above 0.
+type Part = (num: i64, den: i64)
+
+// Twice the signed area of the triangle o-a-b: positive when o, a, b turn left.
+func cross(o: Point, a: Point, b: Point) -> i64 =>
+  (a.x as i64 - o.x) * (b.y as i64 - o.y) - (a.y as i64 - o.y) * (b.x as i64 - o.x)
+
+func gcd(a: u64, b: u64) -> u64 {
+  while b != 0 {
+    (a, b) = (b, a % b)
+  }
+  return a
+}
+
+func frac(num: i64, den: i64) -> Part {
+  assert den != 0
+  let n = if den < 0 { -num } else { num }
+  let d = if den < 0 { -den } else { den }
+  let g = gcd(abs(n) as u64, d as u64)
+  return Part(n / g as i64, d / g as i64)
+}
+
+func same_part(a: Part, b: Part) -> bool => a.num == b.num && a.den == b.den
+
+// The weights of a, b and c in p: each the twice-area of the triangle p makes
+// with the other two corners, over the triangle's own.
+func barycentric(p: Point, a: Point, b: Point, c: Point) -> (at_a: Part, at_b: Part, at_c: Part) {
+  let total = a.cross(b, c)
+  return (frac(b.cross(c, p), total), frac(c.cross(a, p), total), frac(a.cross(b, p), total))
+}
+
+enum Place { Outside, Interior, OnSide(side: u32), AtCorner(corner: u32) }
+
+// Where p is relative to the triangle a-b-c. Sides are numbered by the corner
+// they leave: side 0 from a to b, side 1 from b to c, side 2 from c to a.
+func in_triangle(p: Point, a: Point, b: Point, c: Point) -> Place {
+  let (wa, wb, wc) = p.barycentric(a, b, c)
+  let zeros = (wa.num == 0) as u32 + (wb.num == 0) as u32 + (wc.num == 0) as u32
+  return Outside when wa.num < 0 || wb.num < 0 || wc.num < 0
+  if zeros == 2 {
+    return if wa.num != 0 { AtCorner(0) } elif wb.num != 0 { AtCorner(1) } else { AtCorner(2) }
+  }
+  // One weight of zero: p is on the side opposite that corner.
+  return OnSide(0) when wc.num == 0
+  return OnSide(1) when wa.num == 0
+  return OnSide(2) when wb.num == 0
+  return Interior
+}
+
+// Four ways of asking what in_triangle said: a value with a payload carries no ==.
+func is_interior(place: Place) -> bool => if let Interior = place { true } else { false }
+
+func is_outside(place: Place) -> bool => if let Outside = place { true } else { false }
+
+func is_on_side(place: Place, side: u32) -> bool =>
+  if let OnSide(s) = place { s == side } else { false }
+
+func is_at_corner(place: Place, corner: u32) -> bool =>
+  if let AtCorner(k) = place { k == corner } else { false }
+
+test "the weights are the areas the point cuts off, and sum to one" {
+  let a = Point(0, 0)
+  let b = Point(6, 0)
+  let c = Point(0, 6)
+  let (ca, cb, cc) = Point(2, 2).barycentric(a, b, c)
+  assert ca.same_part(Part(1, 3)) && cb.same_part(Part(1, 3)) && cc.same_part(Part(1, 3))
+  let (pa, pb, pc) = Point(1, 1).barycentric(a, b, c)
+  assert pa.same_part(Part(2, 3)) && pb.same_part(Part(1, 6)) && pc.same_part(Part(1, 6))
+  let (na, nb, nc) = Point(6, 0).barycentric(a, b, c)
+  assert na.same_part(Part(0, 1)) && nb.same_part(Part(1, 1)) && nc.same_part(Part(0, 1))
+  // A slanted triangle, with a point whose weights share no factor.
+  let s = Point(5, 0)
+  let t = Point(2, 4)
+  let (sa, sb, sc) = Point(2, 1).barycentric(a, s, t)
+  assert sa.same_part(Part(9, 20)) && sb.same_part(Part(3, 10)) && sc.same_part(Part(1, 4))
+}
+
+test "the place of a point, read from the signs of its weights" {
+  let a = Point(0, 0)
+  let b = Point(6, 0)
+  let c = Point(0, 6)
+  assert Point(2, 2).in_triangle(a, b, c).is_interior()
+  assert Point(4, 1).in_triangle(a, b, c).is_interior()
+  assert Point(1, 4).in_triangle(a, b, c).is_interior()
+  assert Point(3, 0).in_triangle(a, b, c).is_on_side(0)
+  assert Point(3, 3).in_triangle(a, b, c).is_on_side(1)
+  assert Point(5, 1).in_triangle(a, b, c).is_on_side(1)
+  assert Point(0, 3).in_triangle(a, b, c).is_on_side(2)
+  assert Point(0, 0).in_triangle(a, b, c).is_at_corner(0)
+  assert Point(6, 0).in_triangle(a, b, c).is_at_corner(1)
+  assert Point(0, 6).in_triangle(a, b, c).is_at_corner(2)
+  assert Point(7, 1).in_triangle(a, b, c).is_outside()      // beyond a side: one negative weight
+  assert Point(-1, -1).in_triangle(a, b, c).is_outside()    // beyond two: two of them
+  assert Point(4, 4).in_triangle(a, b, c).is_outside()
+  assert Point(100, 1).in_triangle(a, b, c).is_outside()
+  // Not on a side, and not at a corner, when the point is inside.
+  assert !Point(2, 2).in_triangle(a, b, c).is_on_side(0)
+  assert !Point(3, 0).in_triangle(a, b, c).is_at_corner(0)
+  // The corners run the other way: the same places, by the sides as they are
+  // numbered now. The triangle a-c-b has side 0 from a to c, and side 2 from b to a.
+  assert Point(2, 2).in_triangle(a, c, b).is_interior()
+  assert Point(3, 0).in_triangle(a, c, b).is_on_side(2)
+  assert Point(0, 3).in_triangle(a, c, b).is_on_side(0)
+  assert Point(3, 3).in_triangle(a, c, b).is_on_side(1)
+  assert Point(0, 6).in_triangle(a, c, b).is_at_corner(1)
+  assert Point(6, 0).in_triangle(a, c, b).is_at_corner(2)
+  assert Point(7, 1).in_triangle(a, c, b).is_outside()
+}
+
+test "the weights put the point back together" {
+  // With a common denominator d, the weights times their corners are p times d.
+  func rebuilds(p: Point, a: Point, b: Point, c: Point) -> bool {
+    let (wa, wb, wc) = p.barycentric(a, b, c)
+    let d = wa.den * wb.den * wc.den
+    let x = wa.num * (d / wa.den) * (a.x as i64) + wb.num * (d / wb.den) * (b.x as i64) + wc.num * (d / wc.den) * (c.x as i64)
+    let y = wa.num * (d / wa.den) * (a.y as i64) + wb.num * (d / wb.den) * (b.y as i64) + wc.num * (d / wc.den) * (c.y as i64)
+    let sum = wa.num * (d / wa.den) + wb.num * (d / wb.den) + wc.num * (d / wc.den)
+    return x == (p.x as i64) * d && y == (p.y as i64) * d && sum == d
+  }
+  let a = Point(0, 0)
+  let b = Point(7, 1)
+  let c = Point(3, 5)
+  for p in &[Point(3, 2), Point(1, 1), Point(5, 3), Point(9, 9), Point(-4, 2), Point(0, 0), Point(7, 1), Point(5, 2)] {
+    assert p.rebuilds(a, b, c)
+  }
+}

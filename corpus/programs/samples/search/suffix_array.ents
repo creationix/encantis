@@ -1,0 +1,249 @@
+// A suffix array, and the searches it makes fast.
+//
+// The suffix array of a text is the start of every suffix, in sorted order.
+// Every occurrence of a pattern is the start of a suffix that begins with
+// it, and those suffixes are next to each other in the array, so a binary
+// search finds them all in O(m log n). With the LCP array beside it (how
+// long a prefix each suffix shares with the one before it in the array),
+// the number of distinct substrings and the longest repeated one fall out.
+//
+// It is built by prefix doubling (Manber and Myers): sort the suffixes by
+// their first byte, then by their first 2, 4, 8... bytes, each time using the
+// ranks of the round before as keys, until every rank is different. The LCP
+// array is then Kasai's linear pass. The text is at most `most` bytes.
+
+def most = 512
+
+// An index into the text, below most.
+type Idx = u32#most
+
+data sa: *mut [most]Idx = mut [0; most]
+data rank: *mut [most]Idx = mut [0; most]
+data next_rank: *mut [most]Idx = mut [0; most]
+data lcp = mut [0:u32; most]
+data merge_space: *mut [most]Idx = mut [0; most]
+global length: u32 = 0
+global step: u32 = 0
+
+// Merges the sorted runs a and b into out, which is as long as both: on a
+// tie the element of a goes first, which keeps the sort stable.
+func merge(comptime T: type, a: []T, b: []T, out: []mut T, comptime before: (T, T) -> bool) {
+  let (i, j) = (0:u32, 0:u32)
+  for k in out.len {
+    if let x = a[i] {
+      if let y = b[j] {
+        if before(y, x) {
+          out[k] = y
+          j += 1
+        } else {
+          out[k] = x
+          i += 1
+        }
+        continue
+      }
+      out[k] = x
+      i += 1
+    } elif let y = b[j] {
+      out[k] = y
+      j += 1
+    }
+  }
+}
+
+// Sorts xs in place, stably, by before, with room for a copy of xs in
+// scratch: bottom-up merge sort, runs of 1, 2, 4... merged in turn.
+func merge_sort(comptime T: type, xs: []mut T, scratch: []mut T, comptime before: (T, T) -> bool) {
+  let n = xs.len
+  assert n <= scratch.len
+  let width: u32 = 1
+  while width < n {
+    let lo: u32 = 0
+    while lo < n {
+      let mid = min(lo + width, n)
+      let hi = min(mid + width, n)
+      merge(xs[lo..mid] ?? [], xs[mid..hi] ?? [], scratch[lo..hi] ?? [], before)
+      lo = hi
+    }
+    xs[..] = scratch[..n]
+    width *= 2
+  }
+}
+
+// The sort key of the suffix at i in a round: its rank, then the rank of the
+// suffix `step` on, one more than it so that a suffix that ends first comes
+// first.
+func key(i: Idx) -> u64 {
+  let j = i + step
+  let second: u64 = if j < length { (rank[j] ?? 0) + 1 } else { 0 }
+  return (rank[i] as u64) << 32 | second
+}
+
+func by_key(a: Idx, b: Idx) -> bool => key(a) < key(b)
+
+// Builds the suffix array of text, and its LCP array.
+export func build(text: []u8) {
+  let n = text.len
+  assert n <= most
+  length = n
+  for i in n {
+    sa[i] = i
+    rank[i] = text[i]
+  }
+  step = 1
+  while n > 1 {
+    merge_sort(sa[..n], merge_space[..n], by_key)
+    next_rank[sa[0]] = 0
+    for k in n {
+      continue when k == 0
+      let bump: u32 = if key(sa[k - 1]) < key(sa[k]) { 1 } else { 0 }
+      let r = next_rank[sa[k - 1]] + bump
+      assert r < most                          // a rank is below k
+      next_rank[sa[k]] = r
+    }
+    rank[..n] = next_rank[..n]
+    break when rank[sa[n - 1]] == n - 1      // every suffix apart
+    step *= 2
+  }
+  kasai(text)
+}
+
+// lcp[k] is the length of the common prefix of the suffixes sa[k - 1] and
+// sa[k], and lcp[0] is 0. Kasai: going through the suffixes in text order,
+// each one's LCP is at least one less than the one before it had.
+func kasai(text: []u8) {
+  let n = text.len
+  assert n <= most
+  lcp[..n] = 0
+  let h: u32 = 0
+  for i in n {
+    let r = rank[i]
+    if r == 0 {
+      h = 0
+      continue
+    }
+    let j = sa[r - 1]
+    while i + h < n && j + h < n && (text[i + h] ?? 0) == (text[j + h] ?? 1) { h += 1 }
+    lcp[r] = h
+    if h > 0 { h -= 1 }
+  }
+}
+
+// How the suffix at i compares with pattern, on pattern.len bytes at most:
+// -1 below it, 0 beginning with it, 1 above it. A suffix that ends first is
+// below.
+func compare(text: []u8, i: u32, pattern: []u8) -> i32 {
+  let suffix = text[i..] ?? ""
+  for k, p in pattern {
+    let c = if let c = suffix[k] { c } else { return -1 }
+    return -1 when c < p
+    return 1 when c > p
+  }
+  return 0
+}
+
+// The first place in sa, from lo on, whose suffix compares with pattern as
+// more than `most_order`: the suffixes are in order, so a binary search.
+func partition(text: []u8, pattern: []u8, lo: u32, most_order: i32) -> u32 {
+  let hi = length
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    if compare(text, sa[mid] ?? 0, pattern) <= most_order { lo = mid + 1 } else { hi = mid }
+  }
+  return lo
+}
+
+// The range of sa whose suffixes begin with pattern: from the first suffix
+// not below it to the first above it.
+export func occurrences(text: []u8, pattern: []u8) -> (first: u32, end: u32) {
+  first = partition(text, pattern, 0, -1)
+  end = partition(text, pattern, first, 0)
+}
+
+export func count(text: []u8, pattern: []u8) -> u32 {
+  let (first:, end:) = occurrences(text, pattern)
+  return end - first
+}
+
+// How many different non-empty substrings the text has: each suffix adds its
+// length, less what it shares with the suffix before it in the array.
+export func distinct_substrings() -> (total: u64) {
+  let n = length
+  assert n <= most
+  total = 0
+  for k in n {
+    total += (n - sa[k] - lcp[k]) as u64
+  }
+}
+
+// The longest substring that occurs twice or more: the largest LCP.
+export func longest_repeat(text: []u8) -> []u8 {
+  let n = length
+  assert n <= most
+  let (best, at) = (0:u32, 0:u32)
+  for k in n {
+    if lcp[k] > best { (best, at) = (lcp[k], sa[k]) }
+  }
+  return text[at..at + best] ?? ""
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  let other = b[..a.len]
+  for i, c in a {
+    return false when c != other[i]
+  }
+  return true
+}
+
+test "the suffix array of banana" {
+  build("banana")
+  // a, ana, anana, banana, na, nana
+  let want: []u32 = &[5, 3, 1, 0, 4, 2]
+  for k, v in want { assert (sa[k] ?? 99) == v }
+  let common: []u32 = &[0, 1, 3, 0, 0, 2]
+  for k, v in common { assert (lcp[k] ?? 99) == v }
+}
+
+test "merge sort" {
+  data xs = mut [5:u32, 3, 9, 1, 1, 8, 0]
+  data room = mut [0:u32; 7]
+  merge_sort(xs, room, less)
+  let want: []u32 = &[0, 1, 1, 3, 5, 8, 9]
+  for i, v in want { assert (xs[i] ?? 99) == v }
+  merge_sort(xs[..0], room, less)
+}
+
+// A comparator given at compile time is declared at module level.
+func less(a: u32, b: u32) -> bool => a < b
+
+test "searching" {
+  let text = "the cat sat on the mat with the hat"
+  build(text)
+  assert count(text, "the") == 3
+  assert count(text, "at") == 4
+  assert count(text, "t") == 8          // the cat sat the mat with the hat
+  assert count(text, "dog") == 0
+  assert count(text, "the hat") == 1
+  assert count(text, "") == text.len
+  let (first:, end:) = occurrences(text, "at")
+  for k in end - first {
+    let at = sa[first + k] ?? 0
+    assert same(text[at..at + 2] ?? "", "at")
+  }
+}
+
+test "distinct substrings and the longest repeat" {
+  build("banana")
+  assert distinct_substrings() == 15
+  assert same(longest_repeat("banana"), "ana")
+  build("abcd")
+  assert distinct_substrings() == 10
+  assert longest_repeat("abcd").len == 0
+  build("aaaa")
+  assert distinct_substrings() == 4
+  assert same(longest_repeat("aaaa"), "aaa")
+  build("")
+  assert distinct_substrings() == 0
+  build("x")
+  assert sa[0] == 0 && distinct_substrings() == 1
+}

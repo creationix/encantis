@@ -1,0 +1,208 @@
+// The convex hull of points with integer coordinates, by Andrew's monotone
+// chain: the points are sorted into reading order, then a lower and an upper
+// chain are grown along that order, each new point popping the one before it
+// for as long as the last three fail to turn left.
+//
+//   data room = mut [Point(0, 0); 16]
+//   let n = hull(points, room)             // n is a u32#17, so room[..n] needs no check
+//   for p in room[..n] { ... }
+//
+// The hull runs counterclockwise from the point that reads first, and keeps
+// no point that lies on one of its edges. Every decision is a cross product
+// in i64, so 32-bit coordinates give exact answers: nothing here divides or
+// compares a float.
+//
+// The sort and the two chains work in scratch memory from the bump stack at
+// the bottom, given back by defer on every way out. The hull is copied into
+// the caller's buffer at the end; one too small for it traps there, after the
+// work is done.
+
+type Point = (x: i32, y: i32)
+
+// Twice the signed area of the triangle o-a-b, in i64 so that 32-bit
+// coordinates cannot overflow: positive when o, a, b turn left.
+func cross(o: Point, a: Point, b: Point) -> i64 =>
+  (a.x as i64 - o.x) * (b.y as i64 - o.y) - (a.y as i64 - o.y) * (b.x as i64 - o.x)
+
+// Whether a reads before b: by x, then by y. Ties are the same point.
+func by_xy(a: Point, b: Point) -> bool => if a.x != b.x { a.x < b.x } else { a.y < b.y }
+
+// By x alone: points of one x are a tie, and a stable sort keeps their order.
+func by_x_only(a: Point, b: Point) -> bool => a.x < b.x
+
+// Sorts a[0..n] by before, with b as the n elements of room it needs: each
+// half is sorted the same way, the two are merged into b and copied back.
+// On a tie the element of the first half goes first, so the sort is stable.
+func msort(comptime T: type, a: [*]mut T, b: [*]mut T, n: u32, comptime before: (T, T) -> bool) {
+  return when n < 2
+  let half = n / 2
+  msort(T, a, b, half, before)
+  msort(T, a + half, b + half, n - half, before)
+  let i: u32 = 0
+  let j = half
+  let k: u32 = 0
+  while k < n {
+    if j >= n || (i < half && !before(a[j], a[i])) {
+      b[k] = a[i]
+      i += 1
+    } else {
+      b[k] = a[j]
+      j += 1
+    }
+    k += 1
+  }
+  a[..n] = b[..n]
+}
+
+// Sorts xs by before, stably. The room it needs is taken when it is called
+// and given back before it returns.
+func sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) {
+  return when xs.len < 2
+  let scope = top
+  defer release(scope)
+  let room = alloc(xs.len * sizeof(T)) as [*]mut T
+  msort(T, xs.ptr, room, xs.len, before)
+}
+
+// The hull of points, copied into out: how many of its slots it filled. The
+// chains hold at most 2n points between them, so 1024 points is the most
+// the scratch below takes.
+func hull(comptime cap: u32, points: []Point, out: *mut [cap]Point) -> u32#(cap + 1) {
+  let n = points.len
+  return 0 when n == 0
+  if n == 1 {
+    out[0] = points.ptr[0]
+    return 1
+  }
+  assert n <= 1024
+  let scope = top
+  defer release(scope)
+
+  let sorted: []mut Point = (alloc(n * sizeof(Point)) as [*]mut Point, n)
+  sorted[..] = points
+  sorted.sort(by_xy)
+
+  // The lower chain from the first point to the last, then the upper chain
+  // back, each on top of the other: the upper keeps the lower's end, which
+  // its own last point repeats.
+  let chain = alloc(2 * n * sizeof(Point)) as [*]mut Point
+  let k: u32 = 0
+  for p in sorted {
+    while k >= 2 && cross(chain[k - 2], chain[k - 1], p) <= 0 {
+      k -= 1
+    }
+    chain[k] = p
+    k += 1
+  }
+  let keep = k + 1
+  for step in n - 1 {
+    let p = sorted.ptr[n - 2 - step]
+    while k >= keep && cross(chain[k - 2], chain[k - 1], p) <= 0 {
+      k -= 1
+    }
+    chain[k] = p
+    k += 1
+  }
+
+  let count = (k - 1) as u32#(cap + 1)    // the last point is the first one again
+  assert count <= cap
+  out[..count] = chain[..count]
+  return count
+}
+
+data scratch = mut [0:u8; 8192]
+global top: u32 = 0
+
+// n bytes of scratch, 8-byte aligned. Traps when scratch has no room, and
+// leaves top as it was.
+func alloc(n: u32) -> u32 {
+  let at = (top + 7) & ~7:u32
+  assert n <= scratch.len - at
+  top = at + n
+  return (scratch as u32) + at
+}
+
+// Gives back everything taken since mark.
+func release(mark: u32) {
+  top = mark
+}
+
+test "a square with points inside and on its edges is four corners" {
+  data room = mut [Point(0, 0); 16]
+  let points = &[
+    Point(2, 2), Point(0, 0), Point(4, 0), Point(4, 4), Point(0, 4), Point(2, 0),
+    Point(1, 3), Point(4, 2), Point(3, 1), Point(0, 2), Point(1, 1),
+  ]
+  let n = hull(points, room)
+  assert n == 4
+  assert room[0].x == 0 && room[0].y == 0
+  assert room[1].x == 4 && room[1].y == 0
+  assert room[2].x == 4 && room[2].y == 4
+  assert room[3].x == 0 && room[3].y == 4
+  assert top == 0
+}
+
+test "every point is inside or on the hull, and the hull turns left at each corner" {
+  data room = mut [Point(0, 0); 16]
+  let points = &[
+    Point(-5, 1), Point(3, -4), Point(6, 6), Point(-2, -3), Point(0, 0), Point(7, 1),
+    Point(1, 5), Point(-4, 4), Point(2, 2), Point(-1, -1), Point(5, -1), Point(3, 3),
+  ]
+  let n = hull(points, room)
+  // (1, 5) lies on the edge from (-4, 4) to (6, 6), and four points on y = x.
+  assert n == 6
+  assert room[0].x == -5 && room[0].y == 1
+  assert room[1].x == -2 && room[1].y == -3
+  assert room[2].x == 3 && room[2].y == -4
+  assert room[3].x == 7 && room[3].y == 1
+  assert room[4].x == 6 && room[4].y == 6
+  assert room[5].x == -4 && room[5].y == 4
+  for i in n {
+    let a = room[i]
+    let b = room[(i + 1) % n]
+    assert cross(a, b, room[(i + 2) % n]) > 0
+    for p in points {
+      assert cross(a, b, p) >= 0
+    }
+  }
+  // Twice the area of the hull, by the shoelace formula.
+  let area2: i64 = 0
+  for i in n {
+    let a = room[i]
+    let b = room[(i + 1) % n]
+    area2 += a.x as i64 * b.y as i64 - b.x as i64 * a.y as i64
+  }
+  assert area2 == 165
+  assert top == 0
+}
+
+test "collinear points, duplicates and the smallest sets" {
+  data room = mut [Point(0, 0); 16]
+  let line = hull(&[Point(0, 0), Point(4, 4), Point(2, 2), Point(-2, -2), Point(2, 2)], room)
+  assert line == 2
+  assert room[0].x == -2 && room[1].x == 4
+  assert hull(&[Point(7, 7)], room) == 1
+  assert room[0].x == 7 && room[0].y == 7
+  let two = hull(&[Point(3, 1), Point(-1, 5)], room)
+  assert two == 2 && room[0].x == -1 && room[1].x == 3
+  assert hull(&[], room) == 0
+  // One vertex, reached from many sides: the hull is a triangle.
+  let tri = hull(&[Point(0, 0), Point(0, 0), Point(6, 0), Point(3, 5), Point(3, 0), Point(1, 1)], room)
+  assert tri == 3
+  assert room[0].x == 0 && room[0].y == 0
+  assert room[1].x == 6 && room[1].y == 0
+  assert room[2].x == 3 && room[2].y == 5
+}
+
+test "the sort orders by x, then y, and keeps the order of what it cannot tell apart" {
+  data xs = mut [Point(3, 1), Point(-1, 4), Point(3, 0), Point(0, 2), Point(-1, -7), Point(3, 2)]
+  xs.sort(by_x_only)
+  assert xs[0].y == 4 && xs[1].y == -7      // the two of x = -1 keep the order they had
+  assert xs[2].y == 2 && xs[3].y == 1 && xs[4].y == 0 && xs[5].y == 2
+  xs.sort(by_xy)
+  assert xs[0].x == -1 && xs[0].y == -7
+  assert xs[1].x == -1 && xs[1].y == 4
+  assert xs[2].x == 0 && xs[2].y == 2
+  assert xs[3].y == 0 && xs[4].y == 1 && xs[5].y == 2
+  assert top == 0
+}

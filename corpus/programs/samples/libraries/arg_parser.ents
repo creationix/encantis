@@ -1,0 +1,364 @@
+// A command-line argument parser in the usual Unix shape, over the arguments
+// as slices (the program's name already taken off):
+//
+//   -v                a flag
+//   -vq               flags clustered behind one dash
+//   -o out, -oout     an option's value, separate or attached
+//   --verbose         a long flag
+//   --out=x, --out x  a long option's value
+//   --                everything after it is a positional argument
+//   -                 a positional argument too (stdin, by convention)
+//
+// The options a program accepts are a table of Opt, and each argument comes
+// back as an Arg naming its option by index into that table, so the caller
+// tells them apart with an if let chain. Nothing is copied: every slice in an
+// Arg is a part of the arguments given.
+
+export type Opt = (short: u8, long: []u8, takes_value: bool)
+
+export enum Arg {
+  Flag(opt: u32)
+  Value(opt: u32, value: []u8)
+  Positional([]u8)
+  Unknown([]u8)       // an option the table does not have, by its name
+  Missing(opt: u32)   // an option that takes a value, last and with none
+  Unwanted(opt: u32)  // --flag=x, for an option that takes no value
+  End
+}
+
+// Where the parser is: the index of the next argument, the rest of a cluster
+// of short options being read, and whether a -- has been seen. It is a value
+// in registers: next takes one and gives back the one after, as a lexer
+// gives back the rest of its input.
+export type Parser = (args: [][]u8, at: u32, cluster: []u8, literal: bool)
+
+export func parser(args: [][]u8) -> Parser => Parser(args, 0, "", false)
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+// The index of the first c in s, or s.len.
+func index_of(s: []u8, c: u8) -> u32 {
+  for i, x in s {
+    return i when x == c
+  }
+  return s.len
+}
+
+// The index of the option with this short name, or opts.len when there is
+// none. The byte 0 marks an option with no short name, so it finds nothing.
+func find_short(opts: []Opt, c: u8) -> u32 {
+  for i, o in opts {
+    return i when o.short == c && c != 0
+  }
+  return opts.len
+}
+
+// The index of the option with this long name, or opts.len.
+func find_long(opts: []Opt, name: []u8) -> u32 {
+  for i, o in opts {
+    return i when o.long.len > 0 && same(o.long, name)
+  }
+  return opts.len
+}
+
+// The value of option i: the next argument, whatever it looks like, or
+// Missing when there is none.
+func take_value(p: Parser, i: u32) -> (arg: Arg, rest: Parser) {
+  if let value = p.args[p.at] {
+    p.at += 1
+    return (Value(i, value), p)
+  }
+  return (Missing(i), p)
+}
+
+// The first short option of the cluster. The rest of the cluster is left for
+// the next call, or is the option's value if it takes one.
+func short_option(p: Parser, opts: []Opt) -> (arg: Arg, rest: Parser) {
+  let name = p.cluster[..1] ?? ""
+  let after = p.cluster[1..] ?? ""
+  p.cluster = ""
+  let i = find_short(opts, name[0] ?? 0)
+  if let o = opts[i] {
+    if o.takes_value {
+      return (Value(i, after), p) when after.len > 0
+      return p.take_value(i)
+    }
+    p.cluster = after
+    return (Flag(i), p)
+  }
+  p.cluster = after
+  return (Unknown(name), p)
+}
+
+// A long option, body being what follows its --.
+func long_option(p: Parser, opts: []Opt, body: []u8) -> (arg: Arg, rest: Parser) {
+  let eq = index_of(body, '=')
+  let name = body[..eq] ?? body
+  let i = find_long(opts, name)
+  if let o = opts[i] {
+    // Past the end of body, where there is no '=', there is no value.
+    if let value = body[eq + 1..] {
+      return (if o.takes_value { Value(i, value) } else { Unwanted(i) }, p)
+    }
+    return (Flag(i), p) when !o.takes_value
+    return p.take_value(i)
+  }
+  return (Unknown(name), p)
+}
+
+// The next argument, and the parser after it. At the end, End, as often as
+// it is asked.
+export func next(p: Parser, opts: []Opt) -> (arg: Arg, rest: Parser) {
+  return p.short_option(opts) when p.cluster.len > 0
+  if let a = p.args[p.at] {
+    p.at += 1
+    let second = a[1] ?? 0
+    return (Positional(a), p) when p.literal || (a[0] ?? 0) != '-' || a.len == 1
+    if second != '-' {
+      p.cluster = a[1..] ?? ""
+      return p.short_option(opts)
+    }
+    if a.len == 2 {
+      p.literal = true
+      return p.next(opts)
+    }
+    return p.long_option(opts, a[2..] ?? "")
+  }
+  return (End, p)
+}
+
+// Parses an option's value as a count: decimal digits only, at most nine
+// of them, so it never overflows.
+export func parse_count(s: []u8) -> (value: u32, ok: bool) {
+  value = 0
+  return (0, false) when s.len == 0 || s.len > 9
+  for c in s {
+    return (0, false) when c < '0' || c > '9'
+    value = value * 10 + (c - '0')
+  }
+  return (value, true)
+}
+
+// A program's settings from its arguments: a grep-like tool that takes -i,
+// -n, -C lines, --color and --help, then a pattern and the files to search.
+
+def opt_ignore_case = 0
+def opt_number = 1
+def opt_context = 2
+def opt_color = 3
+def opt_help = 4
+
+data grep_opts = [
+  Opt('i', "ignore-case", false),
+  Opt('n', "line-number", false),
+  Opt('C', "context", true),
+  Opt(0, "color", false),
+  Opt('h', "help", false),
+]
+
+export type Settings = (ignore_case: bool, numbers: bool, context: u32, color: bool, help: bool, pattern: []u8, files: u32)
+
+export enum Outcome {
+  Ready(Settings)
+  Bad(arg: []u8)      // the argument, or the part of one, that was wrong
+  NoPattern
+}
+
+export func configure(args: [][]u8) -> Outcome {
+  let s = Settings(false, false, 0, false, false, "", 0)
+  let have_pattern = false
+  let p = parser(args)
+  loop {
+    let (arg: a, rest:) = p.next(grep_opts)
+    p = rest
+    if let Flag(opt) = a {
+      if opt == opt_ignore_case {
+        s.ignore_case = true
+      } elif opt == opt_number {
+        s.numbers = true
+      } elif opt == opt_color {
+        s.color = true
+      } elif opt == opt_help {
+        s.help = true
+      }
+    } elif let Value(opt, value) = a {
+      // -C is the one option with a value.
+      let (value: lines, ok:) = parse_count(value)
+      return Bad(value) when opt != opt_context || !ok
+      s.context = lines
+    } elif let Positional(word) = a {
+      if have_pattern {
+        s.files += 1
+      } else {
+        s.pattern = word
+        have_pattern = true
+      }
+    } elif let Unknown(name) = a {
+      return Bad(name)
+    } elif let Missing(opt) = a {
+      return Bad((grep_opts[opt] ?? grep_opts[0]).long)
+    } elif let Unwanted(opt) = a {
+      return Bad((grep_opts[opt] ?? grep_opts[0]).long)
+    } elif let End = a {
+      break
+    }
+  }
+  return NoPattern when !have_pattern && !s.help
+  return Ready(s)
+}
+
+test "the parser" {
+  data opts = [
+    Opt('v', "verbose", false),
+    Opt('q', "quiet", false),
+    Opt('o', "out", true),
+    Opt(0, "dry-run", false),
+  ]
+
+  // Each argument the parser finds in args, written out, separated by
+  // spaces: an option by its long name.
+  data out = mut [0:u8; 256]
+  data used = mut 0:u32
+
+  func emit(s: []u8) {
+    if let dst = out[used.*..used.* + s.len] {
+      dst[..] = s
+      used.* += s.len
+    }
+  }
+
+  func name_of(i: u32) -> []u8 => if let o = opts[i] { o.long } else { "?" }
+
+  func trace(args: [][]u8) -> []u8 {
+    used.* = 0
+    let p = parser(args)
+    loop {
+      let (arg: a, rest:) = p.next(opts)
+      p = rest
+      if let End = a {
+        // Asked again, the end stays the end.
+        assert if let End = p.next(opts).arg { true } else { false }
+        break
+      }
+      if used.* > 0 { emit(" ") }
+      if let Flag(i) = a {
+        emit(name_of(i))
+      } elif let Value(i, value) = a {
+        emit(name_of(i))
+        emit("=")
+        emit(value)
+      } elif let Positional(word) = a {
+        emit("'")
+        emit(word)
+        emit("'")
+      } elif let Unknown(name) = a {
+        emit("unknown:")
+        emit(name)
+      } elif let Missing(i) = a {
+        emit("missing:")
+        emit(name_of(i))
+      } elif let Unwanted(i) = a {
+        emit("unwanted:")
+        emit(name_of(i))
+      }
+    }
+    return out[..used.*] ?? ""
+  }
+
+  test "no arguments at all" {
+    assert same(trace(&[]), "")
+  }
+
+  test "short and long flags, and words among them" {
+    assert same(trace(&["-v", "in.txt", "--quiet", "--dry-run"]), "verbose 'in.txt' quiet dry-run")
+  }
+
+  test "a cluster of short flags is one flag at a time" {
+    assert same(trace(&["-vqv"]), "verbose quiet verbose")
+  }
+
+  test "a value attached, separate, or after an equals sign" {
+    assert same(trace(&["-oa", "-o", "b", "--out=c", "--out", "d", "--out="]), "out=a out=b out=c out=d out=")
+  }
+
+  test "a cluster ending in an option that takes a value" {
+    assert same(trace(&["-vofile", "-qo", "x"]), "verbose out=file quiet out=x")
+  }
+
+  test "a value is the next argument, even one that begins with a dash" {
+    assert same(trace(&["-o", "-v", "--out", "--"]), "out=-v out=--")
+  }
+
+  test "after -- everything is positional; a lone dash always is" {
+    assert same(trace(&["-", "--", "-v", "--out=x", "--"]), "'-' '-v' '--out=x' '--'")
+  }
+
+  test "options the table does not have" {
+    assert same(trace(&["-x", "--nope=3", "-vz"]), "unknown:x unknown:nope verbose unknown:z")
+  }
+
+  test "a value missing at the end, or given to a flag" {
+    assert same(trace(&["--verbose=yes", "-o"]), "unwanted:verbose missing:out")
+    assert same(trace(&["--out"]), "missing:out")
+  }
+
+  test "an option with no short name is not found by the byte 0" {
+    assert same(trace(&["-\x00"]), "unknown:\x00")
+  }
+}
+
+test "counts" {
+  assert parse_count("0").ok
+  assert parse_count("123").value == 123
+  assert parse_count("999999999").value == 999999999
+  assert !parse_count("").ok
+  assert !parse_count("12a").ok
+  assert !parse_count("-1").ok
+  assert !parse_count("1234567890").ok    // more digits than a count has
+}
+
+test "configuring a program" {
+  test "everything given" {
+    let outcome = configure(&["-in", "--context=3", "--color", "needle", "a.txt", "b.txt"])
+    if let Ready(s) = outcome {
+      assert s.ignore_case && s.numbers && s.color && !s.help
+      assert s.context == 3
+      assert same(s.pattern, "needle")
+      assert s.files == 2
+    } else {
+      assert false
+    }
+  }
+
+  test "the defaults" {
+    if let Ready(s) = configure(&["x"]) {
+      assert !s.ignore_case && !s.numbers && !s.color
+      assert s.context == 0 && s.files == 0
+      assert same(s.pattern, "x")
+    } else {
+      assert false
+    }
+  }
+
+  test "the pattern may look like an option after --" {
+    assert if let Ready(s) = configure(&["-C", "2", "--", "-n"]) { same(s.pattern, "-n") && !s.numbers } else { false }
+  }
+
+  test "help needs no pattern" {
+    assert if let Ready(s) = configure(&["--help"]) { s.help } else { false }
+  }
+
+  test "what is wrong is named" {
+    assert if let Bad(arg) = configure(&["-C", "lots", "x"]) { same(arg, "lots") } else { false }
+    assert if let Bad(arg) = configure(&["-w", "x"]) { same(arg, "w") } else { false }
+    assert if let Bad(arg) = configure(&["x", "-C"]) { same(arg, "context") } else { false }
+    assert if let Bad(arg) = configure(&["--color=always", "x"]) { same(arg, "color") } else { false }
+    assert if let NoPattern = configure(&["-i"]) { true } else { false }
+  }
+}

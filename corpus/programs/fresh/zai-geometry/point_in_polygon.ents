@@ -1,0 +1,195 @@
+// Whether a point is inside a polygon, on its boundary, or outside it: the
+// test a picking routine, a fill and a triangulation all begin with, done
+// exactly, so a point on an edge or a corner is reported as that and never
+// miscounted by the ray.
+//
+//   if let Inside = p.locate(poly) { ... }
+//   elif let Edge(i) = p.locate(poly) { ... }     // on the edge from corner i to the next
+//   elif let Outside = p.locate(poly) { ... }
+//
+// The polygon is a slice of its corners, run either way round. The boundary
+// is settled first, edge by edge. What is left is decided by the winding
+// number, in `winding`: how many times the corners go around the point. For
+// a polygon that does not cross itself, the crossing count of `crossings`
+// says the same thing; the two differ for one that does, and the tests show
+// where. Every test is a cross product in i64, with sign rules that keep a
+// ray through a corner from counting it twice.
+
+type Point = (x: i32, y: i32)
+
+// Twice the signed area of the triangle o-a-b: positive when o, a, b turn left.
+func cross(o: Point, a: Point, b: Point) -> i64 =>
+  (a.x as i64 - o.x) * (b.y as i64 - o.y) - (a.y as i64 - o.y) * (b.x as i64 - o.x)
+
+// Whether p lies on the segment a-b: on its line, and between its ends.
+func on_edge(a: Point, b: Point, p: Point) -> bool =>
+  a.cross(b, p) == 0 && min(a.x, b.x) <= p.x && p.x <= max(a.x, b.x) && min(a.y, b.y) <= p.y && p.y <= max(a.y, b.y)
+
+enum Where { Outside, Edge(i: u32), Inside }
+
+// Where p is beside the polygon. An empty polygon has an outside and nothing
+// else; a corner of it is reported on the first edge that holds it.
+func locate(p: Point, poly: []Point) -> Where {
+  return Outside when poly.len == 0
+  for i, a in poly {
+    let b = if i + 1 < poly.len { poly[i + 1] } else { poly.ptr[0] }
+    return Edge(i) when a.on_edge(b, p)
+  }
+  return if p.winding(poly) == 0 { Outside } else { Inside }
+}
+
+// How many times the corners go around p counterclockwise: each edge that
+// rises past p with p on its left counts 1, and each that falls past p with
+// p on its right counts -1. The lower end of an edge owns the height of a
+// corner, so an edge ending exactly at the height of p is not one that passes
+// it, and the next one, starting there, is.
+func winding(p: Point, poly: []Point) -> (turns: i32) {
+  turns = 0
+  return when poly.len == 0
+  for i, a in poly {
+    let b = if i + 1 < poly.len { poly[i + 1] } else { poly.ptr[0] }
+    if a.y <= p.y {
+      if b.y > p.y && a.cross(b, p) > 0 {
+        turns += 1
+      }
+    } elif b.y <= p.y && a.cross(b, p) < 0 {
+      turns -= 1
+    }
+  }
+}
+
+// How many edges a ray from p toward +x crosses. Odd means inside, for a
+// polygon that does not cross itself.
+func crossings(p: Point, poly: []Point) -> (n: u32) {
+  n = 0
+  return when poly.len == 0
+  for i, a in poly {
+    let b = if i + 1 < poly.len { poly[i + 1] } else { poly.ptr[0] }
+    let c = a.cross(b, p)
+    if a.y <= p.y && p.y < b.y && c > 0 {
+      n += 1                             // rising past p, with p on the left
+    }
+    if b.y <= p.y && p.y < a.y && c < 0 {
+      n += 1                             // falling past p, with p on the right
+    }
+  }
+}
+
+// Three ways of asking what locate said: a value with a payload carries no ==.
+func is_inside(w: Where) -> bool => if let Inside = w { true } else { false }
+
+func is_edge(w: Where, i: u32) -> bool => if let Edge(e) = w { e == i } else { false }
+
+func is_outside(w: Where) -> bool => if let Outside = w { true } else { false }
+
+// The short form of the question, for a point known not to lie on the boundary.
+func inside(p: Point, poly: []Point) -> bool => p.locate(poly).is_inside()
+
+test "a square, either way round, with its boundary" {
+  data poly = [Point(0, 0), Point(4, 0), Point(4, 4), Point(0, 4)]
+  assert Point(2, 2).inside(poly)
+  assert Point(3, 1).inside(poly)
+  assert Point(5, 2).locate(poly).is_outside()
+  assert Point(-1, 2).locate(poly).is_outside()
+  assert Point(2, 5).locate(poly).is_outside()
+  assert Point(-1, -1).locate(poly).is_outside()
+  assert Point(5, 5).locate(poly).is_outside()
+  assert Point(2, 0).locate(poly).is_edge(0)
+  assert Point(4, 1).locate(poly).is_edge(1)
+  assert Point(4, 3).locate(poly).is_edge(1)
+  assert Point(1, 4).locate(poly).is_edge(2)
+  assert Point(3, 0).locate(poly).is_edge(0)
+  assert Point(0, 2).locate(poly).is_edge(3)
+  assert Point(0, 0).locate(poly).is_edge(0)      // a corner: the first edge that holds it
+  assert Point(4, 4).locate(poly).is_edge(1)
+  assert !Point(2, 2).locate(poly).is_edge(0)
+  data cw = [Point(0, 0), Point(0, 4), Point(4, 4), Point(4, 0)]
+  assert Point(2, 2).inside(cw)
+  assert Point(2, 4).locate(cw).is_edge(1)
+  assert Point(4, 0).locate(cw).is_edge(2)
+  assert Point(5, 2).locate(cw).is_outside()
+  assert Point(2, 2).winding(poly) == 1 && Point(2, 2).winding(cw) == -1
+}
+
+test "a concave polygon: the notch is outside, and its walls are edges" {
+  data ell = [Point(0, 0), Point(4, 0), Point(4, 2), Point(2, 2), Point(2, 4), Point(0, 4)]
+  assert Point(3, 1).inside(ell)
+  assert Point(1, 3).inside(ell)
+  assert Point(3, 3).locate(ell).is_outside()
+  assert Point(3, 2).locate(ell).is_edge(2)
+  assert Point(2, 3).locate(ell).is_edge(3)
+  assert Point(2, 2).locate(ell).is_edge(2)       // the reflex corner, on the first of its edges
+
+  // Every lattice point of the 5 by 5 box round the L, tallied.
+  func tally() -> (outside: u32, inside: u32, edge: u32) {
+    outside = 0
+    inside = 0
+    edge = 0
+    for x in 5 {
+      for y in 5 {
+        let w = Point(x as i32, y as i32).locate(ell)
+        if let Outside = w {
+          outside += 1
+        } elif let Inside = w {
+          inside += 1
+        } elif let Edge = w {
+          edge += 1
+        }
+      }
+    }
+  }
+  let (outside, inside, edge) = tally()
+  assert outside == 4 && inside == 5 && edge == 16
+}
+
+test "a ray through corners counts each crossing once" {
+  // The diamond's side corners are at the height of p, one on each side.
+  data diamond = [Point(2, 0), Point(4, 2), Point(2, 4), Point(0, 2)]
+  assert Point(1, 2).inside(diamond)
+  assert Point(1, 2).crossings(diamond) == 1
+  assert Point(3, 2).inside(diamond)
+  assert Point(5, 2).locate(diamond).is_outside()
+  assert Point(0, 2).locate(diamond).is_edge(2)
+  assert Point(4, 2).locate(diamond).is_edge(0)
+  // A corner straight to the right of an inside point, at its height: of the
+  // two edges meeting there, the one that starts is counted and the one that
+  // ends is not, so the apex is crossed once.
+  data tent = [Point(0, 0), Point(4, 2), Point(0, 4)]
+  assert Point(1, 2).inside(tent)
+  assert Point(1, 2).crossings(tent) == 1
+  assert Point(1, 2).winding(tent) == 1
+}
+
+test "winding and crossings disagree where a polygon crosses itself" {
+  // The unit square gone round twice: inside by winding, outside by crossings,
+  // as the ray to the right meets its right wall twice.
+  data twice = [
+    Point(0, 0), Point(4, 0), Point(4, 4), Point(0, 4),
+    Point(0, 0), Point(4, 0), Point(4, 4), Point(0, 4),
+  ]
+  assert Point(1, 1).winding(twice) == 2
+  assert Point(1, 1).crossings(twice) == 2
+  assert Point(1, 1).inside(twice)
+  assert Point(5, 1).winding(twice) == 0 && Point(5, 1).crossings(twice) == 0
+  // A bow tie: each lobe is gone round once, the left one one way and the
+  // right one the other.
+  data bow = [Point(0, 0), Point(10, 10), Point(10, 0), Point(0, 10)]
+  assert Point(1, 5).winding(bow) == 1 && Point(1, 5).inside(bow)
+  assert Point(9, 5).winding(bow) == -1 && Point(9, 5).inside(bow)
+  assert Point(2, 9).winding(bow) == 0 && Point(2, 9).locate(bow).is_outside()
+  assert Point(5, 5).locate(bow).is_edge(0)       // where the two sides cross
+  // A polygon shrunk to a segment: nothing winds around anything, and a
+  // point beside it is outside, though on the line of an edge it is on it.
+  data segment = [Point(0, 0), Point(4, 4)]
+  assert Point(2, 2).locate(segment).is_edge(0)
+  assert Point(1, 0).crossings(segment) == 0
+  assert Point(1, 0).winding(segment) == 0 && Point(1, 0).locate(segment).is_outside()
+  assert Point(2, 1).locate(segment).is_outside()
+}
+
+test "nothing to be inside of" {
+  let none_at_all: []Point = &[]
+  assert Point(0, 0).locate(none_at_all).is_outside()
+  assert Point(0, 0).winding(none_at_all) == 0
+  assert Point(0, 0).crossings(none_at_all) == 0
+}

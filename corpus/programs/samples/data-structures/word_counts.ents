@@ -1,0 +1,206 @@
+// Counts the words of a text in a hash map from byte strings to counts:
+// open addressing with linear probing over a table of 256 slots, with
+// deletion by tombstones.
+//
+// A slot is an enum laid out in memory: Empty, Gone (a key was removed
+// here, and a probe must go on past it), or Full with its key and count.
+// Keys are slices into the text the caller gave, which must stay where it
+// is while the map is used.
+
+def slot_count = 256
+def mask = slot_count - 1
+
+// At most three quarters full, so every probe meets an Empty slot.
+def most_keys = slot_count * 3 / 4
+
+enum Slot {
+  Empty
+  Gone
+  Full(hash: u32, key: []u8, count: u32)
+}
+
+data table = mut [Empty; slot_count]
+global keys: u32 = 0
+global tombstones: u32 = 0
+
+// FNV-1a.
+func hash(key: []u8) -> (h: u32) {
+  h = 0x811c9dc5
+  for c in key {
+    h = (h ^ c) * 0x01000193
+  }
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != b.ptr[i]    // b is as long as a
+  }
+  return true
+}
+
+// Where key is, or none.
+func find(key: []u8, h: u32) -> ?*mut Slot {
+  let i: u32#slot_count = h & mask
+  loop {
+    let at = &table[i]
+    let s = at.*
+    if let Empty = s {
+      return none
+    } elif let Full(hash:, key: k) = s {
+      return at when hash == h && same(k, key)
+    }
+    i = (i + 1) & mask
+  }
+}
+
+// The count of key, or 0 for a word never seen.
+export func count_of(key: []u8) -> u32 {
+  if let at = find(key, hash(key)) {
+    if let Full(count:) = at.* { return count }
+  }
+  return 0
+}
+
+// Adds n to the count of key. False, with nothing changed, when key is new
+// and the table holds all it may.
+export func add(key: []u8, n: u32) -> bool {
+  let h = hash(key)
+  if let at = find(key, h) {
+    if let Full(count:) = at.* { at.* = Full(h, key, count + n) }
+    return true
+  }
+  return false when keys + tombstones >= most_keys
+  // The first slot that is not Full: a tombstone is used again.
+  let i: u32#slot_count = h & mask
+  loop {
+    let at = &table[i]
+    if let Full(_, _, _) = at.* {
+      i = (i + 1) & mask
+      continue
+    } elif let Gone = at.* {
+      tombstones -= 1
+    }
+    at.* = Full(h, key, n)
+    keys += 1
+    return true
+  }
+}
+
+// Removes key. False where it was not there.
+export func remove(key: []u8) -> bool {
+  let at = find(key, hash(key))
+  return false when at == none
+  at.* = Gone
+  keys -= 1
+  tombstones += 1
+  return true
+}
+
+export func clear() {
+  table[..] = Empty
+  keys = 0
+  tombstones = 0
+}
+
+func is_letter(c: u8) -> bool => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '\''
+
+// Counts each word of text: a run of letters and apostrophes. Gives the
+// number of words read, or stops early, false, when the table is full.
+export func count_words(text: []u8) -> (words: u32, ok: bool) {
+  words = 0
+  ok = true
+  let start: u32 = 0
+  let inside = false
+  for i, c in text {
+    if is_letter(c) {
+      if !inside { start = i }
+      inside = true
+    } elif inside {
+      inside = false
+      words += 1
+      if let w = text[start..i] {
+        ok = add(w, 1)
+        return when !ok
+      }
+    }
+  }
+  if inside {
+    words += 1
+    if let w = text[start..] { ok = add(w, 1) }
+  }
+}
+
+// The word counted most, and its count; ties go to the earlier slot.
+export func most_common() -> (word: []u8, count: u32) {
+  word = ""
+  count = 0
+  for &s in table {
+    if let Full(key: k, count: c) = s.* {
+      if c > count { (word, count) = (k, c) }
+    }
+  }
+}
+
+test "words are counted" {
+  clear()
+  let (words, ok) = count_words("the cat and the hat, and the bat")
+  assert ok && words == 8
+  assert count_of("the") == 3
+  assert count_of("and") == 2
+  assert count_of("cat") == 1
+  assert count_of("dog") == 0
+  assert keys == 5
+  let (word, count) = most_common()
+  assert same(word, "the") && count == 3
+}
+
+test "the last word, with no space after it" {
+  clear()
+  assert count_words("don't stop don't").words == 3
+  assert count_of("don't") == 2
+  assert count_of("stop") == 1
+  assert count_words("").words == 0
+  assert count_words("  ,, ").words == 0
+}
+
+test "removing leaves a tombstone that probes pass and adds reuse" {
+  clear()
+  assert add("a", 1) && add("b", 1) && add("c", 1)
+  assert remove("b")
+  assert !remove("b")
+  assert count_of("b") == 0
+  assert count_of("c") == 1          // still found past b's tombstone, if they collided
+  assert keys == 2 && tombstones == 1
+  assert add("b", 5)
+  assert count_of("b") == 5
+}
+
+test "keys that collide in the same slot" {
+  clear()
+  // Fill a run of slots, then check every key is still found.
+  data names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"]
+  for name in names { assert add(name, 2) }
+  for name in names { assert count_of(name) == 2 }
+  for i, name in names {
+    if i % 2 == 0 { assert remove(name) }
+  }
+  for i, name in names {
+    assert count_of(name) == (if i % 2 == 0 { 0 } else { 2 })
+  }
+}
+
+test "a full table refuses new keys but still counts old ones" {
+  clear()
+  data letters = mut [0:u8; 2]
+  data names = mut [[0:u8; 2]; most_keys]
+  for i, &name in names {
+    name[0] = 'a' + (i / 26) as u8
+    name[1] = 'a' + (i % 26) as u8
+    assert add(name, 1)
+  }
+  letters[..] = "zz"
+  assert !add(letters, 1)
+  assert add("aa", 1)
+  assert count_of("aa") == 2
+}

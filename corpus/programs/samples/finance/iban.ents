@@ -1,0 +1,121 @@
+// Checking an IBAN, the international bank account number.
+//
+// An IBAN is a country code, two check digits, and the account in the
+// country's own format: "GB82 WEST 1234 5698 7654 32". It is valid when,
+// with the first four characters moved to the end and each letter read as
+// the two digits 10 to 35, the whole number leaves 1 when divided by 97. The
+// number has up to 68 digits, far too many for any integer, but a remainder
+// can be taken a digit at a time: (r * 10 + d) % 97 never leaves a u32.
+
+type Country = (code: *[2]u8, length: u8)
+
+data countries = [
+  Country("DE", 22),
+  Country("FR", 27),
+  Country("GB", 22),
+  Country("NL", 18),
+  Country("NO", 15),
+  Country("CH", 21),
+  Country("MT", 31),
+]
+
+enum Check {
+  Valid
+  TooShort
+  BadCharacter(at: u32)
+  WrongLength(expected: u8)
+  WrongChecksum
+}
+
+func is_digit(c: u8) -> bool => c >= '0' && c <= '9'
+func is_upper(c: u8) -> bool => c >= 'A' && c <= 'Z'
+
+// The IBAN's length in a country, or 0 for one this table doesn't know.
+func length_in(a: u8, b: u8) -> u8 {
+  for &country in countries {
+    let code = country.code
+    return country.length when code[0] == a && code[1] == b
+  }
+  return 0
+}
+
+// Folds one character into the remainder: a digit is one decimal digit, a
+// letter two.
+func fold(r: u32, c: u8) -> u32 {
+  if is_digit(c) { return (r * 10 + (c - '0')) % 97 }
+  let v: u32 = c - 'A' + 10
+  return (r * 100 + v) % 97
+}
+
+// The country code and check digits, moved to the end of the number.
+data head = mut [0:u8; 4]
+
+// Checks an IBAN written in capitals, with or without a space every four
+// characters.
+export func check(text: []u8) -> Check {
+  // One pass checks each character and folds all but the first four into
+  // the remainder; those four, kept aside, are folded in last.
+  let r: u32 = 0
+  let n: u32 = 0
+  for i, c in text {
+    continue when c == ' '
+    if n < 4 {
+      let letter = n < 2
+      return BadCharacter(i) when (letter && !is_upper(c)) || (!letter && !is_digit(c))
+      head[n] = c
+    } else {
+      return BadCharacter(i) when !is_digit(c) && !is_upper(c)
+      r = fold(r, c)
+    }
+    n += 1
+  }
+  return TooShort when n < 5
+  let expected = length_in(head[0], head[1])
+  return WrongLength(expected) when expected != 0 && n != expected
+  return WrongLength(34) when n > 34
+  for c in head { r = fold(r, c) }
+  return if r == 1 { Valid } else { WrongChecksum }
+}
+
+export func is_valid(text: []u8) -> bool => if let Valid = check(text) { true } else { false }
+
+// The two check digits for an account: the country code and the account
+// with "00" in their place give a remainder r, and the digits are 98 - r.
+export func check_digits(country: []u8, account: []u8) -> u32 {
+  let r: u32 = 0
+  for c in account { r = fold(r, c) }
+  for c in country { r = fold(r, c) }
+  r = fold(fold(r, '0'), '0')
+  return 98 - r
+}
+
+test "valid numbers, with and without spaces" {
+  assert is_valid("GB82WEST12345698765432")
+  assert is_valid("GB82 WEST 1234 5698 7654 32")
+  assert is_valid("DE89 3704 0044 0532 0130 00")
+  assert is_valid("NL91 ABNA 0417 1643 00")
+  assert is_valid("NO93 8601 1117 947")
+  assert is_valid("MT84 MALT 0110 0001 2345 MTLC AST0 01S")
+}
+
+test "a changed or swapped digit is caught" {
+  assert !is_valid("GB82 WEST 1234 5698 7654 33")
+  assert !is_valid("GB82 WEST 1234 5698 7645 32")
+  assert if let WrongChecksum = check("DE89 3704 0044 0532 0130 01") { true } else { false }
+}
+
+test "the wrong shape is caught before the checksum" {
+  assert if let WrongLength(expected) = check("GB82 WEST 1234 5698 7654 3") { expected == 22 } else { false }
+  assert if let BadCharacter(at) = check("gb82 WEST 1234 5698 7654 32") { at == 0 } else { false }
+  assert if let BadCharacter(at) = check("GB82-WEST") { at == 4 } else { false }
+  assert if let BadCharacter(at) = check("GBX2 WEST 1234") { at == 2 } else { false }
+  assert if let TooShort = check("GB8") { true } else { false }
+  assert if let TooShort = check("") { true } else { false }
+  assert if let WrongLength(expected) = check("XX00 1111 2222 3333 4444 5555 6666 7777 888") { expected == 34 } else { false }
+}
+
+test "computing check digits" {
+  assert check_digits("GB", "WEST12345698765432") == 82
+  assert check_digits("DE", "370400440532013000") == 89
+  assert check_digits("NO", "86011117947") == 93
+}

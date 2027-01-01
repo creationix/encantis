@@ -1,0 +1,141 @@
+// Counting set bits, four ways, and what is built on the count.
+//
+// wasm has popcnt as one instruction, and that is what real code should use.
+// The other three are how it was done before there was one, and each is still
+// the right tool somewhere: Kernighan's loop costs one pass per set bit, so it
+// wins on sparse words; the byte table suits a machine with fast loads and no
+// multiply; SWAR (SIMD within a register) counts every bit in parallel in a
+// fixed dozen operations. Tests hold each of them to the builtin.
+
+// One pass per set bit: x & (x - 1) clears the lowest one.
+func count_kernighan(x: u32) -> (n: u8) {
+  n = 0
+  while x != 0 {
+    x &= x - 1
+    n += 1
+  }
+}
+
+// The count of each nibble value: sixteen bytes of data, so a word is counted
+// in at most eight loads. A table of 256 would halve the loads.
+data nibble_bits = [0:u8, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4]
+
+func count_table(x: u32) -> (n: u8) {
+  n = 0
+  while x != 0 {
+    n += nibble_bits[x & 15]
+    x >>= 4
+  }
+}
+
+// Sums neighbouring fields of twice the width at each step: pairs of bits,
+// then nibbles, then bytes, and a multiply adds the four bytes into the top
+// one.
+func count_swar(x: u32) -> u8 {
+  x -= (x >> 1) & 0x55555555
+  x = (x & 0x33333333) + ((x >> 2) & 0x33333333)
+  x = (x + (x >> 4)) & 0x0f0f0f0f
+  return (x * 0x01010101 >> 24) as u8
+}
+
+func count_swar64(x: u64) -> u8 {
+  x -= (x >> 1) & 0x5555555555555555
+  x = (x & 0x3333333333333333) + ((x >> 2) & 0x3333333333333333)
+  x = (x + (x >> 4)) & 0x0f0f0f0f0f0f0f0f
+  return (x * 0x0101010101010101 >> 56) as u8
+}
+
+// The number of bits in which a and b differ.
+func hamming(comptime T: int, a: T, b: T) -> u8 => popcnt(a ^ b)
+
+// The number of differing bits between two bit strings held as words, the
+// shorter one read as if padded with zero words.
+func hamming_words(a: []u64, b: []u64) -> (total: u32) {
+  total = 0
+  for i in max(a.len, b.len) {
+    total += popcnt((a[i] ?? 0) ^ (b[i] ?? 0))
+  }
+}
+
+// Whether x has an odd number of set bits: the parity a serial line adds.
+func odd_parity(comptime T: int, x: T) -> bool => popcnt(x) & 1 == 1
+
+// The index of the set bit that has k set bits below it, in x: the k-th set
+// bit, from 0. 32 when x has k or fewer set bits.
+func nth_set(x: u32, k: u32) -> u8 {
+  // Skip whole bytes while their count is at most what is left to skip.
+  let base: u8 = 0
+  loop {
+    break when base >= 32
+    let c: u32 = popcnt((x >> base) & 0xff)
+    break when c > k
+    k -= c
+    base += 8
+  }
+  return 32 when base >= 32
+  let rest = x >> base
+  for _ in k {
+    rest &= rest - 1
+  }
+  return base + ctz(rest)
+}
+
+test "popcount" {
+  data samples = [0:u32, 1, 2, 3, 0x80000000, 0xffffffff, 0x55555555, 0xaaaaaaaa, 0x12345678, 0xdeadbeef, 0x01010101, 0xfffe0001]
+
+  test "every way agrees with the builtin" {
+    for x in samples {
+      let n = popcnt(x)
+      assert count_kernighan(x) == n
+      assert count_table(x) == n
+      assert count_swar(x) == n
+    }
+    assert count_swar(0xffffffff) == 32
+    assert count_swar(0) == 0
+  }
+
+  test "a walk of many words" {
+    let x: u32 = 0x9e3779b9
+    for _ in 2000 {
+      x = x * 1664525 + 1013904223
+      assert count_swar(x) == popcnt(x)
+      assert count_table(x) == popcnt(x)
+    }
+  }
+
+  test "the 64-bit SWAR count" {
+    assert count_swar64(0) == 0
+    assert count_swar64(0xffffffffffffffff) == 64
+    assert count_swar64(0x8000000000000001) == 2
+    assert count_swar64(0xdeadbeefdeadbeef) == 48
+  }
+
+  test "hamming distance" {
+    assert hamming(0b1011101:u32, 0b1001001) == 2
+    assert hamming(0:u8, 0xff) == 8
+    assert hamming(-1:i64, 0) == 64
+    assert hamming(7:u16, 7) == 0
+    assert hamming_words(&[0xff:u64, 0], &[0x0f, 1]) == 5
+    assert hamming_words(&[], &[]) == 0
+    assert hamming_words(&[1:u64], &[1, 3]) == 2
+  }
+
+  test "parity" {
+    assert !odd_parity(0:u32)
+    assert odd_parity(1:u8)
+    assert !odd_parity(0x81:u8)
+    assert odd_parity(1:u64 << 63)
+    assert !odd_parity(-1:i16)
+  }
+
+  test "the k-th set bit" {
+    assert nth_set(0b10110, 0) == 1
+    assert nth_set(0b10110, 1) == 2
+    assert nth_set(0b10110, 2) == 4
+    assert nth_set(0b10110, 3) == 32
+    assert nth_set(0, 0) == 32
+    assert nth_set(0xffffffff, 31) == 31
+    assert nth_set(0x80000100, 1) == 31
+    assert nth_set(0x80000100, 0) == 8
+  }
+}

@@ -1,0 +1,127 @@
+// The diameter and the width of a convex polygon, by rotating calipers.
+//
+// Picture two parallel lines clamped on the polygon, turning around it. At
+// every angle each line touches a vertex or lies along an edge, and the two
+// points they touch are an antipodal pair. The farthest two vertices (the
+// diameter) are one such pair, and the narrowest gap between the lines (the
+// width: the narrowest slot the polygon fits through) is found where one
+// line lies along an edge. Turning the calipers once around visits each
+// pair, and as the edge advances its antipodal vertex only ever advances
+// too, so the whole walk is O(n) rather than the O(n²) of trying all pairs.
+//
+// The polygon is counterclockwise with no three vertices on a line, as
+// convex_hull.ents gives it, on an integer grid.
+
+type Point = (x: i32, y: i32)
+
+func cross(o: Point, a: Point, b: Point) -> i64 =>
+  (a.x - o.x) as i64 * (b.y - o.y) as i64 - (a.y - o.y) as i64 * (b.x - o.x) as i64
+
+func dist2(a: Point, b: Point) -> i64 {
+  let (dx, dy) = ((a.x - b.x) as i64, (a.y - b.y) as i64)
+  return dx * dx + dy * dy
+}
+
+// The vertex farthest from the line of the edge from a to b: the one whose
+// triangle with the edge has the greatest area. The search goes on from j,
+// the vertex that was farthest from the edge before, as the calipers turn
+// one way only.
+func antipode(p: [*]Point, n: u32, a: Point, b: Point, j: u32) -> u32 {
+  while cross(a, b, p[(j + 1) % n]) > cross(a, b, p[j]) {
+    j = (j + 1) % n
+  }
+  return j
+}
+
+// The squared distance between the two farthest vertices.
+func diameter2(poly: []Point) -> (best: i64) {
+  best = 0
+  let n = poly.len
+  return when n < 2
+  let p = poly.ptr
+  let j: u32 = 1
+  for i in n {
+    let (a, b) = (p[i], p[(i + 1) % n])
+    j = antipode(p, n, a, b, j)
+    // The vertex j is antipodal to both ends of the edge.
+    best = max(best, max(dist2(a, p[j]), dist2(b, p[j])))
+  }
+}
+
+// The least distance between two parallel lines that hold the polygon.
+func width(poly: []Point) -> (best: f64) {
+  let n = poly.len
+  best = 0.0
+  return when n < 3
+  let p = poly.ptr
+  let j: u32 = 1
+  let first = true
+  for i in n {
+    let (a, b) = (p[i], p[(i + 1) % n])
+    j = antipode(p, n, a, b, j)
+    // The height of the triangle a, b, p[j] over the edge a, b.
+    let h = cross(a, b, p[j]) to f64 / sqrt(dist2(a, b) to f64)
+    best = if first { h } else { min(best, h) }
+    first = false
+  }
+}
+
+// The diameter by trying every pair, to check the calipers.
+func diameter2_slowly(poly: []Point) -> (best: i64) {
+  best = 0
+  for a in poly {
+    for b in poly { best = max(best, dist2(a, b)) }
+  }
+}
+
+data square = [Point(0, 0), Point(4, 0), Point(4, 4), Point(0, 4)]
+data thin = [Point(0, 0), Point(10, 0), Point(10, 1), Point(0, 1)]
+data octagon = [
+  Point(2, 0), Point(5, 0), Point(7, 2), Point(7, 5),
+  Point(5, 7), Point(2, 7), Point(0, 5), Point(0, 2),
+]
+
+test "a square" {
+  assert diameter2(square) == 32
+  assert width(square) == 4.0
+}
+
+test "a long thin rectangle" {
+  assert diameter2(thin) == 101
+  assert width(thin) == 1.0
+}
+
+test "a triangle's width is its least height" {
+  let t = &[Point(0, 0), Point(6, 0), Point(0, 8)]
+  assert diameter2(t) == 100
+  // The heights are 8 over the bottom, 6 over the left side, and 48 / 10
+  // over the hypotenuse.
+  assert width(t) == 4.8
+}
+
+test "an octagon" {
+  assert diameter2(octagon) == diameter2_slowly(octagon)
+  assert diameter2(octagon) == 7 * 7 + 3 * 3
+  assert width(octagon) == 7.0
+}
+
+test "a polygon with many sides agrees with every pair" {
+  // A convex polygon from the lattice points on a circle, counterclockwise.
+  let ring = &[
+    Point(25, 0), Point(24, 7), Point(20, 15), Point(15, 20), Point(7, 24), Point(0, 25),
+    Point(-7, 24), Point(-15, 20), Point(-20, 15), Point(-24, 7), Point(-25, 0),
+    Point(-24, -7), Point(-20, -15), Point(-15, -20), Point(-7, -24), Point(0, -25),
+    Point(7, -24), Point(15, -20), Point(20, -15), Point(24, -7),
+  ]
+  assert diameter2(ring) == diameter2_slowly(ring)
+  assert diameter2(ring) == 2500
+  let w = width(ring)
+  assert w > 49.0 && w <= 50.0
+}
+
+test "too few points" {
+  assert diameter2(&[]) == 0
+  assert diameter2(&[Point(3, 3)]) == 0
+  assert diameter2(&[Point(0, 0), Point(3, 4)]) == 25
+  assert width(&[Point(0, 0), Point(3, 4)]) == 0.0
+}

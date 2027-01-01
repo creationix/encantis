@@ -1,0 +1,208 @@
+// The abelian sandpile: grains of sand dropped on a grid. A cell with four or
+// more grains topples, sending one grain to each of its four neighbours, and
+// a grain sent off the edge of the grid is lost. Toppling goes on until every
+// cell holds three or fewer: the pile is then stable.
+//
+// "Abelian" because the stable pile doesn't depend on the order of the
+// topplings, or of the grains dropped. The stable piles that can be reached
+// from any other form a group under adding cell by cell and toppling, and its
+// identity element, a pattern of fractal-like beauty on a large grid, is
+// found here by a formula: stabilise(6 - stabilise(6)), where 6 is every cell
+// holding six.
+//
+// Toppling is driven by a stack of cells that may be unstable, so a drop on
+// a calm pile costs only what it disturbs.
+
+def most = 64              // the largest side, so that a cell fits a u16 index
+
+func Pile(comptime n: u32#(most + 1)) -> type => (cells: [n][n]u32, lost: u64, topples: u64)
+
+data unstable = mut [0:u16; most * most * 4]
+
+// Topples every cell with four or more until none has. Each cell is pushed
+// when it reaches four, and once more each time it does again; it is pushed
+// at most four times per toppling of its neighbours, so the stack has room.
+func stabilise(comptime n: u32#(most + 1), p: *mut Pile(n)) {
+  let top: u32 = 0
+  func push(x: u32#n, y: u32#n) {
+    if let slot = &unstable[top] {
+      slot.* = (y * n + x) as u16
+      top += 1
+    }
+  }
+  for y in n {
+    for x in n {
+      if p.cells[y][x] >= 4 { push(x, y) }
+    }
+  }
+  while top > 0 {
+    top -= 1
+    let k = (unstable[top] ?? 0) as u32 % (n * n)
+    let (x, y) = (k % n, k / n)
+    let c = &p.cells[y][x]
+    continue when c.* < 4
+    // All the topplings this cell has in it at once: c / 4 grains to each.
+    let times = c.* / 4
+    c.* %= 4
+    p.topples += times
+    func give(nx: u32, ny: u32) {
+      if nx < n && ny < n {
+        let d = &p.cells[ny][nx]
+        let before = d.*
+        d.* += times
+        if before < 4 && d.* >= 4 { push(nx, ny) }
+      } else {
+        p.lost += times
+      }
+    }
+    // Off the left or the top edge wraps to a huge u32, which is off too.
+    give(x - 1, y)
+    give(x + 1, y)
+    give(x, y - 1)
+    give(x, y + 1)
+  }
+}
+
+func drop(comptime n: u32#(most + 1), p: *mut Pile(n), x: u32#n, y: u32#n, grains: u32) {
+  p.cells[y][x] += grains
+  p.stabilise()
+}
+
+func fill(comptime n: u32#(most + 1), p: *mut Pile(n), grains: u32) {
+  for &row in p.cells { row.* [..] = grains }
+  p.lost = 0
+  p.topples = 0
+}
+
+func total(comptime n: u32#(most + 1), p: *Pile(n)) -> (sum: u64) {
+  sum = 0
+  for &row in p.cells {
+    for c in row { sum += c }
+  }
+}
+
+// Writes the identity of the sandpile group of an n by n grid into p, using
+// q to work in.
+func identity(comptime n: u32#(most + 1), p: *mut Pile(n), q: *mut Pile(n)) {
+  q.fill(6)
+  q.stabilise()
+  for y in n {
+    for x in n {
+      p.cells[y][x] = 6 - q.cells[y][x]
+    }
+  }
+  p.stabilise()
+}
+
+func same(comptime n: u32#(most + 1), a: *Pile(n), b: *Pile(n)) -> bool {
+  for y in n {
+    for x in n {
+      return false when a.cells[y][x] != b.cells[y][x]
+    }
+  }
+  return true
+}
+
+func is_stable(comptime n: u32#(most + 1), p: *Pile(n)) -> bool {
+  for &row in p.cells {
+    for c in row { return false when c >= 4 }
+  }
+  return true
+}
+
+test "sandpiles" {
+  data small: *mut Pile(3) = mut ([[0; 3]; 3], 0, 0)
+  data other: *mut Pile(3) = mut ([[0; 3]; 3], 0, 0)
+
+  test "four grains in the middle topple into a plus" {
+    small.fill(0)
+    small.drop(1, 1, 4)
+    assert small.cells[1][1] == 0
+    assert small.cells[0][1] == 1 && small.cells[1][0] == 1 && small.cells[1][2] == 1 && small.cells[2][1] == 1
+    assert small.cells[0][0] == 0
+    assert small.topples == 1 && small.lost == 0
+  }
+
+  test "a corner loses two grains for each toppling" {
+    small.fill(0)
+    small.drop(0, 0, 4)
+    assert small.lost == 2
+    assert small.total() == 2
+  }
+
+  test "every grain is on the pile or lost" {
+    small.fill(0)
+    for i in 1000 {
+      small.drop(i % 3, (i / 3) % 3, 1)
+      assert small.is_stable()
+    }
+    assert small.total() + small.lost == 1000
+  }
+
+  test "the order of the grains doesn't matter" {
+    small.fill(0)
+    other.fill(0)
+    for i in 300 {
+      small.drop(i % 3, i * 7 % 3, (i % 5) + 1)
+    }
+    // The same grains, in the opposite order.
+    for j in 300 {
+      let i = 299 - j
+      other.drop(i % 3, i * 7 % 3, (i % 5) + 1)
+    }
+    assert small.same(other)
+  }
+
+  test "the identity of 2 by 2 and 3 by 3" {
+    data a: *mut Pile(2) = mut ([[0; 2]; 2], 0, 0)
+    data b: *mut Pile(2) = mut ([[0; 2]; 2], 0, 0)
+    a.identity(b)
+    for &row in a.cells {
+      for c in row { assert c == 2 }
+    }
+    small.identity(other)
+    data expected = [[2:u32, 1, 2], [1, 0, 1], [2, 1, 2]]
+    for y in 3 {
+      for x in 3 {
+        assert small.cells[y][x] == expected[y][x]
+      }
+    }
+  }
+
+  test "adding the identity changes nothing" {
+    // Every cell at three is in the group, so the identity leaves it be.
+    small.identity(other)
+    for y in 3 {
+      for x in 3 {
+        small.cells[y][x] += 3
+      }
+    }
+    small.stabilise()
+    for &row in small.cells {
+      for c in row { assert c == 3 }
+    }
+  }
+}
+
+test "a big pile is symmetric" {
+  // A pile settles at about two grains a cell, so 2048 grains spread to a
+  // radius of about 18: within the edges, 20 cells from the middle.
+  data big: *mut Pile(41) = mut ([[0; 41]; 41], 0, 0)
+  big.drop(20, 20, 2048)
+  assert big.is_stable()
+  assert big.lost == 0
+  assert big.total() == 2048
+  for y in 41 {
+    for x in 41 {
+      let c = big.cells[y][x]
+      assert c == big.cells[x][y]                // a diagonal mirror
+      assert c == big.cells[y][40 - x]           // and a vertical one
+    }
+  }
+  // At most three grains a cell: they had to spread over 683 cells or more.
+  let covered: u32 = 0
+  for &row in big.cells {
+    for c in row { if c != 0 { covered += 1 } }
+  }
+  assert covered >= 683
+}

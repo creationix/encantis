@@ -1,0 +1,124 @@
+// Axis-aligned bounding boxes on an integer grid, for any integer type.
+//
+// A box is its least and greatest corner, both included, so a box of one
+// pixel has lo == hi. A box with lo above hi in either axis holds nothing:
+// that is what the intersection of two boxes that miss is, and what the
+// bounds of no points are, and union treats it as the identity. Boxes are
+// values in registers, four integers, and every operation returns a new one.
+
+func Pt(comptime T: int) -> type => (x: T, y: T)
+func Box(comptime T: int) -> type => (lo: Pt(T), hi: Pt(T))
+
+func empty(comptime T: int) -> Box(T) => Box(T)((1, 1), (0, 0))
+
+func is_empty(comptime T: int, b: Box(T)) -> bool => b.lo.x > b.hi.x || b.lo.y > b.hi.y
+
+// The box of one point.
+func at(comptime T: int, p: Pt(T)) -> Box(T) => Box(T)(p, p)
+
+// The smallest box holding both: the union of the areas, rounded out to a box.
+func union(comptime T: int, a: Box(T), b: Box(T)) -> Box(T) {
+  return b when a.is_empty()
+  return a when b.is_empty()
+  return Box(T)((min(a.lo.x, b.lo.x), min(a.lo.y, b.lo.y)), (max(a.hi.x, b.hi.x), max(a.hi.y, b.hi.y)))
+}
+
+// The part both hold; empty when they don't overlap.
+func intersect(comptime T: int, a: Box(T), b: Box(T)) -> Box(T) =>
+  Box(T)((max(a.lo.x, b.lo.x), max(a.lo.y, b.lo.y)), (min(a.hi.x, b.hi.x), min(a.hi.y, b.hi.y)))
+
+func overlaps(comptime T: int, a: Box(T), b: Box(T)) -> bool => !a.intersect(b).is_empty()
+
+func contains(comptime T: int, b: Box(T), p: Pt(T)) -> bool =>
+  p.x >= b.lo.x && p.x <= b.hi.x && p.y >= b.lo.y && p.y <= b.hi.y
+
+func encloses(comptime T: int, outer: Box(T), inner: Box(T)) -> bool =>
+  inner.is_empty() || (outer.contains(inner.lo) && outer.contains(inner.hi))
+
+// The box grown to take in p.
+func extend(comptime T: int, b: Box(T), p: Pt(T)) -> Box(T) => b.union(at(p))
+
+// The bounds of some points, empty for none.
+func bounds(comptime T: int, ps: []Pt(T)) -> (b: Box(T)) {
+  b = empty(T)
+  for p in ps { b = b.extend(p) }
+}
+
+// Width and height in cells, and the number of cells; zero when empty.
+func width(comptime T: int, b: Box(T)) -> T => if b.is_empty() { 0 } else { b.hi.x - b.lo.x + 1 }
+func height(comptime T: int, b: Box(T)) -> T => if b.is_empty() { 0 } else { b.hi.y - b.lo.y + 1 }
+func cells(comptime T: int, b: Box(T)) -> T => b.width() * b.height()
+
+// The box with a margin of m on every side; a negative margin shrinks it,
+// and may leave it empty.
+func grow(comptime T: int, b: Box(T), m: T) -> Box(T) =>
+  if b.is_empty() { b } else { Box(T)((b.lo.x - m, b.lo.y - m), (b.hi.x + m, b.hi.y + m)) }
+
+// The point of the box nearest to p, as when keeping a cursor on screen.
+func clamp(comptime T: int, b: Box(T), p: Pt(T)) -> Pt(T) =>
+  Pt(T)(min(max(p.x, b.lo.x), b.hi.x), min(max(p.y, b.lo.y), b.hi.y))
+
+type P = Pt(i32)
+type B = Box(i32)
+
+func same(a: B, b: B) -> bool => a.lo.x == b.lo.x && a.lo.y == b.lo.y && a.hi.x == b.hi.x && a.hi.y == b.hi.y
+
+test "bounds of points" {
+  let b = bounds(&[P(3, 1), P(-2, 4), P(0, -5), P(1, 1)])
+  assert same(b, B((-2, -5), (3, 4)))
+  assert b.width() == 6 && b.height() == 10 && b.cells() == 60
+  let one = bounds(&[P(7, 7)])
+  assert same(one, B((7, 7), (7, 7)))
+  assert one.cells() == 1
+  assert bounds(i32, &[]).is_empty()
+  assert bounds(i32, &[]).cells() == 0
+}
+
+test "union and intersection" {
+  let a = B((0, 0), (4, 4))
+  let b = B((2, 3), (8, 5))
+  assert same(a.union(b), B((0, 0), (8, 5)))
+  assert same(a.intersect(b), B((2, 3), (4, 4)))
+  assert a.overlaps(b) && b.overlaps(a)
+  let far = B((10, 10), (12, 12))
+  assert !a.overlaps(far)
+  assert a.intersect(far).is_empty()
+  assert B((0, 0), (4, 4)).overlaps(B((4, 4), (9, 9)))    // a shared corner cell
+  assert !B((0, 0), (4, 4)).overlaps(B((5, 0), (9, 4)))   // side by side
+}
+
+test "the empty box is the identity of union" {
+  let a = B((1, 2), (3, 4))
+  let e = empty(i32)
+  assert same(a.union(e), a) && same(e.union(a), a)
+  assert e.union(e).is_empty()
+  assert !e.contains(P(0, 0)) && !e.contains(P(1, 1))
+  assert a.encloses(e)
+}
+
+test "contains, encloses and clamp" {
+  let b = B((0, 0), (9, 4))
+  assert b.contains(P(0, 0)) && b.contains(P(9, 4)) && !b.contains(P(10, 4))
+  assert b.encloses(B((2, 2), (3, 3))) && !b.encloses(B((2, 2), (10, 3)))
+  let c = b.clamp(P(20, -3))
+  assert c.x == 9 && c.y == 0
+  let inside = b.clamp(P(5, 2))
+  assert inside.x == 5 && inside.y == 2
+}
+
+test "growing and shrinking" {
+  let b = B((2, 2), (5, 5))
+  assert same(b.grow(1), B((1, 1), (6, 6)))
+  assert same(b.grow(-1), B((3, 3), (4, 4)))
+  assert b.grow(-2).is_empty()
+  assert empty(i32).grow(3).is_empty()
+}
+
+test "other integer types" {
+  let tiles = bounds(&[Pt(u16)(300, 2), Pt(u16)(5, 900)])
+  assert tiles.width() == 296 && tiles.height() == 899
+  let bytes = Box(u8)((0, 0), (9, 9))
+  assert bytes.cells() == 100
+  assert bytes.grow(1).is_empty()          // 0 - 1 wraps a u8 to 255, past hi
+  assert Box(u32)((0, 0), (15, 15)).cells() == 256
+}

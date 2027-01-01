@@ -1,0 +1,190 @@
+// Division, decimal printing and parsing for u128, which the language gives
+// +, -, *, shifts and comparisons but no / or %.
+//
+// Two ways to divide: by a small divisor, a 32-bit limb at a time with u64
+// arithmetic (what printing needs, by 10^9), and by any u128, by binary long
+// division that lines the divisor up under the dividend's top bit.
+
+// The number of significant bits of x: 0 for 0, 128 for the top bit set.
+func bit_len(x: u128) -> u32 {
+  let hi = (x >> 64) to u64
+  return 128 - clz(hi) when hi != 0
+  return 64 - clz(x to u64)
+}
+
+// x / d and x % d for a divisor that fits 32 bits: schoolbook division on
+// the four 32-bit limbs of x, from the top, each step dividing a u64.
+func div_small(x: u128, d: u32) -> (q: u128, r: u32) {
+  assert d != 0
+  q = 0
+  r = 0
+  for i in 4 {
+    let shift = 96 - 32 * i
+    let limb = (x >> shift) to u32
+    let cur = (r as u64 << 32) | limb
+    q |= ((cur / d) as u128) << shift
+    r = (cur % d) to u32
+  }
+}
+
+// a / b and a % b, by shifting b up to a's top bit and subtracting it back
+// down one place at a time: one quotient bit per step.
+func divmod(a: u128, b: u128) -> (q: u128, r: u128) {
+  assert b != 0
+  q = 0
+  r = a
+  return when a < b
+  let shift = bit_len(a) - bit_len(b)
+  let d = b << shift
+  for _ in shift + 1 {
+    q <<= 1
+    if r >= d {
+      r -= d
+      q |= 1
+    }
+    d >>= 1
+  }
+}
+
+def chunk = 1000000000                // 10^9, the most powers of ten a u32 holds
+
+// Writes x in decimal at the end of buf, which a u128 never fills, and gives
+// the digits: each division by 10^9 gives nine of them at once.
+func to_decimal(x: u128, buf: *mut [39]u8) -> []u8 {
+  let at: u32 = buf.len
+  loop {
+    let (q, r) = div_small(x, chunk)
+    x = q
+    // Nine digits of r, or only those it has when it is the leading chunk.
+    for _ in 9 {
+      at -= 1
+      // 39 digits are enough, so at stays in range; the remainder proves it.
+      buf[at % buf.len] = '0' + (r % 10) as u8
+      r /= 10
+      break when x == 0 && r == 0
+    }
+    break when x == 0
+  }
+  return buf[at..] ?? ""
+}
+
+// The largest u128 over ten: a value above it times ten overflows.
+def tenth = 0x19999999999999999999999999999999
+
+// The u128 the decimal digits of s spell, and whether they did: false for
+// an empty s, any other byte, or a number too large.
+func parse(s: []u8) -> (value: u128, ok: bool) {
+  value = 0
+  return (0, false) when s.len == 0
+  for c in s {
+    return (0, false) when c < '0' || c > '9'
+    let digit = c - '0'
+    // tenth * 10 is 2^128 - 6, so the last digit may be at most 5.
+    return (0, false) when value > tenth || (value == tenth && digit > 5)
+    value = value * 10 + digit
+  }
+  ok = true
+}
+
+// The integer square root of x, by Newton's method from above: the largest
+// r with r * r <= x.
+func isqrt(x: u128) -> u128 {
+  return x when x < 2
+  // A power of two at least the root starts the descent.
+  let r = 1:u128 << ((bit_len(x) + 1) / 2)
+  loop {
+    let next = (r + divmod(x, r).q) >> 1
+    return r when next >= r
+    r = next
+  }
+}
+
+data digits = mut [0:u8; 39]
+
+// Whether a decimal rendering of x reads as want.
+func prints(x: u128, want: []u8) -> bool {
+  let got = to_decimal(x, digits)
+  return false when got.len != want.len
+  for i, c in got {
+    return false when (want[i] ?? 0) != c
+  }
+  return true
+}
+
+def max128 = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
+
+test "bit lengths" {
+  assert bit_len(0) == 0
+  assert bit_len(1) == 1
+  assert bit_len(0xFFFFFFFFFFFFFFFF) == 64
+  assert bit_len(0x10000000000000000) == 65
+  assert bit_len(max128) == 128
+}
+
+test "division by a small number" {
+  let (q, r) = div_small(max128, 10)
+  assert q == tenth && r == 5
+  let (q2, r2) = div_small(1 << 100, 3)
+  assert q2 * 3 + r2 == 1 << 100
+  assert div_small(7, 7).q == 1 && div_small(6, 7).r == 6
+}
+
+test "long division agrees with multiplication" {
+  let (q, r) = divmod(max128, 0xFFFFFFFFFFFFFFFF)
+  // 2^128 - 1 = (2^64 - 1)(2^64 + 1)
+  assert q == 0x10000000000000001 && r == 0
+  let (q2, r2) = divmod(12345, 1000)
+  assert q2 == 12 && r2 == 345
+  assert divmod(5, 9).q == 0 && divmod(5, 9).r == 5
+  // A walk over divisors of every size.
+  let a: u128 = 0x0123456789ABCDEF0FEDCBA987654321
+  let b: u128 = 3
+  while b != 0 {
+    let (qq, rr) = divmod(a, b)
+    assert rr < b
+    assert qq * b + rr == a
+    b <<= 7
+  }
+}
+
+test "decimal printing" {
+  assert prints(0, "0")
+  assert prints(7, "7")
+  assert prints(1000000000, "1000000000")
+  assert prints(0xFFFFFFFFFFFFFFFF + 1, "18446744073709551616")
+  assert prints(max128, "340282366920938463463374607431768211455")
+}
+
+test "factorials up to 34! fit" {
+  let f: u128 = 1
+  for i in 34 {
+    f *= i as u128 + 1
+    if i == 24 { assert prints(f, "15511210043330985984000000") }
+    if i == 29 { assert prints(f, "265252859812191058636308480000000") }
+  }
+  assert prints(f, "295232799039604140847618609643520000000")
+}
+
+test "decimal parsing" {
+  let (v, ok) = parse("340282366920938463463374607431768211455")
+  assert ok && v == max128
+  assert !parse("340282366920938463463374607431768211456").ok
+  assert !parse("1000000000000000000000000000000000000000").ok
+  assert !parse("").ok
+  assert !parse("12a").ok
+  assert parse("007").value == 7
+  // Printing and parsing are inverses.
+  let x: u128 = 0x0123456789ABCDEF0FEDCBA987654321
+  assert parse(to_decimal(x, digits)).value == x
+}
+
+test "integer square roots" {
+  assert isqrt(0) == 0
+  assert isqrt(1) == 1
+  assert isqrt(15) == 3
+  assert isqrt(16) == 4
+  assert isqrt(max128) == 0xFFFFFFFFFFFFFFFF
+  let r = isqrt(0x0123456789ABCDEF0FEDCBA987654321)
+  assert r * r <= 0x0123456789ABCDEF0FEDCBA987654321
+  assert (r + 1) * (r + 1) > 0x0123456789ABCDEF0FEDCBA987654321
+}

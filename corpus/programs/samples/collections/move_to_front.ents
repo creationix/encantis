@@ -1,0 +1,91 @@
+// A move-to-front list of the 256 byte values: each byte is coded as where
+// it stands in the list, and then moved to the front. Bytes used again soon
+// get small numbers, so text after a Burrows-Wheeler transform, full of runs,
+// comes out mostly zeros, which an entropy coder then packs tightly.
+
+export type Order = [256]u8
+
+// The list in its first order: each byte at its own place.
+export func reset(order: *mut Order) {
+  for i, &b in order {
+    b.* = i as u8
+  }
+}
+
+// Moves the byte at place i to the front, the ones before it back one.
+func to_front(order: *mut Order, i: u8) {
+  let b = order[i]
+  // Widened first: as a u8, 255 + 1 is 0.
+  order[1..i as u32 + 1] = order[..i]
+  order[0] = b
+}
+
+// Codes each byte of buf, in place, as its place in the list.
+export func encode(order: *mut Order, buf: []mut u8) {
+  for &c in buf {
+    let i: u8 = 0
+    while order[i] != c.* {
+      i += 1
+    }
+    c.* = i
+    order.to_front(i)
+  }
+}
+
+// Turns places back into bytes, in place, from a list in the same first
+// order as the encoder's.
+export func decode(order: *mut Order, buf: []mut u8) {
+  for &c in buf {
+    let i = c.*
+    c.* = order[i]
+    order.to_front(i)
+  }
+}
+
+data order: *mut Order = mut [0; 256]
+
+test "repeats become zeros" {
+  data buf = mut "aaabbbaa"
+  order.reset()
+  encode(order, buf)
+  assert buf[0] == 'a' && buf[1] == 0 && buf[2] == 0
+  assert buf[3] == 'b' && buf[4] == 0 && buf[5] == 0
+  // a went back one place when b came to the front.
+  assert buf[6] == 1 && buf[7] == 0
+}
+
+test "decode undoes encode" {
+  data text = "banana bandana, cabana"
+  data buf = mut [0:u8; 22]
+  buf[..] = text
+  order.reset()
+  encode(order, buf)
+  // b came to the front ahead of a, pushing it back one.
+  assert buf[0] == 'b' && buf[1] == 'a' + 1
+  // After "ban" the list starts n, a, b: each a after an n is at 1.
+  assert buf[3] == 1 && buf[5] == 1
+  order.reset()
+  decode(order, buf)
+  for k, c in text {
+    assert buf[k] == c
+  }
+}
+
+test "every byte value, from the back of the list" {
+  data all = mut [0:u8; 256]
+  for i, &b in all {
+    b.* = (255 - i) as u8
+  }
+  order.reset()
+  encode(order, all)
+  // 255 - i started at place 255 - i, and the i bytes moved to the front
+  // before it each pushed it back one: every one is found at 255.
+  for c in all {
+    assert c == 255
+  }
+  order.reset()
+  decode(order, all)
+  for i, b in all {
+    assert b == (255 - i) as u8
+  }
+}

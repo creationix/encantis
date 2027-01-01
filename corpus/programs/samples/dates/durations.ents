@@ -1,0 +1,250 @@
+// Durations in seconds, written for people and for machines, and read back.
+//
+//   human: 1d 2h 3m 4s        ISO 8601: P1DT2H3M4S
+//          -45m                         -PT45M
+//
+// A duration here is an exact number of seconds, an i64. So its largest
+// unit is the week, of 7 days of 86400 seconds: a month or a year is no
+// fixed number of seconds, and "P1M" is refused rather than guessed at.
+// (Across a change of daylight saving a day is not 86400 seconds either, but
+// a duration measured in seconds doesn't care.)
+//
+// The writers work like snprintf: they write what fits in the buffer and
+// return the length the whole text needs, so a result above buf.len says
+// the buffer was too short.
+
+// Each unit, largest first: its letter and its seconds
+type Unit = (letter: u8, seconds: u32)
+
+data units = [Unit('w', 604800), Unit('d', 86400), Unit('h', 3600), Unit('m', 60), Unit('s', 1)]
+
+// Writes c at buf[at] if it fits, and returns where the next byte goes
+func put(buf: []mut u8, at: u32, c: u8) -> u32 {
+  if let p = &buf[at] { p.* = c }
+  return at + 1
+}
+
+// Writes n in decimal
+func put_number(buf: []mut u8, at: u32, n: u64) -> u32 {
+  let digits: u32 = 1
+  let rest = n / 10
+  while rest > 0 {
+    digits += 1
+    rest /= 10
+  }
+  let left = n
+  for i in digits {
+    if let p = &buf[at + digits - 1 - i] { p.* = '0' + (left % 10) as u8 }
+    left /= 10
+  }
+  return at + digits
+}
+
+// The magnitude of d, as a u64: the most negative i64 has none as an i64
+func magnitude(d: i64) -> u64 => if d < 0 { (0 - d) as u64 } else { d as u64 }
+
+// Writes d as its units, largest first, skipping the ones that are zero:
+// "1w 2d 5m", "-30s", "0s"
+export func format_human(d: i64, buf: []mut u8) -> (len: u32) {
+  len = 0
+  if d < 0 { len = put(buf, len, '-') }
+  let left = magnitude(d)
+  if left == 0 { return put(buf, put(buf, len, '0'), 's') }
+  let first = len
+  for unit in units {
+    let count = left / unit.seconds
+    continue when count == 0
+    left -= count * unit.seconds
+    if len > first { len = put(buf, len, ' ') }
+    len = put(buf, put_number(buf, len, count), unit.letter)
+  }
+}
+
+// Writes d in ISO 8601: P, the days, then T and the hours, minutes and
+// seconds. A week is written as 7 days, as P1W can't be joined with others.
+export func format_iso(d: i64, buf: []mut u8) -> (len: u32) {
+  len = 0
+  if d < 0 { len = put(buf, len, '-') }
+  len = put(buf, len, 'P')
+  let total = magnitude(d)
+  let days = total / 86400
+  let clock = total % 86400
+  if days > 0 { len = put(buf, put_number(buf, len, days), 'D') }
+  return len when clock == 0 && days > 0
+  len = put(buf, len, 'T')
+  if clock >= 3600 { len = put(buf, put_number(buf, len, clock / 3600), 'H') }
+  if clock % 3600 >= 60 { len = put(buf, put_number(buf, len, clock % 3600 / 60), 'M') }
+  if clock % 60 > 0 || clock == 0 { len = put(buf, put_number(buf, len, clock % 60), 'S') }
+}
+
+// The seconds of a unit's letter, or 0 for no unit
+func seconds_of(letter: u8) -> u32 {
+  for unit in units {
+    return unit.seconds when unit.letter == letter || unit.letter == letter + 32
+  }
+  return 0
+}
+
+// Reads the digits at the start of s: their value, how many, and the rest
+func read_digits(s: []u8) -> (value: u64, count: u32, rest: []u8) {
+  value = 0
+  count = 0
+  for c in s {
+    break when c < '0' || c > '9'
+    value = value * 10 + (c - '0')
+    count += 1
+  }
+  rest = s[count..] ?? ""
+}
+
+// Reads what format_human writes, and what people type: "90m", "1h30m",
+// "2d 4h", "-1w", in any order, each number with its unit. ok is false for
+// anything else: a number with no unit, an unknown unit, an empty string.
+export func parse_human(text: []u8) -> (seconds: i64, ok: bool) {
+  let s = text
+  let negative = (s[0] ?? 0) == '-'
+  if negative { s = s[1..] ?? "" }
+  let total: u64 = 0
+  let terms: u32 = 0
+  loop {
+    while (s[0] ?? 0) == ' ' { s = s[1..] ?? "" }
+    break when s.len == 0
+    let (value:, count:, rest:) = read_digits(s)
+    return (0, false) when count == 0
+    let unit = seconds_of(rest[0] ?? 0)
+    return (0, false) when unit == 0
+    total += value * unit
+    terms += 1
+    s = rest[1..] ?? ""
+  }
+  return (0, false) when terms == 0
+  seconds = total as i64
+  if negative { seconds = -seconds }
+  ok = true
+}
+
+// Reads an ISO 8601 duration of weeks, days, hours, minutes and seconds:
+// "P2D", "PT1H30M", "P1W", "-PT5S". Years and months, which are no fixed
+// number of seconds, are refused, and so is a T with nothing after it.
+export func parse_iso(text: []u8) -> (seconds: i64, ok: bool) {
+  let s = text
+  let negative = (s[0] ?? 0) == '-'
+  if negative { s = s[1..] ?? "" }
+  return (0, false) when (s[0] ?? 0) != 'P'
+  s = s[1..] ?? ""
+  let in_time = false
+  let total: u64 = 0
+  let terms: u32 = 0
+  while s.len > 0 {
+    if (s[0] ?? 0) == 'T' {
+      return (0, false) when in_time
+      in_time = true
+      s = s[1..] ?? ""
+      return (0, false) when s.len == 0
+      continue
+    }
+    let (value:, count:, rest:) = read_digits(s)
+    return (0, false) when count == 0
+    let designator = rest[0] ?? 0
+    // M is minutes after the T, and months before it
+    let unit: u32 = if in_time {
+      if designator == 'H' { 3600 } elif designator == 'M' { 60 } elif designator == 'S' { 1 } else { 0 }
+    } else {
+      if designator == 'W' { 604800 } elif designator == 'D' { 86400 } else { 0 }
+    }
+    return (0, false) when unit == 0
+    total += value * unit
+    terms += 1
+    s = rest[1..] ?? ""
+  }
+  return (0, false) when terms == 0
+  seconds = total as i64
+  if negative { seconds = -seconds }
+  ok = true
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+test "writing for people" {
+  data buf = mut [0:u8; 40]
+  func human(d: i64) -> []u8 => buf[..format_human(d, buf)] ?? "too long"
+  assert same(human(0), "0s")
+  assert same(human(59), "59s")
+  assert same(human(3600), "1h")
+  assert same(human(93784), "1d 2h 3m 4s")
+  assert same(human(-2700), "-45m")
+  assert same(human(-93784), "-1d 2h 3m 4s")
+  assert same(human(1209600 + 300), "2w 5m")
+  assert same(human(-9223372036854775807 - 1), "-15250284452471w 3d 15h 30m 8s")
+}
+
+test "writing ISO 8601" {
+  data buf = mut [0:u8; 40]
+  func iso(d: i64) -> []u8 => buf[..format_iso(d, buf)] ?? "too long"
+  assert same(iso(0), "PT0S")
+  assert same(iso(5), "PT5S")
+  assert same(iso(86400), "P1D")
+  assert same(iso(93784), "P1DT2H3M4S")
+  assert same(iso(86400 + 60), "P1DT1M")
+  assert same(iso(-2700), "-PT45M")
+  assert same(iso(604800), "P7D")
+  assert same(iso(7200), "PT2H")
+}
+
+test "a buffer too short" {
+  data small = mut [0:u8; 4]
+  assert format_human(93784, small) == 11
+  assert same(small, "1d 2")
+  assert format_iso(5, small) == 4
+  assert same(small, "PT5S")
+  assert format_human(0, small[..0]) == 2
+}
+
+test "reading what people write" {
+  let (seconds:, ok:) = parse_human("1h30m")
+  assert ok && seconds == 5400
+  assert parse_human("90m").seconds == 5400
+  assert parse_human("2d 4h").seconds == 187200
+  assert parse_human(" 30s  1m ").seconds == 90
+  assert parse_human("-1w").seconds == -604800
+  assert parse_human("1H").seconds == 3600
+  assert !parse_human("").ok
+  assert !parse_human("-").ok
+  assert !parse_human("90").ok
+  assert !parse_human("3y").ok
+  assert !parse_human("h").ok
+}
+
+test "reading ISO 8601" {
+  assert parse_iso("P2D").seconds == 172800
+  assert parse_iso("PT1H30M").seconds == 5400
+  assert parse_iso("P1W").seconds == 604800
+  assert parse_iso("-PT5S").seconds == -5
+  assert parse_iso("P1DT2H3M4S").seconds == 93784
+  assert !parse_iso("P1M").ok               // a month: no fixed length
+  assert !parse_iso("P1Y").ok
+  assert !parse_iso("P").ok
+  assert !parse_iso("PT").ok
+  assert !parse_iso("P1DT").ok
+  assert !parse_iso("PT1D").ok
+  assert !parse_iso("1D").ok
+  assert !parse_iso("PT1H T1M").ok
+}
+
+test "what is written is read back" {
+  data buf = mut [0:u8; 40]
+  let d: i64 = -2000000
+  while d < 2000000 {
+    let human = buf[..format_human(d, buf)] ?? []
+    assert parse_human(human).seconds == d
+    let iso = buf[..format_iso(d, buf)] ?? []
+    assert parse_iso(iso).seconds == d
+    d += 4711
+  }
+}

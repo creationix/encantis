@@ -1,0 +1,163 @@
+// Algorithms on slices of any element type, each compiled once per type it
+// is used with. What a generic needs of its type is in its signature: `ord`
+// to compare, `eq` to test equality, `int` for arithmetic, and a comptime
+// function where the caller decides (which elements to keep, what to sum).
+
+// The first index whose element is not below x, in a sorted slice: where x
+// is, or where it would go. xs.len when every element is below x.
+func lower_bound(comptime T: ord, xs: []T, x: T) -> (lo: u32) {
+  lo = 0
+  let hi = xs.len
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    if (xs[mid] ?? x) < x { lo = mid + 1 } else { hi = mid }
+  }
+}
+
+// Where x is in a sorted slice, or none.
+func find_sorted(comptime T: ord, xs: []T, x: T) -> ?*T {
+  if let p = &xs[lower_bound(xs, x)] {
+    return p when p.* == x
+  }
+  return none
+}
+
+func is_sorted(comptime T: ord, xs: []T) -> bool {
+  for i, x in xs[1..] ?? &[] {
+    return false when x < (xs[i] ?? x)
+  }
+  return true
+}
+
+// Exchanges two elements. The caller has checked both indexes: a [*]T has
+// no length to check them against.
+inline func swap(comptime T: type, p: [*]mut T, i: u32, j: u32) {
+  let t = p[i]
+  p[i] = p[j]
+  p[j] = t
+}
+
+func reverse(comptime T: type, xs: []mut T) {
+  let n = xs.len
+  for i in n / 2 {
+    swap(T, xs.ptr, i, n - 1 - i)
+  }
+}
+
+// Turns xs left by k: the element at k comes first. Three reversals, in
+// place, for any k.
+func rotate(comptime T: type, xs: []mut T, k: u32) {
+  return when xs.len == 0
+  let s = k % xs.len
+  reverse(T, xs[..s] ?? xs)
+  reverse(T, xs[s..] ?? xs)
+  reverse(T, xs)
+}
+
+// Moves the elements that keep holds for to the front, in their order, and
+// gives how many there are. The others follow, in no promised order.
+func partition(comptime T: type, xs: []mut T, comptime keep: (T) -> bool) -> (kept: u32) {
+  kept = 0
+  for i, x in xs {
+    if keep(x) {
+      swap(T, xs.ptr, kept, i)              // kept <= i < xs.len
+      kept += 1
+    }
+  }
+}
+
+// Drops each element equal to the one before it, as in a sorted slice:
+// gives the length of what is left at the front.
+func dedup(comptime T: eq, xs: []mut T) -> (n: u32) {
+  n = 0
+  for x in xs {
+    if n == 0 || x != xs.ptr[n - 1] {
+      xs.ptr[n] = x
+      n += 1
+    }
+  }
+}
+
+// The total of f over xs, in the type f gives.
+func sum_by(comptime T: type, comptime N: int, xs: []T, comptime f: (T) -> N) -> (total: N) {
+  total = 0
+  for x in xs { total += f(x) }
+}
+
+// The address of the largest element, the first of equals; none for an
+// empty slice.
+func argmax(comptime T: ord, xs: []T) -> ?*T {
+  let best: ?*T = none
+  for &x in xs {
+    if let b = best {
+      if x.* > b.* { best = x }
+    } else {
+      best = x
+    }
+  }
+  return best
+}
+
+func is_even(x: i32) -> bool => x % 2 == 0
+func area(r: (w: u16, h: u16)) -> u64 => r.w as u64 * r.h
+
+test "lower_bound and find_sorted" {
+  data xs = [1:u32, 3, 3, 3, 8, 13]
+  assert lower_bound(xs, 0) == 0
+  assert lower_bound(xs, 3) == 1
+  assert lower_bound(xs, 4) == 4
+  assert lower_bound(xs, 13) == 5
+  assert lower_bound(xs, 99) == 6
+  assert lower_bound(u32, &[], 5) == 0
+  if let p = find_sorted(xs, 8) { assert p == &xs[4] } else { assert false }
+  assert find_sorted(xs, 4) == none
+  assert find_sorted(xs, 99) == none
+  data fs = [-1.5:f64, 0.0, 2.25]
+  assert lower_bound(fs, 0.0) == 1
+}
+
+test "is_sorted" {
+  assert is_sorted(&[1:i8, 1, 2, 9])
+  assert !is_sorted(&[1:i8, 0])
+  assert is_sorted(i8, &[]) && is_sorted(&[4:u64])
+}
+
+test "reverse and rotate" {
+  data xs = mut [1:u8, 2, 3, 4, 5]
+  reverse(xs)
+  assert xs[0] == 5 && xs[2] == 3 && xs[4] == 1
+  reverse(xs)
+  rotate(xs, 2)
+  assert xs[0] == 3 && xs[1] == 4 && xs[4] == 2
+  rotate(xs, 3)                             // back where it started
+  assert xs[0] == 1 && xs[4] == 5
+  rotate(xs, 10)                            // a whole number of turns
+  assert xs[0] == 1
+  rotate(u8, &[], 3)                        // nothing to turn
+}
+
+test "partition keeps the order of what it keeps" {
+  data xs = mut [5:i32, -2, 7, 8, 0, 3, -4]
+  let n = partition(xs, is_even)
+  assert n == 4
+  assert xs[0] == -2 && xs[1] == 8 && xs[2] == 0 && xs[3] == -4
+  for x in xs[n..] ?? &[] { assert !is_even(x) }
+}
+
+test "dedup leaves one of each run" {
+  data xs = mut [1:u16, 1, 2, 2, 2, 3, 1, 1]
+  let n = dedup(xs)
+  assert n == 4
+  assert xs[0] == 1 && xs[1] == 2 && xs[2] == 3 && xs[3] == 1
+  data one = mut [7:u16]
+  assert dedup(one) == 1
+  assert dedup(u16, &[]) == 0
+}
+
+test "sum_by and argmax work on structs" {
+  data rooms = [(w: 3:u16, h: 4:u16), (w: 65535, h: 65535), (w: 0, h: 9)]
+  assert sum_by(rooms, area) == 12 + 65535 * 65535
+  data xs = [2:i64, 9, -1, 9]
+  if let p = argmax(xs) { assert p == &xs[1] } else { assert false }
+  assert argmax(i64, &[]) == none
+}

@@ -1,0 +1,176 @@
+// Circles: where they meet lines and each other, the circle through three
+// points, and the exact test of whether a point is inside that circle.
+//
+// The in-circle test is the one Delaunay triangulation is built on: d is
+// inside the circle through a, b and c (counterclockwise) exactly when a 3×3
+// determinant of their offsets from d is positive. Rounded, it flips edges
+// back and forth forever on points that are nearly cocircular, so it is done
+// here in integers: with coordinates within ±2^13, each term of the
+// determinant is below 2^60 and the sum of the three fits an i64.
+
+type P = (x: f64, y: f64)
+type Circle = (c: P, r: f64)
+type Grid = (x: i32, y: i32)
+
+// Where two curves meet: nowhere, at one point where they touch, or at two.
+enum Hits {
+  Miss
+  Touch(p: P)
+  Cross(p: P, q: P)
+}
+
+func dist(a: P, b: P) -> f64 => sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y))
+
+func contains(k: Circle, p: P) -> bool => dist(k.c, p) <= k.r
+
+// Where the line through a and b meets the circle, in the order of the line.
+// The foot of the perpendicular from the centre is found first; the hits are
+// then half a chord either side of it.
+func line_circle(a: P, b: P, k: Circle) -> Hits {
+  let (dx, dy) = (b.x - a.x, b.y - a.y)
+  let len2 = dx * dx + dy * dy
+  return Miss when len2 == 0.0
+  let t = ((k.c.x - a.x) * dx + (k.c.y - a.y) * dy) / len2
+  let foot = P(a.x + dx * t, a.y + dy * t)
+  let h2 = k.r * k.r - ((foot.x - k.c.x) * (foot.x - k.c.x) + (foot.y - k.c.y) * (foot.y - k.c.y))
+  return Miss when h2 < 0.0
+  return Touch(foot) when h2 == 0.0
+  let s = sqrt(h2 / len2)
+  return Cross(P(foot.x - dx * s, foot.y - dy * s), P(foot.x + dx * s, foot.y + dy * s))
+}
+
+// Where two circles meet. Concentric circles, the same or not, are a Miss:
+// they have no points or every point in common, and neither is a crossing.
+func circle_circle(k: Circle, m: Circle) -> Hits {
+  let d = dist(k.c, m.c)
+  return Miss when d == 0.0 || d > k.r + m.r || d < abs(k.r - m.r)
+  // a is how far along the line of centres the chord is, from k's centre.
+  let a = (k.r * k.r - m.r * m.r + d * d) / (2.0 * d)
+  let (ux, uy) = ((m.c.x - k.c.x) / d, (m.c.y - k.c.y) / d)
+  let mid = P(k.c.x + ux * a, k.c.y + uy * a)
+  let h = sqrt(max(k.r * k.r - a * a, 0.0))
+  return Touch(mid) when h == 0.0
+  return Cross(P(mid.x - uy * h, mid.y + ux * h), P(mid.x + uy * h, mid.y - ux * h))
+}
+
+enum Circum {
+  Through(k: Circle)
+  Flat    // the points are on one line, and no circle passes through them
+}
+
+// The circle through three points.
+func circumcircle(a: P, b: P, c: P) -> Circum {
+  let (bx, by) = (b.x - a.x, b.y - a.y)
+  let (cx, cy) = (c.x - a.x, c.y - a.y)
+  let d = 2.0 * (bx * cy - by * cx)
+  return Flat when d == 0.0
+  let (b2, c2) = (bx * bx + by * by, cx * cx + cy * cy)
+  let centre = P(a.x + (cy * b2 - by * c2) / d, a.y + (bx * c2 - cx * b2) / d)
+  return Through(Circle(centre, dist(centre, a)))
+}
+
+// Positive when d is inside the circle through a, b and c, which turn
+// counterclockwise; negative outside; zero on it.
+func in_circle(a: Grid, b: Grid, c: Grid, d: Grid) -> i64 {
+  let (ax, ay) = ((a.x - d.x) as i64, (a.y - d.y) as i64)
+  let (bx, by) = ((b.x - d.x) as i64, (b.y - d.y) as i64)
+  let (cx, cy) = ((c.x - d.x) as i64, (c.y - d.y) as i64)
+  let (a2, b2, c2) = (ax * ax + ay * ay, bx * bx + by * by, cx * cx + cy * cy)
+  return a2 * (bx * cy - by * cx) - b2 * (ax * cy - ay * cx) + c2 * (ax * by - ay * bx)
+}
+
+func missed(h: Hits) -> bool {
+  if let Miss = h { return true }
+  return false
+}
+
+func near(p: P, x: f64, y: f64) -> bool => abs(p.x - x) < 0.000000001 && abs(p.y - y) < 0.000000001
+
+test "a line across a circle" {
+  let k = Circle(P(0.0, 0.0), 5.0)
+  let h = line_circle(P(-10.0, 3.0), P(10.0, 3.0), k)
+  if let Cross(p, q) = h {
+    assert near(p, -4.0, 3.0) && near(q, 4.0, 3.0)
+  } else {
+    assert false
+  }
+  // The same line the other way round gives them in its own order.
+  if let Cross(p, q) = line_circle(P(10.0, 3.0), P(-10.0, 3.0), k) {
+    assert near(p, 4.0, 3.0) && near(q, -4.0, 3.0)
+  } else {
+    assert false
+  }
+}
+
+test "tangent and missing lines" {
+  let k = Circle(P(1.0, 1.0), 2.0)
+  if let Touch(p) = line_circle(P(0.0, 3.0), P(5.0, 3.0), k) {
+    assert near(p, 1.0, 3.0)
+  } else {
+    assert false
+  }
+  assert missed(line_circle(P(0.0, 4.0), P(5.0, 4.0), k))
+  assert missed(line_circle(P(2.0, 2.0), P(2.0, 2.0), k))    // two points the same make no line
+}
+
+test "two circles crossing" {
+  let h = circle_circle(Circle(P(0.0, 0.0), 5.0), Circle(P(8.0, 0.0), 5.0))
+  if let Cross(p, q) = h {
+    assert near(p, 4.0, 3.0) && near(q, 4.0, -3.0)
+  } else {
+    assert false
+  }
+}
+
+test "circles that touch or miss" {
+  if let Touch(p) = circle_circle(Circle(P(0.0, 0.0), 2.0), Circle(P(5.0, 0.0), 3.0)) {
+    assert near(p, 2.0, 0.0)
+  } else {
+    assert false
+  }
+  if let Touch(p) = circle_circle(Circle(P(0.0, 0.0), 5.0), Circle(P(0.0, 3.0), 2.0)) {
+    assert near(p, 0.0, 5.0)    // inside, touching from within
+  } else {
+    assert false
+  }
+  assert missed(circle_circle(Circle(P(0.0, 0.0), 1.0), Circle(P(5.0, 0.0), 1.0)))    // apart
+  assert missed(circle_circle(Circle(P(0.0, 0.0), 5.0), Circle(P(1.0, 0.0), 1.0)))    // one inside
+  assert missed(circle_circle(Circle(P(2.0, 2.0), 1.0), Circle(P(2.0, 2.0), 1.0)))    // the same
+}
+
+test "the circle through three points" {
+  if let Through(k) = circumcircle(P(0.0, 0.0), P(4.0, 0.0), P(0.0, 3.0)) {
+    // A right triangle: the hypotenuse is a diameter.
+    assert near(k.c, 2.0, 1.5)
+    assert k.r == 2.5
+    assert contains(k, P(2.0, 1.0)) && !contains(k, P(5.0, 5.0))
+  } else {
+    assert false
+  }
+  if let Through(k) = circumcircle(P(1.0, 7.0), P(-5.0, -1.0), P(6.0, 2.0)) {
+    assert abs(dist(k.c, P(1.0, 7.0)) - dist(k.c, P(6.0, 2.0))) < 0.000000001
+  } else {
+    assert false
+  }
+  let flat = circumcircle(P(0.0, 0.0), P(1.0, 1.0), P(3.0, 3.0))
+  if let Through(k) = flat { assert false }
+}
+
+test "in circle, exactly" {
+  let (a, b, c) = (Grid(0, 0), Grid(4, 0), Grid(0, 4))    // the circle around (2, 2)
+  assert in_circle(a, b, c, Grid(2, 2)) > 0
+  assert in_circle(a, b, c, Grid(1, 1)) > 0
+  assert in_circle(a, b, c, Grid(4, 4)) == 0               // the fourth corner of the square
+  assert in_circle(a, b, c, Grid(5, 5)) < 0
+  assert in_circle(a, c, b, Grid(2, 2)) < 0                // clockwise turns the sign over
+}
+
+test "in circle where floats would round" {
+  // Four points on the circle x² + y² = 8125², near the limit of the
+  // coordinates (4875² + 6500² = 8125²), and the last moved one unit in or
+  // out.
+  let (a, b, c) = (Grid(8125, 0), Grid(0, 8125), Grid(-8125, 0))
+  assert in_circle(a, b, c, Grid(4875, -6500)) == 0
+  assert in_circle(a, b, c, Grid(4874, -6500)) > 0
+  assert in_circle(a, b, c, Grid(4876, -6500)) < 0
+}

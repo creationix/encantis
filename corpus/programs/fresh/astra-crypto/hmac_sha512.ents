@@ -1,0 +1,174 @@
+// HMAC-SHA-512 with reusable inner and outer states. After preparing a
+// key, each message needs only its own blocks and the outer digest block.
+
+export memory
+
+// Fractional cube roots of the first primes, as specified in FIPS 180-4.
+data constants = [
+  0x428a2f98d728ae22:u64, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
+  0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
+  0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
+  0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694,
+  0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
+  0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
+  0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4,
+  0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70,
+  0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
+  0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
+  0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30,
+  0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8,
+  0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8,
+  0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3,
+  0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
+  0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b,
+  0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178,
+  0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
+  0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
+  0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817,
+]
+
+type Hash = [8]u64
+type Pads = (inner: Hash, outer: Hash)
+
+func initial() -> Hash => [
+  0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
+  0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
+]
+
+inline func reverse(x: u64) -> u64 {
+  let bytes: u64 = 0x00ff00ff00ff00ff
+  let halves: u64 = 0x0000ffff0000ffff
+  x = ((x & bytes) << 8) | ((x >> 8) & bytes)
+  x = ((x & halves) << 16) | ((x >> 16) & halves)
+  return x <<< 32
+}
+
+// This module processes one call at a time. Only the prepared hashes
+// persist between calls to sign, and those are values held by the caller.
+data w = mut [0:u64; 80]
+data tail = mut [0:u8; 128]
+data pad = mut [0:u8; 128]
+data inner_digest = mut [0:u8; 64]
+
+func erase() {
+  w[..] = 0
+  tail[..] = 0
+  pad[..] = 0
+  inner_digest[..] = 0
+}
+
+func block(state: Hash, src: *[128]u8) -> Hash {
+  for i, word in src.u64 { w[i] = reverse(word) }
+  for i in 64 {
+    let x = w[i + 1]
+    let y = w[i + 14]
+    let left = (x >>> 1) ^ (x >>> 8) ^ (x >> 7)
+    let right = (y >>> 19) ^ (y >>> 61) ^ (y >> 6)
+    w[i + 16] = w[i] + left + w[i + 9] + right
+  }
+
+  let (a, b, c, d) = (state[0], state[1], state[2], state[3])
+  let (e, f, g, h) = (state[4], state[5], state[6], state[7])
+  for i, k in constants {
+    let sigma_e = (e >>> 14) ^ (e >>> 18) ^ (e >>> 41)
+    let sigma_a = (a >>> 28) ^ (a >>> 34) ^ (a >>> 39)
+    let t = h + sigma_e + ((e & f) ^ (~e & g)) + k + w[i]
+    let u = sigma_a + ((a & b) ^ (a & c) ^ (b & c))
+    (a, b, c, d, e, f, g, h) = (t + u, a, b, c, d + t, e, f, g)
+  }
+  return [state[0] + a, state[1] + b, state[2] + c, state[3] + d,
+    state[4] + e, state[5] + f, state[6] + g, state[7] + h]
+}
+
+// prefix counts the HMAC pad block if one has already been compressed.
+// A slice plus one block always fits in the low half of the bit count.
+func digest(state: Hash, prefix: u32, message: []u8, out: *mut [64]u8) {
+  for &part in view([128]u8, message) { state = state.block(part) }
+  let n = message.len % 128
+  tail[..n] = message[message.len - n..]
+  tail[n] = 0x80
+  tail[n + 1..] = 0
+  if n >= 112 {
+    state = state.block(tail)
+    tail[..120] = 0
+  }
+  tail.u64[15] = reverse((message.len as u64 + prefix) * 8)
+  out.u64[..] = state.block(tail)
+  for &word in out.u64 { word.* = reverse(word.*) }
+}
+
+func prepare(key: []u8) -> Pads {
+  defer erase()
+  pad[..] = 0
+  if key.len > 128 {
+    digest(initial(), 0, key, inner_digest)
+    pad[..64] = inner_digest
+  } else {
+    pad[..key.len] = key
+  }
+  for &b in pad { b.* ^= 0x36 }
+  let inner = initial().block(pad)
+  for &b in pad { b.* ^= 0x36 ^ 0x5c }
+  return Pads(inner, initial().block(pad))
+}
+
+func sign(pads: Pads, msg: []u8, out: *mut [64]u8) {
+  defer erase()
+  pads.inner.digest(128, msg, inner_digest)
+  pads.outer.digest(128, inner_digest, out)
+}
+
+export func hmac(key: []u8, msg: []u8, out: *mut [64]u8) {
+  prepare(key).sign(msg, out)
+}
+
+test "RFC 4231 HMAC-SHA-512" {
+  data tag = mut [0:u8; 64]
+  func expect(expected: *[64]u8) {
+    for i, b in expected { assert tag[i] == b }
+  }
+
+  test "1 and 2, short keys" {
+    data key = [0x0b:u8; 20]
+    hmac(key, "Hi There", tag)
+    expect(x"87aa7cdea5ef619d4ff0b4241a1d6cb0 2379f4e2ce4ec2787ad0b30545e17cde
+             daa833b7d6b8a702038b274eaea3f4e4 be9d914eeb61f1702e696c203a126854")
+    hmac("Jefe", "what do ya want for nothing?", tag)
+    expect(x"164b7a7bfcf819e2e395fbe73b56e0a3 87bd64222e831fd610270cd7ea250554
+             9758bf75c05a994a6d034f65f8f0e6fd caeab1a34d4a6b4b636e070a38bce737")
+  }
+
+  test "3 and 4, binary data" {
+    data key = [0xaa:u8; 20]
+    data dd = [0xdd:u8; 50]
+    data cd = [0xcd:u8; 50]
+    hmac(key, dd, tag)
+    expect(x"fa73b0089d56a284efb0f0756c890be9 b1b5dbdd8ee81a3655f83e33b2279d39
+             bf3e848279a722c806b485a47e67c807 b946a337bee8942674278859e13292fb")
+    hmac(x"0102030405060708090a0b0c0d0e0f10111213141516171819", cd, tag)
+    expect(x"b0ba465637458c6990e5a8c5f61d4af7 e576d97ff94b872de76f8050361ee3db
+             a91ca5c11aa25eb4d679275cc5788063 a5f19741120c4f2de2adebeb10a298dd")
+  }
+
+  test "5, truncated to 128 bits" {
+    data key = [0x0c:u8; 20]
+    data short = x"415fad6271580a531d4179bc891d87a6"
+    hmac(key, "Test With Truncation", tag)
+    assert tag.u128[0] == short.u128[0]
+  }
+
+  test "6 and 7, one prehashed key for two messages" {
+    data key = [0xaa:u8; 131]
+    let pads = prepare(key)
+    pads.sign("Test Using Larger Than Block-Size Key - Hash Key First", tag)
+    expect(x"80b24263c7c1a3ebb71493c1dd7be8b4 9b46d1f41b4aeec1121b013783f8f352
+             6b56d037e05f2598bd0fd2215d6a1e52 95e64f73f63f0aec8b915a985d786598")
+    pads.sign("This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm.", tag)
+    expect(x"e37b6a775dc87dbaa4dfa9f96e5e3ffd debd71f8867289865df5a32d20cdc944
+             b6022cac3c4982b10d5eeb55c3e4de15 134676fb6de0446065c97440fa8c6a58")
+    for b in pad { assert b == 0 }
+    for b in inner_digest { assert b == 0 }
+    for word in w { assert word == 0 }
+    for b in tail { assert b == 0 }
+  }
+}

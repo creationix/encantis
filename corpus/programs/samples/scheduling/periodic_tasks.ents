@@ -1,0 +1,166 @@
+// Periodic real-time tasks on one CPU: each task releases a job every
+// `period` ticks that needs `cost` ticks of CPU before the next release (its
+// deadline). This simulates a priority policy tick by tick over one
+// hyperperiod, after which the schedule repeats, and counts the deadlines
+// missed, the preemptions and the idle ticks.
+//
+// The policy is a comptime function, so each is its own copy of the
+// simulator with the comparison written in: earliest deadline first, which
+// meets every deadline whenever the CPU isn't over-full, and rate monotonic,
+// the fixed-priority policy of most RTOSes, which can miss some below that.
+
+type Task = (period: u32, cost: u32)
+
+// What a policy sees of a task's current job.
+type Ready = (period: u32, deadline: u32)
+
+// Earliest deadline first.
+func edf(a: Ready, b: Ready) -> bool => a.deadline < b.deadline
+
+// Rate monotonic: the shorter the period, the higher the priority.
+func rate_monotonic(a: Ready, b: Ready) -> bool => a.period < b.period
+
+type Stats = (misses: u32, first_miss: u32, preemptions: u32, idle: u32)
+
+func gcd(a: u64, b: u64) -> u64 {
+  while b != 0 {
+    (a, b) = (b, a % b)
+  }
+  return a
+}
+
+// The least common multiple of the periods: the length of the schedule
+// before it repeats. In a u64, as periods with few common factors multiply.
+func hyperperiod(tasks: []Task) -> (h: u64) {
+  h = 1
+  for t in tasks {
+    h = h / gcd(h, t.period) * t.period
+  }
+}
+
+data left = mut [0:u32; 16]
+data due = mut [0:u32; 16]
+
+// Simulates up to 16 tasks over one hyperperiod. A job still unfinished at
+// its deadline is a miss; it is dropped and the new job released in its
+// place. Ties go to the lower-numbered task.
+func simulate(comptime n: u32#17, tasks: *[n]Task, comptime before: (Ready, Ready) -> bool) -> (stats: Stats) {
+  stats = Stats(0, 0, 0, 0)
+  left[..] = 0
+  let end = hyperperiod(tasks) to u32
+
+  // Counts each job still unfinished at tick t, when its deadline is t.
+  func check(t: u32) {
+    for i, task in tasks {
+      continue when t % task.period != 0 || left[i] == 0
+      if stats.misses == 0 { stats.first_miss = t }
+      stats.misses += 1
+    }
+  }
+
+  let running: u32 = n                         // n: none
+  for t in end {
+    check(t)
+    for i, task in tasks {
+      if t % task.period == 0 {
+        left[i] = task.cost
+        due[i] = t + task.period
+      }
+    }
+    // The ready job that comes first under the policy.
+    let pick: u32 = n
+    let best = Ready(0, 0)
+    for i, task in tasks {
+      continue when left[i] == 0
+      let r = Ready(task.period, due[i])
+      if pick == n || before(r, best) {
+        pick = i
+        best = r
+      }
+    }
+    if pick < n {
+      if running < n && running != pick && left[running] > 0 {
+        stats.preemptions += 1
+      }
+      left[pick] -= 1
+    } else {
+      stats.idle += 1
+    }
+    running = pick
+  }
+  check(end)                                   // every job's last deadline
+}
+
+// The fraction of the CPU the tasks need.
+func utilization(tasks: []Task) -> (u: f64) {
+  u = 0.0
+  for t in tasks {
+    u += t.cost to f64 / t.period to f64
+  }
+}
+
+// EDF meets every deadline exactly when the tasks need no more than the CPU.
+func edf_feasible(tasks: []Task) -> bool => utilization(tasks) <= 1.0
+
+// The hyperbolic bound (Bini, Buttazzo): rate monotonic meets every
+// deadline when the product of (1 + each task's utilization) is at most 2.
+// Sufficient, not necessary: a set over it may still be met.
+func rm_guaranteed(tasks: []Task) -> bool {
+  let p = 1.0
+  for t in tasks {
+    p *= 1.0 + t.cost to f64 / t.period to f64
+  }
+  return p <= 2.0
+}
+
+test "the hyperperiod is the lcm of the periods" {
+  assert hyperperiod(&[Task(5, 1), Task(7, 1)]) == 35
+  assert hyperperiod(&[Task(4, 1), Task(6, 1), Task(10, 1)]) == 60
+  assert hyperperiod(&[Task(8, 1), Task(8, 1)]) == 8
+}
+
+test "EDF meets what rate monotonic misses" {
+  data tasks = [Task(5, 2), Task(7, 4)]        // 97% of the CPU
+  assert edf_feasible(tasks)
+  assert !rm_guaranteed(tasks)
+  let e = simulate(tasks, edf)
+  assert e.misses == 0
+  assert e.idle == 35 - (7 * 2 + 5 * 4)
+  let rm = simulate(tasks, rate_monotonic)
+  assert rm.misses > 0
+  assert rm.first_miss == 7                    // the long task, at its first deadline
+}
+
+test "a light load: both policies meet every deadline" {
+  data tasks = [Task(4, 1), Task(6, 1), Task(12, 2)]
+  assert rm_guaranteed(tasks)
+  let rm = simulate(tasks, rate_monotonic)
+  let e = simulate(tasks, edf)
+  assert rm.misses == 0 && e.misses == 0
+  assert rm.idle == 12 - (3 + 2 + 2) && e.idle == rm.idle
+}
+
+test "an over-full CPU misses under any policy" {
+  data tasks = [Task(2, 1), Task(3, 2)]        // 117%
+  assert !edf_feasible(tasks)
+  assert simulate(tasks, edf).misses > 0
+  assert simulate(tasks, rate_monotonic).misses > 0
+  assert simulate(tasks, edf).idle == 0
+}
+
+test "preemptions are counted when a job is interrupted" {
+  // The long job starts, then the short one's release takes the CPU under
+  // rate monotonic: one preemption each time it arrives mid-job.
+  data tasks = [Task(3, 1), Task(6, 3)]
+  let rm = simulate(tasks, rate_monotonic)
+  assert rm.misses == 0
+  assert rm.preemptions == 1
+  assert rm.idle == 1
+}
+
+test "one task alone" {
+  data tasks = [Task(10, 10)]
+  let s = simulate(tasks, edf)
+  assert s.misses == 0 && s.idle == 0 && s.preemptions == 0
+  assert utilization(tasks) == 1.0
+}

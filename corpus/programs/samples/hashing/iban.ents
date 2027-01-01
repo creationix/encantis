@@ -1,0 +1,190 @@
+// IBAN check digits (ISO 13616, with ISO 7064's MOD 97-10): checking an
+// International Bank Account Number as a person types it, computing the
+// check digits of a new one, and printing one in groups of four.
+//
+// An IBAN is a country code, two check digits and the country's own account
+// number (the BBAN). To check it, the first four characters are moved to the
+// end, each letter becomes two digits (A is 10, ..., Z is 35), and the
+// whole, as one number of up to 68 digits, must leave 1 divided by 97. The
+// number is never held whole: it is reduced modulo 97 a digit at a time.
+// MOD 97 catches every single error and every swap of neighbours.
+
+export memory
+
+def longest = 34
+
+// The length of each country's IBANs, from the SWIFT registry: a few of them
+type Country = (code: *[2]u8, length: u32)
+
+data countries = [
+  Country("AT", 20), Country("BE", 16), Country("CH", 21), Country("DE", 22),
+  Country("DK", 18), Country("ES", 24), Country("FI", 18), Country("FR", 27),
+  Country("GB", 22), Country("IE", 22), Country("IT", 27), Country("LU", 20),
+  Country("MT", 31), Country("NL", 18), Country("NO", 15), Country("PL", 28),
+  Country("PT", 25), Country("SE", 24),
+]
+
+// The country whose code starts s, or none where the table hasn't it
+func country_of(s: []u8) -> ?*Country {
+  let (a, b) = (s[0] ?? 0, s[1] ?? 0)
+  for &c in countries {
+    return c when a == c.code[0] && b == c.code[1]
+  }
+  return none
+}
+
+func is_digit(c: u8) -> bool => c - '0' < 10
+func is_upper(c: u8) -> bool => c - 'A' < 26
+
+// The remainder modulo 97 of r followed by the digits of s, letters as two
+// digits each
+func mod97(r: u32, s: []u8) -> u32 {
+  for c in s {
+    r = if is_digit(c) { (r * 10 + (c - '0')) % 97 } else { (r * 100 + (c - 'A' + 10)) % 97 }
+  }
+  return r
+}
+
+// The IBAN written, with spaces left out and letters made upper case
+data compact = mut [0:u8; longest]
+
+enum Verdict {
+  Valid
+  BadChar(at: u32)
+  TooLong
+  UnknownCountry
+  WrongLength(expected: u32)
+  WrongCheck
+}
+
+// What is wrong with the IBAN s, if anything
+export func check(s: []u8) -> Verdict {
+  let n: u32 = 0
+  for i, c in s {
+    continue when c == ' '
+    let upper = if c - 'a' < 26 { c - 32 } else { c }
+    return BadChar(i) when !is_digit(upper) && !is_upper(upper)
+    if let slot = &compact[n] {
+      slot.* = upper
+    } else {
+      return TooLong
+    }
+    n += 1
+  }
+  let iban = compact[..n] ?? []
+
+  // The country code is letters, and the check digits digits
+  for i in min(n, 4) {
+    let c = compact[i]
+    return BadChar(i) when (i < 2 && !is_upper(c)) || (i >= 2 && !is_digit(c))
+  }
+  let country = country_of(iban)
+  return UnknownCountry when country == none
+  return WrongLength(country.length) when n != country.length
+
+  let r = mod97(mod97(0, iban[4..] ?? ""), compact[..4])
+  return if r == 1 { Valid } else { WrongCheck }
+}
+
+export func is_valid(s: []u8) -> bool => if let Valid = check(s) { true } else { false }
+
+// The two check digits of the account bban of the country code, as
+// characters: those that make the remainder 1
+export func check_digits(code: *[2]u8, bban: []u8) -> (tens: u8, ones: u8) {
+  let r = mod97(mod97(0, bban), code)
+  let digits = 98 - mod97(r, "00")
+  tens = '0' + (digits / 10) as u8
+  ones = '0' + (digits % 10) as u8
+}
+
+// Writes the IBAN s to out in groups of four, as it is printed on paper,
+// and returns the part of out written: none where out is too short
+export func grouped(s: []u8, out: []mut u8) -> ?[]mut u8 {
+  let n: u32 = 0
+  let written: u32 = 0
+  for c in s {
+    continue when c == ' '
+    if n > 0 && n % 4 == 0 {
+      if let slot = &out[written] { slot.* = ' ' } else { return none }
+      written += 1
+    }
+    if let slot = &out[written] { slot.* = c } else { return none }
+    written += 1
+    n += 1
+  }
+  return out[..written]
+}
+
+test "iban" {
+  test "known IBANs are valid, grouped or not" {
+    assert is_valid("GB82 WEST 1234 5698 7654 32")
+    assert is_valid("GB82WEST12345698765432")
+    assert is_valid("DE89 3704 0044 0532 0130 00")
+    assert is_valid("FR14 2004 1010 0505 0001 3M02 606")
+    assert is_valid("NL91 ABNA 0417 1643 00")
+    assert is_valid("BE68 5390 0754 7034")
+    assert is_valid("CH93 0076 2011 6238 5295 7")
+    assert is_valid("NO93 8601 1117 947")
+    assert is_valid("MT84 MALT 0110 0001 2345 MTLC AST0 01S")
+  }
+
+  test "lower case is read as upper" {
+    assert is_valid("gb82 west 1234 5698 7654 32")
+  }
+
+  test "a wrong check is found" {
+    assert if let WrongCheck = check("GB82 WEST 1234 5698 7654 33") { true } else { false }
+    assert if let WrongCheck = check("GB28 WEST 1234 5698 7654 32") { true } else { false }
+    // Neighbours swapped
+    assert if let WrongCheck = check("GB82 WEST 1234 5698 7645 32") { true } else { false }
+  }
+
+  test "every single-character error is caught" {
+    data iban = mut "DE89370400440532013000"
+    for i in iban.len {
+      let kept = iban[i]
+      iban[i] = if is_digit(kept) { '0' + (kept - '0' + 1) % 10 } else { 'A' + (kept - 'A' + 1) % 26 }
+      assert !is_valid(iban)
+      iban[i] = kept
+    }
+    assert is_valid(iban)
+  }
+
+  test "other mistakes are named" {
+    assert if let BadChar(at) = check("GB82-WEST") { at == 4 } else { false }
+    assert if let BadChar(at) = check("9B82 WEST") { at == 0 } else { false }
+    assert if let BadChar(at) = check("GBX2 WEST") { at == 2 } else { false }
+    assert if let UnknownCountry = check("XX82 WEST 1234 5698 7654 32") { true } else { false }
+    assert if let WrongLength(expected) = check("GB82 WEST 1234 5698 7654 3") { expected == 22 } else { false }
+    assert if let TooLong = check("MT84 MALT 0110 0001 2345 MTLC AST0 01S0 0000") { true } else { false }
+    assert if let UnknownCountry = check("") { true } else { false }
+  }
+
+  test "check digits make a valid IBAN" {
+    let (tens, ones) = check_digits("GB", "WEST12345698765432")
+    assert tens == '8' && ones == '2'
+    let (t, o) = check_digits("DE", "370400440532013000")
+    assert t == '8' && o == '9'
+    let (a, b) = check_digits("NO", "86011117947")
+    assert a == '9' && b == '3'
+  }
+
+  test "an IBAN is grouped in fours" {
+    data out = mut [0:u8; 48]
+    func is(s: ?[]mut u8, expected: []u8) -> bool {
+      if let got = s {
+        return false when got.len != expected.len
+        for i, c in got {
+          return false when c != (expected[i] ?? 0)
+        }
+        return true
+      }
+      return false
+    }
+    assert is(grouped("GB82WEST12345698765432", out), "GB82 WEST 1234 5698 7654 32")
+    assert is(grouped("GB82 WEST 1234 5698 7654 32", out), "GB82 WEST 1234 5698 7654 32")
+    assert is(grouped("BE68539007547034", out), "BE68 5390 0754 7034")
+    assert is(grouped("", out), "")
+    assert grouped("GB82WEST12345698765432", out[..10]) == none
+  }
+}

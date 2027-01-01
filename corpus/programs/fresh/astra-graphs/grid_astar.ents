@@ -1,0 +1,113 @@
+// A* on an 8 by 8 board with four unit moves. Bit 0 is the top left,
+// bit 8 the square below it. A route gives an agent its next move and
+// the remaining distance, with no need to copy out a path.
+type Cell = u32#64
+type Point = (x: u32#8, y: u32#8)
+
+inline func bit(c: Cell) -> u64 => 1:u64 << c
+inline func point(c: Cell) -> Point => Point(c & 7, c >> 3)
+inline func index(p: Point) -> Cell => p.y * 8 + p.x
+
+func manhattan(p: Point, q: Point) -> u32 =>
+  max(p.x, q.x) - min(p.x, q.x) + max(p.y, q.y) - min(p.y, q.y)
+
+type Frontier = (now: u64, later: u64, closed: u64)
+data parent: *mut [64]Cell = mut [0; 64]
+
+// With f = distance so far + Manhattan distance, a step toward the goal
+// preserves f and a step away adds two. Only two priorities can be live.
+// A better path to a queued square promotes it from later to now.
+func search(walls: u64, start: Cell, goal: Cell) -> (steps: i32, next: Cell) {
+  return (-1, start) when walls & (bit(start) | bit(goal)) != 0
+  return (0, start) when start == goal
+  let target = point(goal)
+  let score = point(start).manhattan(target)
+  let open = Frontier(bit(start), 0, walls)
+
+  func visit(from: Cell, p: Point, closer: bool) {
+    let cell = p.index()
+    let mask = bit(cell)
+    return when (open.closed | open.now) & mask != 0
+    if closer {
+      open.later &= ~mask
+      open.now |= mask
+    } else {
+      return when open.later & mask != 0
+      open.later |= mask
+    }
+    parent[cell] = from
+  }
+
+  loop {
+    // ctz returns 64 on an empty word. Otherwise it names a cell.
+    let c = ctz(open.now)
+    if c >= 64 {
+      return (-1, start) when open.later == 0
+      open.now = open.later
+      open.later = 0
+      score += 2
+      continue
+    }
+    if c == goal {
+      let first: Cell = goal
+      while parent[first] != start { first = parent[first] }
+      return (score as i32, first)
+    }
+    open.now &= open.now - 1
+    open.closed |= bit(c)
+    let (x, y) = point(c)
+    if x > 0 { visit(c, Point(x - 1, y), x > target.x) }
+    if x < 7 { visit(c, Point(x + 1, y), x < target.x) }
+    if y > 0 { visit(c, Point(x, y - 1), y > target.y) }
+    if y < 7 { visit(c, Point(x, y + 1), y < target.y) }
+  }
+}
+
+export func move(walls: u64, start: Point, goal: Point) -> (distance: i32, next: Point) {
+  let (steps, cell) = search(walls, start.index(), goal.index())
+  return (steps, cell.point())
+}
+
+test "a vertical wall forces a first move away from the goal" {
+  let (distance, next) = move(0x020202, Point(0, 0), Point(2, 0))
+  assert distance == 8
+  assert next.x == 0 && next.y == 1
+}
+
+test "endpoints and row boundaries" {
+  assert search(0, 7, 8).steps == 8
+  assert search(0, 63, 63).steps == 0
+  assert search(bit(63), 63, 63).steps == -1
+  assert search(bit(7), 6, 7).steps == -1
+  assert search(0xff00, 0, 16).steps == -1
+}
+
+// Independent oracle. Expand the whole reachable region by one step at
+// a time, masking off shifts that would cross a row boundary.
+test "all pairs in a maze agree with a breadth-first flood" {
+  def walls = 0x001c040475410100:u64
+  func flood(start: Cell, goal: Cell) -> i32 {
+    let region = bit(start) & ~walls
+    for d in 64 {
+      return d as i32 when region & bit(goal) != 0
+      let next = region | (region << 8) | (region >> 8)
+      next |= (region & 0xfefefefefefefefe) >> 1
+      next |= (region & 0x7f7f7f7f7f7f7f7f) << 1
+      next &= ~walls
+      break when next == region
+      region = next
+    }
+    return -1
+  }
+
+  for start in 64 {
+    for goal in 64 {
+      let (steps, next) = search(walls, start, goal)
+      assert steps == flood(start, goal)
+      if steps > 0 {
+        assert point(start).manhattan(point(next)) == 1
+        assert flood(next, goal) == steps - 1
+      } else { assert next == start }
+    }
+  }
+}

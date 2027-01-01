@@ -1,0 +1,112 @@
+// Second-order linear recurrences, x(n) = p * x(n-1) + q * x(n-2), far out
+// along the sequence: Fibonacci, Lucas and Pell numbers, modulo m.
+//
+// One step of the recurrence is the matrix [[p, q], [1, 0]], so step n is
+// its nth power, found by squaring in O(log n) products. A 2x2 matrix is a
+// struct of four numbers, held in registers: a product is a function of
+// eight parameters and four results, and no memory is touched.
+
+type M2 = (a: u64, b: u64, c: u64, d: u64)
+
+// The modulus is at most 2^32, so a product of two residues fits a u64
+// and the sum of two products does too.
+def max_mod = 0x100000000
+
+func mul(x: M2, y: M2, m: u64) -> M2 => M2(
+  (x.a * y.a % m + x.b * y.c % m) % m,
+  (x.a * y.b % m + x.b * y.d % m) % m,
+  (x.c * y.a % m + x.d * y.c % m) % m,
+  (x.c * y.b % m + x.d * y.d % m) % m
+)
+
+func pow(x: M2, e: u64, m: u64) -> (r: M2) {
+  r = M2(1 % m, 0, 0, 1 % m)
+  while e != 0 {
+    if e & 1 == 1 { r = r.mul(x, m) }
+    x = x.mul(x, m)
+    e >>= 1
+  }
+}
+
+// x(n) mod m for x(n) = p x(n-1) + q x(n-2), starting from x(0) and x(1).
+func term(p: u64, q: u64, x0: u64, x1: u64, n: u64, m: u64) -> u64 {
+  assert m != 0 && m <= max_mod
+  return x0 % m when n == 0
+  // [x(n), x(n-1)] = step^(n-1) [x(1), x(0)]
+  let s = pow(M2(p % m, q % m, 1, 0), n - 1, m)
+  return (s.a * (x1 % m) % m + s.b * (x0 % m) % m) % m
+}
+
+func fib_mod(n: u64, m: u64) -> u64 => term(1, 1, 0, 1, n, m)
+func lucas_mod(n: u64, m: u64) -> u64 => term(1, 1, 2, 1, n, m)
+func pell_mod(n: u64, m: u64) -> u64 => term(2, 1, 0, 1, n, m)
+
+// The exact Fibonacci numbers F(n) and F(n + 1), by fast doubling:
+// F(2k) = F(k) (2 F(k+1) - F(k)) and F(2k+1) = F(k)^2 + F(k+1)^2. Exact
+// for n up to 92; past that they wrap.
+func fib_pair(n: u64) -> (f: u64, g: u64) {
+  return (0, 1) when n == 0
+  let (a, b) = fib_pair(n >> 1)
+  let c = a * (2 * b - a)
+  let d = a * a + b * b
+  return if n & 1 == 0 { (c, d) } else { (d, c + d) }
+}
+
+func fib(n: u64) -> u64 => fib_pair(n).f
+
+// The Pisano period of m: the length of the cycle of the Fibonacci numbers
+// mod m, which is at most 6m. Walks the pairs until (0, 1) comes back.
+func pisano(m: u64) -> (period: u64) {
+  assert m >= 2 && m <= max_mod
+  let (a, b) = (0:u64, 1:u64)
+  period = 0
+  loop {
+    (a, b) = (b, (a + b) % m)
+    period += 1
+    return when a == 0 && b == 1
+  }
+}
+
+test "the first Fibonacci numbers" {
+  for i, want in &[0:u64, 1, 1, 2, 3, 5, 8, 13, 21, 34, 55] {
+    assert fib(i) == want
+    assert fib_mod(i, 1000) == want
+  }
+}
+
+test "exact Fibonacci numbers up to the largest a u64 holds" {
+  assert fib(50) == 12586269025
+  assert fib(90) == 2880067194370816120
+  assert fib(93) == 12200160415121876738
+  // The matrix agrees, with a modulus too large to reduce anything there.
+  assert fib_mod(50, max_mod) == 12586269025 % max_mod
+  assert fib_mod(90, 4294967291) == 2880067194370816120 % 4294967291
+}
+
+test "Lucas and Pell numbers" {
+  for i, want in &[2:u64, 1, 3, 4, 7, 11, 18, 29, 47] {
+    assert lucas_mod(i, 100) == want
+  }
+  for i, want in &[0:u64, 1, 2, 5, 12, 29, 70, 169, 408] {
+    assert pell_mod(i, 1000) == want
+  }
+  // L(n) = F(n-1) + F(n+1)
+  assert lucas_mod(70, 1000000007) == (fib_mod(69, 1000000007) + fib_mod(71, 1000000007)) % 1000000007
+}
+
+test "Pisano periods" {
+  assert pisano(2) == 3
+  assert pisano(3) == 8
+  assert pisano(10) == 60
+  assert pisano(1000) == 1500
+}
+
+test "far along the sequence" {
+  // 10^18 = 40 mod 60, the Pisano period of 10, so F(10^18) ends in the
+  // same digit as F(40) = 102334155.
+  assert fib_mod(1000000000000000000, 10) == 5
+  // F(n) mod m is periodic in the Pisano period, for any n.
+  let p = pisano(1009)
+  assert fib_mod(123456789, 1009) == fib_mod(123456789 + p, 1009)
+  assert fib_mod(1, 1) == 0
+}

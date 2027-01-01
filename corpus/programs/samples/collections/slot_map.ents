@@ -1,0 +1,166 @@
+// A slot map: a pool of at most n values reached by handles that know when
+// they have gone stale. A handle is a slot's index and the generation it was
+// given; removing a value bumps its slot's generation, so every handle to it
+// stops resolving, even after the slot is used again for something else.
+// It's what a game keeps its entities in, or an editor its open documents:
+// other things hold handles, never pointers that could dangle.
+//
+// A slot's generation is odd while it holds a value and even while it is
+// free, so zeroed memory is an empty map, and the handle (0, 0) never
+// resolves. The free slots are a list through next_free, index plus one,
+// 0 at the end.
+//
+//   data things: *mut SlotMap(64, Thing) = mut (0, 0, 0, [(0, 0, Thing(...)); 64])
+
+export type Handle = (index: u32, gen: u32)
+
+export enum Inserted {
+  Added(h: Handle)
+  Full
+}
+
+export func Slot(comptime n: u32, comptime T: type) -> type => (gen: u32, next_free: u32#(n + 1), value: T)
+
+// used: the slots handed out so far, from the start; free: the first free
+// one of those, plus one, or 0; count: the values held.
+export func SlotMap(comptime n: u32, comptime T: type) -> type => (used: u32#(n + 1), free: u32#(n + 1), count: u32, slots: [n]Slot(n, T))
+
+export func insert(comptime n: u32, comptime T: type, m: *mut SlotMap(n, T), value: T) -> Inserted {
+  let index: u32#n
+  let free = m.free
+  if free != 0 {
+    index = free - 1
+    m.free = m.slots[index].next_free
+  } else {
+    let used = m.used
+    return Full when used >= n
+    index = used
+    m.used = used + 1
+  }
+  let slot = &m.slots[index]
+  slot.gen += 1
+  slot.value = value
+  m.count += 1
+  return Added(Handle(index, slot.gen))
+}
+
+// The value h names, to read or change, or none where it has been removed.
+export func get(comptime n: u32, comptime T: type, m: *mut SlotMap(n, T), h: Handle) -> ?*mut T {
+  if let slot = &m.slots[h.index] {
+    return &slot.value when slot.gen == h.gen && h.gen % 2 == 1
+  }
+  return none
+}
+
+export func alive(comptime n: u32, comptime T: type, m: *mut SlotMap(n, T), h: Handle) -> bool => m.get(h) != none
+
+// Removes the value h names. False where it was already gone.
+export func remove(comptime n: u32, comptime T: type, m: *mut SlotMap(n, T), h: Handle) -> bool {
+  return false when !m.alive(h)
+  let index = h.index % n
+  let slot = &m.slots[index]
+  slot.gen += 1
+  slot.next_free = m.free
+  m.free = index + 1
+  m.count -= 1
+  return true
+}
+
+type Bullet = (x: i32, dx: i32, life: u8)
+
+data bullets: *mut SlotMap(8, Bullet) = mut (0, 0, 0, [(0, 0, Bullet(0, 0, 0)); 8])
+
+// Moves every bullet, and removes those whose life has run out. A removal
+// frees a slot the walk has already passed, or this one: either way the walk
+// goes on, as a slot's place never moves.
+func step() -> (removed: u32) {
+  removed = 0
+  for i, &slot in bullets.slots[..bullets.used] {
+    continue when slot.gen % 2 == 0
+    let b = &slot.value
+    b.x += b.dx
+    b.life -= 1
+    if b.life == 0 && bullets.remove(Handle(i, slot.gen)) {
+      removed += 1
+    }
+  }
+}
+
+// The handle an insert gave, or (0, 0), which never resolves, where it found
+// the map full.
+func added(r: Inserted) -> Handle {
+  if let Added(h) = r {
+    return h
+  }
+  return Handle(0, 0)
+}
+
+test "handles resolve while their value is there" {
+  data m: *mut SlotMap(4, u32) = mut (0, 0, 0, [(0, 0, 0); 4])
+  let a = added(m.insert(10))
+  let b = added(m.insert(20))
+  assert m.count == 2
+  let va = m.get(a)
+  assert va != none && va.* == 10
+  let vb = m.get(b)
+  assert vb != none
+  vb.* += 1
+  assert vb.* == 21
+  assert m.get(b) == vb
+  assert m.remove(a)
+  assert !m.remove(a)
+  assert m.get(a) == none
+  assert m.alive(b)
+  assert m.count == 1
+}
+
+test "a stale handle stays stale when its slot is used again" {
+  data m: *mut SlotMap(2, u64) = mut (0, 0, 0, [(0, 0, 0); 2])
+  let first = added(m.insert(1))
+  m.remove(first)
+  let second = added(m.insert(2))
+  assert second.index == first.index
+  assert second.gen != first.gen
+  assert m.get(first) == none
+  let v = m.get(second)
+  assert v != none && v.* == 2
+}
+
+test "full, and handles that were never given" {
+  data m: *mut SlotMap(2, u8) = mut (0, 0, 0, [(0, 0, 0); 2])
+  assert !m.alive(Handle(0, 0))
+  assert !m.alive(Handle(1, 1))
+  let a = added(m.insert(1))
+  added(m.insert(2))
+  if let Added(_) = m.insert(3) {
+    assert false
+  }
+  assert !m.alive(Handle(7, 1))
+  assert !m.alive(Handle(a.index, a.gen + 2))
+  m.remove(a)
+  if let Added(h) = m.insert(4) {
+    assert h.index == a.index
+  } else {
+    assert false
+  }
+}
+
+test "a walk that removes as it goes" {
+  let slow = added(bullets.insert(Bullet(0, 1, 5)))
+  let fast = added(bullets.insert(Bullet(0, 10, 2)))
+  let once = added(bullets.insert(Bullet(100, -1, 1)))
+  assert step() == 1
+  assert !bullets.alive(once)
+  assert step() == 1
+  assert !bullets.alive(fast)
+  let b = bullets.get(slow)
+  assert b != none && b.x == 2 && b.life == 3
+  // The freed slots are used again, newest freed first.
+  let next = added(bullets.insert(Bullet(0, 0, 9)))
+  assert next.index == fast.index
+  assert step() == 0
+  assert step() == 0
+  assert step() == 1
+  assert bullets.count == 1
+  assert bullets.alive(next)
+}

@@ -1,0 +1,219 @@
+// The screens of a small game and how a controller's buttons move between
+// them: title, main menu, options, playing, paused, and "really quit?".
+//
+// Screens nest: options opened from the pause screen go back to the pause
+// screen, and opened from the main menu go back to the main menu. So the
+// state is a stack of screens, and the one on top gets the buttons. Back
+// pops it; opening a screen pushes one. Each screen carries what it alone
+// needs, such as which item of its menu is lit, so coming back to a screen
+// finds it as it was left.
+
+enum Screen {
+  Title
+  MainMenu(lit: u32#3)      // play, options, quit
+  Options(lit: u32#2)       // sound, music
+  Playing(score: u32)
+  Paused(lit: u32#3)        // resume, options, quit to menu
+  ReallyQuit(yes: bool)
+}
+
+enum Button { Confirm, Back, Up, Down, Start }
+
+def deepest = 8
+
+type Game = (depth: u32#(deepest + 1), sound: bool, music: bool, running: bool)
+
+data game: *mut Game = mut (1, true, true, true)
+data stack = mut [Title; deepest]
+
+// The screen on top, the one that is showing.
+export func showing() -> Screen {
+  let d = game.depth
+  assert d > 0
+  return stack[d - 1]
+}
+
+// Replaces the screen on top: how a screen changes its own state.
+func become(s: Screen) {
+  let d = game.depth
+  assert d > 0
+  stack[d - 1] = s
+}
+
+func open(s: Screen) {
+  let d = game.depth
+  assert d < deepest
+  stack[d] = s
+  game.depth = d + 1
+}
+
+// Closes the screen on top; the title is never closed.
+func back() {
+  if game.depth > 1 { game.depth -= 1 }
+}
+
+// The next item of a menu of n, up or down, going round at the ends.
+func move(comptime n: u32, lit: u32#n, b: Button) -> u32#n {
+  if b == Down { return (lit + 1) % n }
+  if b == Up { return (lit + n - 1) % n }
+  return lit
+}
+
+func main_menu(lit: u32#3, b: Button) {
+  if b == Confirm {
+    if lit == 0 {
+      open(Playing(0))
+    } elif lit == 1 {
+      open(Options(0))
+    } else {
+      open(ReallyQuit(false))
+    }
+  } elif b == Back {
+    back()
+  } else {
+    become(MainMenu(move(3, lit, b)))
+  }
+}
+
+func options(lit: u32#2, b: Button) {
+  if b == Confirm {
+    if lit == 0 { game.sound = !game.sound } else { game.music = !game.music }
+  } elif b == Back {
+    back()
+  } else {
+    become(Options(move(2, lit, b)))
+  }
+}
+
+func paused(lit: u32#3, b: Button) {
+  if b == Back || b == Start || b == Confirm && lit == 0 {
+    back()
+  } elif b == Confirm && lit == 1 {
+    open(Options(0))
+  } elif b == Confirm {
+    // quit to the menu: the game under the pause screen goes too
+    back()
+    back()
+  } else {
+    become(Paused(move(3, lit, b)))
+  }
+}
+
+// One press of a button.
+export func press(b: Button) {
+  let s = showing()
+  if let Title = s {
+    if b == Confirm || b == Start { open(MainMenu(0)) }
+  } elif let MainMenu(lit) = s {
+    main_menu(lit, b)
+  } elif let Options(lit) = s {
+    options(lit, b)
+  } elif let Playing(score) = s {
+    if b == Start {
+      open(Paused(0))
+    } elif b == Confirm {
+      become(Playing(score + 10))
+    }
+  } elif let Paused(lit) = s {
+    paused(lit, b)
+  } elif let ReallyQuit(yes) = s {
+    if b == Up || b == Down {
+      become(ReallyQuit(!yes))
+    } elif b == Confirm && yes {
+      game.running = false
+    } elif b == Confirm || b == Back {
+      back()
+    }
+  }
+}
+
+test "the game's screens" {
+  func presses(bs: []Button) {
+    for b in bs { press(b) }
+  }
+  // The item lit on the menu showing, or 99 where no menu is showing.
+  func item() -> u32 {
+    let s = showing()
+    if let MainMenu(lit) = s { return lit }
+    if let Options(lit) = s { return lit }
+    if let Paused(lit) = s { return lit }
+    return 99
+  }
+  func on_title() -> bool => if let Title = showing() { true } else { false }
+  func points() -> u32 => if let Playing(score) = showing() { score } else { 0 }
+
+  test "title to menu and back" {
+    assert on_title()
+    press(Confirm)
+    assert item() == 0 && game.depth == 2
+    press(Back)
+    assert on_title()
+    press(Back)
+    assert on_title() && game.depth == 1
+  }
+
+  test "the menu goes round at both ends" {
+    press(Start)
+    press(Up)
+    assert item() == 2
+    press(Down)
+    assert item() == 0
+    presses(&[Down, Down, Down])
+    assert item() == 0
+  }
+
+  test "options remember their place, and where they were opened from" {
+    presses(&[Down, Confirm])
+    assert item() == 0
+    presses(&[Confirm, Down, Confirm])
+    assert !game.sound && !game.music && item() == 1
+    press(Back)
+    // back on the main menu, still on options
+    assert item() == 1
+    press(Up)
+  }
+
+  test "play, pause, and options from the pause screen" {
+    press(Confirm)
+    presses(&[Confirm, Confirm, Confirm])
+    assert points() == 30
+    press(Start)
+    assert item() == 0 && game.depth == 4
+    presses(&[Down, Confirm, Confirm])
+    assert game.sound
+    press(Back)
+    // back on the pause screen, then back in the game with its score
+    assert item() == 1
+    press(Start)
+    assert points() == 30
+  }
+
+  test "quit to the menu drops the game" {
+    press(Start)
+    presses(&[Up, Confirm])
+    assert item() == 0 && game.depth == 2
+    press(Confirm)
+    assert points() == 0
+    press(Start)
+    press(Back)
+    assert points() == 0
+    press(Start)
+    presses(&[Up, Confirm])
+  }
+
+  test "really quit asks, and no is the answer it starts on" {
+    presses(&[Up, Confirm])
+    assert if let ReallyQuit(yes) = showing() { !yes } else { false }
+    press(Confirm)
+    assert item() == 2 && game.running
+    presses(&[Confirm, Down, Confirm])
+    assert !game.running
+  }
+
+  test "a menu of any size wraps" {
+    assert move(5, 4, Down) == 0
+    assert move(5, 0, Up) == 4
+    assert move(1, 0, Down) == 0
+    assert move(5, 2, Start) == 2
+  }
+}

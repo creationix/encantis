@@ -1,0 +1,145 @@
+// Bellman–Ford shortest paths over a list of weighted edges, negative ones
+// included, and what it solves: systems of difference constraints.
+//
+// Each round relaxes every edge: where going to `from` and then along the
+// edge is shorter than the best known way to `into`, that becomes the way.
+// A shortest path has at most n - 1 edges, so n - 1 rounds settle every
+// distance, unless a cycle of negative total weight can be gone round
+// forever. If a round after that still improves something, there is such a
+// cycle, and walking back n steps along the predecessors from the improved
+// vertex is sure to land on it.
+//
+// A system of constraints x[j] - x[i] <= c is a graph with an edge i -> j of
+// weight c: shortest distances satisfy every edge, d[j] <= d[i] + c. Starting
+// every vertex at 0 (as if from a source joined to each by an edge of 0)
+// gives a solution, or a negative cycle, which is a set of constraints that
+// contradict each other.
+
+func Edge(comptime n: u32) -> type => (from: u32#n, into: u32#n, weight: i32)
+
+func Solver(comptime n: u32) -> type => (dist: [n]i64, prev: [n]u32#n, reached: [n]bool)
+
+enum Outcome {
+  Settled
+  // A vertex on a cycle of negative weight.
+  NegativeCycle(on: u32)
+}
+
+// Relaxes the edges until nothing improves, from the distances set. Gives the
+// vertex a round past the (n - 1)th improved, or none.
+func relax(comptime n: u32, s: *mut Solver(n), edges: []Edge(n)) -> Outcome {
+  for round in n {
+    let changed: ?*Edge(n) = none
+    for &e in edges {
+      continue when !s.reached[e.from]
+      let d = s.dist[e.from] + e.weight
+      if !s.reached[e.into] || d < s.dist[e.into] {
+        s.dist[e.into] = d
+        s.prev[e.into] = e.from
+        s.reached[e.into] = true
+        changed = e
+      }
+    }
+    // An improvement in round n (counting from 1) means a negative cycle.
+    if let e = changed {
+      continue when round + 1 < n
+      // Step back n times: every vertex then is on the cycle.
+      let v: u32#n = e.into
+      for _ in n { v = s.prev[v] }
+      return NegativeCycle(v)
+    }
+    break
+  }
+  return Settled
+}
+
+// Shortest distances from source.
+func shortest(comptime n: u32, s: *mut Solver(n), edges: []Edge(n), source: u32#n) -> Outcome {
+  s.reached[..] = false
+  s.dist[source] = 0
+  s.prev[source] = source
+  s.reached[source] = true
+  return s.relax(edges)
+}
+
+// Values for every vertex that satisfy each edge as a constraint
+// x[into] - x[from] <= weight.
+func solve(comptime n: u32, s: *mut Solver(n), edges: []Edge(n)) -> Outcome {
+  s.dist[..] = 0
+  s.reached[..] = true
+  for v in n { s.prev[v] = v }
+  return s.relax(edges)
+}
+
+// The cycle through v, following predecessors, written into out; none when v
+// is no vertex or out is too short.
+func cycle(comptime n: u32, s: *Solver(n), v: u32, out: []mut u32) -> ?[]u32 {
+  return none when v >= n
+  let at: u32#n = v
+  let len: u32 = 0
+  loop {
+    return none when len >= out.len
+    out[len] = at
+    len += 1
+    at = s.prev[at]
+    break when at == v
+  }
+  return out[..len]
+}
+
+data s4 = mut Solver(4)([0; 4], [0; 4], [false; 4])
+
+test "negative edges without a negative cycle" {
+  data roads: *[5]Edge(4) = [(0, 1, 4), (0, 2, 5), (1, 2, -3), (2, 3, 4), (3, 1, 2)]
+  assert if let Settled = s4.shortest(roads, 0) { true } else { false }
+  assert s4.dist[1] == 4
+  assert s4.dist[2] == 1
+  assert s4.dist[3] == 5
+  assert s4.prev[2] == 1
+}
+
+test "unreachable vertices stay unreached" {
+  data roads: *[2]Edge(4) = [(1, 2, 7), (2, 3, -1)]
+  assert if let Settled = s4.shortest(roads, 1) { true } else { false }
+  assert !s4.reached[0]
+  assert s4.dist[3] == 6
+}
+
+test "a negative cycle, and the cycle itself" {
+  data roads: *[5]Edge(4) = [(0, 1, 1), (1, 2, -2), (2, 3, 1), (3, 1, -1), (0, 3, 9)]
+  data out = mut [0:u32; 4]
+  if let NegativeCycle(on) = s4.shortest(roads, 0) {
+    assert s4.cycle(on, out[..2]) == none
+    if let c = s4.cycle(on, out) {
+      assert c.len == 3
+      let total: u32 = 0
+      for v in c { total += v }
+      assert total == 1 + 2 + 3
+    } else {
+      assert false
+    }
+  } else {
+    assert false
+  }
+}
+
+test "difference constraints with a solution" {
+  // x1 - x0 <= 1, x2 - x1 <= 2, x0 - x2 <= -2, x3 - x0 <= 5, x3 - x2 <= 1
+  data rules: *[5]Edge(4) = [(0, 1, 1), (1, 2, 2), (2, 0, -2), (0, 3, 5), (2, 3, 1)]
+  assert if let Settled = s4.solve(rules) { true } else { false }
+  for &r in rules {
+    assert s4.dist[r.into] - s4.dist[r.from] <= r.weight
+  }
+}
+
+test "contradictory constraints" {
+  // x1 - x0 <= -1 and x0 - x1 <= 0 ask for x1 < x0 <= x1.
+  data rules: *[2]Edge(4) = [(0, 1, -1), (1, 0, 0)]
+  assert if let NegativeCycle(_) = s4.solve(rules) { true } else { false }
+}
+
+test "no edges at all" {
+  let none_at_all: []Edge(4) = &[]
+  assert if let Settled = s4.shortest(none_at_all, 2) { true } else { false }
+  assert s4.dist[2] == 0 && !s4.reached[0]
+}

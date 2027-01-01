@@ -1,0 +1,193 @@
+// Word wrapping: text filled into lines of at most a given width, each line
+// aligned left, right, centered, or justified to both edges.
+//
+// Words are runs of anything but spaces, tabs and newlines; the whitespace
+// between them is collapsed to one space, and a word wider than the line
+// gets a line of its own rather than being broken. Widths count characters,
+// not bytes, so text in any script lines up. Justifying spreads a line's
+// spare room over its gaps, the wider gaps first, and leaves the last line
+// of the text ragged, as typesetters do.
+
+enum Align { Left, Right, Center, Justify }
+
+func is_space(c: u8) -> bool => c == ' ' || c == '\t' || c == '\n' || c == '\r'
+
+// The columns s takes: its bytes, less UTF-8 continuation bytes.
+func columns(s: []u8) -> (n: u32) {
+  n = 0
+  for b in s {
+    if b & 0xC0 != 0x80 { n += 1 }
+  }
+}
+
+// The first word at or after i, which is at most s.len: where it starts and
+// where it ends. Both are s.len when there are no more.
+func next_word(s: []u8, i: u32) -> (start: u32, end: u32) {
+  while let c = s[i] {
+    break when !is_space(c)
+    i += 1
+  }
+  start = i
+  end = i
+  while let c = s[end] {
+    break when is_space(c)
+    end += 1
+  }
+}
+
+// A writer over a caller's buffer. What doesn't fit is counted but not
+// written, and text() is then none.
+type Out = (buf: []mut u8, len: u32)
+
+func put(o: *mut Out, b: u8) {
+  if let slot = &o.buf[o.len] { slot.* = b }
+  o.len += 1
+}
+
+func put_all(o: *mut Out, s: []u8) {
+  for b in s { o.put(b) }
+}
+
+func repeat(o: *mut Out, b: u8, n: u32) {
+  for _ in n { o.put(b) }
+}
+
+func text(o: *Out) -> ?[]u8 => o.buf[..o.len]
+
+// A line being filled: the index in the text of its first word, how many
+// words it has, and the columns they take with a space between each two.
+type Line = (start: u32, words: u32, used: u32)
+
+// Writes one line in width, its words one space apart, and more where it is
+// justified.
+func put_line(o: *mut Out, s: []u8, ln: Line, width: u32, align: Align, last: bool) {
+  let room = width - min(ln.used, width)
+  let gaps = ln.words - 1
+  let justify = if let Justify = align { !last && gaps > 0 } else { false }
+  let before = if let Right = align { room } elif let Center = align { room / 2 } else { 0 }
+  o.repeat(' ', before)
+
+  let i = ln.start
+  for k in ln.words {
+    let (start:, end:) = next_word(s, i)
+    if k > 0 {
+      o.put(' ')
+      if justify {
+        // Spread room over the gaps: each gets room / gaps more, and the
+        // first room % gaps gaps one more still.
+        o.repeat(' ', room / gaps + if k - 1 < room % gaps { 1 } else { 0 })
+      }
+    }
+    o.put_all(s[start..end] ?? "")
+    i = end
+  }
+  // No line ends in spaces: the room of a right or centered line is all
+  // before it, or split, and a left one's is left to the margin.
+  o.put('\n')
+}
+
+// Writes s wrapped to width, each line aligned as align says, each ended by a
+// newline. Nothing at all for text with no words.
+export func wrap(o: *mut Out, s: []u8, width: u32, align: Align) {
+  let (start: first, end: first_end) = next_word(s, 0)
+  return when first == s.len
+  let ln = Line(first, 1, columns(s[first..first_end] ?? ""))
+  let at = first_end
+  loop {
+    let (start:, end:) = next_word(s, at)
+    if start == s.len {
+      o.put_line(s, ln, width, align, true)
+      return
+    }
+    let w = columns(s[start..end] ?? "")
+    if ln.used + 1 + w <= width {
+      ln.used += 1 + w
+      ln.words += 1
+    } else {
+      o.put_line(s, ln, width, align, false)
+      ln = Line(start, 1, w)
+    }
+    at = end
+  }
+}
+
+test "wrap" {
+  data space = mut [0:u8; 512]
+  data out = mut Out(space, 0)
+
+  func same(a: ?[]u8, b: []u8) -> bool {
+    let s = a ?? "<too long>"
+    return false when s.len != b.len
+    for i, c in s {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  func wrapped(s: []u8, width: u32, align: Align) -> ?[]u8 {
+    out.len = 0
+    out.wrap(s, width, align)
+    return out.text()
+  }
+
+  data fox = "The quick brown fox jumps over the lazy dog."
+
+  test "left" {
+    assert same(wrapped(fox, 15, Left), "The quick brown
+fox jumps over
+the lazy dog.
+")
+    assert same(wrapped(fox, 100, Left), "The quick brown fox jumps over the lazy dog.
+")
+  }
+
+  test "right and center" {
+    assert same(wrapped(fox, 15, Right), "The quick brown
+ fox jumps over
+  the lazy dog.
+")
+    assert same(wrapped(fox, 16, Center), "The quick brown
+ fox jumps over
+ the lazy dog.
+")
+  }
+
+  test "justify fills every line but the last" {
+    assert same(wrapped(fox, 16, Justify), "The  quick brown
+fox  jumps  over
+the lazy dog.
+")
+    assert same(wrapped("aa b c dddddddddd", 10, Justify), "aa   b   c
+dddddddddd
+")
+  }
+
+  test "a line of one word is not justified" {
+    assert same(wrapped("supercalifragilistic is long", 12, Justify), "supercalifragilistic
+is long
+")
+  }
+
+  test "whitespace collapses" {
+    assert same(wrapped("  one\t\ttwo \n\n three  ", 80, Left), "one two three
+")
+  }
+
+  test "a word wider than the line has a line to itself" {
+    assert same(wrapped("a extraordinarily b", 5, Left), "a
+extraordinarily
+b
+")
+  }
+
+  test "no words, no lines" {
+    assert same(wrapped("", 10, Left), "")
+    assert same(wrapped(" \n\t ", 10, Justify), "")
+  }
+
+  test "width counts characters" {
+    assert same(wrapped("café olé éé", 8, Right), "café olé
+      éé
+")
+  }
+}

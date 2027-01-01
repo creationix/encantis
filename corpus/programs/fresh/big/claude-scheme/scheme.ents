@@ -1,0 +1,2179 @@
+// A small Scheme interpreter.
+//
+//   run("(define (fact n) (if (= n 0) 1 (* n (fact (- n 1))))) (fact 20)")
+//
+// gives "2432902008176640000": run reads each datum of its text, evaluates
+// it at the top level, and gives the printed value of the last, or the first
+// error. What display and newline write is in output().
+//
+// It is built as Schemes of its size usually are:
+//
+// - The heap is a fixed arena of pairs. A Val is an enum held in registers,
+//   and a pair, a closure, and every environment frame are cells of the arena,
+//   named by a Ref: a brand of u32#heap_cells, so every index into the arena
+//   is proven by its type and needs no check.
+// - The collector is mark and sweep. It runs when no cell is free, and it
+//   has to see every Val the interpreter is holding in a local at that
+//   moment, since wasm's locals are out of its reach. So a function that
+//   holds a Val across an allocation puts it on the root stack first (hold),
+//   and defers taking it off (release).
+// - eval is a loop. A form whose value is another expression's value (the
+//   branch of an if, the last expression of a body, a call of a closure)
+//   gives back a Tail step, and eval goes round with it instead of calling
+//   itself: a procedure that calls itself last runs in constant space.
+// - Errors are values, not traps: the first one is kept in `fault`, every
+//   function gives back Void from then on, and run reports it.
+// - The usual list procedures that take procedures (map, filter, fold-left,
+//   sort, ...) are written in Scheme, in the prelude, on top of the builtins.
+//
+// Numbers are exact integers of 64 bits, and arithmetic past them is an
+// error, not a wrap. There are no strings, characters, vectors or floats.
+
+export memory
+
+// ---- Limits ----
+
+def heap_cells = 4096        // pairs in the arena
+def max_symbols = 512        // distinct symbols
+def pool_bytes = 8192        // the bytes of their names
+def table_size = 1024        // the symbol hash table: twice max_symbols, so a probe always ends
+def max_roots = 8192         // Vals held on the root stack
+def max_depth = 400          // nested evaluations, nested data when reading or comparing
+def text_bytes = 4096        // the result's text, and the output's
+def many = 255               // the most arguments of a builtin that takes any number
+
+type Ref = brand u32#heap_cells         // a cell of the arena
+type SymId = brand u32#max_symbols      // an interned symbol
+type PrimId = brand u32#prim_count      // a builtin procedure
+type Slot = u32#max_roots               // a place on the root stack
+
+// ---- Values ----
+
+enum Val {
+  Unset           // no value: a global not yet defined, and a freed cell (the zero of memory)
+  Nil             // the empty list
+  Void            // the value of define, set!, display and an if with no else taken
+  Bool(bool)
+  Int(i64)
+  Sym(SymId)
+  Pair(Ref)
+  Closure(Ref)    // the cell's car is (params . body), its cdr the environment
+  Prim(PrimId)
+}
+
+// What evaluating one form gives: its value, or the expression (and the
+// environment) whose value is its value, for eval to go on with.
+enum Step {
+  Value(Val)
+  Tail(expr: Val, env: Val)
+}
+
+func is_nil(v: Val) -> bool => if let Nil = v { true } else { false }
+func is_pair(v: Val) -> bool => if let Pair = v { true } else { false }
+
+// Everything but #f is true.
+func truthy(v: Val) -> bool => if let Bool(b) = v { b } else { true }
+
+// ---- Errors ----
+
+enum Fault {
+  Ok
+  Unbound         // a variable with no value: the culprit is its name
+  NotProcedure    // a call of a value that is no procedure
+  Arity           // a procedure given too few or too many arguments
+  WrongType       // a value of the wrong kind, or an index past a list's end
+  DivideByZero
+  Overflow        // an integer result past the 64 bits of an i64
+  OutOfMemory     // every cell of the heap is live
+  TooDeep         // recursion past max_depth
+  BadSyntax       // a special form written wrong: the culprit is the form
+  ExtraClose      // a ) that closes nothing
+  Incomplete      // the text ends inside a datum
+  BadDot          // a dot where no dotted pair can be
+  BadNumber       // a number past the 64 bits
+  Unreadable      // a # that is no #t or #f, or a string
+  TooManySymbols  // the symbol table, or the pool of names, is full
+  UserError       // (error ...): the culprit is its arguments
+}
+
+global fault: Fault = Ok
+global culprit: Val = Void
+
+// Records f, with the value it is about, unless an error is already
+// recorded: the first one is the one reported. Gives Void, the value every
+// function gives from then on.
+func fail(f: Fault, about: Val) -> Val {
+  if fault == Ok {
+    fault = f
+    culprit = about
+  }
+  return Void
+}
+
+func failed() -> bool => fault != Ok
+
+func message(f: Fault) -> []u8 =>
+  if let Ok = f { "no error" }
+  elif let Unbound = f { "unbound variable" }
+  elif let NotProcedure = f { "not a procedure" }
+  elif let Arity = f { "wrong number of arguments to" }
+  elif let WrongType = f { "wrong type" }
+  elif let DivideByZero = f { "division by zero" }
+  elif let Overflow = f { "integer overflow" }
+  elif let OutOfMemory = f { "out of memory" }
+  elif let TooDeep = f { "recursion too deep" }
+  elif let BadSyntax = f { "bad syntax" }
+  elif let ExtraClose = f { "unexpected )" }
+  elif let Incomplete = f { "unexpected end of input" }
+  elif let BadDot = f { "bad dotted list" }
+  elif let BadNumber = f { "number too large" }
+  elif let Unreadable = f { "unreadable syntax" }
+  elif let TooManySymbols = f { "too many symbols" }
+  elif let UserError = f { "" }
+
+// ---- Fixed stacks ----
+
+// A stack of at most n Ts, held in place: its length, then its elements.
+func Stack(comptime n: u32, comptime T: type) -> type => (len: u32#(n + 1), items: [n]T)
+
+// Puts x on top; false, with nothing changed, when the stack is full.
+func push(comptime n: u32, comptime T: type, s: *mut Stack(n, T), x: T) -> bool {
+  let i = s.len
+  return false when i >= n
+  s.items[i] = x
+  s.len = i + 1
+  return true
+}
+
+// Takes the top off; not ok when the stack is empty.
+func pop(comptime n: u32, comptime T: type, s: *mut Stack(n, T)) -> (top: T, ok: bool) {
+  let i = s.len
+  if i == 0 {
+    return (s.items[0], false)
+  }
+  s.len = i - 1
+  return (s.items[i - 1], true)
+}
+
+// The elements, oldest first.
+func filled(comptime n: u32, comptime T: type, s: *Stack(n, T)) -> []T => s.items[0..s.len]
+
+// ---- The root stack ----
+
+data roots: *mut Stack(max_roots, Val) = mut (0, [Unset; max_roots])
+
+// Holds v where the collector sees it, and gives its slot. max_depth levels
+// of evaluation hold far fewer than max_roots; should the stack fill all the
+// same, the evaluation fails, and v goes to the last slot, kept spare.
+func hold(v: Val) -> Slot {
+  let i = roots.len
+  if i < max_roots - 1 {
+    roots.items[i] = v
+    roots.len = i + 1
+    return i
+  }
+  fail(TooDeep, Void)
+  roots.items[max_roots - 1] = v
+  return max_roots - 1
+}
+
+// Puts v in a slot in place of what it held.
+func keep(s: Slot, v: Val) {
+  roots.items[s] = v
+}
+
+func held(s: Slot) -> Val => roots.items[s]
+
+// Takes off everything held since the root stack was `mark` long.
+func release(mark: u32#(max_roots + 1)) {
+  roots.len = mark
+}
+
+// ---- The heap ----
+
+type Cell = (car: Val, cdr: Val)
+
+data cells: *mut [Ref]Cell = mut [Cell(Unset, Unset); heap_cells]
+data marks: *mut [Ref]bool = mut [false; heap_cells]
+data free: *mut Stack(heap_cells, Ref) = mut (0, [0; heap_cells])
+data pending: *mut Stack(heap_cells, Ref) = mut (0, [0; heap_cells])
+
+global stress: bool = false       // collect at every allocation: for tests of the roots
+global collections: u32 = 0
+
+// The cell a pair holds, or none for any other value.
+func cell_of(v: Val) -> ?*mut Cell => if let Pair(r) = v { &cells[r] } else { none }
+
+// The cell a pair or a closure holds: the values the collector follows.
+func ref_of(v: Val) -> (r: Ref, ok: bool) =>
+  if let Pair(r) = v { (r, true) } elif let Closure(r) = v { (r, true) } else { (0, false) }
+
+// A new pair of car and cdr. When no cell is free, the collector runs first,
+// with car and cdr held for it.
+func cons(car: Val, cdr: Val) -> Val {
+  if stress || free.len == 0 {
+    let mark = roots.len
+    hold(car)
+    hold(cdr)
+    collect()
+    release(mark)
+  }
+  let (r, ok) = free.pop()
+  return fail(OutOfMemory, Void) when !ok
+  cells[r] = Cell(car, cdr)
+  return Pair(r)
+}
+
+// A procedure: lambda's (params . body), closed over env.
+func closure(lambda: Val, env: Val) -> Val {
+  let p = cons(lambda, env)
+  return if let Pair(r) = p { Closure(r) } else { p }
+}
+
+// Marks the cell v holds, if it holds one not marked yet, and queues it so
+// that what it holds is marked too. A cell is queued once at most, so the
+// queue, as long as the heap, never fills.
+func mark(v: Val) {
+  let (r, ok) = ref_of(v)
+  return when !ok || marks[r]
+  marks[r] = true
+  assert pending.push(r)
+}
+
+// Marks every cell reachable from the roots: the root stack, the globals,
+// and the culprit of an error.
+func mark_all() {
+  for v in roots.filled() {
+    mark(v)
+  }
+  for v in globals {
+    mark(v)
+  }
+  mark(culprit)
+  loop {
+    let (r, ok) = pending.pop()
+    break when !ok
+    let c = &cells[r]
+    mark(c.car)
+    mark(c.cdr)
+  }
+}
+
+// Frees every cell not marked, and unmarks the rest. A freed cell is wiped to
+// Unset, so a cell read after it was freed shows it.
+func sweep() {
+  free.len = 0
+  for r, &c in cells {
+    if marks[r] {
+      marks[r] = false
+    } else {
+      c.* = Cell(Unset, Unset)
+      free.push(r)
+    }
+  }
+}
+
+// Collects the garbage, and gives the number of cells free.
+func collect() -> u32 {
+  mark_all()
+  sweep()
+  collections += 1
+  return free.len
+}
+
+// ---- Lists ----
+
+func car(v: Val) -> Val => if let c = cell_of(v) { c.car } else { fail(WrongType, v) }
+func cdr(v: Val) -> Val => if let c = cell_of(v) { c.cdr } else { fail(WrongType, v) }
+
+// The list after its first i elements; Void past its end.
+func drop(list: Val, i: u32) -> Val {
+  let at = list
+  for _ in i {
+    if let c = cell_of(at) {
+      at = c.cdr
+    } else {
+      return Void
+    }
+  }
+  return at
+}
+
+// The element at i; Void past the end.
+func nth(list: Val, i: u32) -> Val => if let c = cell_of(drop(list, i)) { c.car } else { Void }
+
+// The number of pairs of a chain of them, and whether it ends in (). A chain
+// longer than the heap has a cycle: not proper.
+func list_length(v: Val) -> (n: u32, proper: bool) {
+  n = 0
+  let at = v
+  while let c = cell_of(at) {
+    n += 1
+    return (n, false) when n > heap_cells
+    at = c.cdr
+  }
+  proper = is_nil(at)
+}
+
+func is_list(v: Val) -> bool => list_length(v).proper
+
+// A list built front to back: the slot that holds it, and its last pair.
+type Builder = (slot: Slot, last: ?*mut Cell)
+
+func start() -> Builder => Builder(hold(Nil), none)
+
+// The builder with v added at the end.
+func add(b: Builder, v: Val) -> Builder {
+  let p = cons(v, Nil)
+  let last = cell_of(p)
+  return b when last == none
+  if let l = b.last {
+    l.cdr = p
+  } else {
+    keep(b.slot, p)
+  }
+  return Builder(b.slot, last)
+}
+
+// The list, ending in tail.
+func finish(b: Builder, tail: Val) -> Val {
+  if let l = b.last {
+    l.cdr = tail
+    return held(b.slot)
+  }
+  return tail
+}
+
+// ---- Symbols ----
+
+data pool = mut [0:u8; pool_bytes]
+global pool_used: u32 = 0
+data names: *mut [SymId][]u8 = mut [""; max_symbols]
+data table = mut [0:u16; table_size]     // a symbol's id + 1; 0 where no symbol is
+global symbol_count: u32#(max_symbols + 1) = 0
+
+// What each symbol means at the top level, and which symbols are special forms.
+data globals: *mut [SymId]Val = mut [Unset; max_symbols]
+data forms: *mut [SymId]Form = mut [Plain; max_symbols]
+
+global quote_sym: SymId = 0
+global else_sym: SymId = 0
+
+func same_bytes(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+// FNV-1a
+func hash(s: []u8) -> (h: u32) {
+  h = 2166136261
+  for c in s {
+    h = (h ^ c) * 16777619
+  }
+}
+
+// The symbol named s: the one already interned, or a new one, its name
+// copied into the pool.
+func intern(s: []u8) -> Val {
+  let i: u32#table_size = hash(s) & (table_size - 1)
+  loop {
+    let entry = table[i]
+    break when entry == 0
+    let id = (entry as u32 - 1) as SymId
+    return Sym(id) when same_bytes(names[id], s)
+    i = (i + 1) & (table_size - 1)
+  }
+  let n = symbol_count
+  return fail(TooManySymbols, Void) when n >= max_symbols
+  let used = pool_used
+  if let room = pool[used..used + s.len] {
+    room[..] = s
+    pool_used = used + s.len
+    let id = n as SymId
+    names[id] = room
+    table[i] = n + 1
+    symbol_count = n + 1
+    return Sym(id)
+  }
+  return fail(TooManySymbols, Void)
+}
+
+// ---- Environments ----
+
+// An environment is () at the top level, where the globals are; inside, it is
+// a pair of a frame's bindings, a list of (symbol . value), and the
+// environment around it.
+
+// The binding of s in the frames of env; none where s is global.
+func find(s: SymId, env: Val) -> ?*mut Cell {
+  let frames = env
+  while let frame = cell_of(frames) {
+    let list = frame.car
+    while let link = cell_of(list) {
+      if let binding = cell_of(link.car) {
+        if let Sym(t) = binding.car {
+          return binding when t == s
+        }
+      }
+      list = link.cdr
+    }
+    frames = frame.cdr
+  }
+  return none
+}
+
+func lookup(s: SymId, env: Val) -> Val =>
+  if let binding = find(s, env) { binding.cdr } elif let Unset = globals[s] { fail(Unbound, Sym(s)) } else { globals[s] }
+
+// Binds s to v in env's innermost frame, or among the globals at the top
+// level. A special form's name is no variable: the form it is in is bad.
+func define(s: SymId, v: Val, env: Val, form: Val) -> Val {
+  return Void when failed()
+  return fail(BadSyntax, form) when forms[s] != Plain
+  if let frame = cell_of(env) {
+    frame.car = cons(cons(Sym(s), v), frame.car)
+  } else {
+    globals[s] = v
+  }
+  return Void
+}
+
+// A frame binding params to args, in front of env: each symbol of params
+// to an argument, and a symbol ending them (a b . rest), or standing for
+// them (lambda args ...), to the list of the arguments left.
+func bind(f: Val, params: Val, args: Val, env: Val) -> Val {
+  let mark = roots.len
+  defer release(mark)
+  let frame = hold(Nil)
+  let p = params
+  let a = args
+  loop {
+    if let Sym = p {
+      keep(frame, cons(cons(p, a), held(frame)))
+      break
+    }
+    if let pc = cell_of(p) {
+      if let ac = cell_of(a) {
+        keep(frame, cons(cons(pc.car, ac.car), held(frame)))
+        p = pc.cdr
+        a = ac.cdr
+        continue
+      }
+      return fail(Arity, f)
+    }
+    return fail(Arity, f) when !is_nil(a)
+    break
+  }
+  return cons(held(frame), env)
+}
+
+// ---- The reader ----
+
+func is_blank(c: u8) -> bool => c == ' ' || c == '\t' || c == '\n' || c == '\r'
+
+func ends_token(c: u8) -> bool => is_blank(c) || c == '(' || c == ')' || c == '\'' || c == ';' || c == '"'
+
+// s after the blanks and comments it begins with.
+func skip_atmosphere(s: []u8) -> []u8 {
+  let comment = false
+  for i, c in s {
+    if comment {
+      comment = c != '\n'
+    } elif c == ';' {
+      comment = true
+    } elif !is_blank(c) {
+      return s[i..]
+    }
+  }
+  return ""
+}
+
+// The token s begins with, and the rest after it.
+func token(s: []u8) -> (tok: []u8, rest: []u8) {
+  for i, c in s {
+    return (s[..i], s[i..]) when ends_token(c)
+  }
+  return (s, "")
+}
+
+def min_int = -9223372036854775808:i64
+def max_int = 9223372036854775807:i64
+
+// The integer tok writes, in decimal with an optional sign: whether it is
+// one, and whether it fits an i64. The digits are added up as a negative
+// number, which reaches one further than a positive one.
+func number(tok: []u8) -> (value: i64, is_number: bool, fits: bool) {
+  return (0, false, false) when tok.len == 0
+  let sign = tok[0]
+  let negative = sign == '-'
+  let digits = if negative || sign == '+' { tok[1..] } else { tok }
+  return (0, false, false) when digits.len == 0
+  value = 0
+  fits = true
+  for c in digits {
+    return (0, false, false) when c < '0' || c > '9'
+    let d: i64 = c - '0'
+    if value < (min_int + d) / 10 {
+      fits = false
+    } elif fits {
+      value = value * 10 - d
+    }
+  }
+  if !negative {
+    fits = fits && value != min_int
+    value = 0 - value
+  }
+  return (value, true, fits)
+}
+
+// The value a token that is no list stands for: a boolean, a number or a symbol.
+func atom(tok: []u8) -> Val {
+  if (tok[0] ?? 0) == '#' {
+    return Bool(true) when same_bytes(tok, "#t") || same_bytes(tok, "#true")
+    return Bool(false) when same_bytes(tok, "#f") || same_bytes(tok, "#false")
+    return fail(Unreadable, Void)
+  }
+  let (value, is_number, fits) = number(tok)
+  if is_number {
+    return if fits { Int(value) } else { fail(BadNumber, Void) }
+  }
+  return intern(tok)
+}
+
+// A dot that stands alone, as in (a . b), and is not the start of a symbol.
+func is_dot(s: []u8) -> bool => (s[0] ?? 0) == '.' && ends_token(s[1] ?? ' ')
+
+// Reads the datum at the start of s: its value, and the text after it.
+func read(s: []u8, depth: u32) -> (v: Val, rest: []u8) {
+  let text = skip_atmosphere(s)
+  return (fail(Incomplete, Void), "") when text.len == 0
+  return (fail(TooDeep, Void), "") when depth >= max_depth
+  let c = text[0]
+  return read_list(text[1..], depth + 1) when c == '('
+  return (fail(ExtraClose, Void), "") when c == ')'
+  return (fail(Unreadable, Void), "") when c == '"'
+  if c == '\'' {
+    // 'x is (quote x)
+    let (datum, after) = read(text[1..], depth + 1)
+    return (Void, "") when failed()
+    return (cons(Sym(quote_sym), cons(datum, Nil)), after)
+  }
+  let (tok, after) = token(text)
+  return (atom(tok), after)
+}
+
+// Reads the rest of a list whose ( is read, up to its ).
+func read_list(s: []u8, depth: u32) -> (v: Val, rest: []u8) {
+  let mark = roots.len
+  defer release(mark)
+  let items = start()
+  let text = s
+  loop {
+    text = skip_atmosphere(text)
+    return (fail(Incomplete, Void), "") when text.len == 0
+    return (items.finish(Nil), text[1..]) when text[0] == ')'
+    if is_dot(text) {
+      let after_dot = skip_atmosphere(text[1..] ?? "")
+      return (fail(BadDot, Void), "") when items.last == none || (after_dot[0] ?? ')') == ')'
+      let (tail, after) = read(after_dot, depth)
+      return (Void, "") when failed()
+      let close = skip_atmosphere(after)
+      return (items.finish(tail), close[1..] ?? "") when (close[0] ?? 0) == ')'
+      return (fail(BadDot, Void), "")
+    }
+    let (item, after) = read(text, depth)
+    return (Void, "") when failed()
+    items = items.add(item)
+    text = after
+  }
+}
+
+// ---- The printer ----
+
+type Text = Stack(text_bytes, u8)
+
+data shown: *mut Text = mut (0, [0; text_bytes])    // the value run gives, or its error
+data said: *mut Text = mut (0, [0; text_bytes])     // what display and newline write
+
+// Adds s; what does not fit is left out.
+func say(t: *mut Text, s: []u8) {
+  for c in s {
+    t.push(c)
+  }
+}
+
+func full(t: *Text) -> bool => t.len >= text_bytes
+
+func digits(t: *mut Text, m: u64) {
+  if m >= 10 {
+    t.digits(m / 10)
+  }
+  t.push(('0' + m % 10) to u8)
+}
+
+func decimal(t: *mut Text, n: i64) {
+  if n < 0 {
+    t.push('-')
+  }
+  t.digits(magnitude(n))
+}
+
+// v as the reader would read it back, where it can be read.
+func write(t: *mut Text, v: Val, depth: u32) {
+  if let Unset = v {
+    t.say("#<unset>")
+  } elif let Nil = v {
+    t.say("()")
+  } elif let Void = v {
+    t.say("#<void>")
+  } elif let Bool(b) = v {
+    t.say(if b { "#t" } else { "#f" })
+  } elif let Int(n) = v {
+    t.decimal(n)
+  } elif let Sym(s) = v {
+    t.say(names[s])
+  } elif let Pair = v {
+    t.write_list(v, depth)
+  } elif let Closure = v {
+    t.say("#<procedure>")
+  } elif let Prim(id) = v {
+    t.say("#<primitive ")
+    t.say(builtins[id].name)
+    t.say(">")
+  }
+}
+
+// A chain of pairs: a list, or one that ends in something else after a dot.
+// It stops where the text is full, so a list that is its own tail ends
+// there, and a list nested past max_depth is written as "...".
+func write_list(t: *mut Text, v: Val, depth: u32) {
+  if depth >= max_depth {
+    t.say("...")
+    return
+  }
+  t.push('(')
+  let tail = t.write_items(v, depth + 1)
+  if !is_nil(tail) {
+    t.say(" . ")
+    t.write(tail, depth + 1)
+  }
+  t.push(')')
+}
+
+// The cars of a chain of pairs, a space between each; gives what it ends in.
+func write_items(t: *mut Text, v: Val, depth: u32) -> Val {
+  let at = v
+  while let c = cell_of(at) {
+    return Nil when t.full()
+    t.write(c.car, depth)
+    at = c.cdr
+    if is_pair(at) {
+      t.push(' ')
+    }
+  }
+  return at
+}
+
+// The error: its message, then what it is about. An error Scheme raised
+// with (error ...) is its arguments.
+func report(t: *mut Text) {
+  t.say("error: ")
+  if fault == UserError {
+    t.write_items(culprit, 0)
+    return
+  }
+  t.say(message(fault))
+  if let Void = culprit {
+    return
+  }
+  t.say(": ")
+  t.write(culprit, 0)
+}
+
+// ---- Integers ----
+
+// Each of these gives 0, or the wrapped result, where it fails, and records
+// the error: the caller sees the error before it sees the result.
+func failing(f: Fault, about: Val, n: i64) -> i64 {
+  fail(f, about)
+  return n
+}
+
+func overflowed(n: i64) -> i64 => failing(Overflow, Void, n)
+
+func integer(v: Val) -> i64 => if let Int(n) = v { n } else { failing(WrongType, v, 0) }
+
+func is_int(v: Val) -> bool => if let Int = v { true } else { false }
+
+func plus(a: i64, b: i64) -> i64 {
+  let s = a + b
+  return if (a ^ s) & (b ^ s) < 0 { overflowed(s) } else { s }
+}
+
+func minus(a: i64, b: i64) -> i64 {
+  let d = a - b
+  return if (a ^ b) & (a ^ d) < 0 { overflowed(d) } else { d }
+}
+
+// Dividing the product by a gives b back unless it wrapped; -1 times the
+// least i64 is the one product that division can't check, as it traps.
+func times(a: i64, b: i64) -> i64 {
+  let p = a * b
+  if a == -1 && b == min_int || b == -1 && a == min_int || a != 0 && p / a != b {
+    return overflowed(p)
+  }
+  return p
+}
+
+func quotient(a: i64, b: i64) -> i64 =>
+  if b == 0 { failing(DivideByZero, Void, 0) } elif a == min_int && b == -1 { overflowed(a) } else { a / b }
+
+// The remainder has the sign of a; wasm's rem_s gives 0 for least % -1.
+func remainder(a: i64, b: i64) -> i64 => if b == 0 { failing(DivideByZero, Void, 0) } else { a % b }
+
+// The modulo has the sign of b.
+func modulo(a: i64, b: i64) -> i64 {
+  let r = remainder(a, b)
+  return if r != 0 && (r < 0) != (b < 0) { r + b } else { r }
+}
+
+func absolute(n: i64) -> i64 => if n < 0 { minus(0, n) } else { n }
+
+func smaller(a: i64, b: i64) -> i64 => min(a, b)
+func larger(a: i64, b: i64) -> i64 => max(a, b)
+
+func magnitude(n: i64) -> u64 => if n < 0 { (0 - n) as u64 } else { n as u64 }
+
+func euclid(a: u64, b: u64) -> u64 {
+  let (x, y) = (a, b)
+  while y != 0 {
+    (x, y) = (y, x % y)
+  }
+  return x
+}
+
+// The gcd of a list of integers, kept in u64 to the end: the gcd of the
+// least i64 and 0 is 2^63, which is no i64, while its gcd with 6 is 2.
+func gcd_of(list: Val) -> i64 {
+  let g: u64 = 0
+  let at = list
+  while let c = cell_of(at) {
+    g = euclid(g, magnitude(integer(c.car)))
+    at = c.cdr
+  }
+  return if g > max_int as u64 { overflowed(0) } else { g as i64 }
+}
+
+// The gcd of two nonzero i64s is 2^63 only for the least and the least,
+// and then the quotient is 1 and the lcm overflows, as it should.
+func lcm(a: i64, b: i64) -> i64 {
+  return 0 when a == 0 || b == 0
+  return absolute(times(a / (euclid(magnitude(a), magnitude(b)) as i64), b))
+}
+
+// base to the power e, by squaring: base is squared only while bits of e are left.
+func power(base: i64, e: i64) -> i64 {
+  return failing(WrongType, Int(e), 0) when e < 0
+  let result: i64 = 1
+  let b = base
+  let n = e
+  while n > 0 {
+    if n & 1 == 1 {
+      result = times(result, b)
+    }
+    n >>= 1
+    if n > 0 {
+      b = times(b, b)
+    }
+  }
+  return result
+}
+
+func equal_to(a: i64, b: i64) -> bool => a == b
+func below(a: i64, b: i64) -> bool => a < b
+func above(a: i64, b: i64) -> bool => a > b
+func at_most(a: i64, b: i64) -> bool => a <= b
+func at_least(a: i64, b: i64) -> bool => a >= b
+
+func is_zero(n: i64) -> bool => n == 0
+func is_positive(n: i64) -> bool => n > 0
+func is_negative(n: i64) -> bool => n < 0
+func is_odd(n: i64) -> bool => n % 2 != 0
+func is_even(n: i64) -> bool => n % 2 == 0
+
+// The integers of a list combined, from start, left to right.
+func fold(list: Val, start: i64, comptime combine: (i64, i64) -> i64) -> (acc: i64) {
+  acc = start
+  let at = list
+  while let c = cell_of(at) {
+    acc = combine(acc, integer(c.car))
+    at = c.cdr
+  }
+}
+
+// Whether holds is true of each two neighbours of a list of integers; every
+// element is checked to be one, as Scheme asks.
+func chain(list: Val, comptime holds: (i64, i64) -> bool) -> Val {
+  let prev = integer(car(list))
+  let all = true
+  let at = cdr(list)
+  while let c = cell_of(at) {
+    let n = integer(c.car)
+    all = all && holds(prev, n)
+    prev = n
+    at = c.cdr
+  }
+  return Bool(all)
+}
+
+// (- x) is x negated; (- x y ...) takes each y from x.
+func difference(args: Val) -> Val {
+  let first = integer(car(args))
+  let rest = cdr(args)
+  return Int(minus(0, first)) when is_nil(rest)
+  return Int(fold(rest, first, minus))
+}
+
+func test_int(v: Val, comptime holds: (i64) -> bool) -> Val => Bool(holds(integer(v)))
+
+// ---- The builtins ----
+
+enum Op {
+  Add, Sub, Mul, Quotient, Remainder, Modulo
+  NumEq, Less, Greater, LessEq, GreaterEq
+  Abs, Min, Max, Gcd, Lcm, Expt
+  IsNumber, IsZero, IsPositive, IsNegative, IsOdd, IsEven
+  Cons, Car, Cdr, SetCar, SetCdr
+  List, Length, Append, Reverse, ListTail, ListRef
+  Memq, Member, Assq, Assoc
+  IsNull, IsPair, IsList, IsSymbol, IsProcedure, IsBoolean, Not, IsEq, IsEqual
+  Apply, Raise, Display, Newline, Collect
+}
+
+// A builtin: its name, what it does, and its fewest and most arguments.
+type Builtin = (name: []u8, op: Op, least: u8, most: u8)
+
+def prim_count = 57
+
+// Each builtin's name, in the order of its id. Some names share an op: with
+// integers the only numbers, eqv? is eq?, and write is display.
+data builtins: *[PrimId]Builtin = [
+  Builtin("+", Add, 0, many), Builtin("-", Sub, 1, many), Builtin("*", Mul, 0, many),
+  Builtin("quotient", Quotient, 2, 2), Builtin("remainder", Remainder, 2, 2), Builtin("modulo", Modulo, 2, 2),
+  Builtin("=", NumEq, 1, many), Builtin("<", Less, 1, many), Builtin(">", Greater, 1, many),
+  Builtin("<=", LessEq, 1, many), Builtin(">=", GreaterEq, 1, many),
+  Builtin("abs", Abs, 1, 1), Builtin("min", Min, 1, many), Builtin("max", Max, 1, many),
+  Builtin("gcd", Gcd, 0, many), Builtin("lcm", Lcm, 0, many), Builtin("expt", Expt, 2, 2),
+  Builtin("number?", IsNumber, 1, 1), Builtin("integer?", IsNumber, 1, 1), Builtin("zero?", IsZero, 1, 1),
+  Builtin("positive?", IsPositive, 1, 1), Builtin("negative?", IsNegative, 1, 1),
+  Builtin("odd?", IsOdd, 1, 1), Builtin("even?", IsEven, 1, 1),
+  Builtin("cons", Cons, 2, 2), Builtin("car", Car, 1, 1), Builtin("cdr", Cdr, 1, 1),
+  Builtin("set-car!", SetCar, 2, 2), Builtin("set-cdr!", SetCdr, 2, 2),
+  Builtin("list", List, 0, many), Builtin("length", Length, 1, 1), Builtin("append", Append, 0, many),
+  Builtin("reverse", Reverse, 1, 1), Builtin("list-tail", ListTail, 2, 2), Builtin("list-ref", ListRef, 2, 2),
+  Builtin("memq", Memq, 2, 2), Builtin("memv", Memq, 2, 2), Builtin("member", Member, 2, 2),
+  Builtin("assq", Assq, 2, 2), Builtin("assv", Assq, 2, 2), Builtin("assoc", Assoc, 2, 2),
+  Builtin("null?", IsNull, 1, 1), Builtin("pair?", IsPair, 1, 1), Builtin("list?", IsList, 1, 1),
+  Builtin("symbol?", IsSymbol, 1, 1), Builtin("procedure?", IsProcedure, 1, 1), Builtin("boolean?", IsBoolean, 1, 1),
+  Builtin("not", Not, 1, 1), Builtin("eq?", IsEq, 2, 2), Builtin("eqv?", IsEq, 2, 2), Builtin("equal?", IsEqual, 2, 2),
+  Builtin("apply", Apply, 2, many), Builtin("error", Raise, 0, many),
+  Builtin("display", Display, 1, 1), Builtin("write", Display, 1, 1), Builtin("newline", Newline, 0, 0),
+  Builtin("collect", Collect, 0, 0),
+]
+
+// Whether a and b are the same value: the same number, symbol or boolean,
+// or the same cell.
+func same(a: Val, b: Val) -> bool =>
+  if let Unset = a { if let Unset = b { true } else { false } }
+  elif let Nil = a { is_nil(b) }
+  elif let Void = a { if let Void = b { true } else { false } }
+  elif let Bool(x) = a { if let Bool(y) = b { x == y } else { false } }
+  elif let Int(x) = a { if let Int(y) = b { x == y } else { false } }
+  elif let Sym(x) = a { if let Sym(y) = b { x == y } else { false } }
+  elif let Pair(x) = a { if let Pair(y) = b { x == y } else { false } }
+  elif let Closure(x) = a { if let Closure(y) = b { x == y } else { false } }
+  elif let Prim(x) = a { if let Prim(y) = b { x == y } else { false } }
+
+// Whether a and b are the same, or pairs of equal parts. Cars are compared
+// by recursion, cdrs by the loop; a cdr chain longer than the heap is a cycle.
+func equal_within(a: Val, b: Val, depth: u32) -> bool {
+  let x = a
+  let y = b
+  for _ in heap_cells + 1 {
+    if let p = cell_of(x) {
+      if let q = cell_of(y) {
+        if depth >= max_depth {
+          fail(TooDeep, Void)
+          return false
+        }
+        return false when !equal_within(p.car, q.car, depth + 1)
+        x = p.cdr
+        y = q.cdr
+        continue
+      }
+    }
+    return same(x, y)
+  }
+  fail(TooDeep, Void)
+  return false
+}
+
+func equal(a: Val, b: Val) -> bool => equal_within(a, b, 0)
+
+// The first tail of list whose car matches x, or #f.
+func member_of(x: Val, list: Val, comptime matches: (Val, Val) -> bool) -> Val {
+  return fail(WrongType, list) when !is_list(list)
+  let at = list
+  while let c = cell_of(at) {
+    return at when matches(x, c.car)
+    at = c.cdr
+  }
+  return Bool(false)
+}
+
+// The first pair of an association list whose car matches x, or #f.
+func assoc_of(x: Val, list: Val, comptime matches: (Val, Val) -> bool) -> Val {
+  return fail(WrongType, list) when !is_list(list)
+  let at = list
+  while let c = cell_of(at) {
+    if let entry = cell_of(c.car) {
+      return c.car when matches(x, entry.car)
+    } else {
+      return fail(WrongType, c.car)
+    }
+    at = c.cdr
+  }
+  return Bool(false)
+}
+
+// Each list copied, one after another, and the last shared: (append) is ().
+func append(lists: Val) -> Val {
+  let mark = roots.len
+  defer release(mark)
+  let out = start()
+  let at = lists
+  while let c = cell_of(at) {
+    return out.finish(c.car) when is_nil(c.cdr)
+    return fail(WrongType, c.car) when !is_list(c.car)
+    let item = c.car
+    while let e = cell_of(item) {
+      out = out.add(e.car)
+      item = e.cdr
+    }
+    at = c.cdr
+  }
+  return Nil
+}
+
+func reverse(list: Val) -> Val {
+  return fail(WrongType, list) when !is_list(list)
+  let mark = roots.len
+  defer release(mark)
+  let out = hold(Nil)
+  let at = list
+  while let c = cell_of(at) {
+    keep(out, cons(c.car, held(out)))
+    at = c.cdr
+  }
+  return held(out)
+}
+
+// The list after its first k elements.
+func list_tail(list: Val, k: Val) -> Val {
+  let n = integer(k)
+  return fail(WrongType, k) when n < 0
+  let at = list
+  while n > 0 {
+    if let c = cell_of(at) {
+      at = c.cdr
+    } else {
+      return fail(WrongType, k)
+    }
+    n -= 1
+  }
+  return at
+}
+
+func list_ref(list: Val, k: Val) -> Val => if let c = cell_of(list_tail(list, k)) { c.car } else { fail(WrongType, k) }
+
+// (apply f a b list): the arguments a, b, then list's elements.
+func spread(rest: Val) -> Val {
+  let mark = roots.len
+  defer release(mark)
+  let out = start()
+  let at = rest
+  while let c = cell_of(at) {
+    if is_nil(c.cdr) {
+      return fail(WrongType, c.car) when !is_list(c.car)
+      return out.finish(c.car)
+    }
+    out = out.add(c.car)
+    at = c.cdr
+  }
+  return Nil
+}
+
+// set-car! and set-cdr!: the pair p with one of its halves v.
+func set_half(p: Val, v: Val, first: bool) -> Val {
+  let c = cell_of(p)
+  return fail(WrongType, p) when c == none
+  if first {
+    c.car = v
+  } else {
+    c.cdr = v
+  }
+  return Void
+}
+
+func is_procedure(v: Val) -> bool => if let Closure = v { true } elif let Prim = v { true } else { false }
+
+func is_symbol(v: Val) -> bool => if let Sym = v { true } else { false }
+
+func is_boolean(v: Val) -> bool => if let Bool = v { true } else { false }
+
+// The builtin id applied to args, a proper list the caller holds.
+func call_prim(id: PrimId, args: Val) -> Val {
+  let b = &builtins[id]
+  let (n, _) = list_length(args)
+  return fail(Arity, Prim(id)) when n < b.least || n > b.most
+  let x = nth(args, 0)
+  let y = nth(args, 1)
+  let op = b.op
+  return if let Add = op { Int(fold(args, 0, plus)) }
+  elif let Sub = op { difference(args) }
+  elif let Mul = op { Int(fold(args, 1, times)) }
+  elif let Quotient = op { Int(quotient(integer(x), integer(y))) }
+  elif let Remainder = op { Int(remainder(integer(x), integer(y))) }
+  elif let Modulo = op { Int(modulo(integer(x), integer(y))) }
+  elif let NumEq = op { chain(args, equal_to) }
+  elif let Less = op { chain(args, below) }
+  elif let Greater = op { chain(args, above) }
+  elif let LessEq = op { chain(args, at_most) }
+  elif let GreaterEq = op { chain(args, at_least) }
+  elif let Abs = op { Int(absolute(integer(x))) }
+  elif let Min = op { Int(fold(cdr(args), integer(x), smaller)) }
+  elif let Max = op { Int(fold(cdr(args), integer(x), larger)) }
+  elif let Gcd = op { Int(gcd_of(args)) }
+  elif let Lcm = op { Int(fold(args, 1, lcm)) }
+  elif let Expt = op { Int(power(integer(x), integer(y))) }
+  elif let IsNumber = op { Bool(is_int(x)) }
+  elif let IsZero = op { test_int(x, is_zero) }
+  elif let IsPositive = op { test_int(x, is_positive) }
+  elif let IsNegative = op { test_int(x, is_negative) }
+  elif let IsOdd = op { test_int(x, is_odd) }
+  elif let IsEven = op { test_int(x, is_even) }
+  elif let Cons = op { cons(x, y) }
+  elif let Car = op { car(x) }
+  elif let Cdr = op { cdr(x) }
+  elif let SetCar = op { set_half(x, y, true) }
+  elif let SetCdr = op { set_half(x, y, false) }
+  elif let List = op { args }
+  elif let Length = op { if is_list(x) { Int(list_length(x).n) } else { fail(WrongType, x) } }
+  elif let Append = op { append(args) }
+  elif let Reverse = op { reverse(x) }
+  elif let ListTail = op { list_tail(x, y) }
+  elif let ListRef = op { list_ref(x, y) }
+  elif let Memq = op { member_of(x, y, same) }
+  elif let Member = op { member_of(x, y, equal) }
+  elif let Assq = op { assoc_of(x, y, same) }
+  elif let Assoc = op { assoc_of(x, y, equal) }
+  elif let IsNull = op { Bool(is_nil(x)) }
+  elif let IsPair = op { Bool(is_pair(x)) }
+  elif let IsList = op { Bool(is_list(x)) }
+  elif let IsSymbol = op { Bool(is_symbol(x)) }
+  elif let IsProcedure = op { Bool(is_procedure(x)) }
+  elif let IsBoolean = op { Bool(is_boolean(x)) }
+  elif let Not = op { Bool(!truthy(x)) }
+  elif let IsEq = op { Bool(same(x, y)) }
+  elif let IsEqual = op { Bool(equal(x, y)) }
+  elif let Apply = op { apply_procedure(x, spread(cdr(args))) }
+  elif let Raise = op { fail(UserError, args) }
+  elif let Display = op { display(x) }
+  elif let Newline = op { display_newline() }
+  elif let Collect = op { Int(collect()) }
+}
+
+func display(v: Val) -> Val {
+  said.write(v, 0)
+  return Void
+}
+
+func display_newline() -> Val {
+  said.push('\n')
+  return Void
+}
+
+// ---- Special forms ----
+
+enum Form {
+  Plain           // no special form: a call
+  Quote, If, Define, SetBang, Lambda, Begin
+  Let, LetStar, Letrec, Cond, And, Or, When, Unless
+}
+
+type Keyword = (name: []u8, form: Form)
+
+data keywords = [
+  Keyword("quote", Quote), Keyword("if", If), Keyword("define", Define), Keyword("set!", SetBang),
+  Keyword("lambda", Lambda), Keyword("begin", Begin), Keyword("let", Let), Keyword("let*", LetStar),
+  Keyword("letrec", Letrec), Keyword("cond", Cond), Keyword("and", And), Keyword("or", Or),
+  Keyword("when", When), Keyword("unless", Unless),
+]
+
+func form_of(head: Val) -> Form => if let Sym(s) = head { forms[s] } else { Plain }
+
+// Whether form is a proper list of least to most elements, its keyword
+// counted; if not, the error says so.
+func shape(form: Val, least: u32, most: u32) -> bool {
+  let (n, proper) = list_length(form)
+  return true when proper && n >= least && n <= most
+  fail(BadSyntax, form)
+  return false
+}
+
+// A binding of let: (name init).
+func binding_parts(b: Val) -> (name: SymId, init: Val, ok: bool) {
+  let (n, proper) = list_length(b)
+  if proper && n == 2 {
+    if let Sym(s) = nth(b, 0) {
+      return (s, nth(b, 1), true)
+    }
+  }
+  return (0, Void, false)
+}
+
+// Parameters are symbols, in a list that may end in a symbol, or one symbol.
+func params_ok(params: Val) -> bool {
+  let at = params
+  while let c = cell_of(at) {
+    return false when !is_symbol(c.car)
+    at = c.cdr
+  }
+  return is_nil(at) || is_symbol(at)
+}
+
+func bad(form: Val) -> Step => Value(fail(BadSyntax, form))
+
+// Evaluates each expression of body but the last, and goes on with the last
+// in tail position. (begin) is Void.
+func sequence(body: Val, env: Val) -> Step {
+  let mark = roots.len
+  defer release(mark)
+  hold(body)
+  hold(env)
+  let at = body
+  while let c = cell_of(at) {
+    return Tail(c.car, env) when !is_pair(c.cdr)
+    eval(c.car, env)
+    return Value(Void) when failed()
+    at = c.cdr
+  }
+  return Value(Void)
+}
+
+// (if test then else?): goes on with then or else. With no else, it goes on
+// with Void, which is its own value.
+func if_form(expr: Val, env: Val) -> Step {
+  return Value(Void) when !shape(expr, 3, 4)
+  let test = eval(nth(expr, 1), env)
+  return Value(Void) when failed()
+  return Tail(nth(expr, if truthy(test) { 2 } else { 3 }), env)
+}
+
+// (define name value), or (define (name . params) body ...), which is
+// (define name (lambda params body ...)).
+func define_form(expr: Val, env: Val) -> Step {
+  let target = nth(expr, 1)
+  if let Sym(s) = target {
+    return Value(Void) when !shape(expr, 3, 3)
+    let v = eval(nth(expr, 2), env)
+    return Value(define(s, v, env, expr))
+  }
+  if let c = cell_of(target) {
+    if let Sym(s) = c.car {
+      return bad(expr) when !shape(expr, 3, heap_cells) || !params_ok(c.cdr)
+      let lambda = cons(c.cdr, drop(expr, 2))
+      return Value(define(s, closure(lambda, env), env, expr))
+    }
+  }
+  return bad(expr)
+}
+
+// (set! name value): changes the binding name has, which must exist.
+func set_form(expr: Val, env: Val) -> Step {
+  return Value(Void) when !shape(expr, 3, 3)
+  if let Sym(s) = nth(expr, 1) {
+    let v = eval(nth(expr, 2), env)
+    return Value(Void) when failed()
+    if let binding = find(s, env) {
+      binding.cdr = v
+    } elif let Unset = globals[s] {
+      fail(Unbound, Sym(s))
+    } else {
+      globals[s] = v
+    }
+    return Value(Void)
+  }
+  return bad(expr)
+}
+
+// (lambda params body ...)
+func lambda_form(expr: Val, env: Val) -> Step {
+  return Value(Void) when !shape(expr, 3, heap_cells)
+  return bad(expr) when !params_ok(nth(expr, 1))
+  return Value(closure(drop(expr, 1), env))
+}
+
+// (let ((name init) ...) body ...) evaluates the inits in env; let* and
+// letrec in the new frame, where each sees the ones before it, and a
+// procedure sees them all.
+func let_form(expr: Val, env: Val, kind: Form) -> Step {
+  return Value(Void) when !shape(expr, 3, heap_cells)
+  if kind == Let {
+    if let Sym(name) = nth(expr, 1) {
+      return named_let(expr, name, env)
+    }
+  }
+  let mark = roots.len
+  defer release(mark)
+  let scope = cons(Nil, env)
+  hold(scope)
+  let at = nth(expr, 1)
+  while let c = cell_of(at) {
+    let (name, init, ok) = binding_parts(c.car)
+    return bad(expr) when !ok
+    let v = eval(init, if kind == Let { env } else { scope })
+    return Value(Void) when failed()
+    define(name, v, scope, expr)
+    at = c.cdr
+  }
+  return bad(expr) when !is_nil(at)
+  return sequence(drop(expr, 2), scope)
+}
+
+// (let name ((var init) ...) body ...): a procedure called name, of the
+// vars, with the body, called at once with the inits. It is bound in a frame
+// of its own, so the body can call it.
+func named_let(expr: Val, name: SymId, env: Val) -> Step {
+  return Value(Void) when !shape(expr, 4, heap_cells)
+  let mark = roots.len
+  defer release(mark)
+  let scope = cons(Nil, env)
+  hold(scope)
+  let params = start()
+  let args = start()
+  let at = nth(expr, 2)
+  while let c = cell_of(at) {
+    let (var, init, ok) = binding_parts(c.car)
+    return bad(expr) when !ok
+    params = params.add(Sym(var))
+    let v = eval(init, env)
+    return Value(Void) when failed()
+    args = args.add(v)
+    at = c.cdr
+  }
+  return bad(expr) when !is_nil(at)
+  let procedure = closure(cons(params.finish(Nil), drop(expr, 3)), scope)
+  hold(procedure)
+  define(name, procedure, scope, expr)
+  return apply(procedure, args.finish(Nil))
+}
+
+// (cond (test body ...) ... (else body ...)): the body of the first clause
+// whose test is true; a clause of a test alone gives the test's value.
+func cond_form(expr: Val, env: Val) -> Step {
+  return Value(Void) when !shape(expr, 1, heap_cells)
+  let at = drop(expr, 1)
+  while let c = cell_of(at) {
+    let clause = c.car
+    let (n, proper) = list_length(clause)
+    return bad(expr) when !proper || n == 0
+    let test = nth(clause, 0)
+    let is_else = if let Sym(s) = test { s == else_sym } else { false }
+    let v = if is_else { Bool(true) } else { eval(test, env) }
+    return Value(Void) when failed()
+    if truthy(v) {
+      return Value(v) when n == 1
+      return sequence(drop(clause, 1), env)
+    }
+    at = c.cdr
+  }
+  return Value(Void)
+}
+
+// and stops at the first false value, or gives the last; or stops at the
+// first true one. The last goes on in tail position.
+func junction(expr: Val, env: Val, stop_when: bool) -> Step {
+  return Value(Void) when !shape(expr, 1, heap_cells)
+  let at = drop(expr, 1)
+  while let c = cell_of(at) {
+    return Tail(c.car, env) when !is_pair(c.cdr)
+    let v = eval(c.car, env)
+    return Value(Void) when failed()
+    return Value(v) when truthy(v) == stop_when
+    at = c.cdr
+  }
+  return Value(Bool(!stop_when))
+}
+
+// (when test body ...) runs the body when test is true; unless when it's false.
+func guarded(expr: Val, env: Val, run_when: bool) -> Step {
+  return Value(Void) when !shape(expr, 3, heap_cells)
+  let test = eval(nth(expr, 1), env)
+  return Value(Void) when failed()
+  return Value(Void) when truthy(test) != run_when
+  return sequence(drop(expr, 2), env)
+}
+
+func special(form: Form, expr: Val, env: Val) -> Step =>
+  if let Plain = form { call(expr, env) }
+  elif let Quote = form { if shape(expr, 2, 2) { Value(nth(expr, 1)) } else { Value(Void) } }
+  elif let If = form { if_form(expr, env) }
+  elif let Define = form { define_form(expr, env) }
+  elif let SetBang = form { set_form(expr, env) }
+  elif let Lambda = form { lambda_form(expr, env) }
+  elif let Begin = form { if shape(expr, 1, heap_cells) { sequence(drop(expr, 1), env) } else { Value(Void) } }
+  elif let Let = form { let_form(expr, env, form) }
+  elif let LetStar = form { let_form(expr, env, form) }
+  elif let Letrec = form { let_form(expr, env, form) }
+  elif let Cond = form { cond_form(expr, env) }
+  elif let And = form { junction(expr, env, false) }
+  elif let Or = form { junction(expr, env, true) }
+  elif let When = form { guarded(expr, env, true) }
+  elif let Unless = form { guarded(expr, env, false) }
+
+// ---- Evaluation ----
+
+global depth: u32 = 0
+
+// A call: the operator and the arguments evaluated, left to right, and the
+// procedure applied.
+func call(expr: Val, env: Val) -> Step {
+  let mark = roots.len
+  defer release(mark)
+  let f = eval(nth(expr, 0), env)
+  return Value(Void) when failed()
+  hold(f)
+  let args = start()
+  let at = drop(expr, 1)
+  while let c = cell_of(at) {
+    let v = eval(c.car, env)
+    return Value(Void) when failed()
+    args = args.add(v)
+    at = c.cdr
+  }
+  return bad(expr) when !is_nil(at)
+  return apply(f, args.finish(Nil))
+}
+
+// f applied to args: a builtin's value, or a closure's body to go on with,
+// in a new frame of its parameters.
+func apply(f: Val, args: Val) -> Step {
+  let mark = roots.len
+  defer release(mark)
+  hold(f)
+  hold(args)
+  if let Prim(id) = f {
+    return Value(call_prim(id, args))
+  }
+  if let Closure(r) = f {
+    let lambda = cells[r].car
+    let scope = bind(f, car(lambda), args, cells[r].cdr)
+    return Value(Void) when failed()
+    return sequence(cdr(lambda), scope)
+  }
+  return Value(fail(NotProcedure, f))
+}
+
+// f applied to args, to the end: for apply, which is no tail call.
+func apply_procedure(f: Val, args: Val) -> Val {
+  let s = apply(f, args)
+  if let Tail(expr, env) = s {
+    return eval(expr, env)
+  } elif let Value(v) = s {
+    return v
+  }
+}
+
+// One step of evaluating expr: a variable's value, a number's or a
+// boolean's own, or a list's form taken one step.
+func step(expr: Val, env: Val) -> Step {
+  if let Sym(s) = expr {
+    return Value(lookup(s, env))
+  }
+  if let c = cell_of(expr) {
+    return special(form_of(c.car), expr, env)
+  }
+  return Value(expr)
+}
+
+func leave(mark: u32#(max_roots + 1)) {
+  depth -= 1
+  release(mark)
+}
+
+// The value of expr in env. Each Tail step replaces expr and env, held in
+// the same two slots, so a loop written as a tail call holds no more roots
+// and goes no deeper however long it runs.
+func eval(expr: Val, env: Val) -> Val {
+  return fail(TooDeep, Void) when depth >= max_depth
+  depth += 1
+  let mark = roots.len
+  defer leave(mark)
+  let x = hold(expr)
+  let e = hold(env)
+  loop {
+    let s = step(held(x), held(e))
+    if let Value(v) = s {
+      return v
+    } elif let Tail(next, scope) = s {
+      return Void when failed()
+      keep(x, next)
+      keep(e, scope)
+    }
+  }
+}
+
+// ---- The prelude ----
+
+// The list procedures that take procedures, written in Scheme. Each loop is
+// a tail call, so none goes deeper for a longer list.
+data prelude = "
+(define (caar x) (car (car x)))
+(define (cadr x) (car (cdr x)))
+(define (cdar x) (cdr (car x)))
+(define (cddr x) (cdr (cdr x)))
+(define (caddr x) (car (cddr x)))
+(define (cdddr x) (cdr (cddr x)))
+(define (square x) (* x x))
+(define (map1 f l)
+  (let loop ((l l) (acc '()))
+    (if (null? l) (reverse acc) (loop (cdr l) (cons (f (car l)) acc)))))
+(define (map f l . ls)
+  (if (null? ls)
+      (map1 f l)
+      (let loop ((ls (cons l ls)) (acc '()))
+        (if (any null? ls)
+            (reverse acc)
+            (loop (map1 cdr ls) (cons (apply f (map1 car ls)) acc))))))
+(define (for-each f l)
+  (when (pair? l) (f (car l)) (for-each f (cdr l))))
+(define (filter keep? l)
+  (let loop ((l l) (acc '()))
+    (cond ((null? l) (reverse acc))
+          ((keep? (car l)) (loop (cdr l) (cons (car l) acc)))
+          (else (loop (cdr l) acc)))))
+(define (remove drop? l) (filter (lambda (x) (not (drop? x))) l))
+(define (delete x l) (remove (lambda (y) (equal? x y)) l))
+(define (fold-left f acc l)
+  (if (null? l) acc (fold-left f (f acc (car l)) (cdr l))))
+(define (fold-right f acc l)
+  (fold-left (lambda (a x) (f x a)) acc (reverse l)))
+(define (reduce f initial l)
+  (if (null? l) initial (fold-left (lambda (a x) (f x a)) (car l) (cdr l))))
+(define (any ok? l) (and (pair? l) (or (ok? (car l)) (any ok? (cdr l)))))
+(define (every ok? l) (or (null? l) (and (ok? (car l)) (every ok? (cdr l)))))
+(define (count ok? l) (fold-left (lambda (n x) (if (ok? x) (+ n 1) n)) 0 l))
+(define (list-index ok? l)
+  (let loop ((l l) (i 0))
+    (cond ((null? l) #f) ((ok? (car l)) i) (else (loop (cdr l) (+ i 1))))))
+(define (iota n . start)
+  (let ((s (if (null? start) 0 (car start))))
+    (let loop ((i (- n 1)) (acc '()))
+      (if (< i 0) acc (loop (- i 1) (cons (+ s i) acc))))))
+(define (last-pair l) (if (pair? (cdr l)) (last-pair (cdr l)) l))
+(define (list-copy l) (map1 (lambda (x) x) l))
+(define (sort l less?)
+  (define (merge a b acc)
+    (cond ((null? a) (append (reverse acc) b))
+          ((null? b) (append (reverse acc) a))
+          ((less? (car b) (car a)) (merge a (cdr b) (cons (car b) acc)))
+          (else (merge (cdr a) b (cons (car a) acc)))))
+  (define (split l a b)
+    (if (null? l) (cons a b) (split (cdr l) b (cons (car l) a))))
+  (if (or (null? l) (null? (cdr l)))
+      l
+      (let ((halves (split l '() '())))
+        (merge (sort (car halves) less?) (sort (cdr halves) less?) '()))))
+"
+
+// ---- The top level ----
+
+global ready: bool = false
+
+// Makes the interpreter new: an empty heap and symbol table, the special
+// forms and builtins bound, and the prelude evaluated.
+export func reset() {
+  roots.len = 0
+  depth = 0
+  fault = Ok
+  culprit = Void
+  stress = false
+  collections = 0
+  table[..] = 0
+  symbol_count = 0
+  pool_used = 0
+  globals[..] = Unset
+  forms[..] = Plain
+  sweep()
+  for &k in keywords {
+    if let Sym(s) = intern(k.name) {
+      forms[s] = k.form
+    }
+  }
+  for id, &b in builtins {
+    if let Sym(s) = intern(b.name) {
+      globals[s] = Prim(id)
+    }
+  }
+  if let Sym(s) = intern("quote") {
+    quote_sym = s
+  }
+  if let Sym(s) = intern("else") {
+    else_sym = s
+  }
+  ready = true
+  run(prelude)
+}
+
+// Reads and evaluates each datum of source at the top level, and gives the
+// printed value of the last (nothing for Void), or the first error.
+export func run(source: []u8) -> []u8 {
+  if !ready {
+    reset()
+  }
+  fault = Ok
+  culprit = Void
+  depth = 0
+  roots.len = 0
+  shown.len = 0
+  said.len = 0
+  let last = hold(Void)
+  let rest = skip_atmosphere(source)
+  while rest.len > 0 {
+    let (datum, after) = read(rest, 0)
+    break when failed()
+    let mark = roots.len
+    hold(datum)
+    keep(last, eval(datum, Nil))
+    release(mark)
+    break when failed()
+    rest = skip_atmosphere(after)
+  }
+  if failed() {
+    shown.report()
+  } elif let Void = held(last) {
+  } else {
+    shown.write(held(last), 0)
+  }
+  release(0)
+  return shown.filled()
+}
+
+// What display, write and newline wrote in the last run.
+export func output() -> []u8 => said.filled()
+
+// The number of cells in use.
+export func live_cells() -> u32 => heap_cells - free.len
+
+test "scheme" {
+  // Programs built by the tests, and the text they should give.
+  data src: *mut Text = mut (0, [0; text_bytes])
+  data want: *mut Text = mut (0, [0; text_bytes])
+
+  func says(program: []u8, result: []u8) -> bool => same_bytes(run(program), result)
+
+  // Whether running program gives the error "error: " and why.
+  func fails(program: []u8, why: []u8) -> bool {
+    want.len = 0
+    want.say("error: ")
+    want.say(why)
+    return says(program, want.filled())
+  }
+
+  // c, n times over, as a program.
+  func repeated(c: u8, n: u32) -> []u8 {
+    src.len = 0
+    for _ in n {
+      src.push(c)
+    }
+    return src.filled()
+  }
+
+  data seed = mut [2463534242:u32]
+
+  // A number below bound, by xorshift32: the same seed, the same tests.
+  func random(bound: u32) -> u32 {
+    let x = seed[0]
+    x ^= x << 13
+    x ^= x >> 17
+    x ^= x << 5
+    seed[0] = x
+    return x % bound
+  }
+
+  test "a symbol is interned once, with its name copied" {
+    // The first run makes the interpreter new
+    ready = false
+    assert says("(square 3)", "9") && ready
+    let a = intern("alpha")
+    assert same(a, intern("alpha")) && !same(a, intern("beta"))
+    assert if let Sym(s) = a { same_bytes(names[s], "alpha") } else { false }
+    assert says("(eq? 'alpha 'alpha)", "#t")
+    assert says("(eq? 'alpha 'Alpha)", "#f")
+  }
+
+  test "the reader" {
+    assert says("-17", "-17")
+    assert says("'(42 +5 -0 9223372036854775807 -9223372036854775808)", "(42 5 0 9223372036854775807 -9223372036854775808)")
+    assert says("'(1 -2 + - ... a.b .b 1+ -x (a . (b . (c . ()))) (a b . c) ())", "(1 -2 + - ... a.b .b 1+ -x (a b c) (a b . c) ())")
+    assert says("(list #t #true #f #false ''a)", "(#t #t #f #f (quote a))")
+    assert says("; a comment\n  '( a ; another\n\tb )", "(a b)")
+    assert says("1 2 3", "3")
+    assert says("", "")
+  }
+
+  test "what the reader refuses" {
+    data refused = [
+      ("9223372036854775808", "number too large"), ("-9223372036854775809", "number too large"),
+      (")", "unexpected )"), ("(+ 1 2) )", "unexpected )"),
+      ("(+ 1", "unexpected end of input"), ("'", "unexpected end of input"),
+      ("'( . a)", "bad dotted list"), ("'(a . )", "bad dotted list"), ("'(a . b c)", "bad dotted list"), ("'(a .", "bad dotted list"),
+      ("\"text\"", "unreadable syntax"), ("#x", "unreadable syntax"),
+    ]
+    for &r in refused {
+      let (program, why) = r.*
+      assert fails(program, why)
+    }
+    assert fails(repeated('(', 500), "recursion too deep")
+    assert fails(repeated('\'', 500), "recursion too deep")
+  }
+
+  test "what the reader reads, the printer writes back" {
+    data atoms = ["a", "foo", "list->x", "+", "-", "...", "x1", "set!"]
+    func noise() {
+      let k = random(6)
+      src.say(if k == 0 { "  " } elif k == 1 { "\n" } elif k == 2 { " ; note\n" } else { " " })
+    }
+    func atom_datum() {
+      if random(2) == 0 {
+        let n = random(2001) as i64 - 1000
+        src.decimal(n)
+        want.decimal(n)
+      } else {
+        let s = atoms[random(1000) % 8]
+        src.say(s)
+        want.say(s)
+      }
+    }
+    // A random datum: into src with blanks and comments between its parts,
+    // and into want as the printer writes it.
+    func datum(levels: u32) {
+      let kind = random(if levels == 0 { 4 } else { 7 })
+      if kind == 0 {
+        atom_datum()
+      } elif kind == 1 {
+        let t = random(2) == 0
+        src.say(if t { "#true" } else { "#f" })
+        want.say(if t { "#t" } else { "#f" })
+      } elif kind == 2 {
+        src.say("( )")
+        want.say("()")
+      } elif kind == 3 {
+        atom_datum()
+      } elif kind == 4 {
+        src.push('\'')
+        want.say("(quote ")
+        datum(levels - 1)
+        want.push(')')
+      } else {
+        src.push('(')
+        want.push('(')
+        for i in 1 + random(4) {
+          if i > 0 {
+            want.push(' ')
+          }
+          noise()
+          datum(levels - 1)
+        }
+        if kind == 6 {
+          src.say(" . ")
+          want.say(" . ")
+          atom_datum()
+        }
+        noise()
+        src.push(')')
+        want.push(')')
+      }
+    }
+    for _ in 300 {
+      src.len = 0
+      want.len = 0
+      src.push('\'')
+      datum(3)
+      assert same_bytes(run(src.filled()), want.filled())
+    }
+  }
+
+  test "the printer" {
+    assert says("(if #f #f)", "")
+    assert says("(list (if #f #f))", "(#<void>)")
+    assert says("car", "#<primitive car>")
+    assert says("(lambda (x) x)", "#<procedure>")
+    assert says("(cons 1 (cons 2 3))", "(1 2 . 3)")
+    assert says("-9223372036854775808", "-9223372036854775808")
+    // A list that is its own tail is written until the text is full.
+    let text = run("(define c (list 1 2)) (set-cdr! (cdr c) c) c")
+    assert text.len == text_bytes && same_bytes(text[0..8] ?? "", "(1 2 1 2")
+    // A list that is its own car is written max_depth deep.
+    let nested = run("(define d (list 1)) (set-car! d d) d")
+    assert nested.len == 2 * max_depth + 3 && (nested[max_depth] ?? 0) == '.'
+    shown.len = 0
+    shown.write(Unset, 0)
+    assert same_bytes(shown.filled(), "#<unset>") && same(Unset, Unset) && !same(Unset, Nil)
+  }
+
+  test "special forms" {
+    assert says("(list (quote a) (if 1 2 3) (if #f 2 3) (if '() 2 3) (if #f #f) (begin) (begin 1 2 3) ())", "(a 2 3 2 #<void> #<void> 3 ())")
+    assert says("(define x 5) (define (f) 7) (define y 1) (set! y 2) (list x (f) y)", "(5 7 2)")
+    assert says("(list ((lambda (a b) (- a b)) 5 3) ((lambda args args) 1 2) ((lambda (a . rest) rest) 1 2 3))", "(2 (1 2) (2 3))")
+    assert says("(define (adder n) (lambda (x) (+ x n))) ((adder 3) 4)", "7")
+    assert says("(define z 1) (define (get) z) (let ((z 2)) (get))", "1")
+    assert says("(define (counter) (let ((n 0)) (lambda () (set! n (+ n 1)) n))) (define c (counter)) (c) (c) (c)", "3")
+    assert says("(define (f) (define a 1) (define b 2) (+ a b)) (f)", "3")
+    assert says("(list (let ((x 1) (y 2)) (+ x y)) (let ((x 1)) (let ((x 2) (y x)) y)) (let* ((x 1) (y (+ x 1))) y))", "(3 1 2)")
+    assert says("(letrec ((ev? (lambda (n) (if (= n 0) #t (od? (- n 1))))) (od? (lambda (n) (if (= n 0) #f (ev? (- n 1)))))) (ev? 100))", "#t")
+    assert says("(let loop ((i 0) (acc '())) (if (= i 3) acc (loop (+ i 1) (cons i acc))))", "(2 1 0)")
+    assert says("(list (cond (#f 1) ((+ 1 1)) (else 3)) (cond (#f 1) (else 2 3)) (cond (#f 1)))", "(2 3 #<void>)")
+    assert says("(list (and) (or) (and 1 2) (and 1 #f (car '())) (or #f 3 (car '())))", "(#t #f 2 #f 3)")
+    assert says("(list (when #t 1 2) (when #f 1) (unless #f 5) (unless #t 5))", "(2 #<void> 5 #<void>)")
+  }
+
+  test "special forms written wrong" {
+    data malformed = [
+      "(quote)", "(quote a b)", "(if)", "(if 1 2 3 4)", "(define)", "(define x)", "(define 5 6)",
+      "(define (f 1) 2)", "(define (f))", "(define if 3)", "(set! 5 1)", "(set! x)", "(lambda (1) 1)",
+      "(lambda (x))", "(begin . 1)", "(let ((x)) x)", "(let ((1 2)) 3)", "(let ((x 1) . 2) x)", "(let x)",
+      "(let loop (x) 1)", "(let loop ((x 1) . 2) 1)", "(let loop ((x 1)))", "(cond ())", "(cond . 1)",
+      "(and . 1)", "(when)", "(+ 1 . 2)",
+    ]
+    for form in malformed {
+      src.len = 0
+      src.say("bad syntax: ")
+      src.say(form)
+      assert fails(form, src.filled())
+    }
+  }
+
+  test "errors of evaluation" {
+    assert fails("nowhere", "unbound variable: nowhere")
+    assert fails("(set! nowhere 1)", "unbound variable: nowhere")
+    assert fails("(5 3)", "not a procedure: 5")
+    assert fails("((car '()) 1)", "wrong type: ()")
+    for program in &["((lambda (x) x))", "((lambda (x) x) 1 2)", "((lambda (x . r) x))"] {
+      assert fails(program, "wrong number of arguments to: #<procedure>")
+    }
+    assert fails("(abs)", "wrong number of arguments to: #<primitive abs>")
+    assert fails("(abs 1 2)", "wrong number of arguments to: #<primitive abs>")
+    assert fails("(error 'oops 1 '(2))", "oops 1 (2)")
+    assert fails("(error)", "")
+    assert fails("(+ 1 (error 'first) (car 1))", "first")
+    // The first error stops every form, wherever it is
+    data stopped = [
+      "(if (car 1) 2 3)", "(begin (car 1) 2)", "(let ((x (car 1))) x)", "(let loop ((x (car 1))) x)",
+      "(cond ((car 1) 2))", "(and (car 1) 2)", "(when (car 1) 2)", "(set! car (car 1))",
+      "(define x (car 1))", "(list 1 (car 1))",
+    ]
+    for program in stopped {
+      assert fails(program, "wrong type: 1")
+    }
+    assert message(Ok).len > 0
+  }
+
+  test "tail calls run in constant space" {
+    assert says("(define (down n) (cond ((= n 0) 'done) (else (down (- n 1))))) (down 100000)", "done")
+    assert says("(define (f n) (and #t (or #f (when #t (begin (if (= n 0) 'ok (f (- n 1)))))))) (f 50000)", "ok")
+    assert says("(define (g n) (let* ((m (- n 1))) (unless (< m 0) (g m)))) (g 50000)", "")
+    assert says("(define (ev? n) (if (= n 0) #t (od? (- n 1)))) (define (od? n) (if (= n 0) #f (ev? (- n 1)))) (ev? 100001)", "#f")
+    assert says("(length (iota 3000))", "3000")
+    // Recursion that is no tail call goes deeper with each call
+    assert says("(define (sum n) (if (= n 0) 0 (+ n (sum (- n 1))))) (sum 390)", "76245")
+    assert says("(sum 1000)", "error: recursion too deep")
+    assert says("(sum 10)", "55")
+    assert roots.len == 0 && depth == 0
+  }
+
+  test "numbers" {
+    assert says("(list (+) (+ 1 2 3) (- 5) (- 10 1 2) (*) (* 2 3 4))", "(0 6 -5 7 1 24)")
+    assert says("(list (quotient 17 5) (quotient -17 5) (remainder -17 5) (modulo -17 5) (modulo 17 -5) (modulo 15 5))", "(3 -3 -2 3 -3 0)")
+    assert says("(list (= 1 1 1) (= 1 1 2) (< 1 2 3) (< 1 3 2) (> 3 2 1) (<= 1 1 2) (>= 2 2 3) (< 1))", "(#t #f #t #f #t #t #f #t)")
+    assert says("(list (abs -5) (abs 5) (min 3 1 2) (max 3 1 2) (gcd 12 18) (gcd) (lcm 4 6) (lcm) (lcm 0 5))", "(5 5 1 3 6 0 12 1 0)")
+    assert says("(list (expt 2 10) (expt 3 0) (expt 2 62) (expt -2 63) (expt 3 39))", "(1024 1 4611686018427387904 -9223372036854775808 4052555153018976267)")
+    assert says("(list (number? 1) (integer? 'a) (zero? 0) (positive? -1) (negative? -1) (odd? -3) (even? -3))", "(#t #f #t #f #t #t #f)")
+    // At the edges: the largest square that fits, a gcd whose running value is 2^63, and least % -1
+    assert says("(list (* 3037000499 3037000499) (gcd -9223372036854775808 6) (remainder -9223372036854775808 -1))", "(9223372030926249001 2 0)")
+    for program in &["(quotient 1 0)", "(remainder 1 0)", "(modulo 1 0)"] {
+      assert fails(program, "division by zero")
+    }
+    for program in &["(< 1 'a)", "(< 'a 1)", "(+ 1 'a)", "(zero? 'a)"] {
+      assert fails(program, "wrong type: a")
+    }
+    assert fails("(expt 2 -1)", "wrong type: -1")
+  }
+
+  test "arithmetic past 64 bits is an error" {
+    data overflows = [
+      "(+ 9223372036854775807 1)", "(- -9223372036854775808 1)", "(- -9223372036854775808)",
+      "(* 4611686018427387904 2)", "(* -1 -9223372036854775808)", "(* -9223372036854775808 -1)",
+      "(quotient -9223372036854775808 -1)", "(abs -9223372036854775808)", "(expt 2 63)",
+      "(gcd -9223372036854775808 0)", "(lcm 9223372036854775807 2)",
+    ]
+    for program in overflows {
+      assert says(program, "error: integer overflow")
+    }
+  }
+
+  test "pairs and lists" {
+    assert says("(list (cons 1 2) (car '(1 2)) (cdr '(1 2)) (list) (length '(1 2 3)) (length '()))", "((1 . 2) 1 (2) () 3 0)")
+    assert says("(define p (list 1 2)) (set-car! p 9) (set-cdr! (cdr p) '(3)) p", "(9 2 3)")
+    assert says("(list (append) (append '(1) '() '(2 3) 4) (reverse '(1 2 3)))", "(() (1 2 3 . 4) (3 2 1))")
+    assert says("(list (list-tail '(1 2 3) 1) (list-ref '(a b c) 2))", "((2 3) c)")
+    assert says("(list (memq 'c '(a b c d)) (memq 'z '(a)) (memv 2 '(1 2)) (memq '(1) '((1))) (member '(1) '((0) (1) (2))))", "((c d) #f (2) #f ((1) (2)))")
+    assert says("(list (assq 'b '((a 1) (b 2))) (assv 2 '((1 . a))) (assoc '(x) '(((x) . 1))))", "((b 2) #f ((x) . 1))")
+    assert says("(list (null? '()) (pair? '()) (list? '(1 2)) (list? '(1 . 2)) (symbol? 'a) (symbol? 1))", "(#t #f #t #f #t #f)")
+    assert says("(list (procedure? car) (procedure? (lambda () 1)) (procedure? 'car) (boolean? #f) (boolean? 0) (not #f) (not 0))", "(#t #t #f #t #f #t #f)")
+    assert says("(list (eq? 'a 'a) (eq? '(1) '(1)) (eqv? 100 100) (eq? car car) (eq? '() '()) (eq? (if #f #f) (if #f #f)))", "(#t #f #t #t #t #t)")
+    assert says("(list (equal? '(1 (2 3)) '(1 (2 3))) (equal? '(1 2) '(1 3)) (equal? 1 '(1)) (equal? car cdr))", "(#t #f #f #f)")
+    assert says("(define (lam) 1) (list (eq? lam lam) (eq? #t #t) (eq? 1 #t))", "(#t #t #f)")
+    assert says("(list (apply + 1 2 '(3 4)) (apply list '()) (apply (lambda (x) (* x x)) '(5)))", "(10 () 25)")
+    data refused = [
+      ("(car 5)", "5"), ("(cdr '())", "()"), ("(set-car! 1 2)", "1"), ("(set-cdr! '() 2)", "()"),
+      ("(length '(1 . 2))", "(1 . 2)"), ("(append '(1 . 2) '(3))", "(1 . 2)"), ("(reverse 5)", "5"),
+      ("(list-tail '(1) 2)", "2"), ("(list-tail '(1) -1)", "-1"), ("(list-ref '(a b) 2)", "2"),
+      ("(memq 1 '(1 . 2))", "(1 . 2)"), ("(assq 'a '(5))", "5"), ("(assq 'a 7)", "7"), ("(apply + 1 2)", "2"),
+    ]
+    for &r in refused {
+      let (program, about) = r.*
+      src.len = 0
+      src.say("wrong type: ")
+      src.say(about)
+      assert fails(program, src.filled())
+    }
+  }
+
+  test "cycles and depth" {
+    assert says("(define c (list 1 2)) (set-cdr! (cdr c) c) (list? c)", "#f")
+    let text = run("(length c)")
+    assert same_bytes(text[0..26] ?? "", "error: wrong type: (1 2 1 ")
+    assert says("(define (nest n) (let loop ((i 0) (x '())) (if (= i n) x (loop (+ i 1) (list x))))) (equal? (nest 100) (nest 100))", "#t")
+    assert says("(equal? (nest 500) (nest 500))", "error: recursion too deep")
+    assert says("(equal? c c)", "error: recursion too deep")
+  }
+
+  test "output" {
+    assert says("(display 'hi) (newline) (write '(1 . 2))", "")
+    assert same_bytes(output(), "hi\n(1 . 2)")
+    assert says("(for-each display '(1 2 3))", "")
+    assert same_bytes(output(), "123")
+  }
+
+  test "the prelude" {
+    assert says("(list (caar '((1) 2)) (cadr '(1 2 3)) (cdar '((1 5) 2)) (cddr '(1 2 3)) (caddr '(1 2 3)) (cdddr '(1 2 3 4)) (square 12))", "(1 2 (5) (3) 3 (4) 144)")
+    assert says("(map (lambda (x) (* x 10)) '(1 2 3))", "(10 20 30)")
+    assert says("(map + '(1 2) '(10 20 30))", "(11 22)")
+    assert says("(map car '())", "()")
+    assert says("(list (filter odd? (iota 10)) (remove odd? '(1 2 3)) (delete 2 '(1 2 3 2)))", "((1 3 5 7 9) (2) (1 3))")
+    assert says("(list (fold-left - 0 '(1 2 3)) (fold-right - 0 '(1 2 3)) (fold-right cons '() '(1 2)))", "(-6 2 (1 2))")
+    assert says("(list (reduce + 0 '(1 2 3 4)) (reduce + 0 '()) (reduce max 0 '(3 9 2)))", "(10 0 9)")
+    assert says("(list (any odd? '(2 4 5)) (any odd? '()) (every odd? '(1 3)) (every odd? '(1 2)) (every odd? '()))", "(#t #f #t #f #t)")
+    assert says("(list (count even? '(1 2 4)) (list-index even? '(1 3 4)) (list-index even? '(1)))", "(2 2 #f)")
+    assert says("(list (iota 5) (iota 3 1) (iota 0))", "((0 1 2 3 4) (1 2 3) ())")
+    assert says("(list (last-pair '(1 2 3)) (list-copy '(1 2)))", "((3) (1 2))")
+    assert says("(list (sort '(5 3 9 1 3) <) (sort '() <) (sort '(1 2 3) >))", "((1 3 3 5 9) () (3 2 1))")
+  }
+
+  test "known answers" {
+    assert says("(define (fib n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2))))) (fib 20)", "6765")
+    assert says("(define (fact n) (if (= n 0) 1 (* n (fact (- n 1))))) (fact 20)", "2432902008176640000")
+    assert says("(fact 21)", "error: integer overflow")
+    assert says("(define (ack m n) (cond ((= m 0) (+ n 1)) ((= n 0) (ack (- m 1) 1)) (else (ack (- m 1) (ack m (- n 1)))))) (ack 2 3)", "9")
+    assert says("(define (tak x y z) (if (not (< y x)) z (tak (tak (- x 1) y z) (tak (- y 1) z x) (tak (- z 1) x y)))) (tak 18 12 6)", "7")
+    assert says("(gcd 1071 462)", "21")
+    assert says("(define (hanoi n) (if (= n 0) 0 (+ 1 (* 2 (hanoi (- n 1)))))) (hanoi 20)", "1048575")
+    assert says("(define (collatz n) (let loop ((n n) (steps 0)) (cond ((= n 1) steps) ((even? n) (loop (quotient n 2) (+ steps 1))) (else (loop (+ (* 3 n) 1) (+ steps 1)))))) (collatz 27)", "111")
+    assert says("(define (prime? n) (and (> n 1) (let loop ((d 2)) (cond ((> (* d d) n) #t) ((= 0 (remainder n d)) #f) (else (loop (+ d 1))))))) (length (filter prime? (iota 100)))", "25")
+    // The n-queens counts: 4 for 6 queens, 92 for 8
+    assert says("(define (queens size) (define (safe? col placed) (let loop ((rest placed) (d 1)) (cond ((null? rest) #t) ((or (= (car rest) col) (= (abs (- (car rest) col)) d)) #f) (else (loop (cdr rest) (+ d 1)))))) (define (place row placed) (if (= row size) 1 (let loop ((col 0) (total 0)) (if (= col size) total (loop (+ col 1) (if (safe? col placed) (+ total (place (+ row 1) (cons col placed))) total)))))) (place 0 '())) (list (queens 6) (queens 8))", "(4 92)")
+  }
+
+  test "random arithmetic agrees with a reference evaluator" {
+    data trouble = mut [Ok]
+    func trip(f: Fault) -> i64 {
+      if trouble[0] == Ok {
+        trouble[0] = f
+      }
+      return 0
+    }
+    func size(n: i64) -> u128 => (if n < 0 { (0 - n) as u64 } else { n as u64 }) as u128
+    // A random expression written into src, and its value, with the first
+    // error noted as the interpreter notes it. Overflow is checked here by
+    // bounds, and products in 128 bits.
+    func expression(levels: u32) -> i64 {
+      if levels == 0 || random(5) == 0 {
+        // Mostly small numbers; some zeros, some of 62 bits, and the extremes
+        let kind = random(12)
+        let n: i64 = if kind == 0 { 0 } elif kind == 1 { max_int } elif kind == 2 { min_int }
+        elif kind < 5 { (random(0x7fffffff) as i64) * (random(0x7fffffff) as i64) * (if random(2) == 0 { 1 } else { -1 }) }
+        else { random(201) as i64 - 100 }
+        src.decimal(n)
+        return n
+      }
+      let op = random(8)
+      src.say(if op == 0 { "(+ " } elif op == 1 { "(- " } elif op == 2 { "(* " } elif op == 3 { "(quotient " } elif op == 4 { "(modulo " } elif op == 5 { "(max " } elif op == 6 { "(min " } else { "(abs " })
+      let a = expression(levels - 1)
+      if op == 7 {
+        src.push(')')
+        return if a == min_int { trip(Overflow) } elif a < 0 { 0 - a } else { a }
+      }
+      src.push(' ')
+      let b = expression(levels - 1)
+      src.push(')')
+      if op == 0 {
+        return if b > 0 && a > max_int - b || b < 0 && a < min_int - b { trip(Overflow) } else { a + b }
+      } elif op == 1 {
+        return if b < 0 && a > max_int + b || b > 0 && a < min_int + b { trip(Overflow) } else { a - b }
+      } elif op == 2 {
+        let limit: u128 = if (a < 0) != (b < 0) { 9223372036854775808 } else { 9223372036854775807 }
+        return if size(a) * size(b) > limit { trip(Overflow) } else { a * b }
+      } elif op == 3 || op == 4 {
+        return trip(DivideByZero) when b == 0
+        return trip(Overflow) when op == 3 && a == min_int && b == -1
+        if op == 3 {
+          return a / b
+        }
+        let r = if b == -1 { 0 } else { a - b * (a / b) }
+        return if r != 0 && (r < 0) != (b < 0) { r + b } else { r }
+      }
+      return if op == 5 { max(a, b) } else { min(a, b) }
+    }
+    let (values, overflows, zeros) = (0:u32, 0:u32, 0:u32)
+    for _ in 400 {
+      src.len = 0
+      want.len = 0
+      trouble[0] = Ok
+      let value = expression(5)
+      if trouble[0] == Ok {
+        want.decimal(value)
+        values += 1
+      } else {
+        want.say("error: ")
+        want.say(message(trouble[0]))
+        if trouble[0] == Overflow { overflows += 1 } else { zeros += 1 }
+      }
+      assert same_bytes(run(src.filled()), want.filled())
+    }
+    // Each outcome is well represented: values, overflows, divisions by zero
+    assert values > 150 && overflows > 100 && zeros > 20
+  }
+
+  test "list procedures agree with a reference" {
+    data items = mut [0:i64; 24]
+    data other = mut [0:i64; 48]
+    // Whether program prints the first m numbers of other as a list
+    func agrees(m: u32, program: []u8) -> bool {
+      want.len = 0
+      want.push('(')
+      for i, x in other[..m] ?? other {
+        if i > 0 {
+          want.push(' ')
+        }
+        want.decimal(x)
+      }
+      want.push(')')
+      return says(program, want.filled())
+    }
+    func number_is(n: i64, program: []u8) -> bool {
+      want.len = 0
+      want.decimal(n)
+      return says(program, want.filled())
+    }
+    for _ in 60 {
+      let n = random(1000) % 25
+      src.len = 0
+      src.say("(define xs '(")
+      for i in n {
+        items[i] = random(100) as i64 - 50
+        src.decimal(items[i])
+        src.push(' ')
+      }
+      src.say("))")
+      run(src.filled())
+      let xs = items[..n]
+      let sum: i64 = 0
+      for i in n {
+        other[i] = items[i]
+        sum += items[i]
+      }
+      assert agrees(n, "xs") && number_is(n as i64, "(length xs)") && number_is(sum, "(apply + xs)")
+      for i, x in xs {
+        if let slot = &other[n - 1 - i] {
+          slot.* = x
+        }
+      }
+      assert agrees(n, "(reverse xs)")
+      // Insertion sort, the reference for the prelude's merge sort
+      for i, x in xs {
+        let j = i
+        while j > 0 && (other[j - 1] ?? 0) > x {
+          if let slot = &other[j] {
+            slot.* = other[j - 1] ?? 0
+          }
+          j -= 1
+        }
+        if let slot = &other[j] {
+          slot.* = x
+        }
+      }
+      assert agrees(n, "(sort xs <)")
+      let k = random(n + 1)
+      src.len = 0
+      src.say("(list-ref xs ")
+      src.decimal(k as i64)
+      src.push(')')
+      want.len = 0
+      if k < n {
+        want.decimal(items[k])
+      } else {
+        want.say("error: wrong type: ")
+        want.decimal(k as i64)
+      }
+      assert says(src.filled(), want.filled())
+      let kept: u32 = 0
+      for x in xs {
+        if x % 2 == 0 {
+          if let slot = &other[kept] {
+            slot.* = x
+          }
+          kept += 1
+        }
+      }
+      assert agrees(kept, "(filter even? xs)")
+      for i in n {
+        other[i] = items[i] * items[i]
+        other[i + n] = items[i]
+      }
+      assert agrees(n, "(map square xs)")
+      for i in n {
+        other[i] = items[i]
+      }
+      assert agrees(n * 2, "(append xs xs)")
+    }
+  }
+
+  test "the collector frees what nothing reaches, and keeps the rest" {
+    run("(collect)")
+    let base = live_cells()
+    assert says("(define thousand (iota 1000)) (collect) (length thousand)", "1000")
+    run("(collect)")
+    assert live_cells() == base + 1000
+    run("(set! thousand '()) (collect)")
+    assert live_cells() == base
+    let p = cons(Int(1), Int(2))
+    collect()
+    assert if let c = cell_of(p) { if let Unset = c.car { true } else { false } } else { false }
+    assert says("(> (collect) 2000)", "#t")
+  }
+
+  test "a program that makes garbage runs in a heap it fills many times over" {
+    let before = collections
+    assert says("(define (churn n) (let loop ((i 0) (last '())) (if (< i n) (loop (+ i 1) (list i i i)) last))) (churn 20000)", "(19999 19999 19999)")
+    assert collections > before + 5
+  }
+
+  test "a heap full of live data is an error, and the next run goes on" {
+    reset()
+    assert says("(define big (iota 5000))", "error: out of memory")
+    assert says("big", "error: unbound variable: big")
+    // The prelude's code holds under 800 cells of the 4096
+    run("(collect)")
+    assert live_cells() < 800
+    assert says("(define held (iota 2000)) (length (iota 1500))", "error: out of memory")
+    assert says("(length held)", "2000")
+    assert says("(set! held '()) (length (iota 1500))", "1500")
+    // With every cell held, a closure is Void, as its pair would be
+    run("")
+    while !failed() {
+      hold(cons(Nil, Nil))
+    }
+    assert if let Void = closure(Nil, Nil) { fault == OutOfMemory } else { false }
+    assert says("(length (iota 1500))", "1500")
+  }
+
+  test "with a collection at every allocation, every program gives the same" {
+    data cases = [
+      ("(define (up n) (let loop ((i n) (acc '())) (if (= i 0) acc (loop (- i 1) (cons i acc))))) (up 12)", "(1 2 3 4 5 6 7 8 9 10 11 12)"),
+      ("(define (counter) (let ((n 0)) (lambda () (set! n (+ n 1)) n))) (define c (counter)) (c) (c) (c)", "3"),
+      ("(sort '(9 2 7 4 5 1 8 3 6 0) <)", "(0 1 2 3 4 5 6 7 8 9)"),
+      ("(map + '(1 2 3) '(10 20 30) '(100 200 300))", "(111 222 333)"),
+      ("(let* ((a '(1 2)) (b (append a a a))) (reverse b))", "(2 1 2 1 2 1)"),
+      ("(letrec ((f (lambda (n) (if (= n 0) '() (cons n (f (- n 1))))))) (f 5))", "(5 4 3 2 1)"),
+      ("(apply list 1 2 '(3 4))", "(1 2 3 4)"),
+      ("(assoc '(b) '(((a) . 1) ((b) . 2)))", "((b) . 2)"),
+      ("(filter odd? (iota 15))", "(1 3 5 7 9 11 13)"),
+      ("'(a (b . c) #t () -5 'q)", "(a (b . c) #t () -5 (quote q))"),
+      ("(define (tree n) (if (= n 0) '() (list (tree (- n 1)) n (tree (- n 1))))) (tree 2)", "((() 1 ()) 2 (() 1 ()))"),
+      ("(cond ((assq 'b '((a . 1) (b . 2))) => 3) (else 4))", "error: unbound variable: =>"),
+    ]
+    for &c in cases {
+      let (program, result) = c.*
+      stress = false
+      assert says(program, result)
+      stress = true
+      assert says(program, result)
+    }
+    stress = false
+  }
+
+  test "a full root stack fails the evaluation, and keeps the value in its spare slot" {
+    run("")
+    roots.len = max_roots - 1
+    let s = hold(Int(7))
+    assert s == max_roots - 1 && fault == TooDeep
+    assert if let Int(n) = held(s) { n == 7 } else { false }
+    release(0)
+  }
+
+  test "the symbol table fills, by count and by the bytes of names" {
+    reset()
+    src.len = 0
+    src.say("'(")
+    for i in 600 {
+      src.push('s')
+      src.decimal(i as i64)
+      src.push(' ')
+    }
+    src.push(')')
+    assert says(src.filled(), "error: too many symbols")
+    reset()
+    for round in 10 {
+      src.len = 0
+      src.say("'(")
+      for i in 10 {
+        src.decimal((round * 10 + i) as i64)
+        for _ in 100 {
+          src.push('x')
+        }
+        src.push(' ')
+      }
+      src.push(')')
+      run(src.filled())
+    }
+    assert symbol_count < max_symbols
+    assert says("'one-more", "error: too many symbols")
+    reset()
+    assert says("(+ 1 2)", "3")
+  }
+}

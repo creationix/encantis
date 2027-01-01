@@ -1,0 +1,225 @@
+// The LZ4 block format: fast to decode because everything in it is bytes.
+// A block is a series of sequences, each:
+//
+//   token        high 4 bits: the literal count, low 4: the match length - 4
+//   [more]       when a count is 15, bytes of 255 and then one below 255
+//                are added to it
+//   literals     as they are
+//   offset       2 bytes, little-endian: how far back the match starts
+//   [more]       the match length's extra bytes, as for the literals
+//
+// The last sequence has only literals. LZ4 also requires the last 5 bytes
+// to be literals and no match to start in the last 12, so that its decoder
+// may copy in wide words; this encoder keeps to both.
+
+export memory
+
+def min_match = 4
+def last_literals = 5
+def match_limit = 12
+def hash_bits = 12
+
+// For each hash of four bytes, the last position that had it, plus one.
+data table = mut [0:u32; 4096]
+
+func read32(p: [*]u8) -> u32 => p[0] | (p[1]:u32 << 8) | (p[2]:u32 << 16) | (p[3]:u32 << 24)
+
+func hash4(p: [*]u8) -> u32#4096 => (read32(p) * 2654435761) >> (32 - hash_bits)
+
+// The most a block of n bytes can take: LZ4's LZ4_compressBound.
+export func compress_bound(n: u32) -> u32 => n + n / 255 + 16
+
+// Compresses src into out as one LZ4 block and gives the block, or none
+// when out is too short.
+export func compress(src: []u8, out: []mut u8) -> ?[]u8 {
+  let s = src.ptr
+  let used: u32 = 0
+
+  func put(b: u8) -> bool {
+    if let slot = &out[used] {
+      slot.* = b
+      used += 1
+      return true
+    }
+    return false
+  }
+
+  // A count of 15 or more goes on in bytes of 255 and one below.
+  func put_more(n: u32) -> bool {
+    while n >= 255 {
+      return false when !put(255)
+      n -= 255
+    }
+    return put(n as u8)
+  }
+
+  // Writes a sequence: the literals, then (when length is not 0) a match of
+  // length bytes from distance back.
+  func sequence(literals: []u8, distance: u32, length: u32) -> bool {
+    let lit = literals.len
+    let ml = if length > 0 { length - min_match } else { 0 }
+    return false when !put(((min(lit, 15) << 4) | min(ml, 15)) as u8)
+    return false when lit >= 15 && !put_more(lit - 15)
+    let room = if let r = out[used..used + lit] { r } else { return false }
+    room[..] = literals
+    used += lit
+    return true when length == 0
+    return false when !put(distance as u8) || !put((distance >> 8) as u8)
+    return ml < 15 || put_more(ml - 15)
+  }
+
+  table[..] = 0
+  let anchor: u32 = 0
+  let pos: u32 = 0
+  // No match starts in the last 12 bytes: a block shorter than 13 is all
+  // literals.
+  let last_start = if src.len > match_limit { src.len - match_limit } else { 0 }
+  while pos < last_start {
+    let h = hash4(s + pos)
+    let link = table[h]
+    table[h] = pos + 1
+    if link == 0 || pos - (link - 1) > 65535 || read32(s + (link - 1)) != read32(s + pos) {
+      pos += 1
+      continue
+    }
+    // Extend the match, keeping the last 5 bytes for literals.
+    let cand = link - 1
+    let length: u32 = min_match
+    while pos + length < src.len - last_literals && s[cand + length] == s[pos + length] {
+      length += 1
+    }
+    let literals = src[anchor..pos] ?? []
+    return none when !sequence(literals, pos - cand, length)
+    pos += length
+    anchor = pos
+  }
+  return none when !sequence(src[anchor..] ?? [], 0, 0)
+  return out[..used]
+}
+
+// Decompresses a block into out and gives the bytes, or none when the block
+// is damaged or out is too short.
+export func decompress(src: []u8, out: []mut u8) -> ?[]u8 {
+  let (at, used):(u32, u32) = (0, 0)
+
+  // A count that may go on in further bytes. Gives false for a count that
+  // runs off the end of the block.
+  func more(n: u32) -> (count: u32, ok: bool) {
+    count = n
+    return (count, true) when n < 15
+    loop {
+      let b = if let b = src[at] { b } else { return (0, false) }
+      at += 1
+      count += b
+      return (count, true) when b != 255
+    }
+  }
+
+  while let token = src[at] {
+    at += 1
+    let (lit, ok) = more(token >> 4)
+    return none when !ok
+    let literals = if let l = src[at..at + lit] { l } else { return none }
+    let room = if let r = out[used..used + lit] { r } else { return none }
+    room[..] = literals
+    at += lit
+    used += lit
+    break when at >= src.len     // the last sequence has no match
+
+    return none when at + 1 >= src.len
+    let distance = src[at]:u32 | (src[at + 1]:u32 << 8)
+    at += 2
+    let (extra, fine) = more(token & 15)
+    return none when !fine || distance == 0 || distance > used
+    let length = extra + min_match
+    return none when used + length > out.len
+    let o = out.ptr
+    for k in length {
+      o[used + k] = o[used + k - distance]
+    }
+    used += length
+  }
+  return out[..used]
+}
+
+test "lz4 blocks" {
+  data packed = mut [0:u8; 8192]
+  data unpacked = mut [0:u8; 8192]
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, x in a {
+      return false when x != (b[i] ?? ~x)
+    }
+    return true
+  }
+
+  func size(src: []u8) -> u32 {
+    let p = compress(src, packed) ?? []
+    assert p.len > 0 && p.len <= compress_bound(src.len)
+    assert same(decompress(p, unpacked) ?? [], src)
+    return p.len
+  }
+
+  test "a short block is all literals" {
+    assert same(compress("hello", packed) ?? [], x"5068656c6c6f")
+    assert same(compress("", packed) ?? [], x"00")
+    assert size("abcabcabcab") == 12
+  }
+
+  test "a block written by hand" {
+    // One 'a', a match 1 back of 15 + 5 + 4 bytes, then five literals.
+    let block = x"1f61010005506161616161"
+    let text = decompress(block, unpacked) ?? []
+    assert text.len == 30
+    for c in text {
+      assert c == 'a'
+    }
+  }
+
+  test "a run is one long match" {
+    data run = mut [0:u8; 1000]
+    run[..] = '#'
+    let p = compress(run, packed) ?? []
+    // One literal and a match 1 back of 994, whose length less 4 is
+    // 15 + 255 + 255 + 255 + 210: four extra bytes. Then the last five
+    // literals, in a sequence of their own.
+    assert size(run) == 1 + 1 + 2 + 4 + 1 + 5
+    assert (p[0] ?? 0) == 0x1f
+  }
+
+  test "literal runs of 15 and more take extra bytes" {
+    data noise = mut [0:u8; 300]
+    let x: u32 = 7
+    for i in noise.len {
+      x = x * 1103515245 + 12345
+      noise[i] = (x >> 24) as u8
+    }
+    assert size(noise) == 1 + 2 + 300         // a token, 15 + 255 + 30
+    assert size(noise[..15]) == 1 + 1 + 15
+    assert size(noise[..14]) == 1 + 14
+  }
+
+  test "repeats far apart are found" {
+    data text = mut [0:u8; 2000]
+    let x: u32 = 99
+    for i in text.len {
+      x = x * 1103515245 + 12345
+      text[i] = (x >> 24) as u8
+    }
+    let plain = size(text)
+    text[1500..1600] = text[100..200]        // 1400 back: two offset bytes
+    assert size(text) < plain - 90
+  }
+
+  test "damaged blocks are refused" {
+    assert decompress(x"", unpacked) != none             // empty: nothing
+    assert decompress(x"50616263", unpacked) == none     // 5 literals, 3 there
+    assert decompress(x"116162", unpacked) == none       // an offset cut short
+    assert decompress(x"11610000", unpacked) == none     // offset 0
+    assert decompress(x"11610200", unpacked) == none     // before the start
+    assert decompress(x"f0ff", unpacked) == none         // a count off the end
+    assert decompress(x"1f61010005506161616161", unpacked[..29]) == none
+    assert compress("hello", packed[..5]) == none
+  }
+}

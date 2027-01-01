@@ -1,0 +1,155 @@
+// A gap buffer: the text an editor holds, in one array with a hole at the
+// cursor. Typing fills the hole from its front and deleting widens it, both
+// without moving any other byte; only moving the cursor moves text, from one
+// side of the gap to the other, with one copy of exactly the bytes passed.
+//
+//   [ text before | ....gap.... | text after ]
+//   0          gap_start    gap_end       cap
+
+def cap = 64
+
+type Buffer = (text: [64]u8, gap_start: u32, gap_end: u32)
+
+data buffer_mem = mut [0:u8; sizeof(Buffer)]
+global buf: *mut Buffer = buffer_mem as *mut Buffer
+
+func clear(b: *mut Buffer) {
+  b.gap_start = 0
+  b.gap_end = cap
+}
+
+func length(b: *Buffer) -> u32 => cap - (b.gap_end - b.gap_start)
+
+func cursor(b: *Buffer) -> u32 => b.gap_start
+
+// Inserts s at the cursor, which ends after it. false, inserting nothing,
+// when s doesn't fit in the gap.
+func insert(b: *mut Buffer, s: []u8) -> bool {
+  return false when s.len > b.gap_end - b.gap_start
+  b.text[b.gap_start..b.gap_start + s.len] = s
+  b.gap_start += s.len
+  return true
+}
+
+// Deletes up to n bytes before the cursor, as backspace does. How many.
+func backspace(b: *mut Buffer, n: u32) -> u32 {
+  let k = min(n, b.gap_start)
+  b.gap_start -= k
+  return k
+}
+
+// Deletes up to n bytes after the cursor, as delete does. How many.
+func delete(b: *mut Buffer, n: u32) -> u32 {
+  let k = min(n, cap - b.gap_end)
+  b.gap_end += k
+  return k
+}
+
+// Moves the cursor to a position in the text, clamped to its length. The
+// bytes between the old and the new place cross the gap: one copy, which
+// may overlap itself when the gap is narrower than the move.
+func move_to(b: *mut Buffer, pos: u32) {
+  let target = min(pos, length(b))
+  let gap = b.gap_end - b.gap_start
+  if target < b.gap_start {
+    // The bytes from target up to the gap move to the end of the gap
+    let n = b.gap_start - target
+    b.text[b.gap_end - n..b.gap_end] = b.text[target..b.gap_start]
+  } elif target > b.gap_start {
+    // The bytes just after the gap move to its start
+    let n = target - b.gap_start
+    b.text[b.gap_start..target] = b.text[b.gap_end..b.gap_end + n]
+  }
+  b.gap_start = target
+  b.gap_end = target + gap
+}
+
+// The text without the gap, copied into out. How many bytes, or none when
+// out is too small.
+func copy_out(b: *Buffer, out: []mut u8) -> ?[]u8 {
+  let n = length(b)
+  return none when out.len < n
+  let before = b.gap_start
+  out[..before] = b.text[..before]
+  out[before..n] = b.text[b.gap_end..]
+  return out[..n]
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+data scratch = mut [0:u8; 64]
+
+// Whether the buffer holds exactly this text.
+func holds(text: []u8) -> bool {
+  if let got = copy_out(buf, scratch) { return same(got, text) }
+  return false
+}
+
+test "typing fills the gap" {
+  buf.clear()
+  assert buf.insert("hello")
+  assert buf.insert(" world")
+  assert buf.length() == 11 && buf.cursor() == 11
+  assert holds("hello world")
+}
+
+test "moving the cursor back and typing inserts in the middle" {
+  buf.clear()
+  buf.insert("hello world")
+  buf.move_to(5)
+  buf.insert(",")
+  assert holds("hello, world")
+  buf.move_to(0)
+  buf.insert(">> ")
+  assert holds(">> hello, world")
+  buf.move_to(999)                          // clamped to the end
+  assert buf.cursor() == buf.length()
+  buf.insert("!")
+  assert holds(">> hello, world!")
+}
+
+test "backspace and delete remove on either side of the cursor" {
+  buf.clear()
+  buf.insert("abcdef")
+  buf.move_to(3)
+  assert buf.backspace(1) == 1              // the c
+  assert buf.delete(2) == 2                 // d and e
+  assert holds("abf")
+  assert buf.backspace(10) == 2
+  assert buf.delete(10) == 1
+  assert holds("") && buf.length() == 0
+}
+
+test "a move longer than the gap overlaps itself and still arrives whole" {
+  buf.clear()
+  data letters = mut [0:u8; 62]
+  for i, &c in letters { c.* = 'a' + (i % 26) as u8 }
+  assert buf.insert(letters)                // a gap of 2 is left
+  buf.move_to(1)                            // 61 bytes cross a gap of 2
+  assert buf.insert("+")
+  buf.move_to(60)
+  assert buf.insert("-")
+  assert buf.length() == 64
+  data out = mut [0:u8; 64]
+  let got = copy_out(buf, out)
+  assert got != none
+  assert (got[0] ?? 0) == 'a' && (got[1] ?? 0) == '+' && (got[2] ?? 0) == 'b'
+  assert (got[60] ?? 0) == '-' && (got[61] ?? 0) == letters[59]
+  assert (got[63] ?? 0) == letters[61]
+}
+
+test "a full buffer refuses more, and a small out is refused" {
+  buf.clear()
+  data block = mut [0:u8; 64]
+  assert buf.insert(block)
+  assert !buf.insert("x")
+  assert buf.insert("")
+  data small = mut [0:u8; 8]
+  assert copy_out(buf, small) == none
+}

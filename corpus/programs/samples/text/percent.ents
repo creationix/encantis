@@ -1,0 +1,184 @@
+// Percent-encoding, as URLs use it (RFC 3986), and reading a query string.
+//
+// encode leaves the unreserved bytes, letters, digits and - . _ ~, as they
+// are and writes every other byte as % and two upper-case hex digits; with
+// form set, a space is + instead, as HTML forms send it. decode undoes
+// either, and refuses a % that two hex digits don't follow rather than guess.
+
+def failed = 0xFFFFFFFF:u32
+
+data hex_upper = "0123456789ABCDEF"
+
+export func is_unreserved(c: u8) -> bool =>
+  c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' ||
+  c == '-' || c == '.' || c == '_' || c == '~'
+
+// The length s takes encoded, to size the output before writing it.
+export func encoded_len(s: []u8, form: bool) -> (n: u32) {
+  n = 0
+  for c in s {
+    n += if is_unreserved(c) || form && c == ' ' { 1 } else { 3 }
+  }
+}
+
+// s encoded into out: the bytes written, or `failed`, with nothing written,
+// when out is too short.
+export func encode(s: []u8, out: []mut u8, form: bool) -> u32 {
+  let n = encoded_len(s, form)
+  return failed when n > out.len
+  // n bytes fit, and the loop writes exactly n, so they go through the
+  // pointer unchecked
+  let p = out.ptr
+  let at: u32 = 0
+  for c in s {
+    if is_unreserved(c) {
+      p[at] = c
+      at += 1
+    } elif form && c == ' ' {
+      p[at] = '+'
+      at += 1
+    } else {
+      p[at] = '%'
+      p[at + 1] = hex_upper[c >> 4]
+      p[at + 2] = hex_upper[c & 15]
+      at += 3
+    }
+  }
+  return n
+}
+
+// The value of a hex digit, or 16 for none
+func nibble(c: u8) -> u32 =>
+  if c >= '0' && c <= '9' { c - '0' }
+  elif c >= 'a' && c <= 'f' { 10 + (c - 'a') }
+  elif c >= 'A' && c <= 'F' { 10 + (c - 'A') }
+  else { 16 }
+
+// s decoded into out: the bytes written, or `failed` for a bad % sequence or
+// an out too short. Decoding never makes text longer, so an out as long as s
+// is always enough. With form set, + is a space.
+export func decode(s: []u8, out: []mut u8, form: bool) -> (n: u32) {
+  n = 0
+  let i: u32 = 0
+  while let c = s[i] {
+    let b = c
+    if c == '%' {
+      let hi = nibble(s[i + 1] ?? 0)
+      let lo = nibble(s[i + 2] ?? 0)
+      return failed when hi > 15 || lo > 15
+      b = (hi << 4 | lo) as u8
+      i += 3
+    } else {
+      if form && c == '+' { b = ' ' }
+      i += 1
+    }
+    let p = if let p = &out[n] { p } else { return failed }
+    p.* = b
+    n += 1
+  }
+}
+
+// The raw value of key in a query string such as "a=1&b=two&flag", before
+// decoding: the first one's, or none when key isn't there. A key with no =
+// has the empty value.
+export func query_get(query: []u8, key: []u8) -> ?[]u8 {
+  // a leading ? is part of the URL, not of the first key
+  if (query[0] ?? 0) == '?' { query = query[1..] ?? "" }
+  let rest: ?[]u8 = query
+  while let part = rest {
+    // the pair up to the next &, and what follows it
+    let pair = part
+    rest = none
+    for i, c in part {
+      if c == '&' {
+        pair = part[..i]
+        rest = part[i + 1..]
+        break
+      }
+    }
+    let name = pair
+    let value: []u8 = ""
+    for i, c in pair {
+      if c == '=' {
+        name = pair[..i]
+        value = pair[i + 1..] ?? ""
+        break
+      }
+    }
+    return value when same(name, key)
+  }
+  return none
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  let other = b[..a.len]
+  for i, c in a {
+    return false when c != other[i]
+  }
+  return true
+}
+
+test "percent-encoding" {
+  data buf = mut [0:u8; 64]
+
+  func encoded(s: []u8, form: bool) -> []u8 => buf[..encode(s, buf, form)] ?? "(failed)"
+  func decoded(s: []u8, form: bool) -> []u8 => buf[..decode(s, buf, form)] ?? "(failed)"
+
+  test "encoding" {
+    assert same(encoded("abc-123_.~", false), "abc-123_.~")
+    assert same(encoded("a b&c=d", false), "a%20b%26c%3Dd")
+    assert same(encoded("a b", true), "a+b")
+    assert same(encoded("100%", false), "100%25")
+    assert same(encoded("é", false), "%C3%A9")
+    assert same(encoded("/path?", false), "%2Fpath%3F")
+    assert same(encoded("", false), "")
+    assert encoded_len("a b", false) == 5 && encoded_len("a b", true) == 3
+  }
+
+  test "decoding" {
+    assert same(decoded("a%20b%26c", false), "a b&c")
+    assert same(decoded("a+b", false), "a+b")
+    assert same(decoded("a+b", true), "a b")
+    assert same(decoded("%c3%a9", false), "é")
+    assert same(decoded("%2B", true), "+")       // an encoded + stays one
+    assert same(decoded("", false), "")
+  }
+
+  test "a % without two hex digits" {
+    assert decode("100%", buf, false) == failed
+    assert decode("%2", buf, false) == failed
+    assert decode("%zz", buf, false) == failed
+    assert decode("%%41", buf, false) == failed
+  }
+
+  test "into too little room" {
+    assert encode("a b", buf[..4], false) == failed
+    assert encode("a b", buf[..5], false) == 5
+    assert decode("abc", buf[..2], false) == failed
+  }
+
+  test "every byte comes back" {
+    data all = mut [0:u8; 256]
+    data wide = mut [0:u8; 768]
+    data back = mut [0:u8; 256]
+    for i in 256 { all[i] = i as u8 }
+    let n = encode(all, wide, true)
+    assert n != failed
+    assert decode(wide[..n] ?? "", back, true) == 256
+    assert same(back, all)
+  }
+}
+
+test "query strings" {
+  let q = "?name=Ada%20Lovelace&lang=en&debug&empty=&lang=fr"
+  assert same(query_get(q, "name") ?? "?", "Ada%20Lovelace")
+  assert same(query_get(q, "lang") ?? "?", "en")          // the first
+  assert same(query_get(q, "debug") ?? "?", "")
+  assert same(query_get(q, "empty") ?? "?", "")
+  assert query_get(q, "missing") == none
+  assert query_get(q, "nam") == none
+  assert query_get("", "a") == none
+  assert same(query_get("a=1", "a") ?? "?", "1")
+  assert same(query_get("x=a=b", "x") ?? "?", "a=b")     // only the first = splits
+}

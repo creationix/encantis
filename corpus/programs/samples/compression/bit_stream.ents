@@ -1,0 +1,143 @@
+// Bit streams, most significant bit first: the plumbing under every
+// variable-length code (Huffman, Elias, Rice). A writer gathers bits in a
+// 64-bit accumulator and spills whole bytes into its output; a reader
+// refills an accumulator a byte at a time and hands out bits from the top.
+//
+// Both live in memory and are used through a pointer, since every call
+// changes them. Writing past the end of the output sets `overflow` and drops
+// the bytes, so a caller checks once at the end instead of after each code.
+
+export type BitWriter = (out: []mut u8, len: u32, acc: u64, count: u32, overflow: bool)
+export type BitReader = (src: []u8, pos: u32, acc: u64, count: u32)
+
+export func writer(w: *mut BitWriter, out: []mut u8) {
+  w.* = BitWriter(out, 0, 0, 0, false)
+}
+
+// Appends the low n bits of value, n at most 32, the highest first.
+export func put_bits(w: *mut BitWriter, value: u32, n: u32#33) {
+  let bits = value as u64 & ((1:u64 << n) - 1)
+  w.acc = (w.acc << n) | bits
+  w.count += n
+  while w.count >= 8 {
+    w.count -= 8
+    let byte = (w.acc >> w.count) to u8
+    if let slot = &w.out[w.len] {
+      slot.* = byte
+    } else {
+      w.overflow = true
+    }
+    w.len += 1
+  }
+}
+
+export func put_bit(w: *mut BitWriter, bit: bool) {
+  w.put_bits(if bit { 1 } else { 0 }, 1)
+}
+
+// Pads the last byte with zero bits and gives the bytes written, or none
+// when they did not fit.
+export func finish(w: *mut BitWriter) -> ?[]u8 {
+  let pad = 8 - w.count
+  if pad < 8 {
+    w.put_bits(0, pad)
+  }
+  return none when w.overflow
+  return w.out[..w.len]
+}
+
+export func reader(r: *mut BitReader, src: []u8) {
+  r.* = BitReader(src, 0, 0, 0)
+}
+
+// Keeps at least 32 bits in the accumulator, reading zeros past the end of
+// the input so that a decoder can peek ahead without a test of its own.
+func refill(r: *mut BitReader) {
+  while r.count <= 56 {
+    r.acc |= (r.src[r.pos] ?? 0) as u64 << (56 - r.count)
+    r.pos += 1
+    r.count += 8
+  }
+}
+
+// The next n bits, n at most 32, without taking them.
+export func peek_bits(r: *mut BitReader, n: u32#33) -> u32 {
+  return 0 when n == 0
+  r.refill()
+  return (r.acc >> (64 - n)) to u32
+}
+
+// Takes the next n bits, n at most 32.
+export func get_bits(r: *mut BitReader, n: u32#33) -> u32 {
+  let value = r.peek_bits(n)
+  r.skip_bits(n)
+  return value
+}
+
+export func get_bit(r: *mut BitReader) -> bool => r.get_bits(1) == 1
+
+export func skip_bits(r: *mut BitReader, n: u32#33) {
+  r.refill()
+  r.acc <<= n
+  r.count -= n
+}
+
+// How many bits have been taken, counting none of those read ahead.
+export func bits_read(r: *BitReader) -> u32 => r.pos * 8 - r.count
+
+// Whether every bit of the input has been taken, padding aside.
+export func exhausted(r: *BitReader) -> bool => r.bits_read() + 8 > r.src.len * 8
+
+test "bit streams" {
+  data out = mut [0:u8; 32]
+  data w = mut BitWriter(out, 0, 0, 0, false)
+  data r = mut BitReader("", 0, 0, 0)
+
+  test "bits are packed highest first" {
+    w.writer(out)
+    w.put_bits(0b101, 3)
+    w.put_bits(0b11110, 5)
+    w.put_bit(true)
+    let bytes = w.finish() ?? ""
+    assert bytes.len == 2
+    assert bytes[0] == 0b10111110
+    assert bytes[1] == 0b10000000
+  }
+
+  test "what is written reads back" {
+    w.writer(out)
+    for i in 20 {
+      w.put_bits(i * 37, i % 13 + 1)
+    }
+    w.put_bits(0xdeadbeef, 32)
+    w.put_bits(7, 0)
+    let bytes = w.finish() ?? ""
+    r.reader(bytes)
+    for i in 20 {
+      assert r.get_bits(i % 13 + 1) == (i * 37) & ((1:u32 << (i % 13 + 1)) - 1)
+    }
+    assert r.peek_bits(16) == 0xdead
+    assert r.get_bits(32) == 0xdeadbeef
+    assert r.get_bits(0) == 0
+  }
+
+  test "a full output reports overflow" {
+    w.writer(out[..2])
+    w.put_bits(0xffff, 16)
+    assert (w.finish() ?? "").len == 2
+    w.writer(out[..2])
+    w.put_bits(0xffff, 16)
+    w.put_bit(true)
+    assert w.finish() == none
+  }
+
+  test "a reader counts what it took, and reads zeros past the end" {
+    r.reader(x"ff01")
+    assert r.get_bits(4) == 0xf
+    assert r.bits_read() == 4
+    assert !r.exhausted()
+    assert r.get_bits(12) == 0xf01
+    assert r.exhausted()
+    assert r.get_bits(32) == 0
+  }
+}

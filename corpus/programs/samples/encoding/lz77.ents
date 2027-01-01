@@ -1,0 +1,269 @@
+// LZ77 compression in the LZSS format of Okumura's classic LZSS.C: each
+// group of eight tokens starts with a flag byte, a bit per token, low bit
+// first. A clear bit is a literal byte. A set bit is a match of two bytes,
+// a distance back into the last 4096 bytes and a length of 3 to 18:
+//
+//   byte 0   the low 8 bits of distance - 1
+//   byte 1   the high 4 bits of distance - 1, then length - 3
+//
+// The compressor finds matches with hash chains, as zlib does: head holds
+// the latest position of each hash of three bytes, and prev links each
+// position to the one before it with the same hash. Following the chain
+// visits candidates newest first, so the nearest of equal matches wins.
+
+export memory
+
+def window = 4096
+def min_match = 3
+def max_match = 18
+// How many candidates to try at each position: more finds longer matches
+// on repetitive input, at a cost on input that has few
+def max_chain = 64
+
+// For each hash, the latest position with it, plus one: 0 is none
+data head = mut [0:u32; 4096]
+// For each position modulo the window, the previous position with its hash,
+// plus one
+data prev = mut [0:u32; window]
+
+enum Token {
+  Literal(byte: u8)
+  Match(distance: u32, length: u32)
+}
+
+// The bytes a run of n can take at worst: all literals, and a flag byte for
+// each 8.
+export func max_packed_len(n: u32) -> u32 => n + (n + 7) / 8
+
+// A hash of the three bytes at s: Knuth's multiplicative hash, keeping the
+// top 12 bits. The shift makes it a u32#4096, so it indexes head unchecked.
+func hash3(s: [*]u8) -> u32#4096 => ((s[0]:u32 << 16 | s[1]:u32 << 8 | s[2]) * 2654435761) >> 20
+
+// The longest match for the bytes at i, or the literal there. The caller
+// keeps i below input.len.
+func longest(input: []u8, i: u32) -> Token {
+  let src = input.ptr
+  let left = input.len - i
+  return Literal(src[i]) when left < min_match
+  let limit = min(left, max_match)
+  let best_len: u32 = 0
+  let best_distance: u32 = 0
+  let candidate = head[hash3(src + i)]
+  let tries = max_chain
+  while candidate != 0 && tries > 0 {
+    let j = candidate - 1
+    // An older position, and every one after it on the chain, is out of
+    // reach; its prev slot may also be reused by now
+    break when i - j > window
+    let n: u32 = 0
+    while n < limit && src[j + n] == src[i + n] {
+      n += 1
+    }
+    if n > best_len {
+      best_len = n
+      best_distance = i - j
+      break when n == limit
+    }
+    candidate = prev[j % window]
+    tries -= 1
+  }
+  return if best_len >= min_match { Match(best_distance, best_len) } else { Literal(src[i]) }
+}
+
+// Puts position i on its hash's chain, when three bytes start there
+func insert(input: []u8, i: u32) {
+  return when input.len - i < min_match
+  let h = hash3(input.ptr + i)
+  prev[i % window] = head[h]
+  head[h] = i + 1
+}
+
+// Compresses input into out and gives the packed bytes, or none when out is
+// too short. max_packed_len(input.len) is always enough.
+export func compress(input: []u8, out: []mut u8) -> ?[]u8 {
+  head[..] = 0
+  let at: u32 = 0         // the next byte of out
+  let flags_at: u32 = 0   // the flag byte of the current group
+  let flag_bit: u32 = 8   // the bit of the next token; 8 when a new group starts
+
+  // Appends one byte to out; false when it is full
+  func emit(b: u8) -> bool {
+    if let p = &out[at] {
+      p.* = b
+      at += 1
+      return true
+    }
+    return false
+  }
+
+  func put(t: Token) -> bool {
+    if flag_bit == 8 {
+      flags_at = at
+      return false when !emit(0)
+      flag_bit = 0
+    }
+    if let Match(distance:, length:) = t {
+      if let flags = &out[flags_at] {
+        flags.* |= 1:u8 << flag_bit
+      }
+      let d = distance - 1
+      return false when !emit(d as u8)
+      return false when !emit(((d >> 8) << 4 | (length - min_match)) as u8)
+    } elif let Literal(byte) = t {
+      return false when !emit(byte)
+    }
+    flag_bit += 1
+    return true
+  }
+
+  let i: u32 = 0
+  while i < input.len {
+    let t = longest(input, i)
+    return none when !put(t)
+    let n = if let Match(length:) = t { length } else { 1 }
+    for k in n {
+      insert(input, i + k)
+    }
+    i += n
+  }
+  return out[..at]
+}
+
+enum Expanded {
+  Ok(len: u32)
+  // A match's bytes are missing at the end of the input
+  Truncated
+  // A match reaches back before the start of the output
+  BadDistance(at: u32)
+  NoRoom
+}
+
+export func decompress(packed: []u8, out: []mut u8) -> Expanded {
+  let src = packed.ptr
+  let dst = out.ptr
+  let i: u32 = 0
+  let at: u32 = 0
+  while i < packed.len {
+    let flags = src[i]
+    i += 1
+    // The last group may hold fewer than eight tokens: the input ends
+    for bit in 8 {
+      break when i == packed.len
+      if (flags >> bit) & 1 == 0 {
+        return NoRoom when at == out.len
+        dst[at] = src[i]
+        i += 1
+        at += 1
+      } else {
+        return Truncated when packed.len - i < 2
+        let lo = src[i]
+        let hi = src[i + 1]
+        let distance = (lo | (hi >> 4) as u32 << 8) + 1
+        let length: u32 = (hi & 15) + min_match
+        return BadDistance(i) when distance > at
+        return NoRoom when length > out.len - at
+        // Byte by byte, front to back: a match may overlap the bytes it
+        // writes, which is how a run of one byte is a single match
+        for k in length {
+          dst[at + k] = dst[at + k - distance]
+        }
+        i += 2
+        at += length
+      }
+    }
+  }
+  return Ok(at)
+}
+
+test "lz77" {
+  data packed = mut [0:u8; 12000]
+  data plain = mut [0:u8; 10000]
+  data input = mut [0:u8; 10000]
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  // The packed length, where s compresses and decompresses back to itself,
+  // or 0xffffffff
+  func round_trip(s: []u8) -> u32 {
+    if let p = compress(s, packed) {
+      return 0xffffffff when p.len > max_packed_len(s.len)
+      if let Ok(len) = decompress(p, plain) {
+        return p.len when same(plain[..len] ?? "", s)
+      }
+    }
+    return 0xffffffff
+  }
+
+  // Fills input with n bytes from a linear congruential generator, drawn
+  // from an alphabet of `letters`, so the text repeats as much as wanted
+  func fill(n: u32, letters: u32) -> []u8 {
+    let x: u32 = 12345
+    for i in n {
+      x = x * 1103515245 + 12345
+      if let p = &input[i] {
+        p.* = ('a' + (x >> 16) % letters) as u8
+      }
+    }
+    return input[..n] ?? ""
+  }
+
+  test "a repeat is one overlapping match" {
+    assert same(compress("abcabcabc", packed) ?? "", x"08 61 62 63 02 03")
+    assert if let Ok(len) = decompress(x"08 61 62 63 02 03", plain) { same(plain[..len] ?? "", "abcabcabc") } else { false }
+  }
+
+  test "a run of one byte" {
+    data run = mut [0:u8; 19]
+    run[..] = 'z'
+    // z, then a match one back of 18
+    assert same(compress(run, packed) ?? "", x"02 7a 00 0f")
+  }
+
+  test "small inputs round-trip" {
+    assert round_trip("") == 0
+    assert round_trip("a") == 2
+    assert round_trip("ab") == 3
+    assert round_trip("aaa") == 4
+    assert round_trip("abcdefgh") == 9
+    assert round_trip("abcdefghi") == 11    // a second flag byte
+  }
+
+  test "text compresses" {
+    let text = "It was the best of times, it was the worst of times, it was the age of wisdom, it was the age of foolishness"
+    let n = round_trip(text)
+    assert n < text.len * 3 / 4
+  }
+
+  test "input longer than the window round-trips" {
+    let s = fill(10000, 4)
+    let n = round_trip(s)
+    assert n != 0xffffffff
+    assert n < s.len
+  }
+
+  test "input with few matches round-trips and grows little" {
+    let s = fill(10000, 26)
+    let n = round_trip(s)
+    assert n != 0xffffffff
+    assert n <= max_packed_len(s.len)
+  }
+
+  test "bad input is refused" {
+    assert if let BadDistance(at) = decompress(x"01 00 00", plain) { at == 1 } else { false }
+    assert if let BadDistance(_) = decompress(x"06 61 01 00", plain) { true } else { false }
+    assert if let Truncated = decompress(x"02 61 00", plain) { true } else { false }
+    assert if let NoRoom = decompress(x"02 61 00 0f", plain[..10]) { true } else { false }
+    assert if let NoRoom = decompress(x"00 61 62", plain[..1]) { true } else { false }
+  }
+
+  test "too short an output is none" {
+    assert compress("abcabcabc", packed[..5]) == none
+    assert compress("abcabcabc", packed[..6]) != none
+  }
+}

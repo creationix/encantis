@@ -1,0 +1,222 @@
+// Classify a 9 by 9 Sudoku and keep its first solution. A digit occupies
+// the same bit in three masks, one per row, column and box. Bit zero is
+// unused so ctz of a single candidate gives the digit itself.
+export type Grid = [81]u8
+type Index = u32#81
+type Unit = u32#9
+type Cell = (at: Index, row: Unit, col: Unit, box: Unit)
+type Board = (cells: Grid, rows: [9]u32, cols: [9]u32, boxes: [9]u32)
+
+def digits = 0x3fe
+
+func cell(at: Index) -> Cell {
+  let row = at / 9
+  let col = at % 9
+  return Cell(at, row, col, row / 3 * 3 + col / 3)
+}
+
+func choices(b: *Board, c: Cell) -> u32 =>
+  digits & ~(b.rows[c.row] | b.cols[c.col] | b.boxes[c.box])
+
+// The caller has already checked that the digit is available. No other
+// cell in any of these units can therefore own its bit during undo.
+func put(b: *mut Board, c: Cell, bit: u32) {
+  b.cells[c.at] = ctz(bit)
+  b.rows[c.row] |= bit
+  b.cols[c.col] |= bit
+  b.boxes[c.box] |= bit
+}
+
+func undo(b: *mut Board, c: Cell, bit: u32) {
+  b.cells[c.at] = 0
+  b.rows[c.row] ^= bit
+  b.cols[c.col] ^= bit
+  b.boxes[c.box] ^= bit
+}
+
+enum Step {
+  Done
+  Blocked
+  Try(cell: Cell, candidates: u32)
+}
+
+// Branch on the most constrained empty square. Ties go to the first
+// square in reading order, making the first solution reproducible.
+func choose(b: *Board) -> (step: Step) {
+  step = Done
+  let fewest: u8 = 10
+  for i, digit in b.cells {
+    continue when digit != 0
+    let c = cell(i)
+    let bits = b.choices(c)
+    return Blocked when bits == 0
+    let count = popcnt(bits)
+    if count < fewest {
+      step = Try(c, bits)
+      fewest = count
+    }
+  }
+}
+
+// Count only to two. Keep one copy of the first solution, and unwind
+// all tentative moves on both ordinary backtracking and early exit.
+func search(b: *mut Board, first: *mut Grid, found: u32) -> u32 {
+  let step = b.choose()
+  if let Done = step {
+    if found == 0 { first.* = b.cells }
+    return found + 1
+  } elif let Blocked = step {
+    return found
+  } elif let Try(c, bits) = step {
+    while bits != 0 {
+      let bit = bits & -bits
+      bits ^= bit
+      b.put(c, bit)
+      defer b.undo(c, bit)
+      found = b.search(first, found)
+      return found when found == 2
+    }
+    return found
+  }
+}
+
+export enum Verdict {
+  Invalid(at: Index, digit: u8)
+  Impossible
+  Unique
+  Multiple
+}
+
+// The scratch board belongs to this module. Each call rebuilds it from
+// the clues before writing any answer, so puzzle and answer may coincide.
+data work: *mut Board = mut ([0; 81], [0; 9], [0; 9], [0; 9])
+
+export func solve(puzzle: *Grid, answer: *mut Grid) -> Verdict {
+  work.cells[..] = 0
+  work.rows[..] = 0
+  work.cols[..] = 0
+  work.boxes[..] = 0
+  for i, digit in puzzle {
+    continue when digit == 0
+    let c = cell(i)
+    return Invalid(i, digit) when digit > 9
+    let bit = 1:u32 << digit
+    return Invalid(i, digit) when work.choices(c) & bit == 0
+    work.put(c, bit)
+  }
+  let n = work.search(answer, 0)
+  return if n == 0 { Impossible } elif n == 1 { Unique } else { Multiple }
+}
+
+// Accept digits and dots, ignoring line breaks and spaces. Parse into
+// scratch first so a malformed record leaves the destination intact.
+export func parse(text: []u8, puzzle: *mut Grid) -> bool {
+  let n: u32 = 0
+  for ch in text {
+    continue when ch == ' ' || ch == '\r' || ch == '\n'
+    return false when n >= 81
+    if ch == '.' {
+      work.cells[n] = 0
+    } elif ch >= '0' && ch <= '9' {
+      work.cells[n] = ch - '0'
+    } else {
+      return false
+    }
+    n += 1
+  }
+  return false when n != 81
+  puzzle.* = work.cells
+  return true
+}
+
+test "puzzles" {
+  data puzzle = mut [0:u8; 81]
+  data answer = mut [0:u8; 81]
+  data clues = "53..7....\n6..195...\n.98....6.\n8...6...3\n4..8.3..1\n7...2...6\n.6....28.\n...419..5\n....8..79"
+  data solved = "534678912672195348198342567859761423426853791713924856961537284287419635345286179"
+
+  // Validate independently by checking all pairs that share a unit.
+  func check(grid: *Grid) {
+    for i, x in grid {
+      assert x >= 1 && x <= 9
+      for j in i {
+        let same_row = i / 9 == j / 9
+        let same_col = i % 9 == j % 9
+        let same_box = i / 27 == j / 27 && (i % 9) / 3 == (j % 9) / 3
+        if same_row || same_col || same_box { assert x != grid[j] }
+      }
+    }
+  }
+
+  func invalid(v: Verdict, i: Index, x: u8) -> bool {
+    if let Invalid(at, digit) = v { return at == i && digit == x }
+    return false
+  }
+
+  test "a unique answer and an in-place second solve" {
+    assert parse(clues, puzzle)
+    if let Unique = solve(puzzle, answer) {} else { assert false }
+    check(answer)
+    for i, ch in solved {
+      assert answer[i] == ch - '0'
+      assert puzzle[i] == 0 || puzzle[i] == answer[i]
+      assert work.cells[i] == puzzle[i]
+    }
+    if let Unique = solve(answer, answer) {} else { assert false }
+    check(answer)
+  }
+
+  test "an empty board has more than one solution and unwinds fully" {
+    puzzle[..] = 0
+    if let Multiple = solve(puzzle, answer) {} else { assert false }
+    check(answer)
+    for x in work.cells { assert x == 0 }
+    for i in 9 {
+      assert work.rows[i] == 0 && work.cols[i] == 0 && work.boxes[i] == 0
+    }
+  }
+
+  test "legal clues can still leave a square with no candidate" {
+    puzzle[..] = 0
+    for i in 8 { puzzle[i] = i + 1 }
+    puzzle[17] = 9
+    answer[..] = 99
+    if let Impossible = solve(puzzle, answer) {} else { assert false }
+    for x in answer { assert x == 99 }
+  }
+
+  test "a locally legal change can invalidate a unique puzzle" {
+    assert parse(clues, puzzle)
+    // The unique answer has a 4 here, but no neighbouring clue is a 1.
+    puzzle[2] = 1
+    answer[..] = 88
+    if let Impossible = solve(puzzle, answer) {} else { assert false }
+    for i, x in answer {
+      assert x == 88
+      assert work.cells[i] == puzzle[i]
+    }
+  }
+
+  test "report the later conflicting clue in each kind of unit" {
+    answer[..] = 77
+    for i in &[8:u8, 72, 20] {
+      puzzle[..] = 0
+      puzzle[0] = 6
+      assert i < 81
+      puzzle[i] = 6
+      assert solve(puzzle, answer).invalid(i, 6)
+    }
+    puzzle[..] = 0
+    puzzle[80] = 33
+    assert solve(puzzle, answer).invalid(80, 33)
+    for x in answer { assert x == 77 }
+  }
+
+  test "short, long and malformed records are atomic" {
+    puzzle[..] = 7
+    assert !parse("123", puzzle)
+    assert !parse(&['0'; 82], puzzle)
+    assert !parse("0 0\r\n.?", puzzle)
+    for x in puzzle { assert x == 7 }
+  }
+}

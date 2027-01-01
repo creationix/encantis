@@ -1,0 +1,96 @@
+// Barycentric coordinates in a triangle, for a rasterizer or a mesh picker:
+// the weights (u, v, w), summing to 1, with p = u a + v b + w c. Finding them
+// is a 2x2 linear system in the edges from a, solved by Cramer's rule with
+// the dot products that are already at hand. With the weights, a point is
+// inside when none is negative, and any value given at the corners (a
+// colour, a depth, a texture coordinate) is interpolated by them.
+
+type Vec2 = (x: f32, y: f32)
+type Weights = (u: f32, v: f32, w: f32)
+
+func sub(a: Vec2, b: Vec2) -> Vec2 => Vec2(a.x - b.x, a.y - b.y)
+func dot(a: Vec2, b: Vec2) -> f32 => a.x * b.x + a.y * b.y
+
+enum Located {
+  // The triangle has no area: its corners lie on a line.
+  Degenerate
+  At(weights: Weights)
+}
+
+func locate(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> Located {
+  let e0 = b.sub(a)
+  let e1 = c.sub(a)
+  let e2 = p.sub(a)
+  let (d00, d01, d11) = (e0.dot(e0), e0.dot(e1), e1.dot(e1))
+  let (d20, d21) = (e2.dot(e0), e2.dot(e1))
+  let det = d00 * d11 - d01 * d01
+  return Degenerate when det == 0.0
+  let v = (d11 * d20 - d01 * d21) / det
+  let w = (d00 * d21 - d01 * d20) / det
+  return At(Weights(1.0 - v - w, v, w))
+}
+
+func inside(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
+  if let At(k) = locate(p, a, b, c) {
+    return k.u >= 0.0 && k.v >= 0.0 && k.w >= 0.0
+  }
+  return false
+}
+
+// The value at p of what is va, vb and vc at the corners.
+func blend(k: Weights, va: f32, vb: f32, vc: f32) -> f32 => k.u * va + k.v * vb + k.w * vc
+
+func near(a: f32, b: f32) -> bool => abs(a - b) < 1.0e-6
+
+test "the corners and the centroid" {
+  let a = Vec2(0.0, 0.0)
+  let b = Vec2(3.0, 0.0)
+  let c = Vec2(0.0, 3.0)
+  if let At(k) = locate(a, a, b, c) {
+    assert k.u == 1.0 && k.v == 0.0 && k.w == 0.0
+  } else {
+    assert false
+  }
+  if let At(k) = locate(c, a, b, c) {
+    assert k.u == 0.0 && k.v == 0.0 && k.w == 1.0
+  } else {
+    assert false
+  }
+  // The centroid weighs each corner a third.
+  if let At(k) = locate(Vec2(1.0, 1.0), a, b, c) {
+    assert near(k.u * 3.0, 1.0) && near(k.v * 3.0, 1.0) && near(k.w * 3.0, 1.0)
+  } else {
+    assert false
+  }
+}
+
+test "inside, on an edge, and outside" {
+  let a = Vec2(1.0, 1.0)
+  let b = Vec2(5.0, 2.0)
+  let c = Vec2(2.0, 6.0)
+  assert inside(Vec2(2.5, 3.0), a, b, c)
+  assert inside(Vec2(3.0, 1.5), a, b, c)     // halfway along a to b
+  assert !inside(Vec2(0.0, 0.0), a, b, c)
+  assert !inside(Vec2(5.0, 6.0), a, b, c)
+  // The winding does not matter: the weights are the same either way round.
+  assert inside(Vec2(2.5, 3.0), a, c, b)
+}
+
+test "a flat triangle has no inside" {
+  let a = Vec2(0.0, 0.0)
+  assert !inside(Vec2(1.0, 1.0), a, Vec2(1.0, 1.0), Vec2(2.0, 2.0))
+  if let At(k) = locate(Vec2(1.0, 0.0), a, a, a) { assert false }
+}
+
+test "weights interpolate corner values" {
+  let a = Vec2(0.0, 0.0)
+  let b = Vec2(2.0, 0.0)
+  let c = Vec2(0.0, 2.0)
+  // A linear function is reproduced exactly: f(x, y) = 1 + 2x + 3y.
+  if let At(k) = locate(Vec2(0.5, 0.75), a, b, c) {
+    assert near(blend(k, 1.0, 5.0, 7.0), 1.0 + 1.0 + 2.25)
+    assert near(k.u + k.v + k.w, 1.0)
+  } else {
+    assert false
+  }
+}

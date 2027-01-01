@@ -1,0 +1,144 @@
+// Cholesky factorization, A = L L^T, of a symmetric positive-definite matrix:
+// the normal equations of least squares, the covariance of a Kalman filter,
+// the stiffness matrix of a spring system. It takes half the work of LU and
+// needs no pivoting, and it fails exactly when A is not positive definite,
+// which makes it the cheapest test of that too.
+//
+// The size is a comptime n, so each size is an instance with every index
+// proven. Only the lower triangle of A is read.
+
+enum Factored {
+  Ok
+  // The pivot of this row was not positive: A is not positive definite (or
+  // is too close to singular for f64 to tell).
+  NotPositive(row: u32)
+}
+
+// Writes L into l, zeros above its diagonal. a and l may be the same matrix:
+// each entry of a is read before the entry of l in its place is written.
+func factor(comptime n: u32, a: *[n][n]f64, l: *mut [n][n]f64) -> Factored {
+  for j in n {
+    // The inner loops count to n and stop at j, rather than count to j: a
+    // count of j would give k no range in the instance for n = 1.
+    let d = a[j][j]
+    for k in n {
+      break when k == j
+      d -= l[j][k] * l[j][k]
+    }
+    return NotPositive(j) when d <= 0.0
+    let ljj = d.sqrt()
+    for i in n {
+      if i < j {
+        l[i][j] = 0.0
+      } elif i == j {
+        l[j][j] = ljj
+      } else {
+        let s = a[i][j]
+        for k in n {
+          break when k == j
+          s -= l[i][k] * l[j][k]
+        }
+        l[i][j] = s / ljj
+      }
+    }
+  }
+  return Ok
+}
+
+// Solves A x = b given L: L y = b forward, then L^T x = y back. x may be b.
+func solve(comptime n: u32, l: *[n][n]f64, b: *[n]f64, x: *mut [n]f64) {
+  for i in n {
+    let s = b[i]
+    for k in n {
+      break when k == i
+      s -= l[i][k] * x[k]
+    }
+    x[i] = s / l[i][i]
+  }
+  for step in n {
+    let i = n - 1 - step
+    let s = x[i]
+    for k in n {
+      if k > i { s -= l[k][i] * x[k] }
+    }
+    x[i] = s / l[i][i]
+  }
+}
+
+// The determinant of A: det L det L^T, the square of the product of L's
+// diagonal. Always positive, as it must be for a positive-definite matrix.
+func det(comptime n: u32, l: *[n][n]f64) -> (d: f64) {
+  d = 1.0
+  for i in n { d *= l[i][i] }
+  d *= d
+}
+
+func close(a: f64, b: f64) -> bool => abs(a - b) < 1.0e-10
+
+test "the textbook example" {
+  data a: *[3][3]f64 = [[4.0, 12.0, -16.0], [12.0, 37.0, -43.0], [-16.0, -43.0, 98.0]]
+  data l = mut [[0.0:f64; 3]; 3]
+  if let NotPositive(row) = factor(a, l) { assert false }
+  data want: *[3][3]f64 = [[2.0, 0.0, 0.0], [6.0, 1.0, 0.0], [-8.0, 5.0, 3.0]]
+  for i in 3 {
+    for j in 3 { assert close(l[i][j], want[i][j]) }
+  }
+  assert close(det(l), 36.0)
+  // x = (1, -1, 2) makes b = A x.
+  data b: *[3]f64 = [-40.0, -111.0, 223.0]
+  data x = mut [0.0:f64; 3]
+  solve(l, b, x)
+  assert close(x[0], 1.0) && close(x[1], -1.0) && close(x[2], 2.0)
+}
+
+test "in place, and solving in place" {
+  data m = mut [[2.0:f64, -1.0, 0.0], [-1.0, 2.0, -1.0], [0.0, -1.0, 2.0]]
+  if let NotPositive(row) = factor(m, m) { assert false }
+  assert close(det(m), 4.0)
+  // L L^T gives the matrix back.
+  data original: *[3][3]f64 = [[2.0, -1.0, 0.0], [-1.0, 2.0, -1.0], [0.0, -1.0, 2.0]]
+  for i in 3 {
+    for j in 3 {
+      let s = 0.0
+      for k in 3 { s += m[i][k] * m[j][k] }
+      assert close(s, original[i][j])
+    }
+  }
+  data v = mut [1.0:f64, 0.0, 1.0]
+  solve(m, v, v)
+  assert close(v[0], 1.0) && close(v[1], 1.0) && close(v[2], 1.0)
+}
+
+test "matrices that are not positive definite" {
+  // Symmetric, with eigenvalues 3 and -1.
+  data indefinite: *[2][2]f64 = [[1.0, 2.0], [2.0, 1.0]]
+  data l = mut [[0.0:f64; 2]; 2]
+  if let NotPositive(row) = factor(indefinite, l) {
+    assert row == 1
+  } else {
+    assert false
+  }
+  data negative: *[2][2]f64 = [[-1.0, 0.0], [0.0, 1.0]]
+  if let NotPositive(row) = factor(negative, l) {
+    assert row == 0
+  } else {
+    assert false
+  }
+  // Positive semidefinite is not enough: the second pivot is exactly 0.
+  data flat: *[2][2]f64 = [[1.0, 1.0], [1.0, 1.0]]
+  if let NotPositive(row) = factor(flat, l) {
+    assert row == 1
+  } else {
+    assert false
+  }
+}
+
+test "one by one" {
+  data a: *[1][1]f64 = [[9.0]]
+  data l = mut [[0.0:f64]]
+  if let NotPositive(row) = factor(a, l) { assert false }
+  assert l[0][0] == 3.0
+  data x = mut [0.0:f64]
+  solve(l, &[18.0], x)
+  assert x[0] == 2.0
+}

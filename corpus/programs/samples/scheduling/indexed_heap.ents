@@ -1,0 +1,202 @@
+// An indexed priority queue: a min-heap of ids below n, each with a key,
+// where an id already queued can have its key changed or be taken out in
+// O(log n). A scheduler needs this when a waiting task's priority changes
+// (it ages, it's boosted, its deadline moves) or when it is cancelled, which
+// a plain heap can only do by searching.
+//
+// Beside the heap of ids, `pos` says where each id is in the heap, n for an
+// id that isn't queued. Both hold ranged numbers, so every step of a sift is
+// proven in range. Keys are u64: put a sequence number in the low bits to
+// make equal priorities come out in the order they were queued.
+
+func IndexedHeap(comptime n: u32) -> type => (len: u32#(n + 1), heap: *mut [n]u32#n, pos: *mut [n]u32#(n + 1), key: *mut [n]u64)
+
+// Puts id at heap position at, and records where it is.
+inline func place(comptime n: u32, q: *mut IndexedHeap(n), at: u32#n, id: u32#n) {
+  q.heap[at] = id
+  q.pos[id] = at
+}
+
+// Moves the id at `at` up past every parent with a larger key.
+func sift_up(comptime n: u32, q: *mut IndexedHeap(n), at: u32#n) {
+  let id = q.heap[at]
+  let k = q.key[id]
+  while at > 0 {
+    let parent = (at - 1) / 2
+    let above = q.heap[parent]
+    break when q.key[above] <= k
+    q.place(at, above)
+    at = parent
+  }
+  q.place(at, id)
+}
+
+// Moves the id at `at` down past every child with a smaller key.
+func sift_down(comptime n: u32, q: *mut IndexedHeap(n), at: u32#n) {
+  let len = q.len
+  let id = q.heap[at]
+  let k = q.key[id]
+  loop {
+    let child = at * 2 + 1
+    break when child >= len
+    let c: u32#n = child
+    let right = child + 1
+    if right < len && q.key[q.heap[right]] < q.key[q.heap[c]] {
+      c = right
+    }
+    let below = q.heap[c]
+    break when q.key[below] >= k
+    q.place(at, below)
+    at = c
+  }
+  q.place(at, id)
+}
+
+// Whether id is queued.
+func queued(comptime n: u32, q: *IndexedHeap(n), id: u32#n) -> bool => q.pos[id] < n
+
+// Queues id with key, or changes its key if it is queued already. True
+// where it was new.
+func put(comptime n: u32, q: *mut IndexedHeap(n), id: u32#n, k: u64) -> bool {
+  let at = q.pos[id]
+  if at < n {
+    let old = q.key[id]
+    q.key[id] = k
+    if k < old { q.sift_up(at) } else { q.sift_down(at) }
+    return false
+  }
+  // Every queued id is distinct and below n, so one that isn't queued finds
+  // room: len is below n.
+  let len = q.len
+  assert len < n
+  q.key[id] = k
+  q.place(len, id)
+  q.len = len + 1
+  q.sift_up(len)
+  return true
+}
+
+// Takes id out of the queue. False where it wasn't queued.
+func remove(comptime n: u32, q: *mut IndexedHeap(n), id: u32#n) -> bool {
+  let at = q.pos[id]
+  return false when at >= n
+  let last = (q.len - 1) as u32#n
+  q.len = last
+  q.pos[id] = n
+  return true when at == last
+  // The last id fills the hole, and goes up or down from there.
+  let moved = q.heap[last]
+  q.place(at, moved)
+  if q.key[moved] < q.key[id] { q.sift_up(at) } else { q.sift_down(at) }
+  return true
+}
+
+// The id with the smallest key, and its key, left queued. Traps when empty.
+func peek(comptime n: u32, q: *IndexedHeap(n)) -> (id: u32#n, key: u64) {
+  assert q.len > 0
+  id = q.heap[0]
+  key = q.key[id]
+}
+
+// Takes out the id with the smallest key. Traps when empty.
+func pop(comptime n: u32, q: *mut IndexedHeap(n)) -> (id: u32#n, key: u64) {
+  (id, key) = q.peek()
+  q.remove(id)
+}
+
+// Whether every parent's key is at most its children's, and pos agrees with
+// heap: for tests.
+func valid(comptime n: u32, q: *IndexedHeap(n)) -> bool {
+  for i in n {
+    let at = q.pos[i]
+    if at < n {
+      return false when at >= q.len || q.heap[at] != i
+    }
+  }
+  for at in n {
+    break when at >= q.len
+    continue when at == 0
+    let up = (at - 1) / 2
+    return false when q.key[q.heap[up]] > q.key[q.heap[at]]
+  }
+  return true
+}
+
+test "ids come out by key" {
+  data heap: *mut [8]u32#8 = mut [0; 8]
+  data pos: *mut [8]u32#9 = mut [8; 8]
+  data keys = mut [0:u64; 8]
+  data q: *mut IndexedHeap(8) = mut (0, heap, pos, keys)
+  data ks = [50:u64, 20, 70, 10, 60, 30, 80, 40]
+  for i in 8 {
+    assert q.put(i, ks[i])
+  }
+  assert q.valid()
+  for want in &[3:u32, 1, 5, 7, 0, 4, 2, 6] {
+    let (id:, key:) = q.pop()
+    assert id == want && key == ks[id]
+  }
+  assert q.len == 0
+  assert !q.queued(3)
+}
+
+test "a key changed while queued moves its id" {
+  data heap: *mut [5]u32#5 = mut [0; 5]
+  data pos: *mut [5]u32#6 = mut [5; 5]
+  data keys = mut [0:u64; 5]
+  data q: *mut IndexedHeap(5) = mut (0, heap, pos, keys)
+  for i in 5 {
+    q.put(i, 100 + i * 10)
+  }
+  assert q.peek().id == 0
+  assert !q.put(4, 5)                          // the last becomes the first
+  assert q.peek().id == 4 && q.valid()
+  assert !q.put(4, 1000)                       // and back to the last
+  assert !q.put(0, 999)
+  assert q.peek().id == 1 && q.valid()
+  for want in &[1:u32, 2, 3, 0, 4] {
+    assert q.pop().id == want
+  }
+}
+
+test "removing from anywhere keeps the heap a heap" {
+  data heap: *mut [16]u32#16 = mut [0; 16]
+  data pos: *mut [16]u32#17 = mut [16; 16]
+  data keys = mut [0:u64; 16]
+  data q: *mut IndexedHeap(16) = mut (0, heap, pos, keys)
+  let seed: u32 = 7
+  for i in 16 {
+    seed = seed * 1664525 + 1013904223
+    q.put(i, (seed >> 20) as u64)
+  }
+  for i in 16 {
+    if i % 3 == 0 {
+      assert q.remove(i)
+      assert q.valid()
+    }
+  }
+  assert !q.remove(0)                          // gone already
+  assert q.len == 10
+  let last: u64 = 0
+  while q.len > 0 {
+    let (id:, key:) = q.pop()
+    assert id % 3 != 0 && key >= last
+    last = key
+  }
+}
+
+test "a sequence number in the low bits keeps equal priorities in order" {
+  data heap: *mut [4]u32#4 = mut [0; 4]
+  data pos: *mut [4]u32#5 = mut [4; 4]
+  data keys = mut [0:u64; 4]
+  data q: *mut IndexedHeap(4) = mut (0, heap, pos, keys)
+  let priority: u64 = 7
+  for seq in 4 {
+    q.put(3 - seq, priority << 32 | seq)      // ids 3, 2, 1, 0
+  }
+  for want in &[3:u32, 2, 1, 0] {
+    assert q.pop().id == want
+  }
+  q.put(2, 1)
+  assert q.remove(2) && q.len == 0 && !q.queued(2)
+}

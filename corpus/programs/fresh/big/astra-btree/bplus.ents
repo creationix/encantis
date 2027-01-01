@@ -1,0 +1,974 @@
+// One ordered map per wasm instance. All u32 keys and values are usable.
+// The root starts as an empty leaf. Zero ends a chain of leaves or free pages.
+//
+// A branch has one (minimum key, page number) per child, even the first.
+// This costs one key per branch but makes a split or a merge the very same
+// operation on both kinds of page. Only leaves hold the user's values.
+
+def capacity = 7
+def half = (capacity + 1) / 2
+def budget = 400
+def retired = 255
+
+type PageId = brand u32#(budget + 1)
+func Entry(comptime K: ord) -> type => (key: K, value: u32)
+export type Row = Entry(u32)
+func Block(comptime Size: type, comptime Link: type) -> type => (
+  n: Size,
+  level: u8,
+  total: u16,
+  next: Link,
+  rows: [capacity]Row
+)
+
+type Page = Block(u8#(capacity + 1), PageId)
+type RawPage = Block(u8, u32)
+data pages: *mut [PageId]Page = mut [Page(0, 0, 0, 0, [Row(0, 0); capacity]); budget + 1]
+global root: PageId = 1
+global high: u32 = 1
+global free: PageId = 0
+global live: u32 = 1
+global revision: u64 = 0
+
+export func count() -> u32 => pages[root].total
+export func available() -> u32 => budget - live
+
+func init(p: *mut Page, level: u8, next: PageId) {
+  p.n = 0
+  p.level = level
+  p.total = 0
+  p.next = next
+}
+
+// Drop the entire arena in constant time. Unused slots are never searched.
+export func clear() {
+  revision += 1
+  root = 1
+  high = 1
+  free = 0
+  live = 1
+  init(&pages[1], 0, 0)
+}
+
+// Callers reserve enough space for the entire operation before the first take.
+func take(level: u8) -> PageId {
+  let id = free
+  if id != 0 {
+    free = pages[id].next
+  } else {
+    high += 1
+    id = high as PageId
+  }
+  live += 1
+  init(&pages[id], level, 0)
+  return id
+}
+
+func release(id: PageId) {
+  init(&pages[id], retired, free)
+  free = id
+  live -= 1
+}
+
+// Only branch rows pass through these two conversions. check() validates
+// the full stored word independently before trusting a child number.
+func edge(id: PageId) -> Row => Row(pages[id].rows[0].key, id as u32)
+func child(row: Row) -> PageId => row.value as PageId
+
+func items(p: *Page) -> []Row => p.rows[..p.n]
+
+func recount(p: *mut Page) {
+  if p.level == 0 {
+    p.total = p.n
+    return
+  }
+  let sum: u16 = 0
+  for row in p.items() { sum += pages[row.child()].total }
+  p.total = sum
+}
+
+// Seven contiguous keys make a short linear search. The two predicates
+// differ just at equality, where a branch must take the matching child.
+func bound(comptime K: ord, comptime n: u32, rows: *[n]Entry(K), len: u32#(n + 1), key: K, comptime skip: (K, K) -> bool) -> u32#(n + 1) {
+  for i in len {
+    return i when !skip(rows[i].key, key)
+  }
+  return len
+}
+
+inline func less(a: u32, b: u32) -> bool => a < b
+inline func at_most(a: u32, b: u32) -> bool => a <= b
+
+func lower(p: *Page, key: u32) -> u32#(capacity + 1) => bound(&p.rows, p.n, key, less)
+
+// Keys below the first minimum still belong in the leftmost child.
+func route(p: *Page, key: u32) -> u32#capacity {
+  let end = bound(&p.rows, p.n, key, at_most)
+  return 0 when end == 0
+  return end - 1
+}
+
+func leaf_for(key: u32) -> (id: PageId) {
+  id = root
+  while pages[id].level != 0 {
+    let p = &pages[id]
+    id = p.rows[p.route(key)].child()
+  }
+}
+
+func lookup(key: u32) -> ?*Row {
+  let p = &pages[leaf_for(key)]
+  let i = p.lower(key)
+  return none when i >= p.n
+  return none when p.rows[i].key != key
+  return &p.rows[i]
+}
+
+export func get(key: u32) -> (found: bool, value: u32) {
+  if let row = lookup(key) { return (true, row.value) }
+  return (false, 0)
+}
+
+// Number of records strictly below key. Skip whole subtrees on the way down.
+export func rank(key: u32) -> (below: u32) {
+  below = 0
+  let p = &pages[root]
+  while p.level != 0 {
+    let at = p.route(key)
+    for i in at { below += pages[p.rows[i].child()].total }
+    p = &pages[p.rows[at].child()]
+  }
+  below += p.lower(key)
+}
+
+// Insertion
+
+export enum Write { Added, Replaced(old: u32), Full }
+
+// Insert into the first seven positions, returning the eighth in registers
+// if the page was full. At the far right that eighth row is x itself.
+func place(p: *mut Page, at: u32#(capacity + 1), x: Row) -> Row {
+  let n: u32#(capacity + 1) = p.n
+  if n < capacity { p.n = n + 1 }
+  return x when at >= capacity
+  let last = p.rows[capacity - 1]
+  // Moving the entire suffix keeps both ends statically bounded.
+  if at < n {
+    p.rows[at + 1..] = p.rows[at..capacity - 1]
+  }
+  p.rows[at] = x
+  return last
+}
+
+// A zero result means the parent needs no new edge.
+func add_row(p: *mut Page, at: u32#(capacity + 1), x: Row) -> PageId {
+  let split = p.n == capacity
+  let last = p.place(at, x)
+  if !split {
+    p.recount()
+    return 0
+  }
+
+  let id = take(p.level)
+  let right = &pages[id]
+  right.rows[..half - 1] = p.rows[half..]
+  right.rows[half - 1] = last
+  p.n = half
+  right.n = half
+  if p.level == 0 {
+    right.next = p.next
+    p.next = id
+  }
+  p.recount()
+  right.recount()
+  return id
+}
+
+// If this page splits, ancestors is the number of extra pages needed
+// above it. A parent with space breaks the cascade. Thus we know the
+// exact price at the leaf, before changing any page along the path.
+func insert(id: PageId, x: Row, ancestors: u32) -> (change: Write, right: PageId) {
+  let p = &pages[id]
+  let need = if p.n == capacity { ancestors + 1 } else { 0 }
+  if p.level == 0 {
+    let i = p.lower(x.key)
+    if i < p.n && p.rows[i].key == x.key {
+      let old = p.rows[i].value
+      p.rows[i].value = x.value
+      return (Replaced(old), 0)
+    }
+    return (Full, 0) when need > available()
+    return (Added, p.add_row(i, x))
+  }
+
+  let i = p.route(x.key)
+  let below = p.rows[i].child()
+  let (result, sibling) = insert(below, x, need)
+  if let Added = result {
+    p.rows[i] = edge(below)
+    if sibling != 0 {
+      return (Added, p.add_row(i + 1, edge(sibling)))
+    }
+    p.total += 1
+  }
+  return (result, 0)
+}
+
+export func put(key: u32, value: u32) -> Write {
+  // Splitting the root costs one more page to join the two halves.
+  let (change, right) = insert(root, Row(key, value), 1)
+  if let Full = change { return Full }
+  revision += 1
+  if right != 0 {
+    let id = take(pages[root].level + 1)
+    let p = &pages[id]
+    p.n = 2
+    p.rows[0] = edge(root)
+    p.rows[1] = edge(right)
+    p.recount()
+    root = id
+  }
+  return change
+}
+
+// Deletion
+
+func discard(p: *mut Page, at: u32#capacity) -> Row {
+  let old = p.rows[at]
+  let n: u32#(capacity + 1) = p.n
+  assert at < n
+  p.rows[at..capacity - 1] = p.rows[at + 1..]
+  p.n = n - 1
+  return old
+}
+
+// A short page has exactly three rows. Use its left neighbour if there
+// is one. A spare row repairs the deficit, otherwise 3 + 4 fit in one.
+// The caller refreshes the parent's count after all movement is done.
+func repair(parent: *mut Page, at: u32#capacity) {
+  let i = if at == 0 { 0 } else { at - 1 }
+  let left = &pages[parent.rows[i].child()]
+  let id = parent.rows[i + 1].child()
+  let right = &pages[id]
+
+  if left.n > half {
+    let x = left.discard(left.n - 1)
+    right.place(0, x)
+  } elif right.n > half {
+    let x = right.discard(0)
+    left.place(left.n, x)
+  } else {
+    // The short side can be either one. Append in key order and keep
+    // the left page so its predecessor's link never needs patching.
+    let n: u32#(capacity + 1) = left.n
+    left.rows[n..] = right.rows[..capacity - n]
+    left.n = capacity
+    left.next = right.next
+    release(id)
+    parent.discard(i + 1)
+    left.recount()
+    return
+  }
+
+  left.recount()
+  right.recount()
+  parent.rows[i + 1].key = right.rows[0].key
+}
+
+func erase(p: *mut Page, key: u32) -> bool {
+  if p.level == 0 {
+    let i = p.lower(key)
+    return false when i >= p.n || p.rows[i].key != key
+    p.discard(i)
+  } else {
+    let i = p.route(key)
+    let child_page = &pages[p.rows[i].child()]
+    return false when !child_page.erase(key)
+    // Even a short child still has a minimum. Update it before repair
+    // in case that child will be the survivor of a merge.
+    p.rows[i].key = child_page.rows[0].key
+    if child_page.n < half { p.repair(i) }
+  }
+  p.total -= 1
+  return true
+}
+
+export func remove(key: u32) -> bool {
+  let old = root
+  let p = &pages[old]
+  return false when !p.erase(key)
+  revision += 1
+  if p.level != 0 && p.n == 1 {
+    root = p.rows[0].child()
+    release(old)
+  }
+  return true
+}
+
+// Cursors are values. Several scans can be interleaved or resumed from the
+// same position. A successful edit invalidates all of them, including a
+// replacement. Keep the page and slot as plain words at the host boundary.
+export type Cursor = (page: u32, slot: u32, through: u32, stamp: u64)
+export enum Step { End, Yield(row: Row, rest: Cursor), Stale, Invalid }
+
+func position(id: PageId, i: u32, through: u32) -> Cursor {
+  let p = &pages[id]
+  if i == p.n {
+    return Cursor(p.next as u32, 0, through, revision)
+  }
+  return Cursor(id as u32, i, through, revision)
+}
+
+// Closed interval, so even the last possible key can be included.
+// A lower bound in a gap can land just past the end of the previous leaf.
+export func scan(first: u32, through: u32) -> Cursor {
+  let id = leaf_for(first)
+  return position(id, lower(&pages[id], first), through)
+}
+
+// A scan from a zero-based ordinal to the end, useful for pagination.
+export func nth(index: u32) -> Cursor {
+  return Cursor(0, 0, 0xffffffff, revision) when index >= count()
+  let id = root
+  while pages[id].level != 0 {
+    for row in items(&pages[id]) {
+      let size = pages[row.child()].total
+      if index < size {
+        id = row.child()
+        break
+      }
+      index -= size
+    }
+  }
+  return position(id, index, 0xffffffff)
+}
+
+export func next(c: Cursor) -> Step {
+  return Stale when c.stamp != revision
+  return End when c.page == 0
+  return Invalid when c.page > budget || c.page > high
+  let id = c.page as PageId
+  let p = &pages[id]
+  return Invalid when p.level != 0 || c.slot >= p.n
+  let row = p.rows[c.slot]
+  return End when row.key > c.through
+  return Yield(row, position(id, c.slot + 1, c.through))
+}
+
+// Building from sorted input
+//
+// A dense tree fits 343 leaves, 49 parents, 7 grandparents and one root.
+// The host may write only the slice returned by staging(). Each record is
+// two little-endian u32s. The buffer stays intact across a load.
+export memory
+def maximum = 343 * capacity
+data batch = mut [Row(0, 0); maximum]
+export func staging() -> []mut Row => batch
+export enum Load { Loaded, TooMany, Unsorted }
+
+// left counts the incoming row too. Fill pages from the left, except
+// that a final group of one to three must borrow from its predecessor.
+func append(id: PageId, row: Row, left: u32) -> PageId {
+  let p = &pages[id]
+  if p.n == capacity || (p.n >= half && left == half) {
+    id = take(p.level)
+    if p.level == 0 { p.next = id }
+    p.recount()
+    p = &pages[id]
+  }
+  p.place(p.n, row)
+  return id
+}
+
+// Replace the tree in linear time. Reject duplicates and inversions
+// before touching the old root. Empty input installs the empty tree.
+export func load_sorted(n: u32) -> Load {
+  return TooMany when n > batch.len
+  for i in n {
+    return Unsorted when i > 0 && batch[i - 1].key >= batch[i].key
+  }
+
+  clear()
+  let first = root
+  let last = first
+  for i in n { last = append(last, batch[i], n - i) }
+  recount(&pages[last])
+
+  // The free list is empty, so each level occupies consecutive page
+  // numbers. Its parent level starts immediately above it.
+  while first != last {
+    let parent = take(pages[first].level + 1)
+    last = parent
+    for id, &p in pages {
+      continue when id < first
+      break when id == parent
+      last = append(last, edge(id), parent as u32 - id as u32)
+    }
+    recount(&pages[last])
+    first = parent
+  }
+  root = first
+  return Loaded
+}
+
+// Verification
+
+export enum Fault {
+  Sound, BadId, Revisited, WrongLevel, Occupancy, OutOfOrder, WrongMinimum,
+  BrokenChain, WrongTotal, BadFreePage, Accounting
+}
+
+data seen: *mut [budget + 1]u8 = mut [0; budget + 1]
+
+func unmark() {
+  seen[..] = 0
+}
+
+// Read the header without any range assumptions. The only values we trust
+// here are the extent of the arena and the physical size of each page.
+func audit(pool: *[budget + 1]RawPage, top: u32, head: u32, limit: u32, expected: u32) -> Fault {
+  defer unmark()
+  return BadId when limit > budget
+  return BadId when top == 0 || top > limit
+  let height = pool[top].level
+  // A root at level five needs at least 1 + 2*(1+4+16+64+256) pages.
+  return WrongLevel when height > 4
+
+  let visited: u32 = 0
+  let records: u32 = 0
+  let following: u32 = 0
+  let last: u32 = 0
+
+  // Walk child edges only. The resulting leaf order is an independent
+  // witness for both the search ordering and the cursor chain.
+  func visit(number: u32, level: u8, minimum: u32) -> Fault {
+    return BadId when number == 0 || number > limit
+    return Revisited when seen[number] != 0
+    seen[number] = 1
+    visited += 1
+    let p = &pool[number]
+    return WrongLevel when p.level != level
+    let n = p.n
+    let least: u8 = if number != top { half } elif level == 0 { 0 } else { 2 }
+    return Occupancy when n > capacity || n < least
+
+    return WrongMinimum when number != top && p.rows[0].key != minimum
+
+    let start = records
+    if level == 0 {
+      return BrokenChain when records != 0 && following != number
+      following = p.next
+      for i in n {
+        let key = p.rows[i].key
+        return OutOfOrder when records != 0 && key <= last
+        last = key
+        records += 1
+      }
+    } else {
+      return BrokenChain when p.next != 0
+      for i in n {
+        let row = p.rows[i]
+        let fault = visit(row.value, level - 1, row.key)
+        return fault when fault != Sound
+      }
+    }
+    return WrongTotal when p.total != records - start
+    return Sound
+  }
+
+  let fault = visit(top, height, 0)
+  return fault when fault != Sound
+  return BrokenChain when following != 0
+  return Accounting when visited != expected
+
+  // Every page up to the high water mark belongs to exactly one walk.
+  while head != 0 {
+    return BadId when head > limit
+    return Revisited when seen[head] != 0
+    seen[head] = 1
+    visited += 1
+    let p = &pool[head]
+    return BadFreePage when p.level != retired || p.n != 0 || p.total != 0
+    head = p.next
+  }
+  return Accounting when visited != limit
+  return Sound
+}
+
+func image() -> *[budget + 1]RawPage => view(RawPage, pages)
+
+export func check() -> Fault => audit(image(), root as u32, free as u32, high, live)
+
+test "B+ tree" {
+  def last_key = 0xffffffff
+
+  // Reduce the result to one of three disjoint parts of the i64 range.
+  // This way even a previous value of 0xffffffff is checked exactly.
+  func outcome(change: Write) -> i64 => if let Added = change {
+    -1
+  } elif let Replaced(old) = change {
+    old as i64
+  } elif let Full = change {
+    -2
+  }
+
+  func add(key: u32, value: u32) {
+    assert outcome(put(key, value)) == -1
+  }
+
+  func expect(c: Cursor, key: u32, value: u32) -> Cursor {
+    if let Yield(row, rest) = c.next() {
+      assert row.key == key && row.value == value
+      return rest
+    }
+    assert false
+    return c
+  }
+
+  func exhausted(c: Cursor) -> bool => if let End = c.next() { true } else { false }
+  func stale(c: Cursor) -> bool => if let Stale = c.next() { true } else { false }
+  func invalid(c: Cursor) -> bool => if let Invalid = c.next() { true } else { false }
+
+  func filled(n: u32) {
+    clear()
+    for i in n { add(i * 10, i) }
+    assert count() == n && check() == Sound
+  }
+
+  test "empty, singleton, replacement and both ends of u32" {
+    clear()
+    assert sizeof(Page) == 64 && sizeof(RawPage) == 64
+    assert available() == budget - 1 && count() == 0
+    assert check() == Sound
+    assert !remove(0) && !get(0).found
+    assert rank(0) == 0 && rank(last_key) == 0
+    assert scan(0, last_key).exhausted() && nth(0).exhausted()
+
+    add(last_key, 0)
+    assert get(last_key).found && get(last_key).value == 0
+    assert !get(last_key - 1).found && !remove(last_key - 1)
+    assert outcome(put(last_key, last_key)) == 0
+    assert outcome(put(last_key, 42)) == 4294967295:i64
+    assert count() == 1
+    add(0, last_key)
+    add(0x80000000, 17)
+    assert rank(last_key) == 2 && rank(1) == 1
+    assert scan(0, last_key).expect(0, last_key).expect(0x80000000, 17).expect(last_key, 42).exhausted()
+    assert nth(2).expect(last_key, 42).exhausted()
+    assert nth(3).exhausted() && nth(last_key).exhausted()
+    assert remove(0) && remove(last_key) && remove(0x80000000)
+    assert count() == 0 && check() == Sound
+  }
+
+  test "fixed split, borrow from right, borrow from left, merge and recycle" {
+    filled(7)
+    assert pages[root].level == 0
+    add(70, 7)
+    let parent = &pages[root]
+    assert parent.n == 2 && parent.level == 1 && live == 3
+    let a = parent.rows[0].child()
+    let b = parent.rows[1].child()
+    assert pages[a].next == b && pages[b].next == 0
+    assert pages[a].n == 4 && pages[b].n == 4 && parent.rows[1].key == 40
+    assert check() == Sound
+
+    add(80, 8)
+    assert remove(0)
+    assert pages[a].n == 4 && pages[b].n == 4
+    assert parent.rows[0].key == 10 && parent.rows[1].key == 50
+    assert get(40).value == 4 && check() == Sound
+
+    add(15, 99)
+    assert remove(60)
+    assert pages[a].n == 4 && pages[b].n == 4
+    assert parent.rows[1].key == 40 && check() == Sound
+    assert remove(50)
+    assert root == a && pages[a].next == 0 && pages[a].n == 7
+    assert live == 1 && high == 3 && check() == Sound
+    assert scan(15, 40).expect(15, 99).expect(20, 2).expect(30, 3).expect(40, 4).exhausted()
+
+    add(0, 0)
+    assert high == 3 && live == 3 && free == 0
+    assert pages[root].rows[1].key == 30 && check() == Sound
+    assert remove(0) && check() == Sound
+    assert live == 1 && !get(0).found
+  }
+
+  test "range endpoints, gaps, independent cursors and invalidation" {
+    filled(100)
+    let a = scan(31, 80)
+    let b = scan(40, 40)
+    assert b.expect(40, 4).exhausted()
+    let c = a.expect(40, 4).expect(50, 5)
+    assert !remove(55)
+    assert c.expect(60, 6).expect(70, 7).expect(80, 8).exhausted()
+    assert a.expect(40, 4).expect(50, 5).page == c.page
+    assert scan(31, 39).exhausted()
+    assert scan(991, last_key).exhausted()
+    assert scan(70, 69).exhausted()
+    assert nth(99).expect(990, 99).exhausted()
+    assert outcome(put(40, 777)) == 4 && count() == 100
+    assert a.stale() && c.stale()
+    let d = scan(0, 100)
+    add(3, 4)
+    assert d.stale()
+    let e = nth(0)
+    assert remove(3) && e.stale()
+    let f = nth(1)
+    clear()
+    assert f.stale() && check() == Sound
+  }
+
+  test "reject foreign slots, branches, released and unallocated pages" {
+    filled(8)
+    let first = scan(0, last_key)
+    assert Cursor(root as u32, 0, 0, revision).invalid()
+    assert Cursor(first.page, 4, 0, revision).invalid()
+    assert Cursor(first.page, last_key, 0, revision).invalid()
+    assert Cursor(high + 1, 0, 0, revision).invalid()
+    assert Cursor(last_key, 0, 0, revision).invalid()
+    assert remove(0)
+    assert Cursor(free as u32, 0, 0, revision).invalid()
+    assert check() == Sound
+  }
+
+  test "grow to five levels, drain in both directions and reuse the arena" {
+    clear()
+    for pass in 2 {
+      for i in 900 {
+        let key = if pass == 0 { i } else { 899 - i }
+        add(key, ~key)
+        assert count() == i + 1 && check() == Sound
+      }
+      assert pages[root].level == 4
+      let c = scan(0, last_key)
+      for i in 900 {
+        c = c.expect(i, ~i)
+        assert rank(i) == i
+        nth(i).expect(i, ~i)
+      }
+      assert c.exhausted()
+      for i in 900 {
+        let key = if pass == 0 { i } else { 899 - i }
+        assert remove(key)
+        assert !get(key).found && count() == 899 - i
+        assert check() == Sound
+      }
+      assert pages[root].level == 0 && live == 1
+    }
+  }
+
+  test "every insertion point into a full leaf" {
+    for gap in 8 {
+      clear()
+      for i in 8 {
+        if i != gap { add(i, i * 2) }
+      }
+      add(gap, gap * 2)
+      assert live == 3 && check() == Sound
+      let c = scan(0, 7)
+      for i in 8 { c = c.expect(i, i * 2) }
+      assert c.exhausted()
+    }
+  }
+
+  test "a leaf merge borrows an entire subtree from either side" {
+    // Nine leaves under two branches, distributed 4 + 5. Removing the
+    // smallest key merges the first two leaves and moves [160,190] left.
+    filled(36)
+    let p = &pages[root]
+    assert p.level == 2 && p.rows[1].key == 160
+    assert remove(0)
+    assert p.n == 2 && p.rows[1].key == 200
+    assert rank(200) == 19 && check() == Sound
+    assert scan(190, 200).expect(190, 19).expect(200, 20).exhausted()
+
+    // Split the first of eight leaves to get 5 + 4. The mirror repair
+    // now sends [120,150] across the root in the opposite direction.
+    filled(32)
+    for i in 4 { add(i + 1, 99) }
+    p = &pages[root]
+    assert p.level == 2 && p.rows[1].key == 160
+    assert remove(310)
+    assert p.n == 2 && p.rows[1].key == 120
+    assert rank(120) == 16 && check() == Sound
+    assert scan(110, 120).expect(110, 11).expect(120, 12).exhausted()
+  }
+
+  test "ascending inserts reach the last page and recover after deletion" {
+    clear()
+    let n: u32 = 0
+    loop {
+      let saved = scan(0, last_key)
+      let before = available()
+      let result = put(n, n)
+      if let Full = result {
+        // Each closed left half has four rows. At 1211 records the
+        // levels have 302 + 75 + 18 + 4 + 1 pages and the last leaf has 7.
+        assert n == 1211 && before == 0
+        assert count() == n && !get(n).found
+        assert available() == before && check() == Sound
+        for i in n { saved = saved.expect(i, i) }
+        assert saved.exhausted()
+        break
+      }
+      assert outcome(result) == -1
+      n += 1
+    }
+    assert outcome(put(n - 1, 0)) == (n - 1) as i64
+    assert get(n - 1).value == 0
+    for i in 100 { assert remove(i) }
+    add(n, n)
+    assert check() == Sound && get(n).value == n
+  }
+
+  test "against a direct address table" {
+    // A presence byte and a value per possible key. Scans and ordinals
+    // in this model count up from zero without using the tree's search.
+    def domain = 1024
+    data present = mut [false; domain]
+    data values = mut [0:u32; domain]
+
+    func compare_range(lo: u32, hi: u32) {
+      let c = scan(lo, hi)
+      for k in domain {
+        continue when k < lo || k > hi || !present[k]
+        c = c.expect(k, values[k])
+      }
+      assert c.exhausted()
+    }
+
+    func compare_all() {
+      let n: u32 = 0
+      let c = scan(0, last_key)
+      for k in domain {
+        assert rank(k) == n
+        let (found, value) = get(k)
+        assert found == present[k]
+        if found {
+          assert value == values[k]
+          nth(n).expect(k, value)
+          c = c.expect(k, value)
+          n += 1
+        }
+      }
+      assert c.exhausted() && nth(n).exhausted() && n == count()
+    }
+
+    func random(x: u32) -> u32 {
+      x ^= x << 13
+      x ^= x >> 17
+      return x ^ (x << 5)
+    }
+
+    test "mixed edits, misses, replacements, ranks and scans" {
+      for seed in &[1:u32, 0xa57a, 0x835e2741, 0xffffffff] {
+        clear()
+        present[..] = false
+        let state = seed
+        for step in 6000 {
+          state = random(state)
+          let k = state % domain
+          let had = present[k]
+          if state >> 31 == 0 {
+            let old: i64 = if had { values[k] as i64 } else { -1 }
+            let value = random(state)
+            assert outcome(put(k, value)) == old
+            present[k] = true
+            values[k] = value
+          } else {
+            assert remove(k) == had
+            present[k] = false
+          }
+          assert check() == Sound
+          assert get(k).found == present[k]
+          if step % 31 == 0 { compare_range(k, (state >> 10) % domain) }
+          if step % 500 == 0 { compare_all() }
+        }
+        compare_all()
+      }
+    }
+  }
+
+  test "sorted load" {
+    func prepare() {
+      let rows = staging()
+      assert rows.len == 2401
+      for i, &row in rows { row.* = Row(i * 2, i + 100) }
+    }
+
+    test "reject oversized, duplicate and backwards input atomically" {
+      filled(30)
+      let c = scan(40, 40)
+      prepare()
+      assert load_sorted(maximum + 1) == TooMany
+      assert load_sorted(last_key) == TooMany
+      batch[28].key = batch[27].key
+      assert load_sorted(29) == Unsorted
+      batch[28].key = 1
+      assert load_sorted(29) == Unsorted
+      assert c.expect(40, 4).exhausted()
+      assert count() == 30 && check() == Sound
+      assert load_sorted(28) == Loaded && c.stale()
+      assert count() == 28 && check() == Sound
+    }
+
+    test "every fitting length, including short final groups at every level" {
+      prepare()
+      for n in maximum + 1 {
+        assert load_sorted(n) == Loaded
+        assert count() == n && check() == Sound
+        assert nth(n).exhausted()
+        if n > 0 {
+          assert nth(n - 1).expect(2 * (n - 1), n + 99).exhausted()
+        }
+      }
+    }
+
+    test "a split cascade is all or nothing down to the last page" {
+      prepare()
+      // Both trees have 49 + 7 + 1 branches and a full left spine.
+      // Four splits plus a new root require five free pages.
+      assert load_sorted(339 * 7) == Loaded && available() == 4
+      let c = scan(0, 2)
+      assert outcome(put(1, 17)) == -2
+      assert c.expect(0, 100).expect(2, 101).exhausted()
+      assert !get(1).found && count() == 339 * 7
+      assert available() == 4 && check() == Sound
+      assert load_sorted(338 * 7) == Loaded && available() == 5
+      add(1, 17)
+      assert scan(0, 2).expect(0, 100).expect(1, 17).expect(2, 101).exhausted()
+      assert count() == 338 * 7 + 1 && pages[root].level == 4
+      assert available() == 0 && check() == Sound
+    }
+
+    test "400 packed pages, replacement and a free slot without a free page" {
+      prepare()
+      assert load_sorted(maximum) == Loaded
+      assert count() == 2401 && available() == 0
+      assert high == budget && pages[root].level == 3
+      assert check() == Sound
+      let c = scan(0, last_key)
+      assert outcome(put(3, 99)) == -2
+      for i in maximum {
+        let k = i * 2
+        assert batch[i].key == k && batch[i].value == i + 100
+        assert rank(k) == i && get(k).value == i + 100
+        c = c.expect(k, i + 100)
+      }
+      assert c.exhausted()
+      assert outcome(put(0, 123)) == 100 && get(0).value == 123
+      assert remove(4) && available() == 0
+      assert outcome(put(last_key, 77)) == -2
+      add(3, 99)
+      assert count() == maximum && get(3).value == 99 && check() == Sound
+      assert load_sorted(0) == Loaded && count() == 0 && check() == Sound
+    }
+  }
+
+  test "checker" {
+    // Start each experiment with a byte-for-byte copy. Corrupting this
+    // unrefined layout never puts e.g. a length of 255 into a u8#8.
+    data copy = mut [RawPage(0, 0, 0, 0, [Row(0, 0); capacity]); budget + 1]
+
+    func snapshot() {
+      filled(8)
+      assert root == 3 && high == 3
+      copy[..] = image()
+    }
+
+    func diagnose() -> Fault => audit(copy, 3, 0, 3, 3)
+
+    test "bad root and edges, cycles and duplicate ownership" {
+      snapshot()
+      assert audit(copy, 0, 0, 3, 3) == BadId
+      assert audit(copy, 4, 0, 3, 3) == BadId
+      assert audit(copy, 3, 0, budget + 1, 3) == BadId
+      copy[3].rows[0].value = 0
+      assert diagnose() == BadId
+      copy[3].rows[0].value = last_key
+      assert diagnose() == BadId
+      copy[3].rows[0].value = 3
+      assert diagnose() == Revisited
+      copy[3].rows[0].value = 1
+      copy[3].rows[1].value = 1
+      assert diagnose() == Revisited
+      copy[3].rows[1].value = 2
+      assert diagnose() == Sound
+    }
+
+    test "height, depth, root fanout and occupancy" {
+      snapshot()
+      copy[3].level = 5
+      assert diagnose() == WrongLevel
+      copy[3].level = 1
+      copy[2].level = 1
+      assert diagnose() == WrongLevel
+      copy[2].level = 0
+      copy[3].n = 1
+      assert diagnose() == Occupancy
+      copy[3].n = 2
+      copy[1].n = 3
+      assert diagnose() == Occupancy
+      copy[1].n = 255
+      assert diagnose() == Occupancy
+      copy[1].n = 4
+      assert diagnose() == Sound
+    }
+
+    test "key order, child minimum and counts" {
+      snapshot()
+      copy[1].rows[2].key = 10
+      assert diagnose() == OutOfOrder
+      copy[1].rows[2].key = 20
+      copy[1].rows[3].key = 41
+      assert diagnose() == OutOfOrder
+      copy[1].rows[3].key = 30
+      copy[3].rows[1].key = 39
+      assert diagnose() == WrongMinimum
+      copy[3].rows[1].key = 40
+      copy[1].total = 5
+      assert diagnose() == WrongTotal
+      copy[1].total = 4
+      copy[3].total = 7
+      assert diagnose() == WrongTotal
+      copy[3].total = 8
+      assert diagnose() == Sound
+    }
+
+    test "leaf succession, terminal link and branch link" {
+      snapshot()
+      copy[1].next = 0
+      assert diagnose() == BrokenChain
+      copy[1].next = 2
+      copy[2].next = 1
+      assert diagnose() == BrokenChain
+      copy[2].next = 0
+      copy[3].next = last_key
+      assert diagnose() == BrokenChain
+      copy[3].next = 0
+      assert diagnose() == Sound
+    }
+
+    test "free list overlap, cycle, invalid link, dirty header and lost page" {
+      snapshot()
+      assert audit(copy, 3, 1, 3, 3) == Revisited
+      assert audit(copy, 3, 0, 3, 2) == Accounting
+      assert audit(copy, 3, 0, 4, 3) == Accounting
+      copy[4] = RawPage(retired, 0, 0, 0, [Row(0, 0); capacity])
+      assert audit(copy, 3, 4, 4, 3) == BadFreePage
+      copy[4].level = retired
+      assert audit(copy, 3, 4, 4, 3) == BadFreePage
+      copy[4].n = 0
+      copy[4].total = 1
+      assert audit(copy, 3, 4, 4, 3) == BadFreePage
+      copy[4].total = 0
+      copy[4].next = 4
+      assert audit(copy, 3, 4, 4, 3) == Revisited
+      copy[4].next = last_key
+      assert audit(copy, 3, 4, 4, 3) == BadId
+      copy[4].next = 0
+      assert audit(copy, 3, 4, 4, 3) == Sound
+    }
+  }
+}

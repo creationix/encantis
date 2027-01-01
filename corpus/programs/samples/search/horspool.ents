@@ -1,0 +1,133 @@
+// Boyer-Moore-Horspool search.
+//
+// The pattern is compared with the text from its last byte backwards. On a
+// mismatch the window moves by how far the text's byte under the pattern's
+// last position is from the end of the pattern, or by the whole pattern when
+// that byte isn't in it. Long patterns over a large alphabet skip most of
+// the text without reading it, which is why this is the usual choice for
+// searching plain text.
+//
+// A byte indexes the 256-entry shift table, so those reads need no check.
+
+data shift = mut [0:u32; 256]
+
+// Fills the shift table for pattern, which is not empty: every byte moves the
+// window by the whole pattern, except those in it before its last byte,
+// which move it by their distance from the end (the rightmost one counts).
+func prepare(pattern: []u8) {
+  let m = pattern.len
+  assert m > 0
+  shift[..] = m
+  for i, c in pattern[..m - 1] {
+    shift[c] = m - 1 - i
+  }
+}
+
+// Whether the window of text at `at` holds pattern, compared last byte first.
+func matches_at(text: []u8, pattern: []u8, at: u32) -> bool {
+  let window = text[at..at + pattern.len] ?? ""
+  return false when window.len != pattern.len
+  let i = pattern.len
+  while i > 0 {
+    i -= 1
+    return false when (window[i] ?? 0) != (pattern[i] ?? 0)
+  }
+  return true
+}
+
+// The index of the first occurrence of pattern in text, or text.len when
+// there is none, as text's index_of does. An empty pattern is found at 0.
+export func find(text: []u8, pattern: []u8) -> u32 {
+  let m = pattern.len
+  return 0 when m == 0
+  return text.len when m > text.len
+  prepare(pattern)
+  let at: u32 = 0
+  let last = text.len - m        // the last place a window starts
+  while at <= last {
+    return at when matches_at(text, pattern, at)
+    at += shift[text[at + m - 1] ?? 0]
+  }
+  return text.len
+}
+
+// The index of the last occurrence, or text.len. Scans from the right with
+// the table of the reversed pattern: each byte moves the window left by its
+// distance from the pattern's first byte.
+export func find_last(text: []u8, pattern: []u8) -> u32 {
+  let m = pattern.len
+  return text.len when m == 0
+  return text.len when m > text.len
+  shift[..] = m
+  let i = m
+  while i > 1 {
+    i -= 1
+    shift[pattern[i] ?? 0] = i
+  }
+  let at = text.len - m
+  loop {
+    return at when matches_at(text, pattern, at)
+    let step = shift[text[at] ?? 0]
+    break when step > at
+    at -= step
+  }
+  return text.len
+}
+
+// Every start of pattern in text, written to found until it is full; how many
+// there are in all. Matches may overlap.
+export func find_all(text: []u8, pattern: []u8, found: []mut u32) -> (n: u32) {
+  n = 0
+  let m = pattern.len
+  return when m == 0 || m > text.len
+  prepare(pattern)
+  let at: u32 = 0
+  let last = text.len - m
+  while at <= last {
+    if matches_at(text, pattern, at) {
+      if let slot = &found[n] { slot.* = at }
+      n += 1
+    }
+    at += shift[text[at + m - 1] ?? 0]
+  }
+}
+
+test "the shift table" {
+  prepare("abcab")
+  assert shift['a'] == 1
+  assert shift['b'] == 3
+  assert shift['c'] == 2
+  assert shift['z'] == 5
+}
+
+test "find" {
+  let text = "here is a simple example"
+  assert find(text, "example") == 17
+  assert find(text, "simple") == 10
+  assert find(text, "here") == 0
+  assert find(text, "exampel") == text.len
+  assert find(text, "") == 0
+  assert find("ab", "abc") == 2
+  assert find("aaaaab", "aab") == 3
+  assert find("x", "x") == 0
+}
+
+test "find_last" {
+  assert find_last("abcabcabc", "abc") == 6
+  assert find_last("abcabcabx", "abc") == 3
+  assert find_last("abcabcabc", "bca") == 4
+  assert find_last("abc", "d") == 3
+  assert find_last("abc", "abc") == 0
+  assert find_last("ab", "abc") == 2
+}
+
+test "find_all" {
+  data found = mut [0:u32; 4]
+  assert find_all("abababa", "aba", found) == 3
+  assert found[0] == 0 && found[1] == 2 && found[2] == 4
+  assert find_all("one two one two one", "one", found) == 3
+  assert found[2] == 16
+  assert find_all("aaaaaaa", "a", found) == 7      // more than found holds
+  assert found[3] == 3
+  assert find_all("abc", "", found) == 0
+}

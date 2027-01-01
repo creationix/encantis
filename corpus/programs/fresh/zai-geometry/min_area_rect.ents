@@ -1,0 +1,163 @@
+// The smallest box round a convex polygon, by the rotating calipers: the
+// least rectangle that holds it has one side along one of its edges, so each
+// edge's direction is tried, and the box in that direction is measured by
+// the lowest and highest places the corners reach along the edge and across
+// it.
+//
+//   let e = shape.min_box()                 // the edge whose direction gives the smallest box
+//   shape.box_area(e)                       // the box's area, an f64
+//   let (a, b, c, d) = shape.box_corners(e) // its corners, in floats
+//
+// The polygon is convex and counterclockwise, the hull of convex_hull.ents
+// among others. The choice of edge is exact: a box's area is the product of
+// its two extents over the edge's length squared, and two such fractions are
+// compared by their cross products in u128, which holds them for corners
+// within about a million. The area and the corners divide, and are floats.
+
+type Point = (x: i32, y: i32)
+
+// A point in floats, for the corners of the box.
+type Fpt = (x: f64, y: f64)
+
+// The extents of the polygon in the frame of one edge: the lowest and highest
+// dot products of the corners with the edge's direction, from its first
+// corner; the lowest and highest cross products, which are the distances
+// across it; and the direction's length squared, the denominator of all four.
+type Frame = (lo_u: i64, hi_u: i64, lo_v: i64, hi_v: i64, len2: i64)
+
+func dot(a: Point, b: Point) -> i64 => (a.x as i64) * (b.x as i64) + (a.y as i64) * (b.y as i64)
+
+// Twice the signed area of the triangle o-a-b: positive when o, a, b turn left.
+func cross(o: Point, a: Point, b: Point) -> i64 =>
+  (a.x as i64 - o.x) * (b.y as i64 - o.y) - (a.y as i64 - o.y) * (b.x as i64 - o.x)
+
+// The extents of the polygon along the edge from corner e, and across it.
+// Traps for a polygon of no corners.
+func frame(poly: []Point, e: u32) -> (lo_u: i64, hi_u: i64, lo_v: i64, hi_v: i64, len2: i64) {
+  assert poly.len > 0
+  let o = poly.ptr[e]
+  let q = poly.ptr[(e + 1) % poly.len]
+  let d = Point(q.x - o.x, q.y - o.y)
+  let first = Point(poly.ptr[0].x - o.x, poly.ptr[0].y - o.y)
+  lo_u = first.dot(d)
+  hi_u = lo_u
+  lo_v = o.cross(q, poly.ptr[0])
+  hi_v = lo_v
+  for p in poly {
+    let at = Point(p.x - o.x, p.y - o.y)
+    let u = at.dot(d)
+    let v = o.cross(q, p)
+    lo_u = min(lo_u, u)
+    hi_u = max(hi_u, u)
+    lo_v = min(lo_v, v)
+    hi_v = max(hi_v, v)
+  }
+  len2 = d.dot(d)
+}
+
+// The box's area times the edge's length squared: what is compared between edges.
+func key(f: Frame) -> i64 => (f.hi_u - f.lo_u) * (f.hi_v - f.lo_v)
+
+// The area of the box round the polygon in the frame of edge e.
+func box_area(poly: []Point, e: u32) -> f64 {
+  let f = poly.frame(e)
+  return (f.key() to f64) / (f.len2 to f64)
+}
+
+// The corners of that box, counterclockwise from the one nearest the edge's
+// first corner: two along the edge's line, then the two above them.
+func box_corners(poly: []Point, e: u32) -> (a: Fpt, b: Fpt, c: Fpt, d: Fpt) {
+  let f = poly.frame(e)
+  let o = poly.ptr[e]
+  let q = poly.ptr[(e + 1) % poly.len]
+  let dx = (q.x - o.x) to f64
+  let dy = (q.y - o.y) to f64
+  let len2 = f.len2 to f64
+  // Along the edge by u over its length squared, and across it by v: the
+  // cross product is the direction turned a quarter, times that distance.
+  func corner(u: i64, v: i64) -> Fpt {
+    let along = (u to f64) / len2
+    let across = (v to f64) / len2
+    return Fpt(o.x to f64 + dx * along - dy * across, o.y to f64 + dy * along + dx * across)
+  }
+  a = corner(f.lo_u, f.lo_v)
+  b = corner(f.hi_u, f.lo_v)
+  c = corner(f.hi_u, f.hi_v)
+  d = corner(f.lo_u, f.hi_v)
+}
+
+// The edge whose direction gives the box of least area: the index of the
+// corner it leaves. Of equal boxes, the first edge wins. Traps for a polygon
+// of no corners.
+func min_box(poly: []Point) -> (edge: u32) {
+  assert poly.len > 0
+  edge = 0
+  let best = poly.frame(0)
+  for e in poly.len {
+    continue when e == 0
+    let f = poly.frame(e)
+    // Less area: f's key over its length squared is below best's when the
+    // products cross-multiplied say so, in u128.
+    let smaller = (f.key() as u128) * (best.len2 as u128) < (best.key() as u128) * (f.len2 as u128)
+    if smaller {
+      edge = e
+      best = f
+    }
+  }
+}
+
+func near(a: Fpt, b: Fpt) -> bool => abs(a.x - b.x) < 0.000001 && abs(a.y - b.y) < 0.000001
+
+data square = [Point(0, 0), Point(4, 0), Point(4, 4), Point(0, 4)]
+data diamond = [Point(2, 0), Point(4, 2), Point(2, 4), Point(0, 2)]
+data tilted = [Point(0, 1), Point(3, 0), Point(4, 3), Point(1, 4)]
+
+test "a rectangle's smallest box is itself, along any side" {
+  assert square.min_box() == 0
+  assert square.box_area(0) == 16.0
+  let (a, b, c, d) = square.box_corners(0)
+  assert a.near(Fpt(0.0, 0.0)) && b.near(Fpt(4.0, 0.0)) && c.near(Fpt(4.0, 4.0)) && d.near(Fpt(0.0, 4.0))
+  // A square turned by an angle with a 3-4-5 sine: its own frame again.
+  assert tilted.min_box() == 0
+  assert tilted.box_area(0) == 10.0
+  let (ta, tb, tc, td) = tilted.box_corners(0)
+  assert ta.near(Fpt(0.0, 1.0)) && tb.near(Fpt(3.0, 0.0)) && tc.near(Fpt(4.0, 3.0)) && td.near(Fpt(1.0, 4.0))
+  // The axis-aligned box of the tilted square is 4 by 4: more than 10.
+  assert tilted.box_area(0) < 16.0
+}
+
+test "a diamond's smallest box is turned with it, and a triangle's is any of its edges" {
+  // Every edge of the diamond gives the same box, of 8: the diamond itself
+  // is that box, turned by 45 degrees.
+  assert diamond.min_box() == 0
+  assert diamond.box_area(0) == 8.0
+  assert diamond.box_area(1) == 8.0
+  let (a, b, c, d) = diamond.box_corners(0)
+  assert a.near(Fpt(2.0, 0.0)) && b.near(Fpt(4.0, 2.0)) && c.near(Fpt(2.0, 4.0)) && d.near(Fpt(0.0, 2.0))
+  // A right triangle: the box on each side is that side times the height to
+  // the corner opposite, which is twice the triangle's area, 18.
+  data tri = [Point(0, 0), Point(6, 0), Point(0, 3)]
+  assert tri.min_box() == 0
+  assert tri.box_area(0) == 18.0 && tri.box_area(1) == 18.0 && tri.box_area(2) == 18.0
+  let (ha, hb, hc, hd) = tri.box_corners(1)
+  // Along the hypotenuse from (6, 0), and 18 over 45 of its length squared
+  // across it, toward the right angle.
+  assert ha.near(Fpt(6.0, 0.0)) && hb.near(Fpt(0.0, 3.0))
+  assert hc.near(Fpt(-1.2, 0.6)) && hd.near(Fpt(4.8, -2.4))
+}
+
+test "the smallest box is not always along the first edge" {
+  // A house with its floor first: the box on the floor is 14 by 10, but the
+  // one on the long slope of the roof, edge 3, is 12 by 10.4, and smallest.
+  data house = [Point(0, 0), Point(10, 0), Point(12, 4), Point(6, 10), Point(-2, 4)]
+  let e = house.min_box()
+  assert e == 3
+  assert house.box_area(3) == 124.8
+  let (a, b, c, d) = house.box_corners(3)
+  assert a.near(Fpt(6.96, 10.72)) && b.near(Fpt(-2.64, 3.52))
+  assert c.near(Fpt(3.6, -4.8)) && d.near(Fpt(13.2, 2.4))
+  // The others: the far slope 128, the left wall 134.4, the floor 140, and
+  // the eave 145.6.
+  assert house.box_area(2) == 128.0 && house.box_area(4) == 134.4
+  assert house.box_area(0) == 140.0 && house.box_area(1) == 145.6
+}

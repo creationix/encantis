@@ -1,0 +1,125 @@
+// Integer roots of 64-bit numbers, and recognising perfect squares and
+// perfect powers.
+//
+// For a square root a float gets within a unit or two at once, but an f64
+// holds only 53 bits, so the guess is then corrected with exact integer
+// tests. Those compare r * r with n through division, which never
+// overflows. Higher roots are small enough to find by binary search.
+
+// The largest r with r * r <= n.
+func isqrt(n: u64) -> u64 {
+  let r = sqrt(n to f64) to u64
+  // The guess may be a little high or low; step it to the exact root.
+  while r > 0 && r > n / r { r -= 1 }
+  while r + 1 <= n / (r + 1) { r += 1 }
+  return r
+}
+
+// The largest r with r^3 <= n.
+func icbrt(n: u64) -> (r: u64) {
+  return n when n < 2
+  // A power of two at least the root, then Newton's step downward:
+  // r -> (2r + n / r^2) / 3 decreases until it reaches the root.
+  r = 1:u64 << ((64 - clz(n) + 2) / 3)
+  loop {
+    let next = (2 * r + n / (r * r)) / 3
+    break when next >= r
+    r = next
+  }
+  // Guard the last step against rounding: r^3 <= n < (r + 1)^3.
+  while r * r > n / r { r -= 1 }
+}
+
+// The squares mod 64 fall in only 12 of the 64 residues: a bit per residue,
+// set for those that are squares, rules out most numbers with one shift.
+def squares_mod_64 = 0x0202021202030213:u64
+
+func is_square(n: u64) -> bool {
+  return false when (squares_mod_64 >> (n & 63)) & 1 == 0
+  let r = isqrt(n)
+  return r * r == n
+}
+
+// Whether a^e <= n, without overflowing on the way.
+func pow_at_most(a: u64, e: u32, n: u64) -> bool {
+  let r: u64 = 1
+  for _ in e {
+    return false when a != 0 && r > n / a
+    r *= a
+  }
+  return true
+}
+
+// The largest r with r^e <= n, for e at least 1, by binary search: the
+// root has at most 64 / e + 1 bits.
+func iroot(n: u64, e: u32) -> u64 {
+  return n when e == 1 || n < 2
+  let lo: u64 = 1                       // lo^e <= n always
+  let hi = min(n, 1:u64 << (64 / e + 1))  // hi^e > n always
+  while hi - lo > 1 {
+    let mid = lo + (hi - lo) / 2
+    if pow_at_most(mid, e, n) { lo = mid } else { hi = mid }
+  }
+  return lo
+}
+
+// Only prime exponents need trying: n = a^6 is (a^2)^3.
+data prime_exponents = [2:u32, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61]
+
+// n as a^k with k as large as can be: (n, 1) when n is no perfect power.
+func perfect_power(n: u64) -> (base: u64, k: u32) {
+  base = n
+  k = 1
+  return when n < 4
+  // The first prime exponent that fits, and then the root's own: 4096 is
+  // 64^2, and 64 is 2^6, so 4096 is 2^12.
+  for e in prime_exponents {
+    let a = iroot(n, e)
+    if a > 1 && pow_at_most(a, e, n) && !pow_at_most(a, e, n - 1) {
+      let (b, k2) = perfect_power(a)
+      return (b, e * k2)
+    }
+  }
+}
+
+test "square roots" {
+  assert isqrt(0) == 0 && isqrt(1) == 1 && isqrt(3) == 1 && isqrt(4) == 2
+  assert isqrt(99) == 9 && isqrt(100) == 10
+  assert isqrt(0xFFFFFFFFFFFFFFFF) == 0xFFFFFFFF
+  assert isqrt(0xFFFFFFFE00000001) == 0xFFFFFFFF          // (2^32 - 1)^2
+  assert isqrt(0xFFFFFFFE00000000) == 0xFFFFFFFE
+  // Squares near 2^53, where f64 starts to lose them.
+  let r: u64 = 94906267
+  assert isqrt(r * r) == r && isqrt(r * r - 1) == r - 1 && isqrt(r * r + 2 * r) == r
+}
+
+test "cube roots" {
+  assert icbrt(0) == 0 && icbrt(1) == 1 && icbrt(7) == 1 && icbrt(8) == 2
+  assert icbrt(26) == 2 && icbrt(27) == 3
+  assert icbrt(0xFFFFFFFFFFFFFFFF) == 2642245
+  let c: u64 = 2642245
+  assert icbrt(c * c * c) == c && icbrt(c * c * c - 1) == c - 1
+}
+
+test "perfect squares" {
+  let count: u32 = 0
+  for n in 10000 {
+    if is_square(n) { count += 1 }
+  }
+  assert count == 100
+  assert is_square(0xFFFFFFFE00000001)
+  assert !is_square(0xFFFFFFFE00000002)
+}
+
+test "perfect powers" {
+  assert perfect_power(4096).base == 2 && perfect_power(4096).k == 12
+  let (b, k) = perfect_power(3486784401)                  // 3^20
+  assert b == 3 && k == 20
+  assert perfect_power(1 << 63).k == 63
+  let (b2, k2) = perfect_power(1000000007)
+  assert b2 == 1000000007 && k2 == 1
+  let (b3, k3) = perfect_power(6 * 6 * 6 * 6 * 6 * 6 * 6)
+  assert b3 == 6 && k3 == 7
+  assert perfect_power(12157665459056928801).k == 40      // 3^40
+  assert perfect_power(2).k == 1 && perfect_power(0).k == 1
+}

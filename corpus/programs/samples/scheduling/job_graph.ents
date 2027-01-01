@@ -1,0 +1,154 @@
+// Jobs that depend on other jobs, as in a build or a project plan: each job
+// takes some time and needs some others finished before it starts. With as
+// many workers as there are jobs, this finds an order to run them in, the
+// earliest each can start, how long the whole takes, how much each job can
+// slip without delaying the end (its slack), and the critical path: the
+// chain of jobs with no slack at all.
+//
+// A job's needs are a bitmask of job numbers, so there are at most 32 jobs
+// and "are all its needs done?" is one `and`. The count is a comptime
+// u32#33, so every table indexed by a job number is proven in range.
+
+type Job = (duration: u32, needs: u32)
+
+enum Plan {
+  Ok(makespan: u32)
+  // Jobs that can never start: each waits, directly or not, on itself.
+  Cycle(stuck: u32)
+  // A job needs one past the end of the list.
+  Unknown(job: u32)
+}
+
+// Job numbers, each below 32: they index the other tables unchecked.
+data order: *mut [32]u32#32 = mut [0; 32]
+data start = mut [0:u32; 32]
+data slack = mut [0:u32; 32]
+
+// The latest each job may start without delaying the end: plan's scratch.
+data latest = mut [0:u32; 32]
+
+func bit(i: u32) -> u32 => 1:u32 << i
+
+// Plans the jobs: fills `order`, `start` and `slack` for the first n.
+func plan(comptime n: u32#33, jobs: *[n]Job) -> Plan {
+  let all = if n == 32 { 0xffffffff:u32 } else { bit(n) - 1 }
+  for job in jobs {
+    let extra = job.needs & ~all
+    return Unknown(ctz(extra)) when extra != 0
+  }
+
+  // Forward: repeatedly take the lowest-numbered job whose needs are done.
+  // It starts when the last of its needs finishes.
+  let done: u32 = 0
+  let makespan: u32 = 0
+  for k in n {
+    let picked = false
+    for i, job in jobs {
+      continue when done & bit(i) != 0 || job.needs & ~done != 0
+      let at: u32 = 0
+      for j, need in jobs {
+        if job.needs & bit(j) != 0 {
+          at = max(at, start[j] + need.duration)
+        }
+      }
+      start[i] = at
+      makespan = max(makespan, at + job.duration)
+      order[k] = i
+      done |= bit(i)
+      picked = true
+      break
+    }
+    return Cycle(all & ~done) when !picked
+  }
+
+  // Backward, in reverse order: a job must finish by the time the earliest
+  // of the jobs needing it must start, or by the end when nothing needs it.
+  for r in n {
+    let i = order[n - 1 - r]
+    let finish_by = makespan
+    for j, other in jobs {
+      if other.needs & bit(i) != 0 {
+        finish_by = min(finish_by, latest[j])
+      }
+    }
+    // i is a job of the plan, below n: this always finds it.
+    if let job = jobs[i] {
+      latest[i] = finish_by - job.duration
+      slack[i] = latest[i] - start[i]
+    }
+  }
+  return Ok(makespan)
+}
+
+// The jobs of the critical path, as a mask: those with no slack.
+func critical(comptime n: u32#33) -> (path: u32) {
+  path = 0
+  for i in n {
+    if slack[i] == 0 { path |= bit(i) }
+  }
+}
+
+func makespan(p: Plan) -> u32 => if let Ok(m) = p { m } else { 0 }
+
+test "a small build" {
+  // 0 fetch, 1 configure, 2 compile (needs 0, 1), 3 test (needs 2),
+  // 4 docs (needs 0), 5 package (needs 3, 4)
+  data build = [
+    Job(2, 0),
+    Job(1, 0),
+    Job(5, 0b11),
+    Job(3, 0b100),
+    Job(2, 0b1),
+    Job(1, 0b11000),
+  ]
+  let p = plan(build)
+  assert p.makespan() == 11
+  for k in 6 {
+    assert order[k] == k                       // numbered in a workable order
+  }
+  assert start[2] == 2 && start[3] == 7 && start[4] == 2 && start[5] == 10
+  assert slack[1] == 1                         // configure can start a tick late
+  assert slack[4] == 6                         // docs: until package starts
+  assert critical(6) == 0b101101               // fetch, compile, test, package
+}
+
+test "independent jobs all start at once" {
+  data jobs = [Job(4, 0), Job(9, 0), Job(1, 0)]
+  assert plan(jobs).makespan() == 9
+  assert start[0] == 0 && start[1] == 0 && start[2] == 0
+  assert slack[0] == 5 && slack[1] == 0 && slack[2] == 8
+  assert critical(3) == 0b010
+}
+
+test "a chain runs in its own order, whatever the numbering" {
+  // 2 first, then 0, then 1
+  data jobs = [Job(3, 0b100), Job(2, 0b1), Job(1, 0)]
+  assert plan(jobs).makespan() == 6
+  assert order[0] == 2 && order[1] == 0 && order[2] == 1
+  assert start[1] == 4
+  assert critical(3) == 0b111
+}
+
+test "a cycle is found, with everything stuck behind it" {
+  // 1 and 2 wait on each other; 3 waits on 2; 0 is free
+  data jobs = [Job(1, 0), Job(1, 0b100), Job(1, 0b10), Job(1, 0b100)]
+  let p = plan(jobs)
+  assert if let Cycle(stuck) = p { stuck == 0b1110 } else { false }
+  data selfish = [Job(1, 0b1)]
+  assert if let Cycle(stuck) = plan(selfish) { stuck == 1 } else { false }
+}
+
+test "a need past the end of the list" {
+  data jobs = [Job(1, 0), Job(1, 0b1001)]
+  assert if let Unknown(job) = plan(jobs) { job == 3 } else { false }
+}
+
+test "the full 32 jobs, each needing the one before" {
+  data jobs = mut [Job(1, 0); 32]
+  for i in 31 {
+    jobs[i + 1] = Job(1, bit(i))
+  }
+  assert plan(jobs).makespan() == 32
+  assert start[31] == 31
+  assert critical(32) == 0xffffffff
+}

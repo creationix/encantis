@@ -1,0 +1,210 @@
+// A sparse matrix in compressed sparse row (CSR) form, and the conjugate
+// gradient method that solves a symmetric positive-definite system with it.
+// A finite-element mesh or a graph Laplacian of a million nodes has a few
+// non-zero entries per row; CSR stores only those, and conjugate gradient
+// needs nothing of the matrix but products with vectors, so neither ever
+// builds the dense n x n matrix.
+//
+// Row r's entries are values[k] in column columns[k], for k from starts[r]
+// up to starts[r + 1]. The matrix is checked once when it is made, so the
+// loops that walk it afterwards index without checks.
+
+type Csr = (n: u32, starts: []u32, columns: []u32, values: []f64)
+
+enum Built {
+  Matrix(m: Csr)
+  // starts does not rise from 0 to the number of entries, or a column is
+  // out of range: the arrays do not describe an n x n matrix.
+  Malformed
+}
+
+// Checks that the three arrays describe an n x n matrix.
+func csr(n: u32, starts: []u32, columns: []u32, values: []f64) -> Built {
+  return Malformed when starts.len != n + 1 || columns.len != values.len
+  let s = starts.ptr
+  return Malformed when s[0] != 0 || s[n] != values.len
+  for r in n {
+    return Malformed when s[r] > s[r + 1]
+  }
+  for c in columns {
+    return Malformed when c >= n
+  }
+  return Matrix(Csr(n, starts, columns, values))
+}
+
+// out = m x.
+func multiply(m: Csr, x: []f64, out: []mut f64) {
+  assert x.len == m.n && out.len == m.n
+  let (s, col, val, xs) = (m.starts.ptr, m.columns.ptr, m.values.ptr, x.ptr)
+  for r in out.len {
+    let sum = 0.0
+    for j in s[r + 1] - s[r] {
+      let k = s[r] + j
+      sum += val[k] * xs[col[k]]
+    }
+    out[r] = sum
+  }
+}
+
+func dot(a: []f64, b: []f64) -> (sum: f64) {
+  assert a.len == b.len
+  let bp = b.ptr
+  sum = 0.0
+  for i, ai in a { sum += ai * bp[i] }
+}
+
+// y += k x
+func add_scaled(y: []mut f64, k: f64, x: []f64) {
+  assert x.len == y.len
+  let xp = x.ptr
+  for i in y.len { y[i] += k * xp[i] }
+}
+
+enum Result {
+  // The residual |b - A x| fell below the tolerance after this many steps.
+  Converged(steps: u32)
+  // The step limit came first; x holds the best estimate so far.
+  Stopped(residual: f64)
+  // A direction with p . A p <= 0: the matrix is not positive definite.
+  NotDefinite
+}
+
+// Solves m x = b by conjugate gradient, starting from the x given. r, p and
+// ap are working vectors of n elements. In exact arithmetic it finishes in at
+// most n steps; in floating point it is run until the residual is small.
+func conjugate_gradient(m: Csr, b: []f64, x: []mut f64, r: []mut f64, p: []mut f64, ap: []mut f64, tolerance: f64, limit: u32) -> Result {
+  let n = m.n
+  assert b.len == n && x.len == n && r.len == n && p.len == n && ap.len == n
+  let (bs, rs, ps) = (b.ptr, r.ptr, p.ptr)
+  // r = b - m x, and the first direction is the residual itself.
+  multiply(m, x, r)
+  for i in n { rs[i] = bs[i] - rs[i] }
+  p[..] = r
+  let rr = dot(r, r)
+  for step in limit {
+    return Converged(step) when rr.sqrt() < tolerance
+    multiply(m, p, ap)
+    let curvature = dot(p, ap)
+    return NotDefinite when curvature <= 0.0
+    let alpha = rr / curvature
+    add_scaled(x, alpha, p)
+    add_scaled(r, -alpha, ap)
+    let next = dot(r, r)
+    // The new direction is the residual made conjugate to the last one.
+    let beta = next / rr
+    for i in n { ps[i] = rs[i] + beta * ps[i] }
+    rr = next
+  }
+  return if rr.sqrt() < tolerance { Converged(limit) } else { Stopped(rr.sqrt()) }
+}
+
+// The 1D Laplacian of size n: 2 on the diagonal, -1 beside it. Symmetric,
+// positive definite, and three entries a row at most: the classic test.
+def size = 50
+data lap_starts = mut [0:u32; size + 1]
+data lap_columns = mut [0:u32; 3 * size - 2]
+data lap_values = mut [0.0:f64; 3 * size - 2]
+
+func laplacian() -> Csr {
+  let k: u32 = 0
+  for r in size {
+    lap_starts[r] = k
+    if r > 0 {
+      if let c = &lap_columns[k] { c.* = r - 1 }
+      if let v = &lap_values[k] { v.* = -1.0 }
+      k += 1
+    }
+    if let c = &lap_columns[k] { c.* = r }
+    if let v = &lap_values[k] { v.* = 2.0 }
+    k += 1
+    if r < size - 1 {
+      if let c = &lap_columns[k] { c.* = r + 1 }
+      if let v = &lap_values[k] { v.* = -1.0 }
+      k += 1
+    }
+  }
+  lap_starts[size] = k
+  // Well formed by construction, so it skips csr's check.
+  return Csr(size, lap_starts, lap_columns, lap_values)
+}
+
+func not_definite(r: Result) -> bool {
+  if let NotDefinite = r { return true }
+  return false
+}
+
+test "malformed arrays are refused" {
+  if let Matrix(m) = csr(2, &[0, 1], &[0], &[1.0]) { assert false }            // too few starts
+  if let Matrix(m) = csr(2, &[0, 2, 1], &[0, 1], &[1.0, 2.0]) { assert false } // falling
+  if let Matrix(m) = csr(2, &[0, 1, 2], &[0, 2], &[1.0, 2.0]) { assert false } // column 2
+  if let Matrix(m) = csr(2, &[0, 1, 3], &[0, 1], &[1.0, 2.0]) { assert false } // past the end
+  if let Matrix(m) = csr(2, &[0, 1, 2], &[0, 1], &[1.0, 2.0]) {
+    assert m.n == 2
+  } else {
+    assert false
+  }
+}
+
+test "a sparse product" {
+  data out = mut [9.0:f64; 3]
+  // [1 0 2; 0 0 0; 3 4 0]: the middle row has no entries at all.
+  if let Matrix(m) = csr(3, &[0, 2, 2, 4], &[0, 2, 0, 1], &[1.0, 2.0, 3.0, 4.0]) {
+    multiply(m, &[1.0, 10.0, 100.0], out)
+    assert out[0] == 201.0 && out[1] == 0.0 && out[2] == 43.0
+  } else {
+    assert false
+  }
+}
+
+test "conjugate gradient" {
+  data x = mut [0.0:f64; size]
+  data b = mut [0.0:f64; size]
+  data r = mut [0.0:f64; size]
+  data p = mut [0.0:f64; size]
+  data ap = mut [0.0:f64; size]
+
+  func run(tolerance: f64, limit: u32) -> Result => conjugate_gradient(laplacian(), b, x, r, p, ap, tolerance, limit)
+
+  test "solves the Laplacian in at most n steps" {
+    // x = 1, 2, 3, ... lies on a line, so b is zero but at the last end.
+    for i in size { x[i] = (i + 1) to f64 }
+    multiply(laplacian(), x, b)
+    assert b[0] == 0.0 && b[1] == 0.0 && b[size - 1] == (size + 1) to f64
+    x[..] = 0.0
+    if let Converged(steps) = run(1.0e-10, 100) {
+      assert steps <= size
+      for i in size { assert abs(x[i] - (i + 1) to f64) < 1.0e-8 }
+    } else {
+      assert false
+    }
+  }
+
+  test "a right start takes no steps" {
+    if let Converged(steps) = run(1.0e-6, 100) {
+      assert steps == 0
+    } else {
+      assert false
+    }
+  }
+
+  test "too few steps stop short" {
+    x[..] = 0.0
+    if let Stopped(residual) = run(1.0e-10, 3) {
+      assert residual > 1.0e-10
+    } else {
+      assert false
+    }
+  }
+
+  test "an indefinite matrix is caught" {
+    // [1 0; 0 -1] with b = (0, 1): the first direction has negative curvature.
+    if let Matrix(bad) = csr(2, &[0, 1, 2], &[0, 1], &[1.0, -1.0]) {
+      x[..2] = 0.0
+      b[..2] = [0.0, 1.0]
+      let result = conjugate_gradient(bad, b[..2], x[..2], r[..2], p[..2], ap[..2], 1.0e-10, 10)
+      assert not_definite(result)
+    } else {
+      assert false
+    }
+  }
+}

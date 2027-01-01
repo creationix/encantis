@@ -1,0 +1,34 @@
+// All-pairs bottleneck capacities. Supply a nonnegative matrix with zero
+// for a missing link and the largest capacity on the diagonal. Each new
+// relay admits paths whose two halves use only earlier relays.
+export func widest(comptime n: u32, comptime T: ord, links: *mut [n][n]T) {
+  for k in n {
+    for &row in links {
+      let first = row[k]
+      for j in n {
+        let second = links[k][j]
+        let via = if first < second { first } else { second }
+        if via > row[j] { row[j] = via }
+      }
+    }
+  }
+}
+
+test "a longer route can carry more than the direct link" {
+  data pipes = mut [
+    [255:u8, 7, 0, 3],
+    [0, 255, 9, 0],
+    [0, 0, 255, 8],
+    [0, 0, 0, 255],
+  ]
+  pipes.widest()
+  assert pipes[0][3] == 7 && pipes[1][3] == 8
+  assert pipes[3][0] == 0 && pipes[3][3] == 255
+}
+
+test "a cycle preserves its faster direction" {
+  data radio = mut [[10.0:f32, 1.25], [4.5, 10.0]]
+  radio.widest()
+  assert radio[1][0] == 4.5 && radio[0][1] == 1.25
+  assert radio[0][0] == 10.0
+}

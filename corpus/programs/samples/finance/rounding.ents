@@ -1,0 +1,131 @@
+// Dividing money with a stated rounding rule.
+//
+// Integer division truncates toward zero, which is right for none of the
+// rules money is actually kept by: a bank rounds interest half to even, a
+// shop rounds tax half up, and a fee schedule may round every fraction up.
+// div_round divides and then rounds by the rule asked for, looking only at
+// the remainder, so it is exact for any amount the type holds.
+
+enum Rounding {
+  Down      // toward zero: truncation
+  Up        // away from zero: any fraction adds one
+  Floor     // toward negative infinity
+  Ceiling   // toward positive infinity
+  HalfUp    // to the nearest, a half away from zero: the schoolbook rule
+  HalfDown  // to the nearest, a half toward zero
+  HalfEven  // to the nearest, a half to the even one: banker's rounding
+}
+
+// Whether a quotient with remainder r (r != 0) should move one step away from
+// zero under the rule. `negative` is the sign of the exact quotient, and
+// `odd` whether the truncated quotient is odd. The half is found without
+// doubling r, which could overflow: |r| against d - |r|.
+func away(mode: Rounding, r: u64, d: u64, negative: bool, odd: bool) -> bool {
+  let rest = d - r
+  return if let Down = mode {
+    false
+  } elif let Up = mode {
+    true
+  } elif let Floor = mode {
+    negative
+  } elif let Ceiling = mode {
+    !negative
+  } elif let HalfUp = mode {
+    r >= rest
+  } elif let HalfDown = mode {
+    r > rest
+  } elif let HalfEven = mode {
+    r > rest || (r == rest && odd)
+  }
+}
+
+// n / d rounded by mode. d must be positive.
+export func div_round(n: i64, d: i64, mode: Rounding) -> i64 {
+  assert d > 0
+  let q = n / d
+  let r = n % d
+  return q when r == 0
+  let negative = n < 0
+  // r has the sign of n; its size is below d.
+  if away(mode, abs(r) as u64, d as u64, negative, q % 2 != 0) {
+    return if negative { q - 1 } else { q + 1 }
+  }
+  return q
+}
+
+// The same for amounts that can't be negative.
+export func udiv_round(n: u64, d: u64, mode: Rounding) -> u64 {
+  assert d > 0
+  let q = n / d
+  let r = n % d
+  return q when r == 0
+  return if away(mode, r, d, false, q % 2 != 0) { q + 1 } else { q }
+}
+
+// Rounds an amount of cents to a whole multiple of step cents (5 for a
+// country without pennies, 100 for whole dollars).
+export func round_to(cents: i64, step: i64, mode: Rounding) -> i64 => div_round(cents, step, mode) * step
+
+test "each rule on a positive fraction" {
+  // 7 / 2 = 3.5, 7 / 4 = 1.75, 5 / 4 = 1.25
+  assert div_round(7, 2, Down) == 3
+  assert div_round(7, 2, Up) == 4
+  assert div_round(7, 2, Floor) == 3
+  assert div_round(7, 2, Ceiling) == 4
+  assert div_round(7, 2, HalfUp) == 4
+  assert div_round(7, 2, HalfDown) == 3
+  assert div_round(7, 2, HalfEven) == 4
+  assert div_round(5, 2, HalfEven) == 2
+  assert div_round(7, 4, HalfDown) == 2
+  assert div_round(5, 4, HalfUp) == 1
+  assert div_round(5, 4, Up) == 2
+}
+
+test "each rule on a negative fraction mirrors it" {
+  assert div_round(-7, 2, Down) == -3
+  assert div_round(-7, 2, Up) == -4
+  assert div_round(-7, 2, Floor) == -4
+  assert div_round(-7, 2, Ceiling) == -3
+  assert div_round(-7, 2, HalfUp) == -4
+  assert div_round(-7, 2, HalfDown) == -3
+  assert div_round(-7, 2, HalfEven) == -4
+  assert div_round(-5, 2, HalfEven) == -2
+  assert div_round(-1, 3, Floor) == -1
+  assert div_round(-1, 3, Ceiling) == 0
+  assert div_round(-1, 3, HalfUp) == 0
+}
+
+test "an exact quotient is never moved" {
+  assert div_round(12, 4, Up) == 3
+  assert div_round(-12, 4, Floor) == -3
+  assert div_round(0, 7, Ceiling) == 0
+  assert udiv_round(100, 10, Up) == 10
+}
+
+test "banker's rounding spreads halves evenly" {
+  // 0.5, 1.5, 2.5, 3.5 cents: two go down and two go up, so the total of
+  // the rounded values is the total of the exact ones.
+  let total: i64 = 0
+  for i in 4 {
+    total += div_round(2 * i as i64 + 1, 2, HalfEven)
+  }
+  assert total == 8
+}
+
+test "no overflow near the limits" {
+  def big = 9223372036854775807:i64
+  assert div_round(big, big - 1, HalfUp) == 1
+  assert div_round(big, 2, HalfEven) == 4611686018427387904
+  assert div_round(-big, 2, HalfEven) == -4611686018427387904
+  assert udiv_round(18446744073709551615, 2, HalfDown) == 9223372036854775807
+  assert udiv_round(18446744073709551615, 2, HalfUp) == 9223372036854775808
+}
+
+test "rounding cents to a step" {
+  assert round_to(1234, 5, HalfUp) == 1235
+  assert round_to(1232, 5, HalfUp) == 1230
+  assert round_to(-1233, 5, HalfUp) == -1235
+  assert round_to(149, 100, HalfEven) == 100
+  assert round_to(150, 100, HalfEven) == 200
+  assert round_to(250, 100, HalfEven) == 200
+}

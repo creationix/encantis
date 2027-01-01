@@ -1,0 +1,119 @@
+// Heat spreading along a thin rod, by the explicit finite-difference scheme
+// (forward in time, centred in space). The rod is cut into n cells, and each
+// step a cell moves towards the average of its neighbours:
+//
+//   u'[i] = u[i] + r (u[i-1] - 2 u[i] + u[i+1]),   r = alpha dt / dx^2
+//
+// The scheme is stable only for r <= 1/2; above that, errors grow each step
+// until the numbers explode, which a test below shows. The ends are either
+// held at fixed temperatures or insulated, so that no heat passes them.
+
+enum Ends {
+  Held(left: f64, right: f64)
+  Insulated
+}
+
+// One step of the rod, from `now` into `next`. Both hold n cells.
+func step(comptime n: u32, now: *[n]f64, next: *mut [n]f64, r: f64, ends: Ends) {
+  for i in n {
+    // an insulated end mirrors its cell, so the flow across it is zero
+    let left = if i > 0 { now[i - 1] } else { now[0] }
+    let right = if i + 1 < n { now[i + 1] } else { now[n - 1] }
+    next[i] = now[i] + r * (left - 2.0 * now[i] + right)
+  }
+  if let Held(left, right) = ends {
+    next[0] = left
+    next[n - 1] = right
+  }
+}
+
+// Runs `steps` steps, swapping the two buffers each time. Gives the buffer
+// the last step wrote.
+func run(comptime n: u32, a: *mut [n]f64, b: *mut [n]f64, r: f64, ends: Ends, steps: u32) -> *mut [n]f64 {
+  assert r > 0.0
+  for _ in steps {
+    step(a, b, r, ends)
+    (a, b) = (b, a)
+  }
+  return a
+}
+
+func total(comptime n: u32, u: *[n]f64) -> (sum: f64) {
+  sum = 0.0
+  for x in u {
+    sum += x
+  }
+}
+
+func near(a: f64, b: f64, tolerance: f64) -> bool => abs(a - b) <= tolerance
+
+test "heat rod" {
+  data a = mut [0.0:f64; 21]
+  data b = mut [0.0:f64; 21]
+
+  func hot_middle() {
+    a[..] = 0.0
+    b[..] = 0.0
+    a[10] = 100.0
+  }
+
+  test "a uniform rod stays uniform" {
+    a[..] = 37.0
+    let u = run(a, b, 0.4, Insulated, 100)
+    for x in u {
+      assert x == 37.0
+    }
+  }
+
+  test "an insulated rod keeps its heat and evens out" {
+    hot_middle()
+    let u = run(a, b, 0.4, Insulated, 5000)
+    assert near(total(u), 100.0, 1.0e-9)
+    for x in u {
+      assert near(x, 100.0 / 21.0, 1.0e-3)
+    }
+  }
+
+  test "heat spreads symmetrically from the middle" {
+    hot_middle()
+    let u = run(a, b, 0.25, Insulated, 30)
+    for i in 10 {
+      assert u[10 - i] == u[10 + i]
+      assert u[10 - i] >= u[9 - i]            // falling away from the middle
+    }
+  }
+
+  test "held ends pull the rod to a straight line between them" {
+    a[..] = 0.0
+    b[..] = 0.0
+    let u = run(a, b, 0.5, Held(0.0, 20.0), 4000)
+    assert u[0] == 0.0 && u[20] == 20.0
+    for i, x in u {
+      assert near(x, i to f64, 1.0e-6)
+    }
+  }
+
+  test "the heat escapes through cold ends" {
+    hot_middle()
+    let u = run(a, b, 0.4, Held(0.0, 0.0), 200)
+    assert total(u) < 50.0
+    assert total(u) > 0.0
+  }
+
+  test "past r of a half, the scheme blows up" {
+    hot_middle()
+    let steady = run(a, b, 0.5, Insulated, 200)
+    let calm = 0.0
+    for x in steady {
+      calm = max(calm, abs(x))
+    }
+    assert calm <= 100.0
+    hot_middle()
+    let wild = run(a, b, 0.6, Insulated, 200)
+    let worst = 0.0
+    for x in wild {
+      worst = max(worst, abs(x))
+    }
+    assert worst > 1.0e6
+  }
+}

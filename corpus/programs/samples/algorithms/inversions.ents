@@ -1,0 +1,136 @@
+// Merge sort, bottom up, counting inversions on the way.
+//
+// An inversion is a pair of elements out of order: i < j but xs[i] > xs[j].
+// It measures how far a sequence is from sorted (the number of swaps of
+// neighbours bubble sort would make), and comparing two rankings of the same
+// things this way gives Kendall's distance between them.
+//
+// Counting the pairs one by one takes n^2 steps. Merge sort sees them all in
+// n log n: when the merge takes an element from the right run ahead of
+// elements still waiting in the left run, it jumps every one of them, and
+// each is an inversion. The sort is bottom up: runs of 1, merged into runs
+// of 2, of 4, and so on, from one buffer into the other and back, with no
+// recursion. It is stable, as a merge that prefers the left run on a tie is.
+
+// Merges the sorted runs a and b into out, which is as long as both, and
+// gives the number of pairs (x of a, y of b) with y before x.
+func merge(comptime T: ord, a: []T, b: []T, out: []mut T) -> (crossed: u64) {
+  assert out.len == a.len + b.len
+  crossed = 0
+  let i: u32 = 0
+  let j: u32 = 0
+  for k in out.len {
+    if let x = a[i] {
+      if let y = b[j] {
+        if y < x {
+          // y jumps x and everything after it in a.
+          out[k] = y
+          j += 1
+          crossed += a.len - i
+          continue
+        }
+      }
+      out[k] = x
+      i += 1
+    } elif let y = b[j] {
+      out[k] = y
+      j += 1
+    }
+  }
+}
+
+// Sorts xs, using scratch, which is as long, and gives its inversions.
+func sort_counting(comptime T: ord, xs: []mut T, scratch: []mut T) -> (inversions: u64) {
+  let n = xs.len
+  assert scratch.len == n
+  inversions = 0
+  let src = xs.ptr
+  let dst = scratch.ptr
+  let width: u32 = 1
+  while width < n {
+    // lo <= mid <= hi <= n, so each range lies in both buffers.
+    let lo: u32 = 0
+    while lo < n {
+      let mid = min(lo + width, n)
+      let hi = min(mid + width, n)
+      inversions += merge(T, src[lo..mid], src[mid..hi], dst[lo..hi])
+      lo = hi
+    }
+    (src, dst) = (dst, src)
+    width *= 2
+  }
+  // After an odd number of passes the sorted elements are in scratch.
+  if src != xs.ptr {
+    xs[..] = scratch[..]
+  }
+}
+
+// The inversions of xs counted pair by pair, to check against.
+func count_slowly(xs: []i32) -> (pairs: u64) {
+  pairs = 0
+  for i, x in xs {
+    for y in xs[i + 1..] ?? &[] {
+      if y < x { pairs += 1 }
+    }
+  }
+}
+
+data scratch = mut [0:i32; 300]
+
+func sorted(xs: []i32) -> bool {
+  for i, x in xs {
+    if let next = xs[i + 1] {
+      return false when next < x
+    }
+  }
+  return true
+}
+
+test "merging two runs" {
+  data out = mut [0:i32; 6]
+  assert merge(&[1:i32, 4, 9], &[2:i32, 3, 10], out) == 4
+  assert out[0] == 1 && out[1] == 2 && out[2] == 3 && out[3] == 4 && out[5] == 10
+  assert merge(&[5:i32, 6], &[1:i32, 2, 3, 4], out) == 8
+  assert merge(&[1:i32, 2, 3, 4], &[5:i32, 6], out) == 0
+}
+
+test "small sequences" {
+  data a = mut [2:i32, 4, 1, 3, 5]
+  assert sort_counting(a, scratch[..5]) == 3
+  assert sorted(a)
+  data rev = mut [5:i32, 4, 3, 2, 1]
+  assert sort_counting(rev, scratch[..5]) == 10
+  data up = mut [1:i32, 2, 3]
+  assert sort_counting(up, scratch[..3]) == 0
+  data ties = mut [3:i32, 3, 3]
+  assert sort_counting(ties, scratch[..3]) == 0
+}
+
+test "empty and single" {
+  let none_here: []mut i32 = &[]
+  assert sort_counting(none_here, scratch[..0]) == 0
+  data one = mut [9:i32]
+  assert sort_counting(one, scratch[..1]) == 0
+}
+
+test "a long scramble agrees with counting pair by pair" {
+  data xs = mut [0:i32; 300]
+  let s: u32 = 2463534242
+  for i in xs.len {
+    s ^= s << 13
+    s ^= s >> 17
+    s ^= s << 5
+    xs[i] = (s % 1000) as i32
+  }
+  let slow = count_slowly(xs)
+  assert sort_counting(xs, scratch) == slow
+  assert sorted(xs)
+}
+
+test "the distance between two rankings" {
+  // Five films as two critics rank them, each written as the first critic's
+  // place for the film the second ranks there.
+  data second = mut [1:u8, 3, 2, 5, 4]
+  data spare = mut [0:u8; 5]
+  assert sort_counting(second, spare) == 2
+}

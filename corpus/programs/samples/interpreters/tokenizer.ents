@@ -1,0 +1,300 @@
+// A tokenizer for a small C-like language: names, keywords, decimal and hex
+// integers, string literals with escapes, one- and two-character operators,
+// and both kinds of comment. It is the first stage of a compiler or an
+// interpreter, so it does no more than cut the source into tokens and say
+// where each one starts, by line and column, so that later stages can point
+// at a mistake.
+//
+// The scanner is a value, not a place in memory: `next` takes one and gives
+// the token it found with the scanner after it. A caller that wants to look
+// ahead keeps the old value and tries again from there.
+
+enum Keyword { Fn, Let, If, Else, While, Return }
+
+enum Op {
+  Plus, Minus, Star, Slash, Percent
+  Assign, Less, Greater, Not
+  Equal, NotEqual, LessEqual, GreaterEqual
+  And, Or, Arrow
+  OpenParen, CloseParen, OpenBrace, CloseBrace, Comma, Semicolon
+}
+
+enum Token {
+  Name([]u8)
+  Word(Keyword)
+  Int(u64)
+  Str([]u8)             // the bytes between the quotes, escapes as written
+  Punct(Op)
+  End
+  Bad(why: []u8)        // the scanner stops at the first bad token
+}
+
+type Scanner = (src: []u8, at: u32, line: u32, column: u32)
+
+// Where a token starts, for messages.
+type Place = (line: u32, column: u32)
+
+type Spelling = (text: []u8, op: Op)
+type Reserved = (text: []u8, word: Keyword)
+
+// Longest first: "<=" must be tried before "<".
+data spellings = [
+  Spelling("==", Equal), Spelling("!=", NotEqual), Spelling("<=", LessEqual),
+  Spelling(">=", GreaterEqual), Spelling("&&", And), Spelling("||", Or),
+  Spelling("->", Arrow),
+  Spelling("+", Plus), Spelling("-", Minus), Spelling("*", Star), Spelling("/", Slash),
+  Spelling("%", Percent), Spelling("=", Assign), Spelling("<", Less), Spelling(">", Greater),
+  Spelling("!", Not), Spelling("(", OpenParen), Spelling(")", CloseParen),
+  Spelling("{", OpenBrace), Spelling("}", CloseBrace), Spelling(",", Comma),
+  Spelling(";", Semicolon),
+]
+
+data reserved = [
+  Reserved("fn", Fn), Reserved("let", Let), Reserved("if", If),
+  Reserved("else", Else), Reserved("while", While), Reserved("return", Return),
+]
+
+func is_digit(c: u8) -> bool => c >= '0' && c <= '9'
+func is_alpha(c: u8) -> bool => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_'
+func is_hex(c: u8) -> bool => is_digit(c) || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+
+func hex_value(c: u8) -> u64 => if is_digit(c) { c - '0' } elif c >= 'a' { c - 'a' + 10 } else { c - 'A' + 10 }
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+func starts_with(s: []u8, prefix: []u8) -> bool => if let head = s[..prefix.len] { same(head, prefix) } else { false }
+
+export func scanner(src: []u8) -> Scanner => Scanner(src, 0, 1, 1)
+
+// The byte k past the scanner's place, or 0 past the end.
+func peek(s: Scanner, k: u32) -> u8 => s.src[s.at + k] ?? 0
+
+// Moves n bytes on, counting lines and columns as it goes.
+func skip(s: Scanner, n: u32) -> Scanner {
+  for _ in n {
+    if let c = s.src[s.at] {
+      if c == '\n' {
+        s.line += 1
+        s.column = 1
+      } else {
+        s.column += 1
+      }
+      s.at += 1
+    }
+  }
+  return s
+}
+
+// Moves past blanks and comments. An unclosed block comment runs to the end.
+func skip_trivia(s: Scanner) -> Scanner {
+  loop {
+    let c = s.peek(0)
+    if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+      s = s.skip(1)
+    } elif c == '/' && s.peek(1) == '/' {
+      while s.at < s.src.len && s.peek(0) != '\n' { s = s.skip(1) }
+    } elif c == '/' && s.peek(1) == '*' {
+      s = s.skip(2)
+      while s.at < s.src.len && !(s.peek(0) == '*' && s.peek(1) == '/') { s = s.skip(1) }
+      s = s.skip(2)
+    } else {
+      return s
+    }
+  }
+}
+
+// The bytes from `from` up to the scanner's place.
+func since(s: Scanner, from: u32) -> []u8 => s.src[from..s.at] ?? ""
+
+func word(text: []u8) -> Token {
+  for &r in reserved {
+    return Word(r.word) when same(r.text, text)
+  }
+  return Name(text)
+}
+
+func number(s: Scanner) -> (tok: Token, rest: Scanner) {
+  let value: u64 = 0
+  if s.peek(0) == '0' && (s.peek(1) == 'x' || s.peek(1) == 'X') {
+    s = s.skip(2)
+    return (Bad("0x needs hex digits"), s) when !is_hex(s.peek(0))
+    while is_hex(s.peek(0)) {
+      return (Bad("integer too large"), s) when value >> 60 != 0
+      value = value << 4 | hex_value(s.peek(0))
+      s = s.skip(1)
+    }
+  } else {
+    while is_digit(s.peek(0)) {
+      let d: u64 = s.peek(0) - '0'
+      return (Bad("integer too large"), s) when value > (0xffffffffffffffff - d) / 10
+      value = value * 10 + d
+      s = s.skip(1)
+    }
+  }
+  return (Bad("a name cannot start with a digit"), s) when is_alpha(s.peek(0))
+  return (Int(value), s)
+}
+
+// A string literal; the scanner is at its opening quote. Only \n \t \\ and
+// \" are escapes, and a string ends on its line.
+func string(s: Scanner) -> (tok: Token, rest: Scanner) {
+  s = s.skip(1)
+  let from = s.at
+  loop {
+    let c = s.peek(0)
+    return (Bad("unterminated string"), s) when s.at >= s.src.len || c == '\n'
+    if c == '"' {
+      let body = s.since(from)
+      return (Str(body), s.skip(1))
+    }
+    if c == '\\' {
+      let e = s.peek(1)
+      return (Bad("unknown escape"), s) when e != 'n' && e != 't' && e != '\\' && e != '"'
+      s = s.skip(2)
+    } else {
+      s = s.skip(1)
+    }
+  }
+}
+
+// The next token, where it starts, and the scanner after it.
+export func next(s: Scanner) -> (tok: Token, place: Place, rest: Scanner) {
+  s = s.skip_trivia()
+  place = Place(s.line, s.column)
+  return (End, place, s) when s.at >= s.src.len
+  let c = s.peek(0)
+  if is_alpha(c) {
+    let from = s.at
+    while is_alpha(s.peek(0)) || is_digit(s.peek(0)) { s = s.skip(1) }
+    return (word(s.since(from)), place, s)
+  }
+  if is_digit(c) {
+    (tok, rest) = number(s)
+    return
+  }
+  if c == '"' {
+    (tok, rest) = string(s)
+    return
+  }
+  let left = s.src[s.at..] ?? ""
+  for &sp in spellings {
+    return (Punct(sp.op), place, s.skip(sp.text.len)) when left.starts_with(sp.text)
+  }
+  return (Bad("unexpected character"), place, s)
+}
+
+// Counts the tokens of src, up to the end or the first bad one: how many
+// good tokens, and whether the whole source was good.
+export func count_tokens(src: []u8) -> (count: u32, ok: bool) {
+  let s = scanner(src)
+  count = 0
+  loop {
+    let (tok:, rest:) = s.next()
+    s = rest
+    return (count, true) when if let End = tok { true } else { false }
+    return (count, false) when if let Bad(_) = tok { true } else { false }
+    count += 1
+  }
+}
+
+test "tokenizer" {
+  func is_op(t: Token, want: Op) -> bool => if let Punct(op) = t { op == want } else { false }
+  func is_name(t: Token, want: []u8) -> bool => if let Name(n) = t { same(n, want) } else { false }
+  func is_int(t: Token, want: u64) -> bool => if let Int(v) = t { v == want } else { false }
+  func is_word(t: Token, want: Keyword) -> bool => if let Word(k) = t { k == want } else { false }
+  func bad_why(t: Token) -> []u8 => if let Bad(why) = t { why } else { "" }
+
+  test "a statement, token by token" {
+    let s = scanner("let x1 = 0x1F + 22;")
+    let (tok: a, rest: s1) = s.next()
+    assert is_word(a, Let)
+    let (tok: b, rest: s2) = s1.next()
+    assert is_name(b, "x1")
+    let (tok: c, rest: s3) = s2.next()
+    assert is_op(c, Assign)
+    let (tok: d, rest: s4) = s3.next()
+    assert is_int(d, 31)
+    let (tok: e, rest: s5) = s4.next()
+    assert is_op(e, Plus)
+    let (tok: f, rest: s6) = s5.next()
+    assert is_int(f, 22)
+    let (tok: g, rest: s7) = s6.next()
+    assert is_op(g, Semicolon)
+    let (tok: h) = s7.next()
+    assert if let End = h { true } else { false }
+  }
+
+  test "two-character operators win over one" {
+    let (tok: a, rest: s1) = scanner("<=<->").next()
+    assert is_op(a, LessEqual)
+    let (tok: b, rest: s2) = s1.next()
+    assert is_op(b, Less)
+    let (tok: c) = s2.next()
+    assert is_op(c, Arrow)
+  }
+
+  test "a keyword is a whole word only" {
+    let (tok: a) = scanner("iffy").next()
+    assert is_name(a, "iffy")
+    let (tok: b) = scanner("return").next()
+    assert is_word(b, Return)
+  }
+
+  test "comments and lines" {
+    let src = "// first line\n  /* a\n block */ fn"
+    let (tok:, place:) = scanner(src).next()
+    assert is_word(tok, Fn)
+    assert place.line == 3 && place.column == 11
+    let (count:, ok:) = count_tokens("/* only a comment */")
+    assert count == 0 && ok
+    let (count: n, ok: whole) = count_tokens("a /* never closed")
+    assert n == 1 && whole
+  }
+
+  test "strings keep their escapes" {
+    let (tok:, rest:) = scanner("\"say \\\"hi\\\"\\n\" x").next()
+    assert if let Str(body) = tok { same(body, "say \\\"hi\\\"\\n") } else { false }
+    let (tok: after) = rest.next()
+    assert is_name(after, "x")
+  }
+
+  test "what is wrong is said" {
+    let (tok: a) = scanner("\"open").next()
+    assert same(bad_why(a), "unterminated string")
+    let (tok: b) = scanner("\"line\nbreak\"").next()
+    assert same(bad_why(b), "unterminated string")
+    let (tok: c) = scanner("\"\\q\"").next()
+    assert same(bad_why(c), "unknown escape")
+    let (tok: d) = scanner("12ab").next()
+    assert same(bad_why(d), "a name cannot start with a digit")
+    let (tok: e) = scanner("0x").next()
+    assert same(bad_why(e), "0x needs hex digits")
+    let (tok: f, place:) = scanner("  @").next()
+    assert same(bad_why(f), "unexpected character") && place.column == 3
+  }
+
+  test "the largest integers" {
+    let (tok: a) = scanner("18446744073709551615").next()
+    assert is_int(a, 0xffffffffffffffff)
+    let (tok: b) = scanner("18446744073709551616").next()
+    assert same(bad_why(b), "integer too large")
+    let (tok: c) = scanner("0xFFFFFFFFFFFFFFFF").next()
+    assert is_int(c, 0xffffffffffffffff)
+    let (tok: d) = scanner("0x10000000000000000").next()
+    assert same(bad_why(d), "integer too large")
+  }
+
+  test "a whole function" {
+    let src = "fn add(a, b) -> int {\n  return a + b; // sum\n}\n"
+    let (count:, ok:) = count_tokens(src)
+    assert ok && count == 16
+    let (count: n, ok: good) = count_tokens("x = 1 $ 2")
+    assert n == 3 && !good
+  }
+}

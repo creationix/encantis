@@ -1,0 +1,212 @@
+// Laying text out in columns: greedy word wrapping to a width, and padding
+// a cell to the left, right or centre.
+//
+// Widths count codepoints, not bytes, so "café" is 4 columns wide, as a
+// terminal shows it. (Wide characters, such as most CJK, take two columns on a
+// terminal; that needs a table of them, and is left out here.)
+
+// The output so far, appended to through a pointer. Once a write hasn't
+// fit, the Out is full and takes nothing more, so what's in it is always a
+// prefix of what was meant, never a line with a word missing from its middle.
+type Out = (buf: []mut u8, len: u32, full: bool)
+
+func put(w: *mut Out, s: []u8) {
+  return when w.full
+  if let room = w.buf[w.len..w.len + s.len] {
+    room[..] = s
+    w.len += s.len
+  } else {
+    w.full = true
+  }
+}
+
+func repeat(w: *mut Out, c: u8, n: u32) {
+  return when w.full
+  if let room = w.buf[w.len..w.len + n] {
+    room[..] = c
+    w.len += n
+  } else {
+    w.full = true
+  }
+}
+
+export func written(w: *Out) -> []u8 => w.buf[..w.len] ?? []
+
+// The columns s takes: the bytes that begin a codepoint, which is every byte
+// but the continuation bytes 10xxxxxx.
+export func columns(s: []u8) -> (n: u32) {
+  n = 0
+  for b in s {
+    if b & 0xC0 != 0x80 { n += 1 }
+  }
+}
+
+// The bytes of the first n codepoints of s.
+func prefix_columns(s: []u8, n: u32) -> []u8 {
+  let seen: u32 = 0
+  for i, b in s {
+    if b & 0xC0 != 0x80 {
+      return s[..i] when seen == n
+      seen += 1
+    }
+  }
+  return s
+}
+
+func is_blank(c: u8) -> bool => c == ' ' || c == '\t' || c == '\n' || c == '\r'
+
+// The next word of s, after any blanks, and what follows it.
+func next_word(s: []u8) -> (word: []u8, rest: []u8) {
+  let start = s.len
+  for i, c in s {
+    if !is_blank(c) {
+      start = i
+      break
+    }
+  }
+  let body = s[start..] ?? ""
+  for i, c in body {
+    return (body[..i], body[i..]) when is_blank(c)
+  }
+  return (body, "")
+}
+
+// text wrapped to lines of at most width columns, appended to w, each line
+// ended by \n. Blanks between words become one space, and a word longer than
+// a line is cut across lines. Returns the number of lines.
+export func wrap(w: *mut Out, text: []u8, width: u32) -> (lines: u32) {
+  assert width > 0
+  lines = 0
+  let used: u32 = 0     // columns on the current line
+  let rest = text
+  loop {
+    let (word:, rest: after) = next_word(rest)
+    break when word.len == 0
+    rest = after
+    let cols = columns(word)
+    // a word that fits where it is goes there, after a space
+    if used > 0 && used + 1 + cols <= width {
+      w.put(" ")
+      w.put(word)
+      used += 1 + cols
+      continue
+    }
+    // otherwise it starts a line, in pieces while it is too long for one
+    if used > 0 {
+      w.put("\n")
+      lines += 1
+    }
+    while cols > width {
+      let piece = prefix_columns(word, width)
+      w.put(piece)
+      w.put("\n")
+      lines += 1
+      word = word[piece.len..] ?? ""
+      cols -= width
+    }
+    w.put(word)
+    used = cols
+  }
+  if used > 0 {
+    w.put("\n")
+    lines += 1
+  }
+}
+
+enum Align { Left, Right, Center }
+
+// s in a cell of width columns, padded with spaces; s is cut at width when
+// it's longer. Centring puts the odd space on the right.
+export func cell(w: *mut Out, s: []u8, width: u32, align: Align) {
+  let cols = columns(s)
+  if cols >= width {
+    w.put(prefix_columns(s, width))
+    return
+  }
+  let gap = width - cols
+  let left = if let Left = align { 0 } elif let Right = align { gap } else { gap / 2 }
+  w.repeat(' ', left)
+  w.put(s)
+  w.repeat(' ', gap - left)
+}
+
+test "layout" {
+  data space = mut [0:u8; 256]
+  data out = mut Out(space, 0, false)
+
+  func shows(s: []u8) -> bool {
+    let got = out.written()
+    out.len = 0
+    out.full = false
+    return false when got.len != s.len
+    for i, c in got {
+      return false when c != (s[i] ?? 0)
+    }
+    return true
+  }
+
+  test "columns" {
+    assert columns("") == 0
+    assert columns("abc") == 3
+    assert columns("café") == 4
+    assert columns("日本語") == 3
+    assert prefix_columns("café!", 4).len == 5
+  }
+
+  test "wrapping" {
+    let n = out.wrap("The quick brown fox jumps over the lazy dog.", 15)
+    assert n == 3
+    assert shows("The quick brown\nfox jumps over\nthe lazy dog.\n")
+  }
+
+  test "blanks of any kind and length become one space" {
+    out.wrap("  a\t\tb \n\n c  ", 80)
+    assert shows("a b c\n")
+  }
+
+  test "a word that fills a line exactly" {
+    out.wrap("abcde fghij", 5)
+    assert shows("abcde\nfghij\n")
+  }
+
+  test "a word longer than a line is cut" {
+    let n = out.wrap("ab abcdefghijk cd", 4)
+    assert shows("ab\nabcd\nefgh\nijk\ncd\n")
+    assert n == 5
+  }
+
+  test "cut by codepoints, not bytes" {
+    out.wrap("ééééé", 2)
+    assert shows("éé\néé\né\n")
+  }
+
+  test "nothing to wrap" {
+    assert out.wrap("", 10) == 0
+    assert out.wrap("   ", 10) == 0
+    assert shows("")
+  }
+
+  test "cells" {
+    out.put("|")
+    out.cell("ab", 5, Left)
+    out.put("|")
+    out.cell("ab", 5, Right)
+    out.put("|")
+    out.cell("ab", 5, Center)
+    out.put("|")
+    out.cell("café", 6, Center)
+    out.put("|")
+    out.cell("toolong", 4, Left)
+    out.put("|")
+    assert shows("|ab   |   ab| ab  | café |tool|")
+  }
+
+  test "a full output says so" {
+    data tiny = mut [0:u8; 8]
+    data small = mut Out(tiny, 0, false)
+    small.wrap("hello world", 20)
+    assert small.full
+    assert small.len == 6            // "hello " fit, "world" didn't, and the \n
+    // after it, which would have, isn't written
+  }
+}

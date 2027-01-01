@@ -1,0 +1,133 @@
+// Julian Day Numbers: the astronomers' count of days, and the way across
+// from the Julian calendar to the Gregorian.
+//
+// The Julian Day Number counts days from 1 January 4713 BC of the Julian
+// calendar, long before any record, so every historical date has a positive
+// number; a Julian Date adds the fraction of the day, from noon, as
+// astronomers observe at night. Two calendars that name the same day
+// differently give it the same number, which makes it the natural way from
+// one to the other: 4 October 1582 (Julian) was followed by 15 October 1582
+// (Gregorian) in Rome, and the October Revolution of 25 October 1917
+// (Julian) was on 7 November by the Gregorian calendar.
+//
+// Years are astronomical: 0 is 1 BC, -4712 is 4713 BC. The conversions are
+// Fliegel and Van Flandern's, with the year moved on by 4800 (or 4716) so
+// the integer divisions only see positive numbers.
+
+type Date = (year: i32, month: u32, day: u32)
+
+// The Julian Day at the Unix epoch, 1970-01-01T00:00:00Z, and at J2000.0,
+// the astronomers' epoch, noon on 1 January 2000
+def unix_epoch_jd = 2440587.5
+def j2000_jd = 2451545.0
+
+// Month numbers counted from March, and years that begin with it
+func march_based(d: Date, shift: i32) -> (y: i64, m: i64) {
+  let a: i64 = if d.month <= 2 { 1 } else { 0 }
+  return (d.year as i64 + shift - a, d.month as i64 + 12 * a - 3)
+}
+
+export func jdn_from_gregorian(d: Date) -> i64 {
+  let (y:, m:) = march_based(d, 4800)
+  return d.day + (153 * m + 2) / 5 + 365 * y + y / 4 - y / 100 + y / 400 - 32045
+}
+
+export func jdn_from_julian(d: Date) -> i64 {
+  let (y:, m:) = march_based(d, 4800)
+  return d.day + (153 * m + 2) / 5 + 365 * y + y / 4 - 32083
+}
+
+// The date of a day of a March-based year, the years counted from shift
+// years before year 0: how both conversions from a day number end
+func from_day_of_cycle(years: i64, day_of_year: i64, shift: i64) -> Date {
+  let m = (5 * day_of_year + 2) / 153
+  let day = day_of_year - (153 * m + 2) / 5 + 1
+  let month = m + 3 - 12 * (m / 10)
+  return Date((years - shift + m / 10) to i32, month to u32, day to u32)
+}
+
+export func gregorian_from_jdn(jdn: i64) -> Date {
+  let a = jdn + 32044
+  let centuries4 = (4 * a + 3) / 146097            // whole 400-year cycles, four to a cycle
+  let c = a - 146097 * centuries4 / 4
+  let years4 = (4 * c + 3) / 1461
+  let e = c - 1461 * years4 / 4
+  return from_day_of_cycle(100 * centuries4 + years4, e, 4800)
+}
+
+export func julian_from_jdn(jdn: i64) -> Date {
+  let c = jdn + 32082
+  let years4 = (4 * c + 3) / 1461
+  let e = c - 1461 * years4 / 4
+  return from_day_of_cycle(years4, e, 4800)
+}
+
+// The same day, named by the other calendar
+export func julian_to_gregorian(d: Date) -> Date => gregorian_from_jdn(jdn_from_julian(d))
+export func gregorian_to_julian(d: Date) -> Date => julian_from_jdn(jdn_from_gregorian(d))
+
+// The Julian Date of a Unix time, and back
+export func jd_from_unix(seconds: f64) -> f64 => seconds / 86400.0 + unix_epoch_jd
+export func unix_from_jd(jd: f64) -> f64 => (jd - unix_epoch_jd) * 86400.0
+
+// The Modified Julian Date: from midnight of 17 November 1858, smaller
+// numbers that begin at midnight, as satellite and spacecraft timing uses
+export func mjd(jd: f64) -> f64 => jd - 2400000.5
+
+// Julian centuries since J2000.0, the time argument of most formulas for
+// the positions of the Sun, the Moon and the planets
+export func centuries_since_j2000(jd: f64) -> f64 => (jd - j2000_jd) / 36525.0
+
+// The weekday of a day number: JDN 0 was a Monday, counted here as 0
+export func weekday(jdn: i64) -> u32#7 => (jdn % 7) to u32 % 7
+
+func is(d: Date, year: i32, month: u32, day: u32) -> bool => d.year == year && d.month == month && d.day == day
+
+test "day numbers of famous days" {
+  assert jdn_from_gregorian(Date(2000, 1, 1)) == 2451545
+  assert jdn_from_gregorian(Date(1970, 1, 1)) == 2440588
+  assert jdn_from_gregorian(Date(2026, 12, 31)) == 2461406
+  assert jdn_from_julian(Date(-4712, 1, 1)) == 0
+  assert jdn_from_gregorian(Date(-4713, 11, 24)) == 0
+  assert jdn_from_gregorian(Date(1858, 11, 17)) == 2400001
+}
+
+test "the Gregorian reform" {
+  let last_julian = jdn_from_julian(Date(1582, 10, 4))
+  let first_gregorian = jdn_from_gregorian(Date(1582, 10, 15))
+  assert first_gregorian == last_julian + 1
+  assert weekday(last_julian) == 3 && weekday(first_gregorian) == 4     // Thursday, then Friday
+  assert is(julian_to_gregorian(Date(1917, 10, 25)), 1917, 11, 7)      // the October Revolution
+  assert is(gregorian_to_julian(Date(2026, 12, 31)), 2026, 12, 18)
+  assert is(julian_to_gregorian(Date(2026, 12, 25)), 2027, 1, 7)       // Orthodox Christmas
+  // The calendars agreed in the 3rd century, and drift apart by 3 days in 400 years
+  assert is(julian_to_gregorian(Date(250, 3, 1)), 250, 3, 1)
+  assert is(julian_to_gregorian(Date(1700, 2, 29)), 1700, 3, 11)       // no Gregorian Feb 29 in 1700
+}
+
+test "day numbers come back as their dates" {
+  let jdn: i64 = 0
+  while jdn < 3000000 {
+    let g = gregorian_from_jdn(jdn)
+    assert jdn_from_gregorian(g) == jdn
+    let j = julian_from_jdn(jdn)
+    assert jdn_from_julian(j) == jdn
+    assert g.month >= 1 && g.month <= 12 && g.day >= 1 && g.day <= 31
+    jdn += 367
+  }
+  assert is(gregorian_from_jdn(2461406), 2026, 12, 31)
+  assert is(julian_from_jdn(0), -4712, 1, 1)
+}
+
+test "Julian Dates with the time of day" {
+  assert jd_from_unix(0.0) == 2440587.5
+  assert jd_from_unix(946728000.0) == j2000_jd                  // 2000-01-01T12:00Z
+  assert unix_from_jd(j2000_jd) == 946728000.0
+  assert mjd(2440587.5) == 40587.0
+  assert centuries_since_j2000(j2000_jd + 36525.0) == 1.0
+  // A Julian Date's day number starts at noon: the morning belongs to the
+  // day number before
+  let morning = jd_from_unix(1798675200.0 + 6.0 * 3600.0)     // 2026-12-31T06:00Z
+  assert morning to i64 == 2461405
+  assert morning - 2461405.0 == 0.75
+}

@@ -1,0 +1,185 @@
+// Hex dumps, in the layout of xxd, for a test that has to show bytes that
+// came out wrong:
+//
+//   00000000: 6865 6c6c 6f2c 2077 6f72 6c64 210a 0001  hello, world!...
+//
+// The bytes per line are a compile-time parameter, so dump<16> and dump<8>
+// are each compiled with their own constants. diff_dump shows only the lines
+// where two buffers differ, one after the other, marked - and +, which is
+// what a failing test wants to print.
+
+data hex = "0123456789abcdef"
+
+type Writer = (out: []mut u8, used: u32, ok: bool)
+
+func put_byte(w: Writer, c: u8) -> Writer {
+  if let slot = &w.out[w.used] {
+    slot.* = c
+    w.used += 1
+  } else {
+    w.ok = false
+  }
+  return w
+}
+
+func put(w: Writer, s: []u8) -> Writer {
+  for c in s { w = w.put_byte(c) }
+  return w
+}
+
+func put_hex(w: Writer, b: u8) -> Writer => w.put_byte(hex[b >> 4]).put_byte(hex[b & 15])
+
+// What a byte shows as on the right: itself when it is printable ASCII, a
+// dot when it is not.
+func shown(b: u8) -> u8 => if b >= 0x20 && b < 0x7F { b } else { '.' }
+
+// One line: the offset, the bytes (up to per_line of them) in pairs, and
+// the same bytes as text. A short last line is padded so its text lines up.
+func line(comptime per_line: u32, w: Writer, offset: u32, bytes: []u8, mark: u8) -> Writer {
+  if mark != 0 { w = w.put_byte(mark).put_byte(' ') }
+  for shift in 4 {
+    w = w.put_hex((offset >> (24 - 8 * shift)) to u8)
+  }
+  w = w.put(": ")
+  for i in per_line {
+    if let b = bytes[i] {
+      w = w.put_hex(b)
+    } else {
+      w = w.put("  ")
+    }
+    if i % 2 == 1 { w = w.put_byte(' ') }
+  }
+  // Pairs of an odd count leave the last one open: close it.
+  if per_line % 2 == 1 { w = w.put_byte(' ') }
+  w = w.put_byte(' ')
+  for i in min(bytes.len, per_line) {
+    w = w.put_byte(shown(bytes[i] ?? 0))
+  }
+  return w.put_byte('\n')
+}
+
+// Every line of the bytes. ok is false when out was too short, and then
+// the text is as much as fit.
+export func dump(comptime per_line: u32, bytes: []u8, out: []mut u8) -> (text: []u8, ok: bool) {
+  let w = Writer(out, 0, true)
+  let offset: u32 = 0
+  while offset < bytes.len {
+    w = line(per_line, w, offset, bytes[offset..] ?? "", 0)
+    offset += per_line
+  }
+  return (out[..w.used] ?? [], w.ok)
+}
+
+// Whether a and b hold the same bytes from offset on, for per_line of them
+// (fewer at the end of either).
+func same_line(comptime per_line: u32, a: []u8, b: []u8, offset: u32) -> bool {
+  for i in per_line {
+    let k = offset + i
+    return false when (k < a.len) != (k < b.len)
+    return false when (a[k] ?? 0) != (b[k] ?? 0)
+  }
+  return true
+}
+
+// The lines where got and want differ: want's as "- ", got's as "+ ". The
+// number of lines that differ comes back with the text; 0 means the two are
+// the same, and the text is then empty.
+export func diff_dump(comptime per_line: u32, got: []u8, want: []u8, out: []mut u8) -> (text: []u8, lines: u32, ok: bool) {
+  let w = Writer(out, 0, true)
+  lines = 0
+  let offset: u32 = 0
+  while offset < max(got.len, want.len) {
+    if !same_line(per_line, got, want, offset) {
+      lines += 1
+      if offset < want.len { w = line(per_line, w, offset, want[offset..] ?? "", '-') }
+      if offset < got.len { w = line(per_line, w, offset, got[offset..] ?? "", '+') }
+    }
+    offset += per_line
+  }
+  return (out[..w.used] ?? [], lines, w.ok)
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+test "dumps" {
+  data out = mut [0:u8; 512]
+
+  test "a full line and a short one" {
+    let (text:, ok:) = dump(16, "hello, world!\n\x00\x01ok", out)
+    assert ok
+    assert same(text, "00000000: 6865 6c6c 6f2c 2077 6f72 6c64 210a 0001  hello, world!...
+00000010: 6f6b                                     ok
+")
+  }
+
+  test "eight to a line" {
+    let (text:) = dump(8, "0123456789", out)
+    assert same(text, "00000000: 3031 3233 3435 3637  01234567
+00000008: 3839                 89
+")
+  }
+
+  test "an odd width still lines up" {
+    let (text:) = dump(3, "abcd", out)
+    assert same(text, "00000000: 6162 63  abc\n00000003: 64       d\n")
+  }
+
+  test "nothing to dump" {
+    let (text:, ok:) = dump(16, "", out)
+    assert ok && text.len == 0
+  }
+
+  test "bytes past ASCII show as dots" {
+    let (text:) = dump(4, x"7f 80 ff 20", out)
+    assert same(text, "00000000: 7f80 ff20  ... \n")
+  }
+
+  test "the offset counts up in hex" {
+    data block = [0:u8; 272]
+    data big = mut [0:u8; 2048]
+    let (text:, ok:) = dump(16, block, big)
+    // 17 lines of 68: the offset 10, the pairs 40, a space, the text 16
+    // and the newline.
+    assert ok && text.len == 17 * 68
+    assert same(text[16 * 68..16 * 68 + 10] ?? "", "00000100: ")
+  }
+
+  test "too small a buffer" {
+    data small = mut [0:u8; 20]
+    let (text:, ok:) = dump(16, "hello", small)
+    assert !ok
+    assert text.len == 20
+  }
+}
+
+test "diffs" {
+  data out = mut [0:u8; 512]
+
+  test "the same bytes have no diff" {
+    let (text:, lines:, ok:) = diff_dump(8, "same text", "same text", out)
+    assert ok && lines == 0 && text.len == 0
+  }
+
+  test "only the lines that differ are shown" {
+    let (text:, lines:) = diff_dump(8, "abcdefghIJKLmnop", "abcdefghijklmnop", out)
+    assert lines == 1
+    assert same(text, "- 00000008: 696a 6b6c 6d6e 6f70  ijklmnop
++ 00000008: 494a 4b4c 6d6e 6f70  IJKLmnop
+")
+  }
+
+  test "a longer or shorter result shows what is missing" {
+    let (text:, lines:) = diff_dump(4, "abcdef", "abcd", out)
+    assert lines == 1
+    assert same(text, "+ 00000004: 6566       ef\n")
+    let (text: t2, lines: l2) = diff_dump(4, "ab", "abc", out)
+    assert l2 == 1
+    assert same(t2, "- 00000000: 6162 63    abc\n+ 00000000: 6162       ab\n")
+  }
+}
