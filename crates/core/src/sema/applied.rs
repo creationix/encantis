@@ -905,13 +905,14 @@ impl<'a> Checker<'a> {
     /// Whether a type is an address or a slice, or an optional of one. None
     /// where that is not known from what is written.
     pub(super) fn leads_to_address(&self, ty: ast::TypeId) -> Option<bool> {
-        let mut ty = ty;
+        let (mut ty, mut met) = (ty, HashSet::new());
         loop {
             match self.led_by(ty) {
                 Lead::Known(ty) => return Some(self.types().takes_pointer(ty)),
                 Lead::Nothing => return None,
                 Lead::Written(written) => match &self.ast.ty(written).kind {
-                    TypeKind::Optional(of) => ty = *of,
+                    // (an optional of itself is of no address)
+                    TypeKind::Optional(of) if met.insert(*of) => ty = *of,
                     TypeKind::Pointer { .. } | TypeKind::ManyPointer { .. } | TypeKind::Slice { .. } => return Some(true),
                     TypeKind::Array { len: ast::ArrayLen::Expr(len), .. } => {
                         let slice = matches!(&self.ast.expr(*len).kind, ast::ExprKind::TypeName(brand) if self.names_a_slice(brand));
