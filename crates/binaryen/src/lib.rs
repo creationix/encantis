@@ -5,7 +5,7 @@
 //! binaryen's settings are global to the process, so a `Session` holds a
 //! lock while it works.
 
-use std::ffi::{c_char, c_int, c_void, CString};
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::sync::{Mutex, MutexGuard};
 
 /// The binaryen this is, as `--version` says it.
@@ -19,6 +19,7 @@ struct Written {
 }
 
 type ModuleRef = *mut c_void;
+type FunctionRef = *mut c_void;
 
 extern "C" {
     fn BinaryenFeatureMutableGlobals() -> u32;
@@ -31,12 +32,18 @@ extern "C" {
     fn BinaryenFeatureReferenceTypes() -> u32;
 
     fn BinaryenModuleRead(input: *mut c_char, size: usize) -> ModuleRef;
+    fn BinaryenModuleParse(text: *const c_char) -> ModuleRef;
     fn BinaryenModuleSetFeatures(module: ModuleRef, features: u32);
     fn BinaryenModuleValidate(module: ModuleRef) -> bool;
     fn BinaryenModuleOptimize(module: ModuleRef);
     fn BinaryenModuleRunPasses(module: ModuleRef, passes: *const *const c_char, count: u32);
     fn BinaryenModuleAllocateAndWrite(module: ModuleRef, source_map_url: *const c_char) -> Written;
     fn BinaryenModuleDispose(module: ModuleRef);
+
+    fn BinaryenGetNumFunctions(module: ModuleRef) -> u32;
+    fn BinaryenGetFunctionByIndex(module: ModuleRef, index: u32) -> FunctionRef;
+    fn BinaryenFunctionGetName(function: FunctionRef) -> *const c_char;
+    fn BinaryenFunctionGetBody(function: FunctionRef) -> *mut c_void;
 
     fn BinaryenSetOptimizeLevel(level: c_int);
     fn BinaryenSetShrinkLevel(level: c_int);
@@ -99,6 +106,16 @@ impl Session {
         unsafe { BinaryenModuleSetFeatures(module.module, features()) };
         unsafe { BinaryenModuleValidate(module.module) }.then_some(module)
     }
+
+    /// The module of a text, whose instructions may have places
+    /// (`;;@ file:line:column`). The text has to be a module's: binaryen
+    /// ends the process on one it cannot read. None for one with a NUL.
+    pub fn parse(&self, text: String) -> Option<Module<'_>> {
+        let text = CString::new(text).ok()?;
+        let module = Module { module: unsafe { BinaryenModuleParse(text.as_ptr()) }, session: self };
+        unsafe { BinaryenModuleSetFeatures(module.module, features()) };
+        Some(module)
+    }
 }
 
 /// What binaryen may read and write: WebAssembly 2.0. It asks for
@@ -139,16 +156,51 @@ impl Module<'_> {
 
     /// The module's bytes.
     pub fn write(&mut self) -> Vec<u8> {
-        let written = unsafe { BinaryenModuleAllocateAndWrite(self.module, std::ptr::null()) };
+        self.written(std::ptr::null()).0
+    }
+
+    /// The module's bytes, and the source map of the places that its
+    /// instructions have.
+    pub fn write_mapped(&mut self) -> (Vec<u8>, String) {
+        self.written(c"map".as_ptr())
+    }
+
+    fn written(&mut self, map_url: *const c_char) -> (Vec<u8>, String) {
+        let written = unsafe { BinaryenModuleAllocateAndWrite(self.module, map_url) };
         let bytes = unsafe { std::slice::from_raw_parts(written.binary.cast::<u8>(), written.bytes) }.to_vec();
+        let map = unsafe { text_of(written.source_map) };
         unsafe {
             free(written.binary);
             if !written.source_map.is_null() {
                 free(written.source_map.cast());
             }
         }
-        bytes
+        (bytes, map)
     }
+
+    /// The names its functions have in binaryen, in their order: of those it
+    /// imports, and of its own.
+    pub fn functions(&self) -> (Vec<String>, Vec<String>) {
+        let (mut imports, mut own) = (Vec::new(), Vec::new());
+        for i in 0..unsafe { BinaryenGetNumFunctions(self.module) } {
+            let function = unsafe { BinaryenGetFunctionByIndex(self.module, i) };
+            // (one that is imported has no body: its module may be called "")
+            let (name, body) = unsafe { (text_of(BinaryenFunctionGetName(function)), BinaryenFunctionGetBody(function)) };
+            if body.is_null() { &mut imports } else { &mut own }.push(name);
+        }
+        (imports, own)
+    }
+}
+
+/// A text of binaryen's, nothing for none.
+///
+/// # Safety
+/// The pointer is null or to a text that ends with a NUL.
+unsafe fn text_of(pointer: *const c_char) -> String {
+    if pointer.is_null() {
+        return String::new();
+    }
+    CStr::from_ptr(pointer).to_string_lossy().into_owned()
 }
 
 impl Drop for Module<'_> {

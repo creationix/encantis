@@ -275,7 +275,7 @@ impl<'a> Checker<'a> {
                     });
                     let params: Vec<(String, TyId)> = named.zip(info.params.iter().copied()).collect();
                     let name = format!("{}{}", self.names().prefix, info.name);
-                    let func = hir::HostFunc { id, name, params, result: info.result };
+                    let func = hir::HostFunc { id, name, params, result: info.result, at: item.span.start };
                     self.funcs_above = id.0 + 1;
                     hir::Imported::Func(func)
                 }
