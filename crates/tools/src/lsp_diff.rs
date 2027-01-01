@@ -169,6 +169,10 @@ const FOLLOWS: &[(&str, &[&str], &str)] = &[
         &["cannot assign ", " fields, got ", "' not found in ", "out of bounds for ", " doesn't fit "],
         "elements of different types are no array",
     ),
+    ("array elements must agree", &[": cannot assign ["], "elements of different types are no array"),
+    ("int() to ", &["is a sequence in memory of "], "an array of no type is laid out nowhere"),
+    ("cannot assign *int(", &["cannot assign int("], BESIDE),
+    ("condition must be bool", &["doesn't fit i32"], "a condition that is no bool takes no type"),
     ("' is given twice", &["branches have different types"], "a literal with two fields of one name has no type"),
     ("' cannot be applied to ", &["doesn't fit i32"], "an operand of an operator that does not apply takes no type"),
     ("cannot assign () to ", &["a plain pointer is never 0"], "branches of which one has no value have none"),
@@ -189,7 +193,7 @@ const FOLLOWS: &[(&str, &[&str], &str)] = &[
     ("needs an end: it has no length", &["cannot assign "], NO_ELEMENT),
     ("repeat count must be", &["repeat count must be"], "a variable that is refused is no function"),
     ("expects ", &["calls itself"], "a call that is refused calls nothing"),
-    ("is already declared in this scope", &["may be unassigned here"], "a second let of a name assigns it"),
+    ("is already declared in this scope", &["may be unassigned here", "runtime index on "], "a second let of a name assigns it"),
     ("is already declared", &["cannot place ", "export name '"], "what is declared twice is laid out and exported once"),
     ("is already declared", &["` would be a writable cell"], "the value of a second global of a name is not read"),
     ("is already declared", &["a type parameter cannot be applied"], "a second generic of a name is not read"),
@@ -206,7 +210,9 @@ const FOLLOWS: &[(&str, &[&str], &str)] = &[
 const OF_UNKNOWN: &[&str] = &[
     " is no type: ",
     "`mut` lays out a number only",
+    "& requires a literal",
     "a block body returns with ",
+    "a string is bytes in memory",
     "an index must be an integer",
     "calling a function value is not supported yet",
     "cannot assign a string of ",
@@ -230,6 +236,8 @@ const OF_UNKNOWN: &[&str] = &[
 const NO_SAY: &str = "a branch that is refused has no say in the type of the others";
 const ONE_CELL: &str = "a literal after `mut` is one cell";
 const NO_REGISTER: &str = "what is refused takes no register";
+const BESIDE: &str = "an address in a literal is held to its place, and not to the address beside it";
+const AS_ONE: &str = "an array is refused as one, and not each of its elements";
 const NO_ELEMENT: &str = "an index or a range that is refused has no type";
 const EMPTY_INDEX: &str = "an empty index is no index (#968)";
 
@@ -325,7 +333,9 @@ impl Answers<'_> {
                     && self.text[..i].trim_end_matches(char::is_numeric).ends_with('.')
                     && self.text[i..].trim_start().starts_with(char::is_numeric)
             });
-            let why = if spaced {
+            let why = if ours[0]["message"] == "a declaration needs a type or a value" {
+                Some("that a name has no value is not said there where a comment is behind it")
+            } else if spaced {
                 Some("the digits after a tuple index are read as more of it there")
             } else if second {
                 Some(SECOND_MUT)
@@ -369,10 +379,13 @@ impl Answers<'_> {
             all.map(|one| (offset(self.text, &one[0]), one[1].as_str().unwrap_or_default())).collect()
         };
         let both = placed(&mut ours.iter().filter(|one| theirs.contains(one)));
+        let starts = |one: &Value, with: &str| one[1].as_str().is_some_and(|message| message.starts_with(with));
         for one in ours.iter().filter(|one| !theirs.contains(one)) {
             let same = left.iter().position(|other| other[0] == one[0]).map(|at| left.remove(at));
             let why = match same {
                 Some(other) => self.said_otherwise(one, other),
+                None if left.iter().any(|other| other[1] == one[1]) => Some(AS_ONE),
+                None if starts(one, "cannot assign *") && left.iter().any(|other| starts(other, "cannot assign int(")) => Some(BESIDE),
                 None => self.said_alone(offset(self.text, &one[0]), one[1].as_str().unwrap_or_default(), &both),
             };
             differ(&mut out, why.or(self.known_bug()), &json!([one]), &same.into_iter().cloned().collect());
@@ -412,6 +425,14 @@ impl Answers<'_> {
             Some("a part of an argument is refused as itself")
         } else if their.split_once(" — did you mean '").is_some_and(|(rest, _)| rest == own) {
             Some("a guess that would not do is not made")
+        } else if own.starts_with("elements have different types: ")
+            && own.rsplit_once(" (").map(|(said, _)| said) == their.rsplit_once(" (").map(|(said, _)| said)
+        {
+            Some("a cast is advised where one would do")
+        } else if own.ends_with(" expects 3 fields, got 4") && own == their.replacen("#4294967296", "", 1) {
+            Some("a literal is shown with the type of its place")
+        } else if own.ends_with("': it is not a variable") && their.starts_with("no field '") {
+            Some("what is no variable is not written, whatever its fields are")
         } else if first(own).is_some() && first(own) == first(their) {
             Some("the first declaration of a name is said to be where that one is")
         } else if own == "cannot infer element type of empty array literal" {
@@ -465,12 +486,17 @@ impl Answers<'_> {
         ours.len() == theirs.len() && ours.iter().zip(&theirs).all(|(own, their)| own == their || their == "i32" && untyped(own))
     }
 
+    /// The words of the line that a place is on.
+    fn line(&self, at: usize) -> Vec<&str> {
+        let start = self.text[..at].rfind('\n').map_or(0, |end| end + 1);
+        words(self.text[start..].lines().next().unwrap_or(""))
+    }
+
     /// Why an error is said here alone. `both`: those that both say.
     fn said_alone(&self, at: usize, message: &str, both: &[(usize, &str)]) -> Option<&'static str> {
         let holds = |span: Span, at: usize| (span.start as usize..span.end as usize).contains(&at);
         let ast = parse(self.text).ok()?;
-        let line = self.text[..at].rfind('\n').map_or(0, |end| end + 1);
-        let line = words(self.text[line..].lines().next().unwrap_or(""));
+        let line = self.line(at);
         let twice = |(_, said): &(usize, &str)| {
             said.contains("' is already declared") && said.split('\'').nth(1).is_some_and(|name| line.contains(&name))
         };
@@ -485,6 +511,14 @@ impl Answers<'_> {
             Some("a use of a name that is declared twice is checked")
         } else if message.starts_with("cannot call non-function type: ") {
             Some(A_FIELD)
+        } else if message.starts_with("the data takes at least ") {
+            Some("how much memory the data takes is said before it is laid out")
+        } else if message.starts_with("pointers and slices need at least 1 page") {
+            Some("that a memory has no page is said beside any other error")
+        } else if message.starts_with("elements have different types: ") {
+            Some("elements of different types are no array, whatever its place is")
+        } else if message.ends_with("assign it on every path before reading it") && says("unknown ") {
+            Some("what is refused on one path assigns nothing on it")
         } else if message.starts_with("cannot assign () to *") {
             Some("a branch that ends with a let has no value")
         } else if message.contains("cannot assign [") && message.contains(" to []") && line.contains(&"&") {
@@ -547,12 +581,15 @@ impl Answers<'_> {
         let widened = message.starts_with("runtime index on ") && self.text.contains(": u32 = ");
         let widened = widened.then_some("a u32 that is given a u8 is below 256 (#964)");
         let place = ours.iter().any(|(there, _)| *there == at).then_some("where a mistake is said nothing more is");
-        // (`cannot assign *[2]E to`, of an unknown type E)
-        let of = |(_, own): &(usize, &str)| {
-            own.starts_with("unknown type '") && own.split('\'').nth(1).is_some_and(|name| words(message).contains(&name))
+        let as_one = message.starts_with("cannot assign ") && ours.iter().any(|(_, own)| *own == message);
+        let as_one = as_one.then_some(AS_ONE);
+        // (`cannot assign *[2]E to`, of an unknown type E or what is made of it)
+        let of = |(there, own): &(usize, &str)| {
+            let shown = |name: &&str| name.starts_with(|c: char| c.is_ascii_uppercase()) && words(message).contains(name);
+            own.starts_with("unknown type '") && self.line(*there).iter().any(shown)
         };
         let of = ours.iter().any(of).then_some("of what is unknown nothing more is asked");
-        FOLLOWS.iter().find(follows).map(|(_, _, why)| *why).or(ranged).or(widened).or(place).or(of)
+        FOLLOWS.iter().find(follows).map(|(_, _, why)| *why).or(ranged).or(widened).or(place).or(as_one).or(of)
     }
 
     fn symbols(&self) -> Vec<Difference> {
