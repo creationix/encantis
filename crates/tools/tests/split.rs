@@ -3,7 +3,7 @@
 //! `SPLITS=20` splits each in 20 ways. A right one is written in other ways
 //! too: one name for two things, a third file, imports of the tests' own.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use encantis_tools::fuzz::rng::Rng;
 use encantis_tools::spec::{all_cases, repo_root};
@@ -18,6 +18,8 @@ fn a_program_of_two_files_is_the_program_of_one() {
         // How many have a generic in the file that is imported, and in both
         let (mut generic, mut generic_twice) = (0, 0);
         let mut others: BTreeMap<&str, usize> = BTreeMap::new();
+        // (the few that are the same with something more said of them)
+        let mut seen = BTreeSet::new();
         let mut wrong = Vec::new();
         for (i, case) in cases.iter().enumerate().filter(|(_, case)| case.rule() == "Module" && case.files.is_empty()) {
             for way in 0..ways {
@@ -25,7 +27,10 @@ fn a_program_of_two_files_is_the_program_of_one() {
                 match split.check() {
                     Ok(how) => {
                         *held.entry(how).or_default() += 1;
-                        let right = matches!(how, Held::Bytes | Held::Addresses);
+                        if matches!(how, Held::Far | Held::Worked) {
+                            seen.insert((how, case.id()));
+                        }
+                        let right = !matches!(how, Held::Errors | Held::Unsupported);
                         for other in split.others().filter(|_| right) {
                             *others.entry(other).or_default() += 1;
                         }
@@ -38,9 +43,10 @@ fn a_program_of_two_files_is_the_program_of_one() {
             }
         }
         eprintln!("{held:?}, {generic} with a generic in the library, {generic_twice} in both, {others:?}");
+        eprintln!("{seen:?}");
         assert!(wrong.is_empty(), "{} programs are not the same in two files:\n{}", wrong.len(), wrong.join("\n---\n"));
         assert!(
-            held.get(&Held::Bytes).is_some_and(|&n| n > 1000) && generic_twice > 10 * ways as usize,
+            held.iter().filter(|(how, _)| **how < Held::Worked).map(|(_, n)| n).sum::<usize>() > 1000 && generic_twice > 10 * ways as usize,
             "{held:?}, {generic}, {generic_twice}"
         );
         assert!(others.len() == 3 && others.values().all(|&n| n > 30 * ways as usize), "{others:?}");

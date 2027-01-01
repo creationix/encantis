@@ -16,15 +16,17 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use encantis_core::diag::Diagnostic;
 use encantis_core::load::{Given, Loader, Sources};
+use encantis_core::sema::hir::Builtin;
 use encantis_core::span::Span;
 use encantis_core::syntax::ast::{Ast, Body, Decl, DeclKind, FuncDecl, ImportKind, PatternKind, StmtKind, StrLit};
 use encantis_core::syntax::lexer::{lex, Tok};
 use encantis_core::syntax::parser::is_primitive;
 use encantis_core::syntax::{parse, SyntaxError};
-use encantis_core::wasm::{emit::emit, wat};
+use encantis_core::wasm::emit::emit;
 use encantis_core::{compile_sources, Compiled, Options};
 
 use crate::fuzz::rng::Rng;
+use crate::same::{same, Same};
 
 /// A program in both forms.
 pub struct Split {
@@ -250,8 +252,12 @@ fn one_name_for_two(split: &Split, rng: &mut Rng) -> Option<String> {
     let (main, lib) = (parse(&split.main).ok()?, parse(&split.lib).ok()?);
     let (here, there) = (names_in(&split.main), names_in(&split.lib));
     let own = lib.decls.iter().filter(|decl| !matches!(decl.kind, DeclKind::Import(_) | DeclKind::Export { .. }));
-    let own: Vec<String> = own.filter_map(|decl| declared(decl).into_iter().next()).filter(|name| !here.contains(name.as_str())).collect();
-    let theirs = main.decls.iter().flat_map(declared).filter(|name| !there.contains(name.as_str()) && !is_primitive(name));
+    // (a name of the language's may be called as what it is there, and the
+    // declaration named beside it)
+    let free = |name: &String| !is_primitive(name) && Builtin::named(name).is_none();
+    let own = own.filter_map(|decl| declared(decl).into_iter().next()).filter(|name| !here.contains(name.as_str()) && free(name));
+    let own: Vec<String> = own.collect();
+    let theirs = main.decls.iter().flat_map(declared).filter(|name| !there.contains(name.as_str()) && free(name));
     let theirs: Vec<String> = theirs.collect();
     if own.is_empty() || theirs.is_empty() {
         return None;
@@ -516,46 +522,54 @@ impl Split {
         if gave != gave_two {
             return Err(format!("the tests give something else\n  one file:  {gave:?}\n  two files: {gave_two:?}"));
         }
+        // (the literals of the library's code lie before the rest's data)
         let (Some(plain), Some(plain_two)) = (one(false)?.module, two(false)?.module) else {
             return Err("no module without the tests".to_string());
         };
+        let held = |one: &str, two: &str, tests: bool| {
+            let sources = |text: &str| sources_in(text, tests).map_err(|e| e.message);
+            same(&sources(one)?, &sources(two)?, tests)
+        };
+        let same = held(&self.one, &self.text(), false).map_err(|why| format!("the modules differ: {why}"))?;
+        let tested = held(&self.one, &self.text(), true).map_err(|why| format!("the modules with their tests differ: {why}"))?;
         for (how, text) in &self.others {
             let (with, without) = (made(text, true)?, made(text, false)?);
             let (Some(with), Some(without)) = (&with.module, &without.module) else {
                 return Err(format!("with {how} it is refused: {:?}\n{text}", errors_of(&with)));
             };
+            if gives(with) != gave_two {
+                return Err(format!("with {how} the tests give something else\n{text}"));
+            }
             // (the order of the declarations is another with a third file)
-            let same = emit(without) == emit(&plain_two) || *how == THIRD && forms_of(without, true) == forms_of(&plain_two, true);
-            if !same || gives(with) != gave_two {
-                return Err(format!("with {how} it is another program\n{text}"));
+            if emit(without) != emit(&plain_two) {
+                let same = if *how == THIRD { held(text, &self.text(), false) } else { Err("other bytes".to_string()) };
+                same.map_err(|why| format!("with {how} it is another module: {why}\n{text}"))?;
             }
         }
-        let (forms, forms_two) = (forms_of(&plain, false), forms_of(&plain_two, false));
-        if forms == forms_two {
-            return Ok(Held::Bytes);
-        }
-        // (the literals of the library's code lie before the rest's data)
-        let (moved, moved_two) = (forms_of(&plain, true), forms_of(&plain_two, true));
-        if moved == moved_two {
-            return Ok(Held::Addresses);
-        }
-        let alone: Vec<&String> = forms.iter().filter(|form| !forms_two.contains(form)).collect();
-        let apart: Vec<&String> = forms_two.iter().filter(|form| !forms.contains(form)).collect();
-        Err(format!("the modules differ\n  one file:\n{}\n  two files:\n{}", list(&alone), list(&apart)))
+        Ok(match same {
+            _ if same.worked + tested.worked > 0 => Held::Worked,
+            _ if same.far || tested.far => Held::Far,
+            _ if emit(&plain) == emit(&plain_two) => Held::Bytes,
+            Same { moved: 0, .. } => Held::Order,
+            _ => Held::Addresses,
+        })
     }
-}
-
-fn list(forms: &[&String]) -> String {
-    forms.iter().map(|form| form.as_str()).collect::<Vec<_>>().join("\n")
 }
 
 /// How far the two are the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Held {
-    /// The same functions, globals, data and exports
     Bytes,
-    /// The same but for where the data lies
+    /// The same functions, globals, data and exports, in another order
+    Order,
+    /// The same but for where the data lies: each address is that of the
+    /// same data in the other
     Addresses,
+    /// The same but for that, with the data of both moved on: where it lies
+    /// the code has one or the other form by how long an address is
+    Far,
+    /// The same but for that, and for numbers worked out from addresses
+    Worked,
     /// The same errors
     Errors,
     Unsupported,
@@ -601,49 +615,9 @@ fn said<'d>(diagnostics: impl Iterator<Item = &'d Diagnostic>) -> Vec<String> {
     said
 }
 
-/// The forms of a module's text, in no order and each once, by the names
-/// that one file has: an instance that a generic of each file makes is one.
-/// `moved`: with no number that may be an address, and no data.
-fn forms_of(module: &encantis_core::wasm::Module, moved: bool) -> Vec<String> {
-    let mut text = wat::print(module).replace("~main.ents:", "~:");
-    for file in ["lib", "mid"] {
-        text = text.replace(&format!("{file}$"), "").replace(&format!("@{file}"), "").replace(&format!("~{file}.ents:"), "~:");
-    }
-    let mut forms: Vec<String> = Vec::new();
-    for line in text.lines().skip(1).filter(|line| *line != ")") {
-        match forms.last_mut() {
-            Some(form) if !line.starts_with("  (") => {
-                form.push('\n');
-                form.push_str(line);
-            }
-            _ => forms.push(line.to_string()),
-        }
-    }
-    if moved {
-        forms.retain(|form| !form.starts_with("  (data "));
-        for form in &mut forms {
-            // (an address in an enum's value may be in an i64)
-            for start in ["(i32.const ", "(i64.const "] {
-                let mut pieces = form.split(start);
-                let mut out = pieces.next().unwrap_or("").to_string();
-                for piece in pieces {
-                    let (number, rest) = piece.split_once(')').unwrap_or((piece, ""));
-                    let number = if number.parse::<u32>().is_ok_and(|n| n >= 8) { "_" } else { number };
-                    out.push_str(&format!("{start}{number}){rest}"));
-                }
-                *form = out;
-            }
-        }
-    }
-    let mut forms: Vec<String> = forms.iter().map(|form| without_offsets(form)).collect();
-    forms.sort();
-    forms.dedup();
-    forms
-}
-
 /// A form with the numbers in the compiler's own names (`$__for_ptr_169`,
 /// some of them places in the source) counted in the order they come in.
-fn without_offsets(form: &str) -> String {
+pub(crate) fn without_offsets(form: &str) -> String {
     let mut numbers: HashMap<&str, usize> = HashMap::new();
     let mut pieces = form.split("$__");
     let mut out = pieces.next().unwrap_or("").to_string();
@@ -681,7 +655,8 @@ mod tests {
             let Some(split) = split(source, &mut Rng::of(seed, 0)) else { continue };
             let again = super::split(source, &mut Rng::of(seed, 0)).map(|again| again.text());
             assert_eq!(again, Some(split.text()), "a seed is one program");
-            assert_eq!(split.check(), Ok(Held::Bytes), "{}\n// lib.ents\n{}", split.main, split.lib);
+            let held = split.check();
+            assert!(matches!(held, Ok(Held::Bytes | Held::Order)), "{held:?}\n{}\n// lib.ents\n{}", split.main, split.lib);
             written += usize::from(split.main.contains(" func step(at: At) -> u32"));
             ways.insert(split.lib);
         }
@@ -700,7 +675,8 @@ mod tests {
         let (mut moved, mut twice) = (0, 0);
         for seed in 0..60 {
             let Some(split) = split(source, &mut Rng::of(seed, 0)) else { continue };
-            assert_eq!(split.check(), Ok(Held::Bytes), "{}\n// lib.ents\n{}", split.main, split.lib);
+            let held = split.check();
+            assert!(matches!(held, Ok(Held::Bytes | Held::Order)), "{held:?}\n{}\n// lib.ents\n{}", split.main, split.lib);
             for generic in ["func pick(", "func Set(", "func add("] {
                 moved += usize::from(split.lib.contains(generic));
                 twice += usize::from(split.lib.contains(generic) && split.main.contains(generic));
