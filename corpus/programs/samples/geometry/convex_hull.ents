@@ -10,8 +10,9 @@
 
 type Point = (x: i32, y: i32)
 
+// Widened before subtracting: exact for coordinates up to ±2^30.
 func cross(o: Point, a: Point, b: Point) -> i64 =>
-  (a.x - o.x) as i64 * (b.y - o.y) as i64 - (a.y - o.y) as i64 * (b.x - o.x) as i64
+  (a.x as i64 - o.x) * (b.y as i64 - o.y) - (a.y as i64 - o.y) * (b.x as i64 - o.x)
 
 func before(a: Point, b: Point) -> bool => a.x < b.x || (a.x == b.x && a.y < b.y)
 
@@ -166,4 +167,10 @@ test "is_convex sees a dent and the wrong direction" {
   assert is_convex(&[Point(0, 0), Point(4, 0), Point(4, 4), Point(0, 4)])
   assert !is_convex(&[Point(0, 0), Point(0, 4), Point(4, 4), Point(4, 0)])      // clockwise
   assert !is_convex(&[Point(0, 0), Point(4, 0), Point(2, 1), Point(4, 4), Point(0, 4)])
+}
+
+test "points farther apart than an i32 counts" {
+  let (left, right) = (Point(-1073741824, 0), Point(1073741824, 0))
+  assert cross(left, right, Point(0, 1)) == 2147483648
+  assert is_convex(&[left, right, Point(0, 1)])
 }

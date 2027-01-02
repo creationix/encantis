@@ -93,6 +93,6 @@ bun run corpus:programs fresh/big                     # those whose path has one
 bun run corpus:programs --ents target/release/ents    # with the Rust compiler's command
 ```
 
-Each program must pass `encantis test`, and `encantis fmt --check` with the TypeScript compiler. What the Rust command does not pass yet is in [`programs-rust.txt`](programs-rust.txt), with why: a failure that is not listed fails the run, and a listed program that passes is told, to be taken out. `spec --format` reads these programs too; `spec --lsp-cases` leaves them out, as the released server takes minutes over them.
+Each program must pass `encantis test`, or build where it has no test, and `encantis fmt --check` with the TypeScript compiler. What the Rust command does not pass yet is in [`programs-rust.txt`](programs-rust.txt), with why: a failure that is not listed fails the run, and a listed program that passes is told, to be taken out. `spec --format` reads these programs too; `spec --lsp-cases` leaves them out, as the released server takes minutes over them.
 
 A change that breaks a program on purpose mends the program in the same pull request.

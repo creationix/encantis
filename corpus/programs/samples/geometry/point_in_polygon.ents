@@ -24,8 +24,9 @@ enum Winding {
   Through
 }
 
+// Widened before subtracting: exact for coordinates up to ±2^30.
 func cross(o: Point, a: Point, b: Point) -> i64 =>
-  (a.x - o.x) as i64 * (b.y - o.y) as i64 - (a.y - o.y) as i64 * (b.x - o.x) as i64
+  (a.x as i64 - o.x) * (b.y as i64 - o.y) - (a.y as i64 - o.y) * (b.x as i64 - o.x)
 
 func on_edge(p: Point, a: Point, b: Point) -> bool =>
   cross(a, b, p) == 0 && p.x >= min(a.x, b.x) && p.x <= max(a.x, b.x) && p.y >= min(a.y, b.y) && p.y <= max(a.y, b.y)
@@ -140,4 +141,11 @@ test "direction only changes the sign" {
 test "no polygon holds nothing" {
   assert place_nonzero(&[], Point(0, 0)) == Outside
   assert place_even_odd(&[], Point(0, 0)) == Outside
+}
+
+test "a polygon wider than an i32 counts" {
+  assert cross(Point(-1073741824, 0), Point(1073741824, 0), Point(0, 1)) == 2147483648
+  let wide = &[Point(-1073741824, 0), Point(1073741824, 0), Point(0, 10)]
+  assert place_nonzero(wide, Point(0, 1)) == Inside
+  assert place_even_odd(wide, Point(0, 1)) == Inside
 }

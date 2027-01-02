@@ -58,8 +58,8 @@ export func evaluate(comptime n: u32, knots: *[n]Knot, x: i32) -> i32 {
   let a = knots[i]
   let b = knots[i + 1] ?? last
   // a.y + (x - a.x) * (b.y - a.y) / (b.x - a.x), to the nearest
-  let num = (x - a.x) as i64 * (b.y as i64 - a.y)
-  let span: i64 = b.x - a.x
+  let num = (x as i64 - a.x) * (b.y as i64 - a.y)
+  let span = b.x as i64 - a.x
   let bias = if num < 0 { -span / 2 } else { span / 2 }
   return a.y + ((num + bias) / span) to i32
 }
@@ -132,4 +132,9 @@ test "any curve, any size" {
   assert evaluate(line, 0) == 0
   assert evaluate(line, -3) == -30
   assert evaluate(line, 7) == 70
+}
+
+test "knots farther apart than an i32 counts" {
+  data wide: *[2]Knot = [Knot(-1073741824, 0), Knot(1073741824, 100)]
+  assert evaluate(wide, 0) == 50
 }

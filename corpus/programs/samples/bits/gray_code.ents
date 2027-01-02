@@ -29,7 +29,8 @@ func from_gray64(g: u64) -> u64 {
 
 // The bit that changes between the Gray codes of n and n + 1: the lowest
 // bit that is clear in n, as counting up carries through the ones below it.
-func flipped_bit(n: u32) -> u8 => ctz(~n)
+// The last n has none, and the top bit takes its code back to the first.
+func flipped_bit(n: u32) -> u8 => min(ctz(~n), 31)
 
 // The code after g, found without converting back: flip the bit the count
 // would carry into.
@@ -80,7 +81,7 @@ test "gray codes" {
     }
     assert flipped_bit(0) == 0
     assert flipped_bit(0b0111) == 3
-    assert flipped_bit(0xffffffff) == 32
+    assert flipped_bit(0xffffffff) == 31
   }
 
   test "a sequence in memory" {
@@ -91,4 +92,9 @@ test "gray codes" {
       assert adjacent(codes[i], codes[i + 1])
     }
   }
+}
+
+test "the last code is followed by the first" {
+  assert to_gray(0xffffffff:u32) == 0x80000000
+  assert next_gray(0x80000000) == 0
 }

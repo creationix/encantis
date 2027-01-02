@@ -14,11 +14,12 @@
 
 type Point = (x: i32, y: i32)
 
+// Widened before subtracting: exact for coordinates up to ±2^30.
 func cross(o: Point, a: Point, b: Point) -> i64 =>
-  (a.x - o.x) as i64 * (b.y - o.y) as i64 - (a.y - o.y) as i64 * (b.x - o.x) as i64
+  (a.x as i64 - o.x) * (b.y as i64 - o.y) - (a.y as i64 - o.y) * (b.x as i64 - o.x)
 
 func dist2(a: Point, b: Point) -> i64 {
-  let (dx, dy) = ((a.x - b.x) as i64, (a.y - b.y) as i64)
+  let (dx, dy) = (a.x as i64 - b.x, a.y as i64 - b.y)
   return dx * dx + dy * dy
 }
 
@@ -124,4 +125,10 @@ test "too few points" {
   assert diameter2(&[Point(3, 3)]) == 0
   assert diameter2(&[Point(0, 0), Point(3, 4)]) == 25
   assert width(&[Point(0, 0), Point(3, 4)]) == 0.0
+}
+
+test "points farther apart than an i32 counts" {
+  let (left, right) = (Point(-1073741824, 0), Point(1073741824, 0))
+  assert cross(left, right, Point(0, 1)) == 2147483648
+  assert dist2(left, right) == 4611686018427387904
 }

@@ -4,7 +4,7 @@
 // from a to b, is c to the left, to the right, or straight ahead? The answer
 // is the sign of the cross product (b - a) × (c - a). With coordinates that
 // are i32, each difference fits 33 bits and each product 66, so the cross
-// product is computed in i64 after the differences: that keeps it exact for
+// product is computed in i64, the differences too: that keeps it exact for
 // coordinates up to ±2^30, where floats would round and give the wrong sign
 // for points that are nearly collinear.
 
@@ -19,8 +19,8 @@ enum Turn {
 // Twice the signed area of the triangle abc: positive when it turns left
 // (counterclockwise), negative when it turns right, zero when it is flat.
 func cross(a: Point, b: Point, c: Point) -> i64 {
-  let (ux, uy) = ((b.x - a.x) as i64, (b.y - a.y) as i64)
-  let (vx, vy) = ((c.x - a.x) as i64, (c.y - a.y) as i64)
+  let (ux, uy) = (b.x as i64 - a.x, b.y as i64 - a.y)
+  let (vx, vy) = (c.x as i64 - a.x, c.y as i64 - a.y)
   return ux * vy - uy * vx
 }
 
@@ -87,4 +87,10 @@ test "separation" {
   assert separates(a, b, Point(3, 2), Point(5, -1))
   assert !separates(a, b, Point(3, 2), Point(5, 1))
   assert !separates(a, b, Point(3, 0), Point(5, -1))    // one on the line
+}
+
+test "points farther apart than an i32 counts" {
+  let (left, right) = (Point(-1073741824, 0), Point(1073741824, 0))
+  assert cross(left, right, Point(0, 1)) == 2147483648
+  assert side(left, right, Point(0, 1)) == 1
 }

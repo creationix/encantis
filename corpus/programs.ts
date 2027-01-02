@@ -1,5 +1,6 @@
 // The programs of corpus/programs, held to a compiler's command
-// (corpus/README.md): each must pass its tests and be formatted.
+// (corpus/README.md): each must pass its tests and be formatted. One that has
+// no test must build, as `encantis test` would not generate its code.
 //
 //   bun run corpus:programs                    every program, with this checkout's command
 //   bun run corpus:programs fresh/big          those whose path has one of the words given
@@ -13,8 +14,8 @@
 // (Its formatter is held to the released one by `spec --format`, which reads
 // these programs too, and knows where the two differ on purpose.)
 
-import { readdir, readFile } from 'node:fs/promises'
-import { availableParallelism } from 'node:os'
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { availableParallelism, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 const root = resolve(import.meta.dir, '..')
@@ -68,16 +69,20 @@ const say = (what: string, error: string) => {
   failed++
   console.log(`FAIL ${what}\n${error.split('\n').slice(0, 12).join('\n')}\n`)
 }
+const builds = await mkdtemp(join(tmpdir(), 'corpus-programs-'))
 const todo = [...files]
 const worker = async () => {
   for (let file = todo.shift(); file; file = todo.shift()) {
-    const error = await failure('test', file)
+    const tested = /^\s*test\b/m.test(await readFile(join(programs, file), 'utf8'))
+    const out = join(builds, `${file.replaceAll('/', '_')}.wasm`)
+    const error = await (tested ? failure('test', file) : failure('wasm', file, '-o', out))
     if (error === undefined && listed.has(file)) console.log(`${file} passes: take it out of corpus/programs-rust.txt\n`)
     else if (error !== undefined && listed.has(file)) excused++
     else if (error !== undefined) say(file, error)
   }
 }
 await Promise.all(Array.from({ length: jobs }, worker))
+await rm(builds, { recursive: true })
 if (!ents) {
   const error = await failure('fmt', '--check', ...files)
   if (error !== undefined) say('fmt --check', error)

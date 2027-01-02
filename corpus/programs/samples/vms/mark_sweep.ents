@@ -129,7 +129,11 @@ export func collect() -> (freed: u32) {
 // collection, though the caller may hold them nowhere else.
 export func cons(car: Value, cdr: Value) -> (cell: Value, ok: bool) {
   if heap.free >= cells {
-    return (Nil, false) when !root(car) || !root(cdr)
+    return (Nil, false) when !root(car)
+    if !root(cdr) {
+      unroot(1)
+      return (Nil, false)
+    }
     collect()
     unroot(2)
   }
@@ -261,4 +265,15 @@ test "the roots have a limit" {
   assert !root(Int(1))
   unroot(max_roots)
   assert root(Nil)
+}
+
+test "cons that cannot root both its arguments leaves the roots alone" {
+  init()
+  let all = list(cells)
+  assert root(all)
+  for _ in max_roots - 2 { assert root(Nil) }
+  assert heap.nroots == max_roots - 1
+  let (_, ok) = cons(Int(1), Nil)
+  assert !ok
+  assert heap.nroots == max_roots - 1
 }

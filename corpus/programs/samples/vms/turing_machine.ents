@@ -33,7 +33,9 @@ export func run(m: Machine, input: []u8, at: u16, start: u16, fuel: u32) -> (r: 
       return
     }
     let k = tape[r.head]
-    let rule = m.rules[r.state as u32 * m.symbols + k] ?? Rule(k, Stay, halt)
+    // (a symbol past the last would read the row of another state)
+    let row = if k < m.symbols { r.state as u32 * m.symbols + k } else { m.rules.len }
+    let rule = m.rules[row] ?? Rule(k, Stay, halt)
     tape[r.head] = rule.write
     if let Left = rule.move {
       r.head -= 1
@@ -130,4 +132,12 @@ test "a state or symbol with no row halts where it is" {
 test "input that runs past the end of the tape is not written" {
   let r = run(Machine(2, unary_increment), &[1, 1], 65535, 65535, 10)
   assert r.halted && ones() == 1
+}
+
+test "a symbol the machine does not have halts, and reads no other state's row" {
+  let r = run(Machine(2, unary_increment), &[2], 0, 0, 10)
+  assert r.halted && r.steps == 1 && r.head == 0 && tape[0] == 2
+  data two_states: []Rule = [Rule(1, Right, 1), Rule(1, Right, 1), Rule(1, Left, 0), Rule(1, Left, 0)]
+  let s = run(Machine(2, two_states), &[2], 0, 0, 10)
+  assert s.halted && s.steps == 1 && s.head == 0 && tape[0] == 2
 }

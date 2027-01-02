@@ -88,7 +88,7 @@ export func run(code: []u8, input: []u8, out: []mut u8, fuel: u32) -> Result {
     }
     pc += 1
   }
-  return OutOfFuel(written)
+  return if pc >= code.len { Ok(written) } else { OutOfFuel(written) }
 }
 
 data out = mut [0:u8; 256]
@@ -141,4 +141,10 @@ test "brackets that don't match" {
 test "running out of fuel, or of room for output" {
   if let OutOfFuel(n) = run("+[]", "", out, 100) { assert n == 0 } else { assert false }
   if let OutputFull(n) = run("+[.]", "", out, 100000) { assert n == out.len } else { assert false }
+}
+
+test "fuel for every command is enough" {
+  if let Ok(n) = run("+.", "", out, 2) { assert n == 1 } else { assert false }
+  if let Ok(n) = run("", "", out, 0) { assert n == 0 } else { assert false }
+  if let OutOfFuel(n) = run("+.", "", out, 1) { assert n == 0 } else { assert false }
 }
