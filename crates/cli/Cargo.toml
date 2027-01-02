@@ -20,9 +20,9 @@ binaryen = ["dep:encantis-binaryen", "dep:wasmprinter"]
 encantis-core = { path = "../core" }
 encantis-lsp = { path = "../lsp" }
 encantis-binaryen = { path = "../binaryen", optional = true }
-brotli = { version = "8", default-features = false, features = ["std"] }
+brotli = { version = "9", default-features = false, features = ["std"] }
 lexopt = "0.3"
-miniz_oxide = "0.8"
+miniz_oxide = "0.9"
 serde_json = { version = "1", features = ["preserve_order"] }
 wasmparser = "0.264"
 # (an optimized module's source map gives binaryen the module as text)
@@ -32,7 +32,7 @@ wasmtime = { version = "52", default-features = false, features = ["cranelift", 
 # (two paths to one file are told by the file's number, which the standard
 # library gives on Unix only)
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 wat = "1.264"

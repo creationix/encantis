@@ -113,6 +113,12 @@ fn fail(message: impl AsRef<str>) -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// A command that is given what it does not take, which ends with 2.
+fn misuse(message: impl AsRef<str>) -> ExitCode {
+    eprintln!("Error: {}", message.as_ref());
+    ExitCode::from(2)
+}
+
 fn not_yet(what: &str) -> ExitCode {
     fail(format!("{what} is not supported by the new compiler yet"))
 }
@@ -658,8 +664,7 @@ fn write_mapped(build: &sourcemap::Build, path: &str, asked: bool, old: Option<&
 fn run(input: &str, args: &Args) -> ExitCode {
     let bytes = if input.ends_with(".wasm") {
         if args.check_host {
-            fail("--check-host is for a module built from .ents, not a .wasm");
-            return ExitCode::from(2);
+            return misuse("--check-host is for a module built from .ents, not a .wasm");
         }
         if !Path::new(input).is_file() {
             return fail(format!("File not found: {input}"));
@@ -687,14 +692,12 @@ fn run(input: &str, args: &Args) -> ExitCode {
 fn fmt(args: &Args) -> ExitCode {
     let aside = args.output.as_deref().filter(|_| !args.check);
     if aside.is_some() && args.files.len() != 1 {
-        fail("fmt -o formats one file");
-        return ExitCode::from(2);
+        return misuse("fmt -o formats one file");
     }
     let mut found = false;
     for file in &args.files {
         if !Path::new(file).is_file() {
-            fail(format!("File not found: {file}"));
-            return ExitCode::from(2);
+            return misuse(format!("File not found: {file}"));
         }
         let source = match std::fs::read(file).map(String::from_utf8) {
             Ok(Ok(source)) => source,

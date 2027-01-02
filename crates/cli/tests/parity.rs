@@ -336,6 +336,38 @@ fn named(text: &[u8], dir: &Path) -> String {
         .replace("encantis --help", "ents --help")
 }
 
+/// How many bytes the compressed size of one of these small modules may
+/// differ by: the two commands have other encoders, and the released one's
+/// are bun's, which change with its version (crates/cli/src/sizes.rs).
+const ENCODERS: u32 = 12;
+
+/// What a command says, with the sizes after `gzip` and `brotli` taken out.
+fn without_compressed(text: &str) -> (String, Vec<u32>) {
+    let (mut left, mut sizes, mut rest) = (String::new(), Vec::new(), text);
+    while let Some(at) = ["gzip", "brotli"].iter().filter_map(|name| Some(rest.find(name)? + name.len())).min() {
+        let from = at + rest[at..].find(|c: char| !matches!(c, ' ' | '"' | ':')).unwrap_or(rest.len() - at);
+        let to = from + rest[from..].find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len() - from);
+        sizes.extend(rest[from..to].parse::<u32>());
+        left.push_str(&rest[..from]);
+        rest = &rest[to..];
+    }
+    (left + rest, sizes)
+}
+
+fn said_alike(a: &str, b: &str) -> bool {
+    let ((a, sizes), (b, others)) = (without_compressed(a), without_compressed(b));
+    a == b && sizes.len() == others.len() && sizes.iter().zip(&others).all(|(a, b)| a.abs_diff(*b) <= ENCODERS)
+}
+
+#[test]
+fn a_compressed_size_may_be_another_encoders() {
+    let said = |gzip: u32, rest: &str| format!("gzip         {gzip}\nbrotli       89\n{rest}{{\"gzip\":{gzip},\"brotli\":89}}");
+    assert!(said_alike(&said(111, "a 1"), &said(113, "a 1")));
+    assert!(!said_alike(&said(111, "a 1"), &said(111 + ENCODERS + 1, "a 1")));
+    assert!(!said_alike(&said(111, "a 1"), &said(111, "a 2")));
+    assert!(!said_alike("gzip 1", "gzip"));
+}
+
 #[test]
 fn the_released_command_and_this_one_answer_alike() {
     if std::env::var_os("ENTS_PARITY").is_none() {
@@ -357,7 +389,7 @@ fn the_released_command_and_this_one_answer_alike() {
             .expect("bun runs the released command");
         let here = Command::new(env!("CARGO_BIN_EXE_ents")).args(*line).current_dir(&ours).output().unwrap();
         let mut said = |what: &str, a: String, b: String| {
-            if a != b {
+            if !said_alike(&a, &b) {
                 differ.push(format!("{line:?} {what}\n--- released\n{a}\n--- ents\n{b}"));
             }
         };
