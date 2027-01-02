@@ -1,0 +1,215 @@
+// Green threads: a VM that runs several programs at once on one wasm
+// thread, switching between them itself, as Erlang's or Go's runtimes do.
+// Each thread has its own pc and an accumulator; they talk through
+// channels, mailboxes of one value each.
+//
+//   Set n, Add n     acc = n, acc += n
+//   Send c           put acc in channel c; blocks while c is full
+//   Recv c           take channel c's value into acc; blocks while it is empty
+//   Jnz t            jump to t when acc is not 0
+//   Yield            let the next thread run
+//   Print            write acc, with the thread's number, to the log
+//   Halt
+//
+// The scheduler is round robin: a thread runs until it yields, blocks,
+// halts or uses up its slice of instructions, then the next one runs. A
+// blocked instruction is retried when its thread's turn comes again. When
+// a whole round passes with no thread able to run, they are deadlocked.
+
+def max_threads = 4
+def channels = 4
+def slice = 8
+
+enum Ins {
+  Set(n: i32)
+  Add(n: i32)
+  Send(c: u32#channels)
+  Recv(c: u32#channels)
+  Jnz(target: u32)
+  Yield
+  Print
+  Halt
+}
+
+enum State { Ready, Done }
+
+type Thread = (code: []Ins, pc: u32, acc: i32, state: State)
+
+type Mailbox = (full: bool, value: i32)
+
+enum Ending {
+  AllDone
+  Deadlock
+  OutOfFuel
+}
+
+data threads: *mut [max_threads]Thread = mut [Thread(&[], 0, 0, Done); max_threads]
+global nthreads: u32#(max_threads + 1) = 0
+data mailboxes = mut [Mailbox(false, 0); channels]
+
+// What Print wrote: each entry is the thread's number * 1000 + acc
+data log = mut [0:i32; 64]
+global logged: u32 = 0
+
+// Forgets every thread, message and log entry.
+export func reset() {
+  nthreads = 0
+  logged = 0
+  mailboxes[..] = Mailbox(false, 0)
+}
+
+// Starts a thread running code, numbered from 0 in the order they are
+// spawned. False when there are already max_threads.
+export func spawn(code: []Ins) -> bool {
+  let n = nthreads
+  return false when n >= max_threads
+  threads[n] = Thread(code, 0, 0, Ready)
+  nthreads = n + 1
+  return true
+}
+
+enum Step { Ran, Blocked, Switch, Finished }
+
+// Runs one instruction of thread t.
+func step(id: u32, t: *mut Thread) -> Step {
+  let ins = t.code[t.pc] ?? Halt   // running off the end halts
+  if let Set(n) = ins {
+    t.acc = n
+  } elif let Add(n) = ins {
+    t.acc += n
+  } elif let Send(c) = ins {
+    let box = &mailboxes[c]
+    return Blocked when box.full
+    box.* = Mailbox(true, t.acc)
+  } elif let Recv(c) = ins {
+    let box = &mailboxes[c]
+    return Blocked when !box.full
+    t.acc = box.value
+    box.full = false
+  } elif let Jnz(target) = ins {
+    if t.acc != 0 {
+      t.pc = target
+      return Ran
+    }
+  } elif let Yield = ins {
+    t.pc += 1
+    return Switch
+  } elif let Print = ins {
+    if let entry = &log[logged] {
+      entry.* = id as i32 * 1000 + t.acc
+      logged += 1
+    }
+  } elif let Halt = ins {
+    t.state = Done
+    return Finished
+  }
+  t.pc += 1
+  return Ran
+}
+
+// Runs the threads until all are done, they deadlock, or fuel runs out.
+export func schedule(fuel: u32) -> Ending {
+  let idle_turns: u32 = 0
+  loop {
+    let live: u32 = 0
+    for id in nthreads {
+      let t = &threads[id]
+      if let Done = t.state { continue }
+      live += 1
+      // Its slice: up to `slice` instructions, fewer if it stops
+      let progressed = false
+      for _ in slice {
+        return OutOfFuel when fuel == 0
+        let s = step(id, t)
+        if let Blocked = s { break }
+        fuel -= 1
+        progressed = true
+        if let Ran = s {} else { break }
+      }
+      idle_turns = if progressed { 0 } else { idle_turns + 1 }
+      // Every live thread has had a turn and none could run
+      return Deadlock when idle_turns > nthreads
+    }
+    return AllDone when live == 0
+  }
+}
+
+func logged_is(expected: []i32) -> bool {
+  return false when logged != expected.len
+  for i, v in expected {
+    return false when (log[i] ?? 0) != v
+  }
+  return true
+}
+
+test "one thread runs to its end" {
+  reset()
+  data count: []Ins = [Set(3), Print, Add(-1), Jnz(1), Halt]
+  assert spawn(count)
+  assert schedule(1000) == AllDone
+  assert logged_is(&[3, 2, 1])
+}
+
+test "a producer and a consumer take turns through a channel" {
+  reset()
+  // The producer sends 3, 2, 1, then 0 to say it is done
+  data producer: []Ins = [Set(3), Send(0), Add(-1), Jnz(1), Send(0), Halt]
+  // The consumer prints what it receives until the 0
+  data consumer: []Ins = [Recv(0), Jnz(3), Halt, Print, Jnz(0)]
+  assert spawn(producer)
+  assert spawn(consumer)
+  assert schedule(1000) == AllDone
+  assert logged_is(&[1003, 1002, 1001])
+}
+
+test "yield hands over the turn at once" {
+  reset()
+  data a: []Ins = [Set(1), Print, Yield, Set(2), Print, Halt]
+  data b: []Ins = [Set(7), Print, Yield, Set(8), Print, Halt]
+  assert spawn(a) && spawn(b)
+  assert schedule(1000) == AllDone
+  assert logged_is(&[1, 1007, 2, 1008])
+}
+
+test "a thread that never yields is preempted at the end of its slice" {
+  reset()
+  data spin: []Ins = [Set(1), Jnz(1)]
+  data other: []Ins = [Set(5), Print, Halt]
+  assert spawn(spin) && spawn(other)
+  assert schedule(100) == OutOfFuel
+  assert logged_is(&[1005])
+}
+
+test "ping pong across two channels" {
+  reset()
+  // ping sends on 0 and waits for the answer on 1, three times
+  data ping: []Ins = [Set(3), Send(0), Recv(1), Print, Add(-1), Jnz(1), Halt]
+  // pong answers each message with the same value
+  data pong: []Ins = [Recv(0), Send(1), Add(-1), Jnz(0), Halt]
+  assert spawn(ping) && spawn(pong)
+  assert schedule(1000) == AllDone
+  assert logged_is(&[3, 2, 1])
+}
+
+test "threads that all wait are deadlocked" {
+  reset()
+  data wait0: []Ins = [Recv(0), Halt]
+  data wait1: []Ins = [Recv(1), Send(0), Halt]
+  assert spawn(wait0) && spawn(wait1)
+  assert schedule(1000) == Deadlock
+  // A full mailbox that nobody empties blocks the second send
+  reset()
+  data send_twice: []Ins = [Send(2), Send(2), Halt]
+  assert spawn(send_twice)
+  assert schedule(1000) == Deadlock
+}
+
+test "there is room for max_threads" {
+  reset()
+  data nothing: []Ins = [Halt]
+  for _ in max_threads { assert spawn(nothing) }
+  assert !spawn(nothing)
+  assert schedule(10) == AllDone
+  reset()
+  assert schedule(10) == AllDone
+}

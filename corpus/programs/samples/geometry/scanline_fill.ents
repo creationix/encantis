@@ -1,0 +1,163 @@
+// Filling a polygon one row at a time, the way a 2D renderer fills a path.
+//
+// For each row, find where the polygon's edges cross the horizontal line
+// through the row's pixel centres, sort those crossings by x, and fill
+// between them in pairs: the first pair is inside, the gap to the next is
+// outside, and so on. That is the even-odd rule, and it fills any polygon,
+// concave or crossing itself, with no triangulation. An edge counts for the
+// rows whose centres are at or below its upper end and above its lower end,
+// so a vertex shared by two edges is crossed once, and horizontal edges
+// cross nothing.
+//
+// Vertices are on the pixel grid, so a crossing is a fraction with an
+// integer numerator and denominator; a pixel is filled when its centre is at
+// or right of the left crossing and left of the right one.
+
+def width = 16
+def height = 12
+def most_crossings = 32
+
+type Point = (x: i32, y: i32)
+
+data canvas = mut [['.':u8; width]; height]
+
+// Where edges cross the current row, twice over: x2 = 2x, so a centre at
+// k + 0.5 is 2k + 1, and fractions round the right way below.
+data crossings = mut [0:i32; most_crossings]
+
+func clear() { canvas.u8[..] = '.' }
+
+// The crossings of the row whose centre is at y + 0.5, sorted, as twice x
+// rounded up: a pixel k is inside a span when 2k + 1 is at or past its left
+// end and before its right one. Crossings past the room for them are
+// dropped.
+func row_crossings(poly: []Point, y: i32) -> []i32 {
+  let n: u32 = 0
+  let c = crossings as [*]mut i32    // n stays below most_crossings
+  let cy2 = 2 * y + 1
+  let a = poly[poly.len - 1] ?? Point(0, 0)
+  for b in poly {
+    let (lo, hi) = if a.y < b.y { (a, b) } else { (b, a) }
+    // The row crosses the edge where lo.y <= y + 0.5 < hi.y.
+    if 2 * lo.y <= cy2 && cy2 < 2 * hi.y && n < most_crossings {
+      // x at the centre's height: lo.x + (cy - lo.y) * dx / dy, doubled.
+      let num = (cy2 - 2 * lo.y) * (hi.x - lo.x)
+      let den = hi.y - lo.y
+      // 2·lo.x + num / den, rounded up so "2k + 1 >= x2" is the inside test.
+      let q = num / den
+      let x2 = 2 * lo.x + if q * den < num { q + 1 } else { q }
+      // Insert it in order.
+      let i = n
+      while i > 0 && c[i - 1] > x2 {
+        c[i] = c[i - 1]
+        i -= 1
+      }
+      c[i] = x2
+      n += 1
+    }
+    a = b
+  }
+  return c[..n]
+}
+
+// Fills the polygon with ink, by the even-odd rule. Returns the pixels set.
+func fill(poly: []Point, ink: u8) -> (filled: u32) {
+  filled = 0
+  for y, &row in canvas {
+    // Each crossing goes in or out: a span runs from an in to the next out.
+    let inside = false
+    let left: i32 = 0
+    for x2 in row_crossings(poly, y as i32) {
+      if inside {
+        for x, &px in row {
+          let c2 = 2 * x as i32 + 1
+          if c2 >= left && c2 < x2 {
+            px.* = ink
+            filled += 1
+          }
+        }
+      }
+      left = x2
+      inside = !inside
+    }
+  }
+}
+
+func looks_like(picture: []u8) -> bool {
+  return false when picture.len != 1 + height * (width + 1)
+  for i, &row in canvas {
+    for j, c in row {
+      return false when c != (picture[1 + i * (width + 1) + j] ?? 0)
+    }
+  }
+  return true
+}
+
+test "a rectangle fills exactly its pixels" {
+  clear()
+  assert fill(&[Point(2, 1), Point(7, 1), Point(7, 4), Point(2, 4)], '#') == 15
+  assert canvas[1][2] == '#' && canvas[3][6] == '#'
+  assert canvas[4][2] == '.' && canvas[1][7] == '.'    // the far edges are not in
+}
+
+test "rectangles side by side don't overlap" {
+  clear()
+  let a = fill(&[Point(0, 0), Point(5, 0), Point(5, 5), Point(0, 5)], 'a')
+  let b = fill(&[Point(5, 0), Point(9, 0), Point(9, 5), Point(5, 5)], 'b')
+  assert a == 25 && b == 20
+  assert canvas[2][4] == 'a' && canvas[2][5] == 'b'
+}
+
+test "a triangle" {
+  clear()
+  fill(&[Point(1, 1), Point(13, 1), Point(1, 10)], '*')
+  assert looks_like("
+................
+.***********....
+.**********.....
+.*********......
+.*******........
+.******.........
+.*****..........
+.***............
+.**.............
+.*..............
+................
+................
+")
+}
+
+test "a concave polygon and a hole by even-odd" {
+  clear()
+  // A frame: the outer square and the inner one as one path, joined by a
+  // cut that runs there and back, so its two edges cancel.
+  let frame = &[
+    Point(1, 1), Point(11, 1), Point(11, 9), Point(1, 9), Point(1, 1),
+    Point(4, 3), Point(4, 7), Point(8, 7), Point(8, 3), Point(4, 3),
+  ]
+  assert fill(frame, '#') == 80 - 16
+  assert canvas[5][6] == '.'     // the hole
+  assert canvas[5][2] == '#' && canvas[2][6] == '#'
+}
+
+test "a star drawn in one stroke leaves its middle empty" {
+  clear()
+  let star = &[Point(8, 0), Point(13, 11), Point(1, 4), Point(15, 4), Point(3, 11)]
+  fill(star, '*')
+  assert canvas[6][8] == '.'     // wound twice: even
+  assert canvas[1][8] == '*'     // the top point
+  assert canvas[4][2] == '*'     // the left point
+  assert canvas[6][5] == '.' && canvas[6][10] == '.'    // the gaps between the arms
+}
+
+test "nothing to fill" {
+  clear()
+  assert fill(&[], '#') == 0
+  assert fill(&[Point(3, 3), Point(9, 3)], '#') == 0
+  assert fill(&[Point(3, 3), Point(9, 3), Point(12, 3)], '#') == 0    // flat
+}
+
+test "a polygon partly off the canvas is clipped" {
+  clear()
+  assert fill(&[Point(-5, -5), Point(30, -5), Point(30, 30), Point(-5, 30)], '#') == width * height
+}

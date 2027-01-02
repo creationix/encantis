@@ -1,0 +1,220 @@
+// A set of u32 values held as at most n disjoint spans, [lo, hi) each, in
+// order, no two touching: the free blocks of an allocator, the ranges of a
+// file that have arrived, the lines of a document that changed.
+//
+// Adding a span merges it with every span it overlaps or touches; removing
+// one trims the spans it overlaps and may split one in two. Both find the
+// spans they affect by binary search, then replace them in one splice.
+//
+//   data got: *mut IntervalSet(32) = mut (0, [(0, 0); 32])
+//   got.add(0, 512)
+//   got.add(512, 1024)      // one span now: [0, 1024)
+
+export type Span = (lo: u32, hi: u32)
+
+export func IntervalSet(comptime n: u32) -> type => (len: u32#(n + 1), buf: [n]Span)
+
+export func spans(comptime n: u32, s: *IntervalSet(n)) -> []Span => s.buf[0..s.len]
+
+func ends_before(sp: Span, x: u32) -> bool => sp.hi < x
+func ends_by(sp: Span, x: u32) -> bool => sp.hi <= x
+func starts_by(sp: Span, x: u32) -> bool => sp.lo <= x
+
+// How many spans from the start satisfy pred: the spans are in order, so
+// those that do come first, and a binary search finds where they stop.
+func count_while(comptime n: u32, s: *IntervalSet(n), x: u32, comptime pred: (Span, u32) -> bool) -> (lo: u32) {
+  let xs = s.spans()
+  lo = 0
+  let hi = xs.len
+  while lo < hi {
+    // lo <= mid < hi <= xs.len: in range, so the many-pointer reads it unchecked
+    let mid = lo + (hi - lo) / 2
+    if pred(xs.ptr[mid], x) {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+}
+
+// Replaces spans i up to j with the spans of with. False, with nothing
+// changed, where there is no room for them.
+func splice(comptime n: u32, s: *mut IntervalSet(n), i: u32, j: u32, with: []Span) -> bool {
+  let len = s.len
+  let size = len - (j - i) + with.len
+  return false when size > n
+  // What follows j moves to just after the new spans, either way along.
+  s.buf[i + with.len..size] = s.buf[j..len]
+  s.buf[i..i + with.len] = with
+  s.len = size
+  return true
+}
+
+// Adds every value from lo up to hi. False, with nothing changed, where it
+// would take a span more than the set has room for.
+export func add(comptime n: u32, s: *mut IntervalSet(n), lo: u32, hi: u32) -> bool {
+  return true when lo >= hi
+  // The spans from i up to j overlap [lo, hi) or touch it.
+  let i = s.count_while(lo, ends_before)
+  let j = s.count_while(hi, starts_by)
+  let merged = Span(lo, hi)
+  if i < j {
+    let xs = s.spans()
+    merged.lo = min(lo, (xs[i] ?? merged).lo)
+    merged.hi = max(hi, (xs[j - 1] ?? merged).hi)
+  }
+  return s.splice(i, j, &[merged])
+}
+
+// Removes every value from lo up to hi. False, with nothing changed, where
+// it would split a span and the set is full.
+export func remove(comptime n: u32, s: *mut IntervalSet(n), lo: u32, hi: u32) -> bool {
+  return true when lo >= hi
+  // The spans from i up to j overlap [lo, hi): they end after lo and start
+  // before hi.
+  let i = s.count_while(lo, ends_by)
+  let j = s.count_while(hi - 1, starts_by)
+  return true when i >= j
+  let xs = s.spans()
+  let first = xs[i] ?? Span(lo, lo)
+  let last = xs[j - 1] ?? Span(hi, hi)
+  // What is left of the first of them on the left, and of the last on the right.
+  let kept = &[Span(first.lo, lo), Span(hi, last.hi)]
+  let left = first.lo < lo
+  let right = last.hi > hi
+  let pieces = if left && right { kept[..] } elif left { kept[..1] } elif right { kept[1..] } else { kept[..0] }
+  return s.splice(i, j, pieces)
+}
+
+export func contains(comptime n: u32, s: *IntervalSet(n), x: u32) -> bool {
+  // The first span that does not end at or before x is the one x can be in.
+  let i = s.count_while(x, ends_by)
+  if let sp = s.spans()[i] {
+    return sp.lo <= x && x < sp.hi
+  }
+  return false
+}
+
+// How many values the set holds.
+export func covered(comptime n: u32, s: *IntervalSet(n)) -> (total: u32) {
+  total = 0
+  for sp in s.spans() {
+    total += sp.hi - sp.lo
+  }
+}
+
+// The first value at or after from that is not in the set.
+export func first_gap(comptime n: u32, s: *IntervalSet(n), from: u32) -> u32 {
+  let i = s.count_while(from, ends_by)
+  if let sp = s.spans()[i] {
+    return sp.hi when sp.lo <= from
+  }
+  return from
+}
+
+func has_spans(comptime n: u32, s: *IntervalSet(n), want: []Span) -> bool {
+  let got = s.spans()
+  return false when got.len != want.len
+  for i, w in want {
+    let g = got[i] ?? Span(0, 0)
+    return false when g.lo != w.lo || g.hi != w.hi
+  }
+  return true
+}
+
+test "adding merges what overlaps and what touches" {
+  data s: *mut IntervalSet(8) = mut (0, [(0, 0); 8])
+  assert s.add(10, 20)
+  assert s.add(30, 40)
+  assert s.has_spans(&[Span(10, 20), Span(30, 40)])
+  assert s.add(20, 25)
+  assert s.has_spans(&[Span(10, 25), Span(30, 40)])
+  assert s.add(0, 5)
+  assert s.add(50, 60)
+  assert s.has_spans(&[Span(0, 5), Span(10, 25), Span(30, 40), Span(50, 60)])
+  // One span over three, and into a fourth.
+  assert s.add(8, 52)
+  assert s.has_spans(&[Span(0, 5), Span(8, 60)])
+  assert s.add(3, 4)
+  assert s.has_spans(&[Span(0, 5), Span(8, 60)])
+  assert s.add(7, 7)
+  assert s.covered() == 57
+}
+
+test "removing trims and splits" {
+  data s: *mut IntervalSet(4) = mut (0, [(0, 0); 4])
+  assert s.add(0, 100)
+  assert s.remove(40, 60)
+  assert s.has_spans(&[Span(0, 40), Span(60, 100)])
+  assert s.remove(30, 70)
+  assert s.has_spans(&[Span(0, 30), Span(70, 100)])
+  assert s.remove(0, 10)
+  assert s.remove(90, 200)
+  assert s.has_spans(&[Span(10, 30), Span(70, 90)])
+  assert s.remove(30, 70)
+  assert s.has_spans(&[Span(10, 30), Span(70, 90)])
+  assert s.remove(5, 95)
+  assert s.spans().len == 0
+  assert s.remove(1, 2)
+}
+
+test "a split needs room" {
+  data s: *mut IntervalSet(2) = mut (0, [(0, 0); 2])
+  assert s.add(0, 10)
+  assert s.add(20, 30)
+  assert !s.add(40, 50)
+  assert !s.remove(2, 4)
+  assert s.has_spans(&[Span(0, 10), Span(20, 30)])
+  // A merge frees a span, and then the split fits.
+  assert s.add(10, 20)
+  assert s.remove(2, 4)
+  assert s.has_spans(&[Span(0, 2), Span(4, 30)])
+}
+
+test "membership and gaps" {
+  data s: *mut IntervalSet(8) = mut (0, [(0, 0); 8])
+  assert !s.contains(0)
+  assert s.first_gap(0) == 0
+  s.add(0, 4)
+  s.add(5, 9)
+  assert s.contains(0) && s.contains(3) && !s.contains(4)
+  assert s.contains(8) && !s.contains(9)
+  assert s.first_gap(0) == 4
+  assert s.first_gap(4) == 4
+  assert s.first_gap(6) == 9
+  assert s.first_gap(100) == 100
+  s.add(0xFFFFFFF0, 0xFFFFFFFF)
+  assert s.contains(0xFFFFFFFE)
+  assert !s.contains(0xFFFFFFFF)
+  assert s.first_gap(0xFFFFFFF5) == 0xFFFFFFFF
+  assert s.first_gap(0xFFFFFFFF) == 0xFFFFFFFF
+}
+
+test "against an array of flags" {
+  data s: *mut IntervalSet(64) = mut (0, [(0, 0); 64])
+  data flags = mut [false; 128]
+  let r: u32 = 99
+  for _ in 300 {
+    r = r * 1103515245 + 12345
+    let lo = (r >> 8) % 128
+    let hi = min(lo + (r >> 20) % 12, 128)
+    if (r >> 4) & 1 == 0 {
+      assert s.add(lo, hi)
+      flags[lo..hi] = true
+    } else {
+      assert s.remove(lo, hi)
+      flags[lo..hi] = false
+    }
+  }
+  let count: u32 = 0
+  for x, f in flags {
+    assert s.contains(x) == f
+    if f { count += 1 }
+  }
+  assert s.covered() == count
+  // No two spans touch: between each, a gap.
+  let xs = s.spans()
+  for i, next in xs[1..] ?? xs {
+    assert xs.ptr[i].hi < next.lo
+  }
+}

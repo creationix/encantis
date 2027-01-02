@@ -1,0 +1,1114 @@
+// Signed integers for a Wasm caller. A slot owns its limbs. Operations read
+// their operands before committing a result, so any input may be reused as
+// an output. An error leaves all slots unchanged.
+//
+// Limbs are little endian in base 2^32. A magnitude is the shortest slice
+// holding the value, so zero has no limbs and never has a minus sign.
+
+export memory
+
+def capacity = 128
+export type Slot = brand u32#8
+
+export enum Status {
+  Ok
+  Invalid(at: u32)
+  Overflow
+  DivideByZero
+  SameOutput
+  BadModulus
+  NegativeExponent
+  BadRepresentative
+  BadExponent
+}
+
+// A host can display the message for a returned tag and payload. For
+// Invalid it can also highlight the byte at the returned offset.
+export func message(s: Status) -> []u8 => if let Ok = s {
+  "ok"
+} elif let Invalid(_) = s {
+  "expected a digit"
+} elif let Overflow = s {
+  "integer too large"
+} elif let DivideByZero = s {
+  "division by zero"
+} elif let SameOutput = s {
+  "quotient and remainder need distinct slots"
+} elif let BadModulus = s {
+  "invalid modulus"
+} elif let NegativeExponent = s {
+  "negative exponent"
+} elif let BadRepresentative = s {
+  "RSA input outside [0,n)"
+} elif let BadExponent = s {
+  "invalid RSA exponent"
+}
+
+func Number(comptime n: u32) -> type => (negative: bool, used: u32#(n + 1), limbs: [n]u32)
+type Integer = (negative: bool, mag: []u32)
+
+data bank: *mut [Slot]Number(capacity) = mut [Number(capacity)(false, 0, [0; capacity]); 8]
+
+func value(comptime n: u32, p: *Number(n)) -> Integer => Integer(p.negative, p.limbs[..p.used])
+
+func get(id: Slot) -> Integer => value(&bank[id])
+
+func put(comptime n: u32, p: *mut Number(n), x: Integer) -> Status {
+  let size = x.mag.len
+  return Overflow when size > n
+  p.limbs[..size] = x.mag
+  p.used = size
+  p.negative = x.negative && size != 0
+  return Ok
+}
+
+func save(id: Slot, x: Integer) -> Status => put(&bank[id], x)
+
+func negate(x: Integer) -> Integer => Integer(!x.negative && x.mag.len != 0, x.mag)
+
+func trim(comptime T: int, xs: []T) -> []T {
+  while xs.len > 0 && xs[xs.len - 1] == 0 {
+    xs = xs[..xs.len - 1]
+  }
+  return xs
+}
+
+func same(comptime T: eq, a: []T, b: []T) -> bool {
+  return false when a.len != b.len
+  let other = b[..a.len]
+  for i, x in a { return false when x != other[i] }
+  return true
+}
+
+export func equal(a: Slot, b: Slot) -> bool {
+  let (x, y) = (a.get(), b.get())
+  return x.negative == y.negative && same(x.mag, y.mag)
+}
+
+func order(comptime T: ord, a: T, b: T) -> i32 => if a < b { -1 } elif a > b { 1 } else { 0 }
+
+// Compare normalised magnitudes, most significant limb first.
+func compare(a: []u32, b: []u32) -> i32 {
+  return order(a.len, b.len) when a.len != b.len
+  while a.len > 0 && b.len > 0 {
+    let i = a.len - 1
+    let j = b.len - 1
+    let d = order(a[i], b[j])
+    return d when d != 0
+    a = a[..i]
+    b = b[..j]
+  }
+  return 0
+}
+
+// A stack of zeroed limb slices. A recursive multiply keeps two sums and
+// their product at each split. The next level needs about half as much.
+// A power keeps its buffers across bits and releases each product at once.
+data scratch = mut [0:u32; 16 * capacity + 64]
+global top: u32 = 0
+
+func take(count: u32) -> []mut u32 {
+  let start = top
+  let end = start + count
+  assert start <= end && end <= scratch.len
+  let words = scratch[start..end]
+  words[..] = 0
+  top = end
+  return words
+}
+
+func release(mark: u32) {
+  top = mark
+}
+
+// The host can stage one input here or receive a decimal result. Ten
+// decimal digits per limb plus a sign always suffice.
+data text = mut [0:u8; 10 * capacity + 1]
+
+export func buffer() -> []mut u8 => text
+
+// Return a value outside either alphabet for a non-digit.
+func digit(c: u8) -> u32 {
+  return c - '0' when c >= '0' && c <= '9'
+  return c - 'a' + 10 when c >= 'a' && c <= 'f'
+  return c - 'A' + 10 when c >= 'A' && c <= 'F'
+  return 16
+}
+
+data parsed = mut [0:u32; capacity]
+
+// Read an optional sign followed by decimal digits or 0x and hex digits.
+// An Invalid offset counts bytes from the beginning, including any sign.
+export func read(id: Slot, s: []u8) -> Status => parse(parsed, id, s)
+
+func parse(comptime n: u32, words: *mut [n]u32, id: Slot, s: []u8) -> Status {
+  let first = s[0] ?? 0
+  let negative = first == '-'
+  let start: u32 = (negative || first == '+') as u32
+  let base = 10:u32
+  if (s[start] ?? 0) == '0' && (s[start + 1] ?? 0) == 'x' {
+    base = 16
+    start += 2
+  }
+  return Invalid(start) when start >= s.len
+  let used: u32#(n + 1) = 0
+  for i, c in s[start..] {
+    let d = digit(c)
+    return Invalid(start + i) when d >= base
+    let carry: u64 = d
+    for &word in words[..used] {
+      let next = word.* as u64 * base + carry
+      word.* = next to u32
+      carry = next >> 32
+    }
+    if carry != 0 {
+      return Overflow when used >= words.len
+      words[used] = carry to u32
+      used += 1
+    }
+  }
+  return id.save(Integer(negative, words[..used]))
+}
+
+// Divide in place by a nonzero word. Before bringing down each limb,
+// the remainder is smaller than divisor, so the quotient digit fits.
+func divide_word(words: []mut u32, divisor: u32) -> (rem: u32) {
+  rem = 0
+  while words.len > 0 {
+    let i = words.len - 1
+    let pair = (rem as u64 << 32) | words[i]
+    words[i] = (pair / divisor) to u32
+    rem = (pair % divisor) to u32
+    words = words[..i]
+  }
+}
+
+// Render backwards into the caller's buffer. A short buffer may have a
+// partial suffix in it, but no slot changes.
+export func write(id: Slot, dst: []mut u8) -> ?[]u8 {
+  let x = id.get()
+  let mark = top
+  defer release(mark)
+  let work = take(x.mag.len)
+  work[..] = x.mag
+  let free = dst
+  loop {
+    return none when free.len == 0
+    let last = free.len - 1
+    free[last] = '0' + (work.divide_word(10) as u8)
+    free = free[..last]
+    while work.len > 0 && work[work.len - 1] == 0 {
+      work = work[..work.len - 1]
+    }
+    break when work.len == 0
+  }
+  if x.negative {
+    return none when free.len == 0
+    let last = free.len - 1
+    free[last] = '-'
+    free = free[..last]
+  }
+  assert free.len <= dst.len
+  return dst[free.len..]
+}
+
+// Big-endian unsigned octets for RSA representatives. Wasm stores
+// our little-endian limbs in little-endian byte order as well.
+func reverse_bytes(bytes: []mut u8) {
+  while bytes.len > 0 {
+    let last = bytes.len - 1
+    return when last == 0
+    let first = bytes[0]
+    bytes[0] = bytes[last]
+    bytes[last] = first
+    bytes = bytes[1..last]
+  }
+}
+
+export func from_bytes(id: Slot, src: []u8) -> Status {
+  while src.len != 0 && src[0] == 0 { src = src[1..] }
+  return Overflow when src.len > capacity * 4
+  let mark = top
+  defer release(mark)
+  let words = take((src.len + 3) / 4)
+  let bytes = words.u8
+  assert src.len <= bytes.len
+  bytes[..src.len] = src
+  reverse_bytes(bytes[..src.len])
+  return id.save(Integer(false, words))
+}
+
+// Fill the requested width, padding with zeros on the left. Failure
+// leaves the destination alone. Zero fits even in an empty string.
+export func to_bytes(id: Slot, dst: []mut u8) -> bool {
+  let x = id.get()
+  return false when x.negative
+  let bytes = trim(x.mag.u8)
+  return false when bytes.len > dst.len
+  dst[..bytes.len] = bytes
+  dst[bytes.len..] = 0
+  reverse_bytes(dst)
+  return true
+}
+
+func highest(words: []u32) -> ?*u32 {
+  return none when words.len == 0
+  return &words[words.len - 1]
+}
+
+func bit_length(words: []u32) -> u32 {
+  if let high = words.highest() {
+    return words.len * 32 - clz(high.*)
+  }
+  return 0
+}
+
+export func bits(id: Slot) -> u32 => bit_length(id.get().mag)
+
+// Addition and subtraction share the same traversal. In a subtraction
+// the wrapped 64-bit difference has bit 63 set exactly on a borrow.
+type Step = (u32, u32, u64) -> (u32, u64)
+
+inline func plus(a: u32, b: u32, carry: u64) -> (u32, u64) {
+  let t = a as u64 + b + carry
+  return (t to u32, t >> 32)
+}
+
+inline func minus(a: u32, b: u32, borrow: u64) -> (u32, u64) {
+  let t = a as u64 - b - borrow
+  return (t to u32, t >> 63)
+}
+
+// Update the low limbs, then propagate through just as much of the
+// untouched suffix as needed. The caller supplies room for the result.
+func combine(dst: []mut u32, src: []u32, comptime step: Step) {
+  assert src.len <= dst.len
+  let low = dst[..src.len]
+  let carry = 0:u64
+  for i, word in src {
+    let (next, c) = step(low[i], word, carry)
+    low[i] = next
+    carry = c
+  }
+  for &word in dst[src.len..] {
+    return when carry == 0
+    let (next, c) = step(word.*, 0, carry)
+    word.* = next
+    carry = c
+  }
+  assert carry == 0
+}
+
+func copy_low(dst: []mut u32, src: []u32) {
+  assert src.len <= dst.len
+  dst[..src.len] = src
+}
+
+func sum(a: []u32, b: []u32) -> []u32 {
+  let dst = take(max(a.len, b.len) + 1)
+  dst.copy_low(a)
+  dst.combine(b, plus)
+  return trim(dst)
+}
+
+// Precondition a >= b.
+func difference(a: []u32, b: []u32) -> []u32 {
+  let dst = take(a.len)
+  dst[..] = a
+  dst.combine(b, minus)
+  return trim(dst)
+}
+
+func signed_sum(dst: Slot, a: Integer, b: Integer) -> Status {
+  let mark = top
+  defer release(mark)
+  if a.negative == b.negative {
+    return dst.save(Integer(a.negative, sum(a.mag, b.mag)))
+  }
+  if compare(a.mag, b.mag) < 0 { (a, b) = (b, a) }
+  return dst.save(Integer(a.negative, difference(a.mag, b.mag)))
+}
+
+export func add(dst: Slot, a: Slot, b: Slot) -> Status => dst.signed_sum(a.get(), b.get())
+
+export func subtract(dst: Slot, a: Slot, b: Slot) -> Status => dst.signed_sum(a.get(), b.get().negate())
+
+// Multiply and accumulate one row. At most (B-1)^2 + 2(B-1) = B^2-1,
+// even on the last row of a square of all ones.
+func row(dst: []mut u32, b: []u32, factor: u32) -> (carry: u32) {
+  assert b.len <= dst.len
+  let low = dst[..b.len]
+  carry = 0
+  for i, word in b {
+    let t = factor as u64 * word + low[i] + carry
+    low[i] = t to u32
+    carry = (t >> 32) to u32
+  }
+}
+
+// The destination starts at zero. The word after this row has not yet
+// been touched by any earlier row, so we can store its carry directly.
+func schoolbook(dst: []mut u32, a: []u32, b: []u32) {
+  for word in a {
+    assert b.len < dst.len
+    dst[b.len] = dst.row(b, word)
+    dst = dst[1..]
+  }
+}
+
+def cutoff = 16
+
+// Write a*b into a zeroed slice of a.len + b.len limbs. Split at B^k.
+// Compute the two ends in place. Only the middle product needs scratch.
+func karatsuba(dst: []mut u32, a: []u32, b: []u32) {
+  let k = max(a.len, b.len) / 2
+  if k < cutoff / 2 || k >= a.len || k >= b.len {
+    schoolbook(dst, a, b)
+    return
+  }
+  let (al, ah) = (a[..k], a[k..])
+  let (bl, bh) = (b[..k], b[k..])
+  assert 2 * k <= dst.len && k <= dst.len
+  let (lo, hi) = (dst[..2 * k], dst[2 * k..])
+  karatsuba(lo, al, bl)
+  karatsuba(hi, ah, bh)
+
+  let mark = top
+  defer release(mark)
+  let x = sum(al, ah)
+  let y = sum(bl, bh)
+  let middle = take(x.len + y.len)
+  karatsuba(middle, x, y)
+  // (al+ah)(bl+bh) - al*bl - ah*bh = al*bh + ah*bl.
+  middle.combine(trim(lo), minus)
+  middle.combine(trim(hi), minus)
+  dst[k..].combine(trim(middle), plus)
+}
+
+export func multiply(dst: Slot, a: Slot, b: Slot) -> Status {
+  let (x, y) = (a.get(), b.get())
+  let mark = top
+  defer release(mark)
+  let product = take(x.mag.len + y.mag.len)
+  karatsuba(product, x.mag, y.mag)
+  return dst.save(Integer(x.negative != y.negative, trim(product)))
+}
+
+// Binary long division. Bring down one bit into a remainder smaller
+// than the divisor. The new value is below twice the divisor, so at
+// most one subtraction restores the invariant.
+func bring_down(r: []mut u32, bit: u32#2) {
+  let carry: u32 = bit
+  for &word in r {
+    let x = word.*
+    word.* = (x << 1) | carry
+    carry = x >> 31
+  }
+  assert carry == 0
+}
+
+func long_divide(a: []u32, b: []u32) -> (q: []u32, r: []u32) {
+  assert b.len != 0
+  let quotient = take(a.len)
+  let rem = take(b.len + 1)
+  quotient[..] = a
+  if b.len == 1 {
+    assert rem.len > 0
+    rem[0] = quotient.divide_word(b[0])
+  } else {
+    // Each word of the dividend can be overwritten as we finish it.
+    let pending = quotient
+    while pending.len != 0 {
+      let i = pending.len - 1
+      let word = pending[i]
+      let digit = 0:u32
+      for _ in 32 {
+        rem.bring_down(word >> 31)
+        word <<= 1
+        digit <<= 1
+        if compare(trim(rem), b) >= 0 {
+          rem.combine(b, minus)
+          digit |= 1
+        }
+      }
+      pending[i] = digit
+      pending = pending[..i]
+    }
+  }
+  return (trim(quotient), trim(rem))
+}
+
+// Truncate toward zero. The remainder has the dividend's sign, and
+// a = q*b + r even if either input is negative.
+export func divmod(q: Slot, r: Slot, a: Slot, b: Slot) -> Status {
+  return SameOutput when q == r
+  let (x, y) = (a.get(), b.get())
+  return DivideByZero when y.mag.len == 0
+  let mark = top
+  defer release(mark)
+  let (quotient, rem) = long_divide(x.mag, y.mag)
+  // Both results fit because their magnitudes are at most |a|.
+  q.save(Integer(x.negative != y.negative, quotient))
+  return r.save(Integer(x.negative, rem))
+}
+
+// Montgomery form represents x by xR mod m, with R = B^m.len.
+// Each step cancels a low limb using -1/m[0] modulo B.
+type Montgomery = (m: []u32, factor: u32)
+
+func montgomery(m: []u32) -> Montgomery {
+  assert m.len > 0 && m[0] & 1 == 1
+  // Newton iteration doubles the number of correct low bits, from 1 to 32.
+  let inv = 1:u32
+  for _ in 5 { inv *= 2 - m[0] * inv }
+  return Montgomery(m, -inv)
+}
+
+// Add a full word to the tail beyond a row. A carry can ripple into
+// the extra limb above the double-width product.
+func add_carry(tail: []mut u32, carry: u32) {
+  for &word in tail {
+    return when carry == 0
+    let t = word.* as u64 + carry
+    word.* = t to u32
+    carry = (t >> 32) to u32
+  }
+  assert carry == 0
+}
+
+// Store a*b/R mod m, for a,b < m. Inputs may overlap the destination.
+// Schoolbook accepts fixed-width residues too, including high zero limbs.
+func mont_product(ctx: Montgomery, dst: []mut u32, a: []u32, b: []u32) {
+  let mark = top
+  defer release(mark)
+  let m = ctx.m
+  let t = take(2 * m.len + 1)
+  schoolbook(t, a, b)
+  for _ in m {
+    assert m.len < t.len
+    let multiple = t[0] * ctx.factor
+    let carry = t.row(m, multiple)
+    t[m.len..].add_carry(carry)
+    // The discarded limb is now zero. Advancing divides exactly by B.
+    t = t[1..]
+  }
+  // (ab + u*m)/R < 2m, since ab < mR and 0 <= u < R.
+  if compare(trim(t), m) >= 0 { t.combine(m, minus) }
+  assert dst.len < t.len
+  dst[..] = t[..dst.len]
+}
+
+// Enter Montgomery form by dividing xR once, even for bases larger
+// than the modulus. Keep the residue and reclaim the shifted dividend.
+func encode(ctx: Montgomery, x: Integer) -> []u32 {
+  let dst = take(ctx.m.len)
+  let mark = top
+  defer release(mark)
+  let shifted = take(ctx.m.len + x.mag.len)
+  assert ctx.m.len <= shifted.len
+  shifted[ctx.m.len..] = x.mag
+  let r = long_divide(shifted, ctx.m).r
+  if x.negative && r.len != 0 {
+    dst[..] = ctx.m
+    dst.combine(r, minus)
+  } else {
+    dst.copy_low(r)
+  }
+  return trim(dst)
+}
+
+data one = [1:u32]
+
+// Left-to-right square and multiply. The accumulator starts at R mod m
+// and multiplying by ordinary 1 at the end takes it out of Montgomery form.
+// Variable time, for arithmetic and public test vectors only.
+func power(dst: Slot, base: Integer, exponent: []u32, modulus: []u32) -> Status {
+  let mark = top
+  defer release(mark)
+  let ctx = montgomery(modulus)
+  let factor = ctx.encode(base)
+  let acc = take(modulus.len)
+  acc.copy_low(ctx.encode(Integer(false, one)))
+  let remaining = bit_length(exponent)
+  while exponent.len > 0 {
+    let i = exponent.len - 1
+    let count = remaining - 32 * i
+    let word = exponent[i] << (32 - count)
+    remaining = 32 * i
+    for _ in count {
+      ctx.mont_product(acc, acc, acc)
+      if word >> 31 != 0 { ctx.mont_product(acc, acc, factor) }
+      word <<= 1
+    }
+    exponent = exponent[..i]
+  }
+  ctx.mont_product(acc, acc, one)
+  return dst.save(Integer(false, trim(acc)))
+}
+
+func odd_positive(m: Integer) -> bool => !m.negative && (m.mag[0] ?? 0) & 1 != 0
+
+export func powmod(dst: Slot, a: Slot, e: Slot, m: Slot) -> Status {
+  let (exponent, modulus) = (e.get(), m.get())
+  return BadModulus when !odd_positive(modulus)
+  return NegativeExponent when exponent.negative
+  // Modulo one even the empty product is zero.
+  return dst.save(Integer(false, &[])) when compare(modulus.mag, one) == 0
+  return power(dst, a.get(), exponent.mag, modulus.mag)
+}
+
+// The raw RSA integer operation with an existing public or private
+// exponent. The caller supplies a known key. No padding or key generation.
+export func rsa(dst: Slot, input: Slot, exponent: Slot, modulus: Slot) -> Status {
+  let (x, e, n) = (input.get(), exponent.get(), modulus.get())
+  return BadModulus when !odd_positive(n) || compare(n.mag, one) == 0
+  return BadExponent when !odd_positive(e) || compare(e.mag, one) == 0 || compare(e.mag, n.mag) >= 0
+  return BadRepresentative when x.negative || compare(x.mag, n.mag) >= 0
+  return power(dst, x, e.mag, n.mag)
+}
+
+test "integers" {
+  func ok(s: Status) -> bool => if let Ok = s { true } else { false }
+
+  func load(id: Slot, s: []u8) {
+    assert read(id, s).ok()
+  }
+
+  func expect(id: Slot, decimal: []u8) {
+    let actual = write(id, buffer()) ?? ""
+    assert same(actual, decimal)
+    assert top == 0
+  }
+
+  test "decimal and hex" {
+    load(0, "+000000")
+    expect(0, "0")
+    load(7, "-0x0000")
+    expect(7, "0")
+    load(7, "-0xAbCdEF0123456789")
+    expect(7, "-12379813738877118345")
+    load(1, "340282366920938463463374607431768211455")
+    expect(1, "340282366920938463463374607431768211455")
+    assert same(get(1).mag, &[0xffffffff:u32; 4])
+    load(1, "+0x10000000000000000")
+    expect(1, "18446744073709551616")
+    load(1, "0033")
+    expect(1, "33")
+  }
+
+  test "invalid byte offsets" {
+    load(2, "77")
+    func bad(s: []u8, pos: u32) {
+      assert if let Invalid(at) = read(2, s) { at == pos } else { false }
+      expect(2, "77")
+    }
+    bad("", 0)
+    bad("+", 1)
+    bad("-", 1)
+    bad("0x", 2)
+    bad("-0x", 3)
+    bad(" +1", 0)
+    bad("12a", 2)
+    bad("0Xf", 1)
+    bad("0x-1", 2)
+    bad("1_000", 1)
+    bad("+-1", 1)
+    bad("-0xFfG", 5)
+    bad(&['9', 0, '0'], 1)
+  }
+
+  test "decimal suffix" {
+    data buf = mut [0:u8; 5]
+    load(1, "-198")
+    assert write(1, buf[..0]) == none
+    assert write(1, buf[..2]) == none
+    assert write(1, buf[..3]) == none
+    assert same(write(1, buf[..4]) ?? "", "-198")
+    buf[0] = '#'
+    assert same(write(1, buf) ?? "", "-198")
+    assert buf[0] == '#'
+    load(1, "0")
+    assert same(write(1, buf[..1]) ?? "", "0")
+    assert top == 0
+  }
+
+  test "full width and atomic overflow" {
+    data literal = mut [0:u8; 8 * capacity + 3]
+    literal[..2] = "0x"
+    literal[2..] = 'f'
+    load(0, literal[..literal.len - 1])
+    assert same(get(0).mag, &[0xffffffff:u32; capacity])
+    let decimal = write(0, buffer()) ?? ""
+    assert decimal.len > 0
+    load(1, decimal)
+    assert same(get(0).mag, get(1).mag)
+    literal[2] = '1'
+    literal[3..] = '0'
+    assert if let Overflow = read(0, literal) { true } else { false }
+    load(2, "1")
+    load(3, "-1")
+    assert if let Overflow = add(0, 0, 2) { true } else { false }
+    assert if let Overflow = subtract(0, 0, 3) { true } else { false }
+    assert if let Overflow = multiply(0, 0, 0) { true } else { false }
+    assert same(get(0).mag, get(1).mag)
+    assert multiply(0, 0, 3).ok()
+    assert if let Overflow = add(0, 0, 3) { true } else { false }
+    let negative = write(0, buffer()) ?? ""
+    load(4, negative)
+    assert equal(4, 0)
+    assert get(0).negative && same(get(0).mag, get(1).mag)
+    assert add(0, 1, 0).ok()
+    expect(0, "0")
+  }
+
+  test "carry and borrow chains" {
+    load(0, "0xffffffffffffffffffffffffffffffff")
+    load(1, "1")
+    assert add(0, 0, 1).ok()
+    expect(0, "340282366920938463463374607431768211456")
+    assert subtract(1, 1, 0).ok()
+    expect(1, "-340282366920938463463374607431768211455")
+    assert add(2, 1, 0).ok()
+    expect(2, "1")
+    assert subtract(2, 1, 1).ok()
+    expect(2, "0")
+    assert subtract(0, 2, 0).ok()
+    assert add(0, 0, 1).ok()
+    expect(0, "-680564733841876926926749214863536422911")
+    assert subtract(0, 0, 2).ok()
+    assert multiply(2, 0, 2).ok()
+    expect(2, "0")
+    assert multiply(2, 2, 0).ok()
+    expect(2, "0")
+  }
+
+  test "division signs and aliases" {
+    load(0, "-18446744073709551617")
+    load(1, "4294967296")
+    assert divmod(1, 0, 0, 1).ok()
+    expect(1, "-4294967296")
+    expect(0, "-1")
+    assert divmod(0, 1, 0, 1).ok()
+    expect(0, "0")
+    expect(1, "-1")
+    load(2, "-34")
+    load(3, "-5")
+    assert divmod(4, 5, 2, 3).ok()
+    expect(4, "6")
+    expect(5, "-4")
+    assert divmod(2, 3, 2, 2).ok()
+    expect(2, "1")
+    expect(3, "0")
+    assert divmod(2, 3, 3, 2).ok()
+    expect(2, "0")
+    expect(3, "0")
+    assert if let DivideByZero = divmod(4, 5, 1, 2) { true } else { false }
+    assert if let SameOutput = divmod(4, 4, 2, 1) { true } else { false }
+    expect(4, "6")
+    expect(5, "-4")
+  }
+
+  test "octets and bit lengths" {
+    data buf = mut [0:u8; 7]
+    assert from_bytes(0, "").ok()
+    assert bits(0) == 0 && to_bytes(0, buf[..0])
+    assert from_bytes(0, x"00 00").ok()
+    expect(0, "0")
+    assert from_bytes(0, x"00 01 02 03 04 05").ok()
+    assert bits(0) == 33
+    expect(0, "4328719365")
+    assert to_bytes(0, buf)
+    assert same(buf, x"00 00 01 02 03 04 05")
+    assert !to_bytes(0, buf[..4])
+    load(0, "-128")
+    assert bits(0) == 8 && !to_bytes(0, buf)
+    assert same(buf, x"00 00 01 02 03 04 05")
+    data full = mut [0xff:u8; 4 * capacity + 1]
+    assert if let Overflow = from_bytes(0, full) { true } else { false }
+    expect(0, "-128")
+    full[0] = 0
+    assert from_bytes(0, full).ok()
+    assert bits(0) == 32 * capacity
+    assert to_bytes(0, full[1..])
+    assert same(full[1..], &[255:u8; 4 * capacity])
+  }
+
+  test "Montgomery reduction" {
+    // R is 1 modulo B-1. The square below needs the extra high
+    // limb during reduction, followed by the conditional subtraction.
+    let ctx = montgomery(&[0xffffffff:u32])
+    assert ctx.factor == 1
+    data a = mut [0xfffffffe:u32]
+    ctx.mont_product(a, a, a)
+    assert a[0] == 1
+    ctx.mont_product(a, a, a)
+    assert a[0] == 1
+    data tail = mut [0xffffffff:u32, 0xffffffff, 3]
+    add_carry(tail, 1)
+    assert same(tail, &[0:u32, 0, 4])
+    assert top == 0
+  }
+
+  test "powers and exceptional moduli" {
+    load(0, "4")
+    load(1, "13")
+    load(2, "497")
+    assert powmod(0, 0, 1, 2).ok()
+    expect(0, "445")
+    load(0, "-501")
+    assert powmod(3, 0, 1, 2).ok()
+    expect(3, "52")
+    load(0, "-994")
+    assert powmod(3, 0, 1, 2).ok()
+    expect(3, "0")
+    load(0, "0")
+    load(1, "0")
+    assert powmod(3, 0, 1, 2).ok()
+    expect(3, "1")
+    load(2, "1")
+    assert powmod(3, 0, 1, 2).ok()
+    expect(3, "0")
+    load(1, "-2")
+    assert if let NegativeExponent = powmod(3, 0, 1, 2) { true } else { false }
+    load(1, "3")
+    assert if let BadModulus = powmod(1, 1, 1, 0) { true } else { false }
+    load(2, "-5")
+    assert if let BadModulus = powmod(1, 1, 1, 2) { true } else { false }
+    load(2, "6")
+    assert if let BadModulus = powmod(1, 1, 1, 2) { true } else { false }
+    expect(1, "3")
+  }
+
+  test "RSA textbook pair" {
+    load(0, "3233")
+    load(1, "17")
+    load(2, "2753")
+    load(3, "65")
+    assert rsa(3, 3, 1, 0).ok()
+    expect(3, "2790")
+    assert rsa(3, 3, 2, 0).ok()
+    expect(3, "65")
+    load(4, "0")
+    assert rsa(5, 4, 1, 0).ok()
+    expect(5, "0")
+    load(4, "3232")
+    assert rsa(5, 4, 1, 0).ok()
+    expect(5, "3232")
+    assert if let BadRepresentative = rsa(3, 0, 1, 0) { true } else { false }
+    load(4, "-1")
+    assert if let BadRepresentative = rsa(3, 4, 1, 0) { true } else { false }
+    assert if let BadExponent = rsa(3, 3, 4, 0) { true } else { false }
+    assert if let BadExponent = rsa(3, 3, 0, 0) { true } else { false }
+    load(4, "4")
+    assert if let BadExponent = rsa(3, 3, 4, 0) { true } else { false }
+    assert if let BadModulus = rsa(3, 3, 1, 4) { true } else { false }
+    load(4, "1")
+    assert if let BadExponent = rsa(3, 3, 4, 0) { true } else { false }
+    assert if let BadModulus = rsa(3, 3, 1, 4) { true } else { false }
+    expect(3, "65")
+  }
+
+  test "RFC 7515 Appendix A.2" {
+    // The published JWK and signature, decoded from base64url.
+    data n = x"
+      a1f8160ae2e3c9b465ce8d2d656263362b927dbe29e1f02477fc1625cc90a136
+      e38bd93497c5b6ea63dd7711e67c7429f956b0fb8a8f089adc4b69893cc1333f
+      53edd019b87784252fec914fe4857769594bea4280d32c0f55bf62944f130396
+      bc6e9bdf6ebdd2bda3678eeca0c668f701b38dbffb38c8342ce2fe6d27fade4a
+      5a4874979dd4b9cf9adec4c75b05852c2c0f5ef8a5c1750392f944e8ed64c110
+      c6b647609aa4783aeb9c6c9ad755313050638b83665c6f6f7a82a396702a1f64
+      1b82d3ebf2392219491fb686872c5716f50af8358d9a8b9d17c340728f7f87d8
+      9a18d8fcab67ad84590c2ecf759339363c07034d6f606f9e21e05456cae5e9a1
+    "
+    data d = x"
+      12ae71a469cd0a2bc37e526c4500571f1d61751d64e949707b62590f9d0ba57c
+      963c401e3fcf2f2cd3bdec88e503bfc6439b0b28c82f7d3797671f5213eed8c1
+      5a25d8d5cea0025ee3ab2e8b7f79216fc63bea562753b40644c6a15127d9b295
+      4540a0bbe1a30556982d4e9fde5f6425f14d4b713441b55dc73b9b4aedcc92ac
+      e3927e37f57d0cfd5e7581fa512c8f4961a9eb0b80f8a80746728a55ff46471f
+      3425063b9d53642f5ede1e84d613081afa5c22d051285bd63b943b565d898a05
+      685413e53c3c6c6525ff1fe34e3ddc70f0d56450fda48ba12e104e9deb9fb818
+      81e1c4bdf25d9247f450c865927968e77334f4414f75a750e139546e3a8a739d
+    "
+    data signature = x"
+      702e218943e88fd11eb5d82dbf7845f34106ae1b81fff7731116add1717d8365
+      6d420afd3c96eedd73a2663e5166687b000b87226e0187ed1073f945e582adfc
+      ef16d85a798ee8c66ddb3db8975b17d09402beedd5d9d97007108db28160d5f8
+      040ca7445762b81fbe7ff9d92e0ae76f24f25b33bbe6f44ae61eb1040acb2004
+      4d3ef9128ed40130795bd4bd3b41eecad066ab651981fde48df77f372dc38b9f
+      afdd3befb18b5da3cc3c2eb02f9e3a41d612caad15911273a05f23b9e838faaf
+      849d698429ef5a1e88798236c3d40e604522a544c8f27a7a2db80663d16cf7ca
+      ea56de405cb2215a45b2c25566b55ac1a748a070dfc8a32a469543d019eefb47
+    "
+    // EMSA-PKCS1-v1_5 encoding of the SHA-256 digest of the JWS
+    // signing input. Check each direction against its own fixed answer.
+    data encoded = x"
+      0001ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+      ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+      ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+      ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+      ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+      ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+      ffffffffffffffffffffffff003031300d060960864801650304020105000420
+      c88a34847b4ffb12a9326e540f144b3dcc4d5515f18701e7d6e0ee7866c9c705
+    "
+    data out = mut [0:u8; 256]
+    assert from_bytes(0, n).ok()
+    assert from_bytes(1, d).ok()
+    load(2, "65537")
+    assert from_bytes(3, encoded).ok()
+    assert rsa(4, 3, 1, 0).ok()
+    assert to_bytes(4, out) && same(out, signature)
+    assert from_bytes(3, signature).ok()
+    assert rsa(4, 3, 2, 0).ok()
+    assert to_bytes(4, out) && same(out, encoded)
+    assert top == 0
+  }
+
+  // Deterministic, independent streams for tests that may run alone.
+  func next(seed: *mut u32) -> u32 {
+    let x = seed.*
+    x ^= x << 13
+    x ^= x >> 17
+    x ^= x << 5
+    seed.* = x
+    return x
+  }
+
+  func set_small(id: Slot, x: i64) {
+    let magnitude = &[abs(x) as u64]
+    assert id.save(Integer(x < 0, trim(magnitude.u32))).ok()
+  }
+
+  func small(id: Slot) -> i64 {
+    let x = id.get()
+    assert x.mag.len <= 2
+    let lo = x.mag[0] ?? 0
+    let hi = x.mag[1] ?? 0
+    let n = (hi as i64 << 32) | lo
+    assert n >= 0 && (n != 0 || !x.negative)
+    return if x.negative { -n } else { n }
+  }
+
+  test "signed arithmetic against i64" {
+    data seed = mut 0x31415926:u32
+    for i in 2000 {
+      let a: i64 = next(seed) as i32
+      let b: i64 = next(seed) as i32
+      // Alternate small and two-limb dividends without overflowing
+      // the reference product on the multiplication checks.
+      set_small(0, a)
+      set_small(1, b)
+      assert add(2, 0, 1).ok() && small(2) == a + b
+      assert subtract(2, 0, 1).ok() && small(2) == a - b
+      assert multiply(2, 0, 1).ok() && small(2) == a * b
+      if i & 1 == 0 { a *= b }
+      if i & 2 != 0 { b *= 7 }
+      assert b != 0
+      set_small(0, a)
+      set_small(1, b)
+      assert divmod(2, 3, 0, 1).ok()
+      assert small(2) == a / b && small(3) == a % b
+      assert top == 0
+    }
+  }
+
+  // For a 32-bit modulus a whole unreduced product fits in u64.
+  // Scan from the opposite end to the Montgomery implementation.
+  func reference_power(a: u64, e: u64, m: u64) -> (result: u64) {
+    result = 1 % m
+    a %= m
+    while e != 0 {
+      if e & 1 != 0 { result = result * a % m }
+      a = a * a % m
+      e >>= 1
+    }
+  }
+
+  test "random powers against u64" {
+    assert reference_power(0, 0, 3) == 1
+    assert reference_power(42, 0, 1) == 0
+    data seed = mut 0x27182818:u32
+    for _ in 500 {
+      let a = next(seed) as u64 * next(seed) >> 1
+      let e = next(seed) as u64 * next(seed) >> 1
+      let m = next(seed) | 1
+      set_small(0, a as i64)
+      set_small(1, e as i64)
+      set_small(2, m)
+      assert powmod(2, 0, 1, 2).ok()
+      assert small(2) == reference_power(a, e, m) as i64
+      assert top == 0
+    }
+  }
+
+  // Compare every limb before trimming. A zero high half, or a carry
+  // omitted at a split, would otherwise be easy to overlook.
+  func check_product(a: []u32, b: []u32) {
+    let mark = top
+    defer release(mark)
+    let size = a.len + b.len
+    let expected = take(size)
+    let actual = take(size)
+    schoolbook(expected, a, b)
+    karatsuba(actual, a, b)
+    assert same(actual, expected)
+  }
+
+  test "Karatsuba splits" {
+    data a = mut [0xffffffff:u32; capacity]
+    data b = mut [0xffffffff:u32; capacity]
+    check_product(a, b)
+    check_product(a[..cutoff - 1], b[..cutoff - 1])
+    check_product(a[..cutoff], b[..cutoff])
+    check_product(a[..cutoff + 1], b[..cutoff])
+    check_product(a, b[..capacity / 2])
+    check_product(a[..capacity / 2], b)
+    a[..capacity / 2] = 0
+    b[capacity / 2..] = 0
+    check_product(a, b)
+    a[..] = 0
+    check_product(a, b)
+    data seed = mut 0xdecafbad:u32
+    for _ in 200 {
+      for &x in a { x.* = next(seed) }
+      for &y in b { y.* = next(seed) }
+      let na = next(seed) % (capacity + 1)
+      let nb = next(seed) % (capacity + 1)
+      check_product(a[..na], b[..nb])
+    }
+    assert top == 0
+  }
+
+  test "large division reconstructs the dividend" {
+    data seed = mut 0x12345678:u32
+    data a = mut [0:u32; capacity]
+    data b = mut [0:u32; capacity]
+    for _ in 60 {
+      for &x in a { x.* = next(seed) }
+      for &y in b { y.* = next(seed) }
+      let n = next(seed) % capacity + 1
+      assert save(0, Integer(false, a)).ok()
+      assert save(1, Integer(false, b[..n])).ok()
+      assert divmod(2, 3, 0, 1).ok()
+      assert compare(get(3).mag, get(1).mag) < 0
+      assert multiply(4, 2, 1).ok()
+      assert add(4, 4, 3).ok()
+      assert same(get(4).mag, a)
+      assert top == 0
+    }
+  }
+
+  test "full width modular square" {
+    data full = [0xffffffff:u32; capacity]
+    assert save(0, Integer(false, full)).ok()
+    load(1, "1")
+    assert subtract(1, 0, 1).ok()
+    load(2, "2")
+    assert powmod(2, 1, 2, 0).ok()
+    expect(2, "1")
+  }
+
+  test "status messages" {
+    assert Ok.ok() && !Overflow.ok()
+    assert same(message(Ok), "ok")
+    assert same(message(Invalid(9)), "expected a digit")
+    assert same(message(Overflow), "integer too large")
+    assert same(message(DivideByZero), "division by zero")
+    assert same(message(SameOutput), "quotient and remainder need distinct slots")
+    assert same(message(BadModulus), "invalid modulus")
+    assert same(message(NegativeExponent), "negative exponent")
+    assert same(message(BadRepresentative), "RSA input outside [0,n)")
+    assert same(message(BadExponent), "invalid RSA exponent")
+  }
+
+  test "equality and storage widths" {
+    load(0, "18446744073709551616")
+    load(1, "0x10000000000000000")
+    assert equal(0, 1)
+    load(1, "-18446744073709551616")
+    assert !equal(0, 1)
+    load(1, "18446744073709551617")
+    assert !equal(0, 1)
+    load(1, "4294967296")
+    assert !equal(0, 1)
+    data tiny = mut Number(2)(false, 0, [0; 2])
+    assert put(tiny, get(1)).ok()
+    assert if let Overflow = put(tiny, get(0)) { true } else { false }
+    assert same(value(tiny).mag, get(1).mag)
+    data single = mut [0:u32]
+    assert parse(single, 2, "4294967295").ok()
+    assert if let Overflow = parse(single, 2, "4294967296") { true } else { false }
+    expect(2, "4294967295")
+  }
+
+  test "largest exponent and divisor" {
+    data full = [0xffffffff:u32; capacity]
+    assert save(0, Integer(false, full)).ok()
+    load(1, "2")
+    load(2, "3")
+    // Every power of 2 with an odd exponent is 2 modulo 3.
+    assert powmod(3, 1, 0, 2).ok()
+    expect(3, "2")
+    assert divmod(4, 5, 1, 0).ok()
+    expect(4, "0")
+    expect(5, "2")
+    assert divmod(4, 5, 0, 0).ok()
+    expect(4, "1")
+    expect(5, "0")
+    assert divmod(4, 5, 5, 0).ok()
+    expect(4, "0")
+    expect(5, "0")
+  }
+
+  test "powers against repeated division" {
+    data seed = mut 0x89abcdef:u32
+    data base = mut [0:u32; 32]
+    data modulus = mut [0:u32; 32]
+    for _ in 40 {
+      for &word in base { word.* = next(seed) }
+      for &word in modulus { word.* = next(seed) }
+      modulus[0] |= 1
+      let n = next(seed) % 31 + 2
+      let e = next(seed) % 15 + 1
+      assert save(0, Integer(false, base)).ok()
+      set_small(1, e)
+      assert save(2, Integer(false, modulus[..n])).ok()
+      assert powmod(3, 0, 1, 2).ok()
+      set_small(4, 1)
+      for _ in e {
+        assert multiply(4, 4, 0).ok()
+        assert divmod(5, 4, 4, 2).ok()
+      }
+      assert equal(3, 4)
+      assert top == 0
+    }
+  }
+
+  test "256 factorial in two halves" {
+    // Python math.factorial(256).to_bytes(211, "big")
+    data answer = x"
+      0ff578f57c15bb743beaa77d27637e02b598dffa9aebd15889187fe6eb3bdca5
+      16c3fa1a52eabef31f33b4b8c2e5b5524f1aa4f3329393912f40dbbe23d7f397
+      23e0be05b6696b11f8eea0abe365a11d9f2735ac7e5b4e015ab19b35b8489368
+      5b37a9a0a62a566d6571d7e00d4241687f5c804f37cde9bf311c0781f51cc007
+      c5a01a94f6cfcecea640b8e9ab7bd43e73e5df5d0e1eeb4d9b6cc44be67b7cad
+      80808b17869561b579ffe0bbdeca5c83139e4580000000000000000000000000
+      00000000000000000000000000000000000000
+    "
+    set_small(0, 1)
+    set_small(1, 1)
+    for i in 128 {
+      set_small(2, i + 1)
+      assert multiply(0, 0, 2).ok()
+      set_small(2, i + 129)
+      assert multiply(1, 1, 2).ok()
+    }
+    assert multiply(3, 0, 1).ok()
+    data out = mut [0:u8; 211]
+    assert to_bytes(3, out) && same(out, answer)
+    assert divmod(3, 4, 3, 0).ok()
+    assert equal(3, 1)
+    expect(4, "0")
+  }
+}

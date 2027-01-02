@@ -1,0 +1,214 @@
+// Circles, discs and rings on an 8-bit grayscale canvas.
+//
+// The outline is the midpoint algorithm: one octant is walked with an integer
+// error term and mirrored into the other seven. Filled shapes are drawn a row
+// at a time, each row one span, from a rule about each pixel's centre:
+//
+//   a pixel (dx, dy) from the centre is in the disc of radius r when
+//   dx² + dy² <= r² + r
+//
+// which is "closer than r + ½", give or take the ¼ that keeps it in integers.
+// It makes round discs at small radii, where r² alone gives a lone pixel at
+// each tip. A ring is the disc of its outer radius less the disc of one less
+// than its inner radius, so rings of touching radii tile without gaps.
+
+func plot(comptime w: u32, comptime h: u32, img: *mut [h][w]u8, x: i32, y: i32, v: u8) {
+  let (ux, uy) = (x as u32, y as u32)
+  if ux < w && uy < h {
+    img[uy][ux] = v
+  }
+}
+
+// x0 to x1 on row y, both included, clipped.
+func span(comptime w: u32, comptime h: u32, img: *mut [h][w]u8, x0: i32, x1: i32, y: i32, v: u8) {
+  let uy = y as u32
+  return when uy >= h
+  let lo = max(x0, 0)
+  let hi = min(x1 + 1, w as i32)
+  return when lo >= hi
+  if let run = img[uy][lo as u32..hi as u32] {
+    run[..] = v
+  }
+}
+
+// The largest k with k * k <= n. An f64 holds every u32 exactly and its
+// square root is correctly rounded, so truncating it is exact.
+func isqrt(n: u32) -> u32 => sqrt(n to f64) to u32
+
+// A row of a disc: it crosses it, reaching `half` pixels either side of the
+// centre, or it passes above or below.
+enum Row {
+  Across(half: u32)
+  Past
+}
+
+func row_of(r: i32, dy: i32) -> Row {
+  let reach = r * r + r - dy * dy
+  return Past when r < 0 || reach < 0
+  return Across(isqrt(reach as u32))
+}
+
+export func circle(comptime w: u32, comptime h: u32, img: *mut [h][w]u8, cx: i32, cy: i32, r: i32, v: u8) {
+  let x = r
+  let y = 0
+  let err = 1 - r
+  while x >= y {
+    plot(img, cx + x, cy + y, v)
+    plot(img, cx - x, cy + y, v)
+    plot(img, cx + x, cy - y, v)
+    plot(img, cx - x, cy - y, v)
+    plot(img, cx + y, cy + x, v)
+    plot(img, cx - y, cy + x, v)
+    plot(img, cx + y, cy - x, v)
+    plot(img, cx - y, cy - x, v)
+    y += 1
+    if err < 0 {
+      err += 2 * y + 1
+    } else {
+      x -= 1
+      err += 2 * (y - x) + 1
+    }
+  }
+}
+
+export func disc(comptime w: u32, comptime h: u32, img: *mut [h][w]u8, cx: i32, cy: i32, r: i32, v: u8) {
+  for k in 2 * max(r, 0) + 1 {
+    let dy = k as i32 - r
+    if let Across(hw) = row_of(r, dy) {
+      span(img, cx - hw as i32, cx + hw as i32, cy + dy, v)
+    }
+  }
+}
+
+// The pixels at least `inner` and at most `outer` from the centre, by the
+// disc rule. inner 0 is the whole disc.
+export func ring(comptime w: u32, comptime h: u32, img: *mut [h][w]u8, cx: i32, cy: i32, inner: i32, outer: i32, v: u8) {
+  for k in 2 * max(outer, 0) + 1 {
+    let dy = k as i32 - outer
+    if let Across(o) = row_of(outer, dy) {
+      if let Across(i) = row_of(inner - 1, dy) {
+        span(img, cx - o as i32, cx - i as i32 - 1, cy + dy, v)
+        span(img, cx + i as i32 + 1, cx + o as i32, cy + dy, v)
+      } else {
+        span(img, cx - o as i32, cx + o as i32, cy + dy, v)
+      }
+    }
+  }
+}
+
+func in_disc(dx: i32, dy: i32, r: i32) -> bool => r >= 0 && dx * dx + dy * dy <= r * r + r
+
+test "circles" {
+  data img = mut [[0:u8; 40]; 40]
+
+  func clear() { img[..] = [0; 40] }
+  func count(v: u8) -> (n: u32) {
+    n = 0
+    for &row in img {
+      for p in row {
+        if p == v { n += 1 }
+      }
+    }
+  }
+
+  test "isqrt is the floor of the root" {
+    assert isqrt(0) == 0 && isqrt(1) == 1 && isqrt(3) == 1 && isqrt(4) == 2
+    assert isqrt(99) == 9 && isqrt(100) == 10
+    assert isqrt(0xffffffff) == 65535
+  }
+
+  // The pixel at (x, y), or 0 off the canvas.
+  func at(x: i32, y: i32) -> u8 {
+    let (ux, uy) = (x as u32, y as u32)
+    return if ux < 40 && uy < 40 { img[uy][ux] } else { 0 }
+  }
+
+  test "the outline is symmetric and near the radius" {
+    for r in 15 {
+      clear()
+      circle(img, 20, 20, r as i32, 1)
+      for y, &row in img {
+        for x, p in row {
+          continue when p == 0
+          let (dx, dy) = (x as i32 - 20, y as i32 - 20)
+          let d2 = dx * dx + dy * dy
+          assert abs(d2 - r as i32 * r as i32) <= r as i32
+          // mirrored in both axes and the diagonal
+          assert at(20 + dx, 20 - dy) == 1
+          assert at(20 - dx, 20 + dy) == 1
+          assert at(20 + dy, 20 + dx) == 1
+        }
+      }
+    }
+  }
+
+  test "the smallest discs" {
+    clear()
+    circle(img, 5, 5, 0, 2)
+    assert count(2) == 1
+    clear()
+    disc(img, 5, 5, 0, 2)
+    assert count(2) == 1
+    // radius 1 reaches 1.5: the diagonal neighbours, at 1.41, are in
+    clear()
+    disc(img, 5, 5, 1, 2)
+    assert count(2) == 9
+    // radius 2 reaches 2.5: a 5 × 5 square less its corners, at 2.83
+    clear()
+    disc(img, 5, 5, 2, 2)
+    assert count(2) == 21 && img[3][3] == 0 && img[3][4] == 2
+    clear()
+    disc(img, 5, 5, -3, 2)
+    assert count(2) == 0
+  }
+
+  test "a disc holds exactly the pixels the rule picks" {
+    for r in 18 {
+      clear()
+      disc(img, 19, 21, r as i32, 3)
+      for y, &row in img {
+        for x, p in row {
+          assert (p == 3) == in_disc(x as i32 - 19, y as i32 - 21, r as i32)
+        }
+      }
+    }
+  }
+
+  test "a disc's area is near pi r squared" {
+    clear()
+    disc(img, 20, 20, 15, 4)
+    let area = count(4) to f64
+    let exact = 3.14159265 * 15.5 * 15.5
+    assert abs(area - exact) / exact < 0.02
+  }
+
+  test "rings of touching radii tile the disc" {
+    clear()
+    ring(img, 20, 20, 0, 4, 5)
+    ring(img, 20, 20, 5, 9, 6)
+    ring(img, 20, 20, 10, 17, 7)
+    let tiled = count(5) + count(6) + count(7)
+    clear()
+    disc(img, 20, 20, 17, 8)
+    assert tiled == count(8)
+    clear()
+    ring(img, 20, 20, 10, 17, 7)
+    for y, &row in img {
+      for x, p in row {
+        let (dx, dy) = (x as i32 - 20, y as i32 - 20)
+        assert (p == 7) == (in_disc(dx, dy, 17) && !in_disc(dx, dy, 9))
+      }
+    }
+  }
+
+  test "shapes past the edge are clipped" {
+    clear()
+    disc(img, 0, 0, 10, 9)
+    disc(img, -100, 5, 10, 9)
+    ring(img, 39, 39, 3, 6, 9)
+    circle(img, 50, 50, 5, 9)
+    let n = count(9)
+    assert n > 0 && n < 200
+    assert img[0][0] == 9 && img[39][39] == 0 && img[39][33] == 9
+  }
+}

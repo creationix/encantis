@@ -1,0 +1,224 @@
+// LZSS in the byte-aligned form of Okumura's LZSS.C and of many game
+// archives: items come in groups of eight after a flag byte, whose bits,
+// lowest first, say which items are literal bytes (1) and which are
+// matches (0). A match is two bytes: a 12-bit distance less one and a 4-bit
+// length less three, so it copies 3 to 18 bytes from up to 4096 back.
+//
+// Unlike plain LZ77, a literal costs 9 bits and a match 17, and a match is
+// only used where it is worth it. The encoder finds matches through hash
+// chains: for every 3-byte prefix, the most recent position that had it,
+// and from each position the one before it with the same hash.
+
+export memory
+
+def window = 4096
+def min_match = 3
+def max_match = 18
+
+// The hash of each position's first three bytes leads to the latest
+// position with that hash, plus one (0 is none); prev leads from a position
+// to the one before it with the same hash, for the window's last 4096.
+data head = mut [0:u32; 4096]
+data prev = mut [0:u32; window]
+
+// 12 bits of the three bytes at s, from Knuth's multiplicative hash.
+func hash3(s: [*]u8) -> u32#4096 {
+  let key = s[0] | (s[1]:u32 << 8) | (s[2]:u32 << 16)
+  return (key * 2654435761) >> 20
+}
+
+// The worst case: a flag byte for every eight literals.
+export func compressed_bound(n: u32) -> u32 => n + (n + 7) / 8
+
+// Compresses src into out, following at most `effort` links of each hash
+// chain, and gives the compressed bytes, or none when out is too short.
+// More effort finds longer matches, slower.
+export func compress(comptime effort: u32, src: []u8, out: []mut u8) -> ?[]u8 {
+  head[..] = 0
+  let s = src.ptr
+  let used: u32 = 0
+  let flags: u32 = 0      // where the current group's flag byte is
+  let items: u32 = 8      // how many items the group has: 8 starts another
+
+  // Appends a byte; false when out is full.
+  func put(b: u8) -> bool {
+    if let slot = &out[used] {
+      slot.* = b
+      used += 1
+      return true
+    }
+    return false
+  }
+
+  // Starts an item, in a new group when this one has eight.
+  func item(literal: bool) -> bool {
+    if items == 8 {
+      flags = used
+      return false when !put(0)
+      items = 0
+    }
+    if literal {
+      if let f = &out[flags] { f.* |= 1:u8 << items }
+    }
+    items += 1
+    return true
+  }
+
+  // Enters pos into its hash chain, where three bytes start there.
+  func insert(pos: u32) {
+    return when pos + min_match > src.len
+    let h = hash3(s + pos)
+    prev[pos % window] = head[h]
+    head[h] = pos + 1
+  }
+
+  // The longest match for pos along its chain: its distance and length.
+  func find(pos: u32) -> (distance: u32, length: u32) {
+    (distance, length) = (0, 0)
+    return when pos + min_match > src.len
+    let limit = min(src.len - pos, max_match)
+    let link = head[hash3(s + pos)]
+    for _ in effort {
+      break when link == 0
+      let cand = link - 1
+      break when pos - cand > window
+      let n: u32 = 0
+      while n < limit && s[cand + n] == s[pos + n] {
+        n += 1
+      }
+      if n > length {
+        (distance, length) = (pos - cand, n)
+        break when n == limit
+      }
+      // Chains only go back; a link forward is a slot reused since.
+      let next = prev[cand % window]
+      break when next >= link
+      link = next
+    }
+  }
+
+  let pos: u32 = 0
+  while pos < src.len {
+    let (distance, length) = find(pos)
+    if length >= min_match {
+      let code = ((distance - 1) << 4) | (length - min_match)
+      return none when !item(false) || !put((code >> 8) as u8) || !put(code as u8)
+      for k in length {
+        insert(pos + k)
+      }
+      pos += length
+    } else {
+      return none when !item(true) || !put(s[pos])
+      insert(pos)
+      pos += 1
+    }
+  }
+  return out[..used]
+}
+
+// Decompresses src into out and gives the bytes, or none when a match
+// reaches before the start, src ends inside a match, or out is too short.
+export func decompress(src: []u8, out: []mut u8) -> ?[]u8 {
+  let (at, used):(u32, u32) = (0, 0)
+  while let flags = src[at] {
+    at += 1
+    for bit in 8 {
+      break when at >= src.len
+      if (flags >> bit) & 1 == 1 {
+        if let slot = &out[used] { slot.* = src[at] } else { return none }
+        at += 1
+        used += 1
+      } else {
+        return none when at + 1 >= src.len
+        let code = (src[at]:u32 << 8) | src[at + 1]
+        at += 2
+        let (distance, length) = ((code >> 4) + 1, (code & 15) + min_match)
+        return none when distance > used || used + length > out.len
+        let o = out.ptr
+        for k in length {
+          o[used + k] = o[used + k - distance]
+        }
+        used += length
+      }
+    }
+  }
+  return out[..used]
+}
+
+test "lzss" {
+  data packed = mut [0:u8; 8192]
+  data unpacked = mut [0:u8; 8192]
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, x in a {
+      return false when x != (b[i] ?? ~x)
+    }
+    return true
+  }
+
+  // The compressed size of src, checked to come back.
+  func size(src: []u8) -> u32 {
+    let p = compress(64, src, packed) ?? []
+    assert p.len <= compressed_bound(src.len)
+    assert same(decompress(p, unpacked) ?? [], src)
+    return p.len
+  }
+
+  test "the exact bytes of a small input" {
+    let p = compress(8, "abcabcabc", packed) ?? []
+    // Flags 0b0111: three literals, then a match 3 back (2 after the one
+    // taken off) and 6 long (3 after the three taken off).
+    assert same(p, x"076162630023")
+    assert same(decompress(p, unpacked) ?? [], "abcabcabc")
+  }
+
+  test "literals only grow by a byte in eight" {
+    assert size("") == 0
+    assert size("a") == 2
+    assert size("abcdefgh") == 9
+    assert size("abcdefghi") == 11
+  }
+
+  test "a long run is a chain of longest matches" {
+    data run = mut [0:u8; 1000]
+    run[..] = '-'
+    // One literal, then 999 bytes in matches of 18: 56 matches of 2 bytes
+    // (the last 9 long), with a flag byte for every eight items.
+    assert size(run) == 1 + 56 * 2 + 8
+  }
+
+  test "repetitive text shrinks, and more effort does no worse" {
+    let text = "It was the best of times, it was the worst of times, it was the age of wisdom, it was the age of foolishness, it was the epoch of belief, it was the epoch of incredulity"
+    let best = size(text)
+    assert best < text.len * 3 / 4
+    let quick = (compress(1, text, packed) ?? []).len
+    assert quick >= best
+    assert same(decompress(compress(1, text, packed) ?? [], unpacked) ?? [], text)
+  }
+
+  test "matches reach across the whole window and no further" {
+    // Noise, with no repeats to speak of.
+    data far = mut [0:u8; 4200]
+    let x: u32 = 1
+    for i in far.len {
+      x = x * 1103515245 + 12345
+      far[i] = (x >> 24) as u8
+    }
+    let plain = size(far)
+    far[4100..4110] = far[4..14]       // 4096 back: just in reach
+    let near = size(far)
+    assert near < plain
+    far[4150..4160] = far[20..30]      // 4130 back: out of reach
+    assert size(far) == near
+  }
+
+  test "bad input and short outputs are refused" {
+    assert decompress(x"00", unpacked) != none         // a flag byte alone is nothing
+    assert decompress(x"0000", unpacked) == none       // a match cut short
+    assert decompress(x"000000", unpacked) == none     // a match before the start
+    assert same(decompress(x"01610000", unpacked) ?? [], "aaaa")
+    assert decompress(x"01610000", unpacked[..3]) == none
+    assert compress(8, "abcdefgh", packed[..8]) == none
+  }
+}

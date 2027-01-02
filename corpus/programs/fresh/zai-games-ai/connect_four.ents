@@ -1,0 +1,207 @@
+// Connect four on bitboards, with a negamax search that looks k moves ahead
+// and scores the leaves.
+//
+// The board is two 64-bit masks, one per player, with a byte to a row: cell
+// (column c, row r) is bit c + 8 * r, counting from the bottom. The eighth
+// bit of each row is never set, so four cells in a row, a column or either
+// diagonal are four bits at a fixed stride, 1, 8, 9 or 7, and no run of
+// bits wraps from one row to the next: a line is four ands and three shifts.
+// A position is the pair (mine, theirs) for the player to move, a value in
+// two registers; a move is one or, and the roles swap.
+//
+// A column has room while its top cell is free, and a stone falls to the
+// lowest free cell, which is the count of the stones already there. The
+// leaves of the search are scored by the threats each player has, windows of
+// four with three stones and an empty cell, and by the middle column, which
+// is in more lines than any other. A win is worth win - ply, so a sooner win
+// scores higher than a later one.
+
+type Pos = (mine: u64, theirs: u64)
+
+def win = 100000
+def board = 0x7F7F7F7F7F7F
+def centre = 0x080808080808
+
+data directions: *[4]u32 = [1:u32, 8, 9, 7]
+// Where a window of four may start, for each direction, so that none leaves
+// the board: along the rows, up the columns, up and right, up and left.
+data starts: *[4]u64 = [0x0F0F0F0F0F0F:u64, 0xFFFFFF, 0x0F0F0F, 0x787878]
+// The middle column first, then outwards: the search finds wins sooner.
+data order: *[7]u32#7 = [3:u32#7, 2, 4, 1, 5, 0, 6]
+
+global nodes: u32 = 0
+
+func all(p: Pos) -> u64 => p.mine | p.theirs
+
+// The column c, all six cells.
+func column(c: u32#7) -> u64 => 0x010101010101:u64 << c
+
+// Whether m holds four in a line.
+func connected(m: u64) -> bool {
+  for d in directions {
+    return true when m & (m >> d) & (m >> (2 * d)) & (m >> (3 * d)) != 0
+  }
+  return false
+}
+
+// The windows of four with three stones of m and one empty cell: each is a
+// move from a win. For each place of the empty cell in the window, the other
+// three are m and that one is free; a window of four stones is a win, not a
+// threat, and a window counts only where it starts on the board.
+func threats(m: u64, occ: u64) -> (total: i32) {
+  total = 0
+  for i, d in directions {
+    let (a, b, c, e) = (m, m >> d, m >> (2 * d), m >> (3 * d))
+    let (w, x, y, z) = (~occ, ~occ >> d, ~occ >> (2 * d), ~occ >> (3 * d))
+    let open = a & b & c & z | a & b & y & e | a & x & c & e | w & b & c & e
+    total += popcnt((open & ~(a & b & c & e)) & starts[i])
+  }
+}
+
+func stones_in(m: u64) -> i32 => popcnt(m)
+
+// The score of the position for the player to move.
+func evaluate(p: Pos) -> i32 {
+  let occ = all(p)
+  return 100 * (threats(p.mine, occ) - threats(p.theirs, occ)) + 3 * (stones_in(p.mine & centre) - stones_in(p.theirs & centre))
+}
+
+// Whether a stone may be dropped in column c.
+func can_play(p: Pos, c: u32#7) -> bool => all(p) & (1:u64 << (c + 40)) == 0
+
+// p after the player to move drops a stone in column c.
+func drop(p: Pos, c: u32#7) -> Pos {
+  let n = popcnt(all(p) & column(c)) as u32
+  return Pos(p.theirs, p.mine | (1:u64 << (c + 8 * n)))
+}
+
+// The position after the players drop stones in these columns in turn, the
+// first digit the first player's.
+func game(moves: []u8) -> Pos {
+  let p = Pos(0, 0)
+  for c in moves {
+    let col = (c - '0') as u32#7
+    assert can_play(p, col)
+    p = p.drop(col)
+  }
+  return p
+}
+
+// The score of p for the player to move, looking limit plies ahead. The
+// player who just moved is theirs, so a line of theirs has won the game.
+func search(p: Pos, ply: i32, limit: i32, alpha: i32, beta: i32) -> (best: i32) {
+  nodes += 1
+  return ply - win when connected(p.theirs)
+  return 0 when all(p) == board
+  return evaluate(p) when ply == limit
+  best = -win - 1
+  let occ = all(p)
+  for c in order {
+    continue when occ & (1:u64 << (c + 40)) != 0
+    let found = -search(p.drop(c), ply + 1, limit, -beta, -alpha)
+    best = max(best, found)
+    alpha = max(alpha, found)
+    break when alpha >= beta
+  }
+}
+
+// The best column for the player to move and its score, looking limit plies
+// ahead: the first column of the order among those that score highest. The
+// root keeps its best score as alpha, so a column that cannot beat it is cut
+// off, and such a column never scores higher.
+func best_move(p: Pos, limit: i32) -> (col: u32#7, score: i32) {
+  assert all(p) != board && !connected(p.mine) && !connected(p.theirs)
+  col = order[0]
+  score = -win - 1
+  let occ = all(p)
+  for c in order {
+    continue when occ & (1:u64 << (c + 40)) != 0
+    let found = -search(p.drop(c), 1, limit, -win - 1, -score)
+    if found > score {
+      score = found
+      col = c
+    }
+  }
+}
+
+export func four_in_a_row(m: u64) -> bool => connected(m)
+
+export func threats_of(m: u64, occupied: u64) -> i32 => threats(m, occupied)
+
+export func best_column(mine: u64, theirs: u64, depth: u32) -> u32 => best_move(Pos(mine, theirs), depth to i32).col
+
+test "a column fills from the bottom and closes when full" {
+  let p = game("333333")
+  assert !can_play(p, 3) && can_play(p, 0) && can_play(p, 6)
+  assert all(p) == 0x010101010101 << 3
+  assert p.mine == (1:u64 << 3) | (1 << 19) | (1 << 35)       // the first player's, who is to move again
+  assert p.theirs == (1:u64 << 11) | (1 << 27) | (1 << 43)
+  assert !connected(p.mine) && !connected(p.theirs)
+  let q = game("3232")
+  assert q.mine == (1:u64 << 3) | (1 << 11) && q.theirs == (1:u64 << 2) | (1 << 10)
+  assert can_play(q, 3) && popcnt(all(q)) == 4
+}
+
+test "four in a line is found in every direction, and no run wraps" {
+  assert connected(game("3232323").theirs)            // up the column
+  assert connected(game("3040506").theirs)            // along the row
+  assert connected(game("01123223633").theirs)        // up and right
+  assert connected(game("3221611060600").theirs)      // up and left
+  assert connected((1:u64 << 0) | (1 << 1) | (1 << 2) | (1 << 3))
+  assert connected((1:u64 << 5) | (1 << 14) | (1 << 23) | (1 << 32))
+  assert connected((1:u64 << 2) | (1 << 9) | (1 << 16) | (1 << 23))
+  assert !connected((1:u64 << 5) | (1 << 6) | (1 << 8) | (1 << 9))    // two cells of one row, two of the next
+  assert !connected(1 | 1 << 9 | 1 << 18 | 1 << 28)                   // the diagonal, then a step aside
+  assert !connected(0)
+}
+
+test "a threat is three stones and a hole, on the board" {
+  assert threats(0b1110, 0b1110) == 2                    // along a row, open at both ends
+  assert threats(0b1110, 0b1111) == 1                    // one end taken
+  assert threats(0b1110000, 0b1110000) == 1              // the window past the last column is not one
+  assert threats(0x010101, 0x010101) == 1                // up a column
+  assert threats(0x01010101, 0x01010101) == 1            // the four itself is no threat; the window above it is
+  assert threats(1:u64 << 24 | 1 << 32 | 1 << 40, 1 << 24 | 1 << 32 | 1 << 40) == 1    // rows 3 to 5: the window below, not the one above the board
+  assert threats(1 | 1 << 9 | 1 << 18, 1 | 1 << 9 | 1 << 18) == 1                       // up and right
+  assert threats(1 << 3 | 1 << 10 | 1 << 17, 1 << 3 | 1 << 10 | 1 << 17) == 1           // up and left
+  assert threats(0, 0) == 0
+  // The fork of the search test: two stones over two stones make no threat
+  // until the fifth stone opens two windows at once.
+  let before = game("31423546")
+  assert threats(before.mine, all(before)) == 0
+  let forked = before.drop(2)
+  assert threats(forked.theirs, all(forked)) == 2 && threats(forked.mine, all(forked)) == 0
+  assert evaluate(forked) == -206                       // two threats against, and two stones in the middle column
+}
+
+test "the score counts threats and the middle column" {
+  assert evaluate(Pos(0, 0)) == 0
+  assert evaluate(Pos(1:u64 << 3, 1 << 4)) == 3
+  assert evaluate(Pos(1:u64 << 3, 1 << 11)) == 0
+  // Two threats, and a stone in the middle column: 200 + 3.
+  assert evaluate(Pos(0b1110, 0)) == 203 && evaluate(Pos(0, 0b1110)) == -203
+  assert evaluate(Pos(0b1110, 1)) == 103                 // one threat once the end is taken
+  assert evaluate(game("3")) == -3                       // for the player to move, who has nothing yet
+}
+
+test "the search takes a win, blocks a loss and builds a fork" {
+  let (take, quick) = best_move(game("060606"), 6)
+  assert take == 0 && quick == win - 1
+  let (block, saved) = best_move(game("031323"), 4)
+  assert block == 3 && saved > 2 - win
+  let (fork, slow) = best_move(game("31423546"), 5)
+  assert fork == 2 && slow == win - 3
+  assert best_column(game("31423546").mine, game("31423546").theirs, 5) == 2
+  assert nodes > 0
+  // From an empty board the middle column is best: every other first move
+  // lets the other player take it.
+  let (first, even) = best_move(Pos(0, 0), 2)
+  assert first == 3 && even == 0
+}
+
+test "a finished game has a fixed score" {
+  let won = game("060606").drop(0)                       // the first player's fourth in the column
+  assert connected(won.theirs)
+  assert search(won, 1, 6, -win - 1, win) == 1 - win
+  assert four_in_a_row(won.theirs) && !four_in_a_row(won.mine)
+}

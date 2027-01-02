@@ -1,0 +1,236 @@
+// Times of day on a wall clock, with no date: opening hours, alarms, shifts
+// and quiet hours.
+//
+// A time is a minute of the day, a u32#1440: the range says it is below
+// 24:00, and every function that makes one keeps it there, so adding 90
+// minutes to 23:00 is 00:30 (and a carry of one day, for the caller who
+// wants it). Spans like "22:00 to 07:00" wrap past midnight, and are
+// handled by going forward around the clock.
+//
+// Times are read in either clock: "23:30", "7:05", "11:30pm", "12 AM",
+// "noon", "midnight". Twelve-hour time has its traps: 12 AM is midnight,
+// 00:00, and 12 PM is noon.
+
+def minutes_per_day = 1440
+type Time = u32#minutes_per_day
+
+export func time(hour: u32#24, minute: u32#60) -> Time => hour * 60 + minute
+
+export func hour_of(t: Time) -> u32#24 => t / 60
+export func minute_of(t: Time) -> u32#60 => t % 60
+
+// t moved on by delta minutes (back for a negative one), and how many days
+// the clock passed midnight doing it: -1 for the day before
+export func add_minutes(t: Time, delta: i32) -> (time: Time, days: i32) {
+  let total = t as i64 + delta
+  let r = total % minutes_per_day
+  let wrapped = if r < 0 { r + minutes_per_day } else { r }
+  return (wrapped to u32 % minutes_per_day, ((total - wrapped) / minutes_per_day) to i32)
+}
+
+// The minutes from start forward to end, around midnight if end is earlier:
+// a shift from 22:00 to 06:00 is 480 minutes
+export func forward(start: Time, end: Time) -> Time => (end + minutes_per_day - start) % minutes_per_day
+
+// Whether t is in the span from start up to end, end left out, the span
+// wrapping past midnight when end is before start. A span whose ends are
+// equal is empty.
+export func in_span(t: Time, start: Time, end: Time) -> bool => forward(start, t) < forward(start, end)
+
+// t to the nearest multiple of step minutes, halves rounding up, wrapping
+// 23:53 to 00:00 for a step of 15
+export func round_to(t: Time, step: u32) -> Time {
+  assert step > 0
+  return ((t + step / 2) / step * step) % minutes_per_day
+}
+
+func lower(c: u8) -> u8 => if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+
+// Whether s is word, in any case
+func is_word(s: []u8, word: []u8) -> bool {
+  return false when s.len != word.len
+  for i, c in s {
+    return false when lower(c) != (word[i] ?? 0)
+  }
+  return true
+}
+
+// Reads the digits at the start of s, at most two: their value, and how many
+func two_digits(s: []u8) -> (value: u32, count: u32) {
+  value = 0
+  count = 0
+  for c in s {
+    break when c < '0' || c > '9' || count == 2
+    value = value * 10 + (c - '0')
+    count += 1
+  }
+}
+
+// Reads a time of day in either clock. ok is false for what isn't one:
+// "25:00", "13pm", "0am", "7:5", "7:60".
+export func parse_time(text: []u8) -> (t: Time, ok: bool) {
+  return (time(12, 0), true) when is_word(text, "noon")
+  return (0, true) when is_word(text, "midnight")
+
+  let (value: hour, count: hour_digits) = two_digits(text)
+  return (0, false) when hour_digits == 0
+  let s = text[hour_digits..] ?? ""
+  let minute: u32 = 0
+  let has_minutes = (s[0] ?? 0) == ':'
+  if has_minutes {
+    let (value: m, count: minute_digits) = two_digits(s[1..] ?? "")
+    return (0, false) when minute_digits != 2 || m > 59
+    minute = m
+    s = s[3..] ?? ""
+  }
+  while (s[0] ?? 0) == ' ' { s = s[1..] ?? "" }
+
+  // An hour of the 12-hour clock: 12 AM is 0, 12 PM is 12
+  let am = is_word(s, "am") || is_word(s, "a.m.")
+  let pm = is_word(s, "pm") || is_word(s, "p.m.")
+  if am || pm {
+    return (0, false) when hour < 1 || hour > 12
+    hour %= 12
+    if pm { hour += 12 }
+  } else {
+    // The 24-hour clock writes its minutes: "7" alone could be either
+    return (0, false) when s.len != 0 || !has_minutes
+  }
+  return (hour * 60 + minute, true) when hour < 24 && minute < 60
+  return (0, false)
+}
+
+// Writes n as two digits at p
+func put2(p: [*]mut u8, n: u32) {
+  p[0] = '0' + (n / 10 % 10) as u8
+  p[1] = '0' + (n % 10) as u8
+}
+
+// Writes t in the 24-hour clock, "07:05"
+export func format_24(t: Time, out: *mut [5]u8) {
+  let p = out as [*]mut u8
+  put2(p, hour_of(t))
+  out[2] = ':'
+  put2(p + 3, minute_of(t))
+}
+
+// Writes t in the 12-hour clock, "7:05 AM", "12:00 PM", and returns the part
+// of out written: 7 or 8 bytes
+export func format_12(t: Time, out: *mut [8]u8) -> []u8 {
+  let h = hour_of(t) % 12
+  let shown = if h == 0 { 12 } else { h }
+  let at: u32#2 = if shown >= 10 { 1 } else { 0 }
+  let p = out as [*]mut u8
+  if at == 1 { out[0] = '1' }
+  out[at] = '0' + (shown % 10) as u8
+  out[at + 1] = ':'
+  put2(p + at + 2, minute_of(t))
+  out[at + 4] = ' '
+  out[at + 5] = if hour_of(t) < 12 { 'A' } else { 'P' }
+  out[at + 6] = 'M'
+  return out[..at + 7]
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+// What parse_time reads text as, or 9999 for nothing
+func read(text: []u8) -> u32 {
+  let (t:, ok:) = parse_time(text)
+  return if ok { t } else { 9999 }
+}
+
+test "arithmetic around the clock" {
+  let (time: t, days: d) = add_minutes(time(23, 0), 90)
+  assert t == time(0, 30) && d == 1
+  let (time: back, days: before) = add_minutes(time(0, 15), -30)
+  assert back == time(23, 45) && before == -1
+  let (time: same_day, days: none_passed) = add_minutes(time(9, 0), 0)
+  assert same_day == time(9, 0) && none_passed == 0
+  let (time: later, days: three) = add_minutes(time(12, 0), 3 * 1440 + 1)
+  assert later == time(12, 1) && three == 3
+  assert add_minutes(time(0, 0), -1441).days == -2
+}
+
+test "spans that wrap past midnight" {
+  assert forward(time(22, 0), time(6, 0)) == 480
+  assert forward(time(6, 0), time(22, 0)) == 960
+  assert forward(time(8, 0), time(8, 0)) == 0
+  let quiet_start = time(22, 0)
+  let quiet_end = time(7, 0)
+  assert in_span(time(23, 30), quiet_start, quiet_end)
+  assert in_span(time(0, 0), quiet_start, quiet_end)
+  assert in_span(time(22, 0), quiet_start, quiet_end)
+  assert !in_span(time(7, 0), quiet_start, quiet_end)
+  assert !in_span(time(12, 0), quiet_start, quiet_end)
+  assert in_span(time(12, 0), time(9, 0), time(17, 0))
+  assert !in_span(time(12, 0), time(9, 0), time(9, 0))
+}
+
+test "rounding" {
+  assert round_to(time(9, 7), 15) == time(9, 0)
+  assert round_to(time(9, 8), 15) == time(9, 15)
+  assert round_to(time(23, 53), 15) == time(0, 0)
+  assert round_to(time(10, 29), 60) == time(10, 0)
+  assert round_to(time(10, 30), 60) == time(11, 0)
+  assert round_to(time(10, 30), 1) == time(10, 30)
+}
+
+test "reading times" {
+  assert read("23:30") == time(23, 30)
+  assert read("07:05") == time(7, 5)
+  assert read("7:05") == time(7, 5)
+  assert read("11:30pm") == time(23, 30)
+  assert read("11:30 PM") == time(23, 30)
+  assert read("7 a.m.") == time(7, 0)
+  assert read("12 AM") == 0
+  assert read("12:01am") == 1
+  assert read("12 pm") == time(12, 0)
+  assert read("Noon") == time(12, 0)
+  assert read("MIDNIGHT") == 0
+  assert read("00:00") == 0
+}
+
+test "what isn't a time" {
+  assert read("") == 9999
+  assert read("24:00") == 9999
+  assert read("13pm") == 9999
+  assert read("0am") == 9999
+  assert read("7:5") == 9999
+  assert read("7:60") == 9999
+  assert read("7") == 9999
+  assert read("23") == 9999
+  assert read("123:00") == 9999
+  assert read("7:00 xm") == 9999
+  assert read("am") == 9999
+}
+
+test "writing times" {
+  data out24 = mut [0:u8; 5]
+  format_24(time(7, 5), out24)
+  assert same(out24, "07:05")
+  format_24(time(23, 59), out24)
+  assert same(out24, "23:59")
+
+  data out12 = mut [0:u8; 8]
+  assert same(format_12(time(7, 5), out12), "7:05 AM")
+  assert same(format_12(0, out12), "12:00 AM")
+  assert same(format_12(time(12, 0), out12), "12:00 PM")
+  assert same(format_12(time(23, 30), out12), "11:30 PM")
+  assert same(format_12(time(10, 0), out12), "10:00 AM")
+}
+
+test "every time is read back as it was written" {
+  data out12 = mut [0:u8; 8]
+  data out24 = mut [0:u8; 5]
+  for t in minutes_per_day {
+    assert read(format_12(t, out12)) == t
+    format_24(t, out24)
+    assert read(out24) == t
+  }
+}

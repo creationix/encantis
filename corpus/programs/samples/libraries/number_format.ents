@@ -1,0 +1,210 @@
+// Numbers written for people: digit groups, fixed-point decimals, byte sizes
+// and percentages, into a buffer the caller owns.
+//
+//   grouped(1234567:u32, ',', out)     "1,234,567"
+//   fixed(-5:i64, 2, out)              "-0.05"
+//   human_bytes(1536, out)             "1.5 KiB"
+//   percent(1, 3, out)                 "33.3%"
+//
+// Digits come out last first, so every formatter here writes from the end
+// of the buffer toward its start, and moves the finished text to the front.
+// Each gives none when the buffer is too short.
+//
+// The integer formatters are generic over the integer type: grouped<u8>
+// and grouped<i64> are two functions, each with the arithmetic of its type.
+
+// Text being written from the back: it is out[start..].
+type Back = (out: []mut u8, start: u32, ok: bool)
+
+func back(out: []mut u8) -> Back => Back(out, out.len, true)
+
+func front(b: Back, c: u8) -> Back {
+  if b.start == 0 {
+    b.ok = false
+    return b
+  }
+  b.start -= 1
+  if let slot = &b.out[b.start] { slot.* = c }
+  return b
+}
+
+func front_text(b: Back, s: []u8) -> Back {
+  let i = s.len
+  while i > 0 {
+    i -= 1
+    b = b.front(s[i] ?? 0)
+  }
+  return b
+}
+
+// The text, moved to the start of the buffer.
+func finish(b: Back) -> ?[]u8 {
+  return none when !b.ok
+  let text = b.out[b.start..] ?? []
+  b.out[..text.len] = text       // an overlapping copy, toward the start
+  return b.out[..text.len]
+}
+
+// The magnitude of any integer as a u64. The most negative i64 is its own
+// negation, and read as a u64 it is 2^63, its magnitude.
+func magnitude(comptime T: int, n: T) -> u64 {
+  return n to u64 when n >= 0
+  return 0 - (n to i64) as u64
+}
+
+// m's digits, with sep between each group of three when sep is not 0.
+func digits(b: Back, m: u64, sep: u8) -> Back {
+  let count: u32 = 0
+  loop {
+    if count > 0 && count % 3 == 0 && sep != 0 { b = b.front(sep) }
+    b = b.front('0' + (m % 10) to u8)
+    count += 1
+    m /= 10
+    return b when m == 0
+  }
+}
+
+export func decimal(comptime T: int, n: T, out: []mut u8) -> ?[]u8 => grouped(n, 0, out)
+
+// n in decimal, the digits in groups of three with sep between them.
+export func grouped(comptime T: int, n: T, sep: u8, out: []mut u8) -> ?[]u8 {
+  let b = back(out).digits(magnitude(n), sep)
+  if n < 0 { b = b.front('-') }
+  return b.finish()
+}
+
+data powers = [1:u64, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000]
+
+// A fixed-point number: value counts units of 10^-places, as cents count
+// hundredths. fixed(12345, 2) is "123.45".
+export func fixed(value: i64, places: u32#10, out: []mut u8) -> ?[]u8 {
+  let m = magnitude(value)
+  let unit = powers[places]
+  let fraction = m % unit
+  let b = back(out)
+  for _ in places {
+    b = b.front('0' + (fraction % 10) to u8)
+    fraction /= 10
+  }
+  if places > 0 { b = b.front('.') }
+  b = b.digits(m / unit, 0)
+  if value < 0 { b = b.front('-') }
+  return b.finish()
+}
+
+data units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"]
+
+// A size in bytes, in the largest unit it has one of, to one decimal place
+// rounded half up: 1536 is "1.5 KiB". Below 1024 it is whole bytes, "512 B".
+// Rounding that reaches 1024 of a unit moves on to the next: 1048575 is
+// "1.0 MiB", not "1024.0 KiB".
+export func human_bytes(n: u64, out: []mut u8) -> ?[]u8 {
+  if n < 1024 {
+    return back(out).front_text(" B").digits(n, 0).finish()
+  }
+  let u: u32 = 1
+  let size: u64 = 1024
+  // size is 1024^u: the largest unit n has one of. n / 1024 >= size is
+  // n >= size * 1024, which can overflow.
+  while u + 1 < units.len && n / 1024 >= size {
+    u += 1
+    size *= 1024
+  }
+  // Tenths of the unit, rounded: (n * 10 + size / 2) / size, without the
+  // multiplication overflowing for n near 2^64.
+  let tenths = n / size * 10 + (n % size * 10 + size / 2) / size
+  if tenths >= 10240 && u + 1 < units.len {
+    u += 1
+    tenths = 10
+  }
+  let b = back(out).front_text(units[u] ?? "?").front(' ')
+  b = b.front('0' + (tenths % 10) to u8).front('.')
+  return b.digits(tenths / 10, 0).finish()
+}
+
+// part of whole, as a percentage to one decimal place, rounded half up.
+// none when whole is 0. They are counts of u32s, so that the tenths of a
+// percent are worked out in a u64 that never overflows.
+export func percent(part: u32, whole: u32, out: []mut u8) -> ?[]u8 {
+  return none when whole == 0
+  let tenths = (part as u64 * 1000 + whole / 2) / whole
+  let b = back(out).front('%')
+  b = b.front('0' + (tenths % 10) to u8).front('.')
+  return b.digits(tenths / 10, 0).finish()
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+test "formatting" {
+  data out = mut [0:u8; 32]
+
+  func is(text: ?[]u8, want: []u8) -> bool => same(text ?? "(none)", want)
+
+  test "plain decimal, in every width" {
+    assert is(decimal(0:u8, out), "0")
+    assert is(decimal(255:u8, out), "255")
+    assert is(decimal(-128:i8, out), "-128")
+    assert is(decimal(-1:i32, out), "-1")
+    assert is(decimal(0xFFFFFFFFFFFFFFFF:u64, out), "18446744073709551615")
+    assert is(decimal(-9223372036854775807:i64 - 1, out), "-9223372036854775808")
+  }
+
+  test "digit groups" {
+    assert is(grouped(1234567:u32, ',', out), "1,234,567")
+    assert is(grouped(123:u32, ',', out), "123")
+    assert is(grouped(1000:u32, ',', out), "1,000")
+    assert is(grouped(-1000000:i64, '_', out), "-1_000_000")
+    assert is(grouped(0xFFFFFFFF:u32, '.', out), "4.294.967.295")
+  }
+
+  test "fixed point" {
+    assert is(fixed(12345, 2, out), "123.45")
+    assert is(fixed(-5, 2, out), "-0.05")
+    assert is(fixed(100, 2, out), "1.00")
+    assert is(fixed(7, 0, out), "7")
+    assert is(fixed(1, 9, out), "0.000000001")
+    assert is(fixed(-9223372036854775807 - 1, 3, out), "-9223372036854775.808")
+  }
+
+  test "byte sizes" {
+    assert is(human_bytes(0, out), "0 B")
+    assert is(human_bytes(1023, out), "1023 B")
+    assert is(human_bytes(1024, out), "1.0 KiB")
+    assert is(human_bytes(1536, out), "1.5 KiB")
+    assert is(human_bytes(1075, out), "1.0 KiB")       // 1.0498: down
+    assert is(human_bytes(1076, out), "1.1 KiB")       // 1.0508: up
+    assert is(human_bytes(1048575, out), "1.0 MiB")    // 1023.999 KiB rounds up
+    assert is(human_bytes(1048524, out), "1023.9 KiB")
+    assert is(human_bytes(5 * 1073741824, out), "5.0 GiB")
+    assert is(human_bytes(0xFFFFFFFFFFFFFFFF, out), "16.0 EiB")
+  }
+
+  test "percentages" {
+    assert is(percent(1, 3, out), "33.3%")
+    assert is(percent(2, 3, out), "66.7%")
+    assert is(percent(0, 7, out), "0.0%")
+    assert is(percent(5, 5, out), "100.0%")
+    assert is(percent(3, 2, out), "150.0%")
+    assert is(percent(0xFFFFFFFF, 0xFFFFFFFF, out), "100.0%")
+    assert is(percent(0xFFFFFFFF, 1, out), "429496729500.0%")
+    assert is(percent(1, 2000, out), "0.1%")           // 0.05 rounds up
+    assert is(percent(1, 2001, out), "0.0%")
+    assert percent(1, 0, out) == none
+  }
+
+  test "too short a buffer gives none" {
+    data four = mut [0:u8; 4]
+    assert is(decimal(9999:u32, four), "9999")
+    assert decimal(10000:u32, four) == none
+    assert decimal(-100:i32, four) != none
+    assert decimal(-1000:i32, four) == none
+    assert grouped(1000:u32, ',', four) == none
+    assert human_bytes(2048, four) == none
+  }
+}

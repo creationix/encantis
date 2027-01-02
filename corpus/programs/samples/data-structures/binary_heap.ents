@@ -1,0 +1,171 @@
+// A binary heap of at most n elements, ordered by a comparator given at
+// compile time: `before(a, b)` is true when a must come out before b. With
+// `less` it is a min-heap, with `greater` a max-heap, and with a comparator
+// over a struct it is a priority queue of jobs.
+//
+// The elements are in an array, the children of slot i at 2i + 1 and
+// 2i + 2. The comparator is part of the type, so a heap made with one is
+// always used with it, and each call of it is a direct call. Every index is
+// compared with the length, which is at most n, so none is checked at run
+// time.
+
+export func Heap(comptime n: u32, comptime T: type, comptime before: (T, T) -> bool) -> type =>
+  (len: u32#(n + 1), items: *mut [n]T)
+
+// Adds x. False, with nothing changed, when the heap is full.
+export func push(comptime n: u32, comptime T: type, comptime before: (T, T) -> bool, h: *mut Heap(n, T, before), x: T) -> bool {
+  let len = h.len
+  return false when len >= n
+  let i: u32#n = len
+  h.len = len + 1
+  // Move the hole up while x belongs above its parent.
+  while i > 0 {
+    let parent = (i - 1) / 2
+    let p = h.items[parent]
+    break when !before(x, p)
+    h.items[i] = p
+    i = parent
+  }
+  h.items[i] = x
+  return true
+}
+
+// The element that comes out next. Traps when the heap is empty.
+export func peek(comptime n: u32, comptime T: type, comptime before: (T, T) -> bool, h: *Heap(n, T, before)) -> T {
+  assert h.len > 0
+  return h.items[0]
+}
+
+// Takes out the element that comes first. Traps when the heap is empty.
+export func pop(comptime n: u32, comptime T: type, comptime before: (T, T) -> bool, h: *mut Heap(n, T, before)) -> (top: T) {
+  assert h.len > 0
+  top = h.items[0]
+  let len: u32#n = h.len - 1
+  h.len = len
+  return when len == 0
+  // The last element goes into the hole at the root and sinks.
+  let x = h.items[len]
+  let i: u32#n = 0
+  loop {
+    let c = 2 * i + 1
+    break when c >= len
+    // The child that comes first, if the right one exists.
+    let right = c + 1
+    let first: u32#n = if right < len && before(h.items[right], h.items[c]) { right } else { c }
+    let child = h.items[first]
+    break when !before(child, x)
+    h.items[i] = child
+    i = first
+  }
+  h.items[i] = x
+}
+
+func less(a: i32, b: i32) -> bool => a < b
+func greater(a: i32, b: i32) -> bool => a > b
+
+data sort_space = mut [0:i32; 64]
+data sorter: *mut Heap(64, i32, less) = mut (0, sort_space)
+
+// Sorts xs in place, smallest first, through a heap of up to 64 elements.
+export func heap_sort(xs: []mut i32) {
+  assert xs.len <= 64
+  for x in xs { sorter.push(x) }
+  for &slot in xs { slot.* = sorter.pop() }
+}
+
+data best_space = mut [0:i32; 16]
+data best: *mut Heap(16, i32, less) = mut (0, best_space)
+
+// The k largest of xs, largest first, into out, for k = out.len up to 16:
+// a min-heap of k keeps the best seen so far, and anything below its
+// smallest is passed over.
+export func top_k(xs: []i32, out: []mut i32) -> (found: u32) {
+  assert out.len <= 16
+  best.len = 0
+  for x in xs {
+    if best.len < out.len {
+      best.push(x)
+    } elif best.len > 0 && x > best.peek() {
+      best.pop()
+      best.push(x)
+    }
+  }
+  found = best.len
+  // The smallest comes out first, so fill from the back.
+  for k in found {
+    let x = best.pop()
+    if let slot = &out[found - 1 - k] { slot.* = x }
+  }
+}
+
+test "a min-heap gives its elements in order" {
+  data cells = mut [0:i32; 8]
+  data h: *mut Heap(8, i32, less) = mut (0, cells)
+  for x in &[5:i32, -3, 9, 0, 9, 2, -7, 4] {
+    assert h.push(x)
+  }
+  assert !h.push(100)          // full
+  assert h.len == 8
+  assert h.peek() == -7
+  let last: i32 = -1000
+  for _ in 8 {
+    let x = h.pop()
+    assert x >= last
+    last = x
+  }
+  assert last == 9
+  assert h.len == 0
+}
+
+test "a max-heap" {
+  data cells = mut [0:i32; 4]
+  data h: *mut Heap(4, i32, greater) = mut (0, cells)
+  h.push(1)
+  h.push(3)
+  h.push(2)
+  assert h.pop() == 3
+  h.push(10)
+  assert h.pop() == 10
+  assert h.pop() == 2
+  assert h.pop() == 1
+  assert h.len == 0
+}
+
+test "heap sort" {
+  data xs = mut [3:i32, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5]
+  heap_sort(xs)
+  for i in xs.len - 1 {
+    assert xs[i] <= xs[i + 1]
+  }
+  assert xs[0] == 1 && xs[10] == 9
+  heap_sort(xs[..0])           // nothing to sort
+  assert sorter.len == 0
+}
+
+test "the k largest" {
+  data out = mut [0:i32; 3]
+  assert top_k(&[7, 1, 8, 2, 8, 3, 0], out) == 3
+  assert out[0] == 8 && out[1] == 8 && out[2] == 7
+  assert top_k(&[4], out) == 1
+  assert out[0] == 4
+  assert top_k(&[], out) == 0
+}
+
+// Jobs ordered by priority, then by the order they arrived.
+type Job = (priority: u8, seq: u32)
+func sooner(a: Job, b: Job) -> bool => a.priority > b.priority || (a.priority == b.priority && a.seq < b.seq)
+
+test "a priority queue of jobs is first in, first out within a priority" {
+  data cells = mut [Job(0, 0); 6]
+  data q: *mut Heap(6, Job, sooner) = mut (0, cells)
+  q.push(Job(1, 0))
+  q.push(Job(5, 1))
+  q.push(Job(1, 2))
+  q.push(Job(5, 3))
+  q.push(Job(3, 4))
+  assert q.pop().seq == 1
+  assert q.pop().seq == 3
+  assert q.pop().seq == 4
+  assert q.pop().seq == 0
+  assert q.pop().seq == 2
+}

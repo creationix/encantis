@@ -1,0 +1,48 @@
+// Describe an edit with one splice. Prefer the longest common prefix when
+// repeated elements allow several answers. The replacement borrows new.
+export func Splice(comptime T: type) -> type => (at: u32, remove: u32, insert: []T)
+
+export func change(comptime T: eq, old: []T, new: []T) -> Splice(T) {
+  let start = 0:u32
+  while old.len > 0 && new.len > 0 {
+    break when old[0] != new[0]
+    old = old[1..]
+    new = new[1..]
+    start += 1
+  }
+
+  // Trim only the unmatched tails so the two matches can't overlap.
+  while old.len > 0 && new.len > 0 {
+    break when old[old.len - 1] != new[new.len - 1]
+    old = old[..old.len - 1]
+    new = new[..new.len - 1]
+  }
+  return Splice(T)(start, old.len, new)
+}
+
+test "an insertion shares its source" {
+  data after = "handmade"
+  let edit = change("hand", after)
+  assert edit.at == 4 && edit.remove == 0
+  assert edit.insert.len == 4 && edit.insert.ptr == after[4..].ptr
+  let middle = change("hade", after)
+  assert middle.at == 2 && middle.remove == 0 && middle.insert.len == 4
+  assert middle.insert.ptr == after[2..].ptr
+}
+
+test "equal ends, repeated elements and an empty destination" {
+  let deletion = change("aaa", "aa")
+  assert deletion.at == 2 && deletion.remove == 1 && deletion.insert.len == 0
+  let no_op = change("", "")
+  assert no_op.at == 0 && no_op.remove == 0 && no_op.insert.len == 0
+  let same = change("book", "book")
+  assert same.at == 4 && same.remove == 0 && same.insert.len == 0
+  let clear = change("gone", "")
+  assert clear.at == 0 && clear.remove == 4 && clear.insert.len == 0
+}
+
+test "a replacement in a stream of wide tokens" {
+  let edit = change(&[12:u64, 99, 42], &[12:u64, 100, 101, 42])
+  assert edit.at == 1 && edit.remove == 1 && edit.insert.len == 2
+  assert edit.insert[0] == 100 && edit.insert[1] == 101
+}

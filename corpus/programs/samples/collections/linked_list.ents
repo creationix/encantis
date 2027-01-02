@@ -1,0 +1,248 @@
+// A doubly linked list whose nodes belong to the caller: the list only links
+// them. A node can be taken out from the middle, moved to another list, or
+// put back, all in constant time and without allocating, which is what a
+// scheduler's run queue or an editor's list of windows wants.
+//
+// A link that leads nowhere is none, so a node alone, or the ends of a list,
+// need no sentinel. Walking is `while let node = at { ... at = node.next }`.
+
+export func Node(comptime T: type) -> type => (prev: ?*mut Node(T), next: ?*mut Node(T), value: T)
+
+export func List(comptime T: type) -> type => (first: ?*mut Node(T), last: ?*mut Node(T), count: u32)
+
+export func push_back(comptime T: type, l: *mut List(T), node: *mut Node(T)) {
+  node.prev = l.last
+  node.next = none
+  if let last = l.last {
+    last.next = node
+  } else {
+    l.first = node
+  }
+  l.last = node
+  l.count += 1
+}
+
+export func push_front(comptime T: type, l: *mut List(T), node: *mut Node(T)) {
+  node.prev = none
+  node.next = l.first
+  if let first = l.first {
+    first.prev = node
+  } else {
+    l.last = node
+  }
+  l.first = node
+  l.count += 1
+}
+
+// Puts node in just after at, which is in the list.
+export func insert_after(comptime T: type, l: *mut List(T), at: *mut Node(T), node: *mut Node(T)) {
+  node.prev = at
+  node.next = at.next
+  if let after = at.next {
+    after.prev = node
+  } else {
+    l.last = node
+  }
+  at.next = node
+  l.count += 1
+}
+
+// Takes node, which is in the list, out of it. Its own links are cleared.
+export func unlink(comptime T: type, l: *mut List(T), node: *mut Node(T)) {
+  if let before = node.prev {
+    before.next = node.next
+  } else {
+    l.first = node.next
+  }
+  if let after = node.next {
+    after.prev = node.prev
+  } else {
+    l.last = node.prev
+  }
+  node.prev = none
+  node.next = none
+  l.count -= 1
+}
+
+export func pop_front(comptime T: type, l: *mut List(T)) -> ?*mut Node(T) {
+  let first = l.first
+  return none when first == none
+  l.unlink(first)
+  return first
+}
+
+// Moves every node of other onto the end of l, leaving other empty.
+export func append(comptime T: type, l: *mut List(T), other: *mut List(T)) {
+  let head = other.first
+  return when head == none
+  head.prev = l.last
+  if let last = l.last {
+    last.next = head
+  } else {
+    l.first = head
+  }
+  l.last = other.last
+  l.count += other.count
+  other.* = (none, none, 0)
+}
+
+// Turns the list around, swapping each node's links.
+export func reverse(comptime T: type, l: *mut List(T)) {
+  let at = l.first
+  while let node = at {
+    at = node.next
+    node.next = node.prev
+    node.prev = at
+  }
+  let first = l.first
+  l.first = l.last
+  l.last = first
+}
+
+// The first node whose value is x, or none.
+export func find(comptime T: eq, l: *List(T), x: T) -> ?*mut Node(T) {
+  let at = l.first
+  while let node = at {
+    return node when node.value == x
+    at = node.next
+  }
+  return none
+}
+
+// The values in order, as many as out holds.
+export func values(comptime T: type, l: *List(T), out: []mut T) -> (written: u32) {
+  written = 0
+  let at = l.first
+  while let node = at {
+    let slot = &out[written]
+    return when slot == none
+    slot.* = node.value
+    written += 1
+    at = node.next
+  }
+}
+
+// Whether every link agrees with the one that leads back to it, and count
+// is right. For the tests.
+func consistent(comptime T: type, l: *List(T)) -> bool {
+  let seen: u32 = 0
+  let before: ?*mut Node(T) = none
+  let at = l.first
+  while let node = at {
+    return false when node.prev != before
+    seen += 1
+    before = node
+    at = node.next
+  }
+  return before == l.last && seen == l.count
+}
+
+// A round-robin scheduler: each task runs for a slice of its work, goes to
+// the back of the run queue, and leaves it when its work is done.
+type Task = (id: u8, work: u32)
+
+data tasks = mut [
+  (none, none, Task('a', 5)):Node(Task),
+  (none, none, Task('b', 2)),
+  (none, none, Task('c', 7)),
+]
+data run_queue: *mut List(Task) = mut (none, none, 0)
+data finished = mut [0:u8; 3]
+
+// Runs the queue until it is empty, a slice of 3 units at a time. The order
+// the tasks finish in goes to finished; the result is the slices it took.
+func run_all() -> (slices: u32) {
+  for &node in tasks {
+    run_queue.push_back(node)
+  }
+  slices = 0
+  let done: u32 = 0
+  while let node = run_queue.pop_front() {
+    slices += 1
+    let task = &node.value
+    task.work -= min(task.work, 3)
+    if task.work > 0 {
+      run_queue.push_back(node)
+    } elif let slot = &finished[done] {
+      slot.* = task.id
+      done += 1
+    }
+  }
+}
+
+test "both ends, and the middle" {
+  data nodes = mut [(none, none, 0):Node(u32); 5]
+  data l: *mut List(u32) = mut (none, none, 0)
+  data out = mut [0:u32; 8]
+  for i, &node in nodes {
+    node.value = i * 10
+  }
+  l.push_back(&nodes[1])
+  l.push_back(&nodes[3])
+  l.push_front(&nodes[0])
+  l.insert_after(&nodes[1], &nodes[2])
+  l.insert_after(&nodes[3], &nodes[4])
+  assert l.consistent()
+  assert l.values(out) == 5
+  for i in 5 {
+    assert out[i] == i * 10
+  }
+  l.unlink(&nodes[2])
+  l.unlink(&nodes[0])
+  l.unlink(&nodes[4])
+  assert l.consistent()
+  assert l.values(out) == 2
+  assert out[0] == 10 && out[1] == 30
+  assert nodes[2].next == none && nodes[2].prev == none
+}
+
+test "find, reverse, and pop to empty" {
+  data nodes = mut [(none, none, 0):Node(i16); 4]
+  data l: *mut List(i16) = mut (none, none, 0)
+  data out = mut [0:i16; 4]
+  for i, &node in nodes {
+    node.value = (i as i16) - 2
+    l.push_back(node)
+  }
+  let zero = l.find(0)
+  assert zero != none && zero.value == 0
+  assert l.find(7) == none
+  l.reverse()
+  assert l.consistent()
+  l.values(out)
+  assert out[0] == 1 && out[3] == -2
+  while l.pop_front() != none {}
+  assert l.count == 0 && l.first == none && l.last == none
+  assert l.consistent()
+  l.reverse()
+  assert l.consistent()
+}
+
+test "append moves a whole list" {
+  data nodes = mut [(none, none, 0):Node(u8); 4]
+  data a: *mut List(u8) = mut (none, none, 0)
+  data b: *mut List(u8) = mut (none, none, 0)
+  data out = mut [0:u8; 4]
+  for i, &node in nodes {
+    node.value = i as u8
+    if i < 1 { a.push_back(node) } else { b.push_back(node) }
+  }
+  a.append(b)
+  assert a.consistent() && b.consistent()
+  assert a.count == 4 && b.count == 0
+  assert a.values(out) == 4 && out[3] == 3
+  // Onto an empty list, and from one.
+  b.append(a)
+  b.append(a)
+  assert b.count == 4 && a.first == none
+  assert b.consistent()
+}
+
+test "the tasks take turns" {
+  // a takes 2 slices, b 1 and c 3.
+  assert run_all() == 6
+  assert finished[0] == 'b'
+  assert finished[1] == 'a'
+  assert finished[2] == 'c'
+  assert run_queue.count == 0
+}

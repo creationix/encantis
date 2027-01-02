@@ -1,0 +1,119 @@
+// A Fenwick tree (binary indexed tree) over n counters: add to one counter,
+// or sum the first k, each in log n steps, where a plain array makes one of
+// the two take n. Its other question, which counter the running total
+// passes a value at, picks an item by weight: a sampler whose weights change
+// as it runs.
+//
+// This is the zero-based form: sums[i] holds the counters from
+// i & (i + 1) up to i. Going up, `i | (i + 1)` is the next node that covers
+// i; going down, `k & (k - 1)` drops the lowest bit of a count.
+
+export func Fenwick(comptime n: u32) -> type => (sums: *mut [n]i64)
+
+// Adds delta to counter i.
+export func add(comptime n: u32, t: Fenwick(n), i: u32, delta: i64) {
+  while i < n {
+    t.sums[i] += delta
+    i |= i + 1
+  }
+}
+
+// The sum of the first k counters.
+export func prefix(comptime n: u32, t: Fenwick(n), k: u32#(n + 1)) -> (total: i64) {
+  total = 0
+  while k > 0 {
+    total += t.sums[k - 1]
+    k = (k & (k - 1)) as u32#(n + 1)    // smaller than k, which was in range
+  }
+}
+
+// The sum of counters lo up to hi, hi left out.
+export func between(comptime n: u32, t: Fenwick(n), lo: u32#(n + 1), hi: u32#(n + 1)) -> i64 =>
+  t.prefix(hi) - t.prefix(lo)
+
+// The first counter at which the running total passes target: the smallest
+// i with prefix(i + 1) > target, or n where the whole is not above it. All
+// counters must be zero or more. It walks down the tree from the largest
+// power of two, taking each step whose node keeps the total at most target.
+export func search(comptime n: u32, t: Fenwick(n), target: i64) -> u32 {
+  return 0 when n == 0
+  let at: u32 = 0
+  let step = 0x80000000:u32 >> clz(n)       // the largest power of two in n
+  while step > 0 {
+    let node = at + step - 1
+    if node < n && t.sums[node] <= target {
+      at += step
+      target -= t.sums[node]
+    }
+    step >>= 1
+  }
+  return at
+}
+
+export func clear(comptime n: u32, t: Fenwick(n)) {
+  t.sums[..] = 0
+}
+
+test "prefix sums follow the adds" {
+  data cells = mut [0:i64; 10]
+  let t = Fenwick(10)(cells)
+  t.clear()
+  for i in 10 { t.add(i, i as i64 + 1) }     // 1, 2, ..., 10
+  assert t.prefix(0) == 0
+  assert t.prefix(1) == 1
+  assert t.prefix(4) == 10
+  assert t.prefix(10) == 55
+  assert t.between(3, 7) == 4 + 5 + 6 + 7
+  t.add(5, -6)                               // counter 5 is now 0
+  assert t.prefix(10) == 49
+  assert t.between(5, 6) == 0
+  t.add(10, 100)                             // past the end: nothing
+  assert t.prefix(10) == 49
+}
+
+test "against a plain array" {
+  data cells = mut [0:i64; 37]
+  data plain = mut [0:i64; 37]
+  let t = Fenwick(37)(cells)
+  t.clear()
+  let seed: u32 = 12345
+  for _ in 500 {
+    seed = seed * 1103515245 + 12345
+    let i = (seed >> 16) % 37
+    let delta = ((seed >> 8) & 255) as i64 - 128
+    t.add(i, delta)
+    plain[i] += delta
+  }
+  let running: i64 = 0
+  for k in 38 {
+    assert t.prefix(k) == running
+    if k < 37 { running += plain[k] }
+  }
+}
+
+test "picking by weight" {
+  data cells = mut [0:i64; 5]
+  let t = Fenwick(5)(cells)
+  t.clear()
+  t.add(0, 3)                      // totals 0..2 pick 0
+  t.add(2, 2)                      // 3..4 pick 2; 1 has no weight
+  t.add(4, 5)                      // 5..9 pick 4
+  assert t.search(0) == 0
+  assert t.search(2) == 0
+  assert t.search(3) == 2
+  assert t.search(4) == 2
+  assert t.search(5) == 4
+  assert t.search(9) == 4
+  assert t.search(10) == 5         // past the whole
+  t.add(2, -2)
+  assert t.search(3) == 4
+}
+
+test "a search over a power of two" {
+  data cells = mut [0:i64; 8]
+  let t = Fenwick(8)(cells)
+  t.clear()
+  for i in 8 { t.add(i, 1) }
+  for k in 8 { assert t.search(k as i64) == k }
+  assert t.search(8) == 8
+}

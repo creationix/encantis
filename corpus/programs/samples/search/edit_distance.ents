@@ -1,0 +1,154 @@
+// Edit distances between sequences.
+//
+// levenshtein counts the fewest insertions, deletions and substitutions that
+// turn one sequence into another. It is the classic dynamic program over a
+// table of (a.len + 1) by (b.len + 1) cells, of which only the previous row
+// is needed to fill the next, so it keeps two rows (three for osa, which
+// also looks two rows back for a transposition).
+//
+// The functions are generic over the element type: bytes for spelling, or
+// u32 word ids to compare sentences word by word. b may be at most `widest`
+// elements long.
+
+def widest = 256
+
+data above = mut [0:u32; widest + 1]
+data here = mut [0:u32; widest + 1]
+data two_up = mut [0:u32; widest + 1]
+
+// The distance from a to b.
+export func levenshtein(comptime T: eq, a: []T, b: []T) -> u32 {
+  let n = b.len
+  assert n <= widest
+  for j in n + 1 { above[j] = j }
+  for i, x in a {
+    here[0] = i + 1
+    for j in n {
+      let cost: u32 = if x == b[j] { 0 } else { 1 }
+      here[j + 1] = min(above[j] + cost, min(above[j + 1], here[j]) + 1)
+    }
+    above[..] = here
+  }
+  return above[n]
+}
+
+// The optimal string alignment distance: as levenshtein, and swapping two
+// neighbours counts as one edit, so "form" to "from" is 1, not 2. (Unlike
+// the full Damerau distance, no substring is edited twice.)
+export func osa(comptime T: eq, a: []T, b: []T) -> u32 {
+  let n = b.len
+  assert n <= widest
+  for j in n + 1 { above[j] = j }
+  for i, x in a {
+    here[0] = i + 1
+    for j in n {
+      let y = b[j]
+      let cost: u32 = if x == y { 0 } else { 1 }
+      let best = min(above[j] + cost, min(above[j + 1], here[j]) + 1)
+      if i > 0 && j > 0 && x == (b[j - 1] ?? y) && (a[i - 1] ?? x) == y && x != y {
+        best = min(best, two_up[j - 1] + 1)
+      }
+      here[j + 1] = best
+    }
+    two_up[..] = above
+    above[..] = here
+  }
+  return above[n]
+}
+
+// Whether a and b are within `limit` edits of each other, where the answer
+// matters more than the distance, as when scanning a dictionary for near
+// words. Only a band of 2 * limit + 1 cells around the diagonal can be within
+// the limit, and the scan stops at the first row whose every cell is past it.
+def far = 0xffff:u32                // a cell outside the band: too far
+
+export func near(a: []u8, b: []u8, limit: u32) -> bool {
+  let n = b.len
+  assert n <= widest
+  let gap = if a.len > n { a.len - n } else { n - a.len }
+  return false when gap > limit
+  for j in n + 1 { above[j] = if j <= limit { j } else { far } }
+  for i, x in a {
+    let lo = if i + 1 > limit { i + 1 - limit } else { 0 }
+    let hi = min(n, i + 1 + limit)
+    here[..] = far
+    if lo == 0 { here[0] = i + 1 }
+    let best = here[0]
+    for k in n {
+      let j = k + 1
+      continue when j < lo || j > hi
+      let cost: u32 = if x == b[k] { 0 } else { 1 }
+      let cell = min(above[k] + cost, min(above[j], here[k]) + 1)
+      here[j] = cell
+      best = min(best, cell)
+    }
+    return false when best > limit
+    above[..] = here
+  }
+  return above[n] <= limit
+}
+
+// The word of the dictionary nearest to word, and its distance; ("", far)
+// for an empty dictionary. The first of equally near words wins.
+export func suggest(word: []u8, dictionary: [][]u8) -> (best: []u8, distance: u32) {
+  best = ""
+  distance = 0xffffffff
+  for candidate in dictionary {
+    let d = levenshtein(word, candidate)
+    if d < distance {
+      (best, distance) = (candidate, d)
+    }
+  }
+}
+
+test "levenshtein of bytes" {
+  assert levenshtein("kitten", "sitting") == 3
+  assert levenshtein("sitting", "kitten") == 3
+  assert levenshtein("flaw", "lawn") == 2
+  assert levenshtein("", "abc") == 3
+  assert levenshtein("abc", "") == 3
+  assert levenshtein("", "") == 0
+  assert levenshtein("same", "same") == 0
+  assert levenshtein("form", "from") == 2
+}
+
+test "levenshtein of words" {
+  // Sentences as word ids: 1 the, 2 cat, 3 sat, 4 on, 5 mat, 6 dog
+  let a: []u32 = &[1, 2, 3, 4, 1, 5]
+  let b: []u32 = &[1, 6, 3, 4, 1, 5]
+  let c: []u32 = &[1, 2, 3]
+  assert levenshtein(a, b) == 1
+  assert levenshtein(a, c) == 3
+  assert levenshtein(c, c) == 0
+}
+
+test "optimal string alignment" {
+  assert osa("form", "from") == 1
+  assert osa("ab", "ba") == 1
+  assert osa("abc", "acb") == 1
+  assert osa("kitten", "sitting") == 3
+  assert osa("ca", "abc") == 3          // no substring edited twice
+  assert osa("", "ab") == 2
+  assert osa("aa", "aa") == 0
+}
+
+test "within a limit" {
+  assert near("kitten", "sitting", 3)
+  assert !near("kitten", "sitting", 2)
+  assert near("abc", "abc", 0)
+  assert !near("abc", "abd", 0)
+  assert near("abc", "abd", 1)
+  assert !near("a", "abcd", 2)         // the lengths alone are 3 apart
+  assert near("", "ab", 2)
+  assert near("flaw", "lawn", 2) && !near("flaw", "lawn", 1)
+}
+
+test "suggest" {
+  let words: [][]u8 = &["apple", "banana", "orange", "grape", "lemon"]
+  let (best:, distance:) = suggest("banan", words)
+  assert best.len == 6 && distance == 1
+  let (best: g, distance: dg) = suggest("grap", words)
+  assert (g[0] ?? 0) == 'g' && g.len == 5 && dg == 1
+  let (distance: none_near) = suggest("x", &[])
+  assert none_near == 0xffffffff
+}

@@ -1,0 +1,75 @@
+// A block of 64 records can answer several predicates with one word
+// apiece. The caller combines those words and fetches just the winners.
+// The projection is part of the column type, so each scan calls it directly.
+export func Column(comptime T: type, comptime V: type, comptime key: (T) -> V) -> type =>
+  (rows: *[64]T, live: u64)
+
+export func equal(comptime T: type, comptime V: eq, comptime key: (T) -> V,
+  c: Column(T, V, key), value: V) -> (bits: u64) {
+  bits = 0
+  for i, row in c.rows {
+    if key(row) == value { bits |= 1:u64 << i }
+  }
+  bits &= c.live
+}
+
+// Half-open so adjacent intervals partition the results.
+export func between(comptime T: type, comptime V: ord, comptime key: (T) -> V,
+  c: Column(T, V, key), lo: V, hi: V) -> (bits: u64) {
+  bits = 0
+  for i, row in c.rows {
+    let v = key(row)
+    if lo <= v && v < hi { bits |= 1:u64 << i }
+  }
+  bits &= c.live
+}
+
+// Zero-based pagination. ctz(0) is 64, just past the last row.
+export func select_row(comptime T: type, rows: *[64]T, bits: u64, skip: u32) -> ?*T {
+  for _ in skip {
+    return none when bits == 0
+    bits &= bits - 1
+  }
+  let i = ctz(bits)
+  return none when i >= rows.len
+  return &rows[i]
+}
+
+export type Parcel = (zone: u8, grams: u32, fragile: bool)
+func zone(p: Parcel) -> u8 => p.zone
+func mass(p: Parcel) -> u32 => p.grams
+func glass(p: Parcel) -> bool => p.fragile
+
+// A van takes ordinary parcels under 2 kg and glass under 500 g.
+export func load(rows: *[64]Parcel, live: u64, destination: u8) -> u64 {
+  let local = Column(Parcel, u8, zone)(rows, live).equal(destination)
+  let fragile = Column(Parcel, bool, glass)(rows, local).equal(true)
+  let weight = Column(Parcel, u32, mass)(rows, local)
+  return weight.between(0, 500) | (weight.between(500, 2000) & ~fragile)
+}
+
+test "a deleted slot and both weight boundaries" {
+  data rows = mut [Parcel(1, 100, false); 64]
+  rows[1] = Parcel(1, 499, true)
+  rows[2] = Parcel(1, 500, true)
+  rows[3] = Parcel(1, 500, false)
+  rows[4] = Parcel(1, 1999, false)
+  rows[5] = Parcel(1, 2000, false)
+  rows[6] = Parcel(2, 10, true)
+  let bits = load(rows, 0x800000000000007e, 1)
+  assert bits == 0x800000000000001a
+  assert load(rows, 0, 1) == 0
+  assert load(rows, ~0:u64, 2) == 64
+  assert rows.select_row(bits, 0) == &rows[1]
+  assert rows.select_row(bits, 2) == &rows[4]
+  assert rows.select_row(bits, 3) == &rows[63]
+  assert rows.select_row(bits, 4) == none
+}
+
+test "fallback for an empty page" {
+  data values = [2:i32; 64]
+  data fallback = -1:i32
+  assert (values.select_row(0, 0) ?? fallback).* == -1
+  assert (values.select_row(~0:u64, 63) ?? fallback).* == 2
+  assert values.select_row(~0:u64, 0xffffffff) == none
+}

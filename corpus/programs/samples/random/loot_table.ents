@@ -1,0 +1,174 @@
+// A loot table: weighted random choice over records laid out as data.
+//
+// Each drop has a weight, and is chosen with probability weight / total.
+// The table keeps running totals, so a choice is one draw below the total
+// and a binary search for the first running total above it: O(log n), and
+// an edit of one weight costs a pass to redo the totals.
+//
+// A second way needs no table at all: walk the drops once, and keep each
+// with probability weight / (weight so far). It suits a list that is built
+// on the fly, or read once, where a table would be a waste.
+
+type Drop = (name: []u8, weight: u16)
+
+data drops = [
+  Drop("copper coin", 500),
+  Drop("healing herb", 250),
+  Drop("iron dagger", 150),
+  Drop("silver ring", 80),
+  Drop("dragon scale", 19),
+  Drop("crown of ages", 1),
+  Drop("cursed idol", 0),
+]
+
+// A PCG-style generator: an LCG state, permuted on the way out.
+type Rng = (state: u64)
+
+func next(g: *mut Rng) -> u32 {
+  let old = g.state
+  g.state = old * 6364136223846793005 + 1442695040888963407
+  return (((old >> 18) ^ old) >> 27) to u32 >>> (old >> 59) to u32
+}
+
+// Below bound, unbiased; a bound of 0 gives 0.
+func below(g: *mut Rng, bound: u32) -> u32 {
+  return 0 when bound == 0
+  let threshold = (0 - bound) % bound
+  loop {
+    let r = g.next()
+    return r % bound when r >= threshold
+  }
+}
+
+// The running totals of the drops' weights, into sums, which has as many
+// elements. Returns the total.
+func accumulate(table: []Drop, sums: []mut u32) -> (total: u32) {
+  total = 0
+  for i, d in table {
+    total += d.weight
+    if let s = &sums[i] {
+      s.* = total
+    }
+  }
+}
+
+// The index of the first running total above r: the drop whose share of
+// [0, total) holds r. A drop of weight 0 adds nothing to the total before
+// it, so no r lands on it.
+func find(sums: []u32, r: u32) -> u32 {
+  let lo: u32 = 0
+  let hi = sums.len
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    if (sums[mid] ?? 0) <= r {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  return lo
+}
+
+// A drop, chosen by weight, or none when the weights are all 0.
+func roll(table: []Drop, sums: []u32, g: *mut Rng) -> ?*Drop {
+  let total = sums[sums.len - 1] ?? 0
+  return none when total == 0
+  if let d = &table[find(sums, g.below(total))] {
+    return d
+  }
+  return none
+}
+
+// The same choice, in one pass and with no table: the k-th drop replaces
+// the one kept so far with probability weight / (total so far).
+func roll_once(table: []Drop, g: *mut Rng) -> ?*Drop {
+  let kept: ?*Drop = none
+  let seen: u32 = 0
+  for &d in table {
+    seen += d.weight
+    if d.weight > 0 && g.below(seen) < d.weight {
+      kept = d
+    }
+  }
+  return kept
+}
+
+// Whether two names are the same bytes.
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+test "the loot table" {
+  data g = mut Rng(0x853c49e6748fea9b)
+  data sums = mut [0:u32; 7]
+  data counts = mut [0:u32; 7]
+
+  func index_of(d: *Drop) -> u32 => ((d as u32) - (drops as u32)) / sizeof(Drop)
+
+  test "the running totals end at the total" {
+    assert accumulate(drops, sums) == 1000
+    assert sums[0] == 500
+    assert sums[5] == 1000
+    assert sums[6] == 1000
+  }
+
+  test "find maps each draw to its drop's share" {
+    assert find(sums, 0) == 0
+    assert find(sums, 499) == 0
+    assert find(sums, 500) == 1
+    assert find(sums, 979) == 3
+    assert find(sums, 998) == 4
+    assert find(sums, 999) == 5
+  }
+
+  test "rolls follow the weights, and weight 0 never drops" {
+    counts[..] = 0
+    for _ in 20000 {
+      if let d = roll(drops, sums, g) {
+        counts[index_of(d) % 7] += 1
+      }
+    }
+    assert counts[0] > 9700 && counts[0] < 10300    // 50%
+    assert counts[1] > 4750 && counts[1] < 5250     // 25%
+    assert counts[2] > 2800 && counts[2] < 3200     // 15%
+    assert counts[6] == 0
+    let total: u32 = 0
+    for c in counts { total += c }
+    assert total == 20000
+  }
+
+  test "roll_once agrees with the table" {
+    counts[..] = 0
+    for _ in 20000 {
+      if let d = roll_once(drops, g) {
+        counts[index_of(d) % 7] += 1
+      }
+    }
+    assert counts[0] > 9700 && counts[0] < 10300
+    assert counts[3] > 1400 && counts[3] < 1800     // 8%
+    assert counts[6] == 0
+  }
+
+  test "a table with no weight drops nothing" {
+    data empty = [Drop("dust", 0), Drop("ash", 0)]
+    data empty_sums = mut [0:u32; 2]
+    assert accumulate(empty, empty_sums) == 0
+    assert roll(empty, empty_sums, g) == none
+    assert roll_once(empty, g) == none
+    assert roll_once(drops[..0], g) == none
+  }
+
+  test "a table of one always drops it" {
+    data lone = [Drop("key", 3)]
+    data lone_sums = mut [0:u32]
+    accumulate(lone, lone_sums)
+    for _ in 10 {
+      let d = roll(lone, lone_sums, g) ?? &drops[6]
+      assert same(d.name, "key")
+    }
+  }
+}

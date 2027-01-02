@@ -1,0 +1,405 @@
+// Dice notation, as tabletop games write it: parsed, rolled, and bounded.
+//
+//   d20           one twenty-sided die
+//   3d6+2         three six-sided dice and two
+//   4d6kh3        four six-sided dice, keeping the highest three
+//   2d20kl1       two twenty-sided dice, keeping the lower (disadvantage)
+//   d%            one hundred-sided die
+//   1d8 + 2d6 - 1 terms added and taken away, spaces allowed
+//
+// A roll is parsed once into terms, which can then be rolled many times, and
+// asked for their least, greatest and mean totals without rolling at all.
+// A parse error gives the offset of the byte where it went wrong, so a user
+// can be shown where.
+
+def max_dice = 100       // in one term
+def max_sides = 1000000
+def max_flat = 1000000
+
+enum Keep {
+  All
+  Highest(u32)
+  Lowest(u32)
+}
+
+// One term: `count` dice of `sides` faces, keeping some, or with no sides,
+// the number `count` itself. `sign` is 1 or -1.
+type Term = (sign: i32, count: u32, sides: u32, keep: Keep)
+
+enum Parsed {
+  Terms(u32)     // how many terms were written
+  Error(u32)     // where the text went wrong
+}
+
+// === Parsing ===
+
+func is_digit(b: u8) -> bool => b >= '0' && b <= '9'
+
+// Parses text into out. Each term but the first needs a + or - before it.
+//
+// The cursor is `at`, a local of parse, and the nested functions read and
+// move it: each is a plain function that takes `at` and gives it back, so
+// the parser's state stays in registers.
+func parse(text: []u8, out: []mut Term) -> Parsed {
+  let at: u32 = 0
+
+  // The byte under the cursor, or 0 at the end.
+  func peek() -> u8 => text[at] ?? 0
+
+  func skip_spaces() {
+    while peek() == ' ' { at += 1 }
+  }
+
+  // A decimal number, and whether there was one. Past limit it stops
+  // counting at limit + 1, which the caller refuses as too large.
+  func number(limit: u32) -> (value: u32, found: bool) {
+    value = 0
+    found = false
+    while is_digit(peek()) {
+      value = min(value * 10 + (peek() - '0'), limit + 1)
+      found = true
+      at += 1
+    }
+  }
+
+  // One term, with its sign, and whether it parsed. When it didn't, the
+  // cursor is at the start of the part that is wrong or missing.
+  func term(sign: i32) -> (t: Term, ok: bool) {
+    t = Term(sign, 1, 0, All)
+    ok = false
+    let start = at
+    let (count, has_count) = number(max_flat)
+    if peek() != 'd' {
+      // A plain number.
+      if !has_count || count > max_flat {
+        at = start
+        return
+      }
+      t.count = count
+      ok = true
+      return
+    }
+    if has_count {
+      if count == 0 || count > max_dice {
+        at = start
+        return
+      }
+      t.count = count
+    }
+    at += 1
+    start = at
+    if peek() == '%' {
+      at += 1
+      t.sides = 100
+    } else {
+      let (sides, has_sides) = number(max_sides)
+      if !has_sides || sides == 0 || sides > max_sides {
+        at = start
+        return
+      }
+      t.sides = sides
+    }
+    if peek() == 'k' {
+      at += 1
+      let high = peek() != 'l'
+      if peek() == 'h' || peek() == 'l' { at += 1 }
+      start = at
+      let (n, has_n) = number(max_dice)
+      if !has_n || n == 0 || n > t.count {
+        at = start
+        return
+      }
+      t.keep = if high { Highest(n) } else { Lowest(n) }
+    }
+    ok = true
+  }
+
+  let n: u32 = 0
+  let sign: i32 = 1
+  skip_spaces()
+  if peek() == '-' {
+    sign = -1
+    at += 1
+  } elif peek() == '+' {
+    at += 1
+  }
+  loop {
+    skip_spaces()
+    let begin = at
+    let (t, ok) = term(sign)
+    return Error(at) when !ok
+    if let slot = &out[n] {
+      slot.* = t
+    } else {
+      return Error(begin)      // a term too many
+    }
+    n += 1
+    skip_spaces()
+    return Terms(n) when at >= text.len
+    let b = peek()
+    if b == '+' {
+      sign = 1
+    } elif b == '-' {
+      sign = -1
+    } else {
+      return Error(at)
+    }
+    at += 1
+  }
+}
+
+// === Rolling ===
+
+// xoshiro128++ by Blackman and Vigna: four words of state, 32-bit outputs.
+type Rng = (a: u32, b: u32, c: u32, d: u32)
+
+func seeded(seed: u32) -> Rng {
+  // The state must not be all zero; splitmix32-style words from the seed.
+  func word(k: u32) -> u32 {
+    let z = seed + k * 0x9e3779b9
+    z = (z ^ (z >> 16)) * 0x85ebca6b
+    z = (z ^ (z >> 13)) * 0xc2b2ae35
+    return z ^ (z >> 16)
+  }
+  return Rng(word(1), word(2), word(3), word(4))
+}
+
+func next(g: *mut Rng) -> u32 {
+  let result = (g.a + g.d <<< 7) + g.a
+  let t = g.b << 9
+  g.c ^= g.a
+  g.d ^= g.b
+  g.b ^= g.c
+  g.a ^= g.d
+  g.c ^= t
+  g.d <<<= 11
+  return result
+}
+
+// A face from 1 to sides, unbiased (Lemire's method).
+func die(g: *mut Rng, sides: u32) -> u32 {
+  let m = g.next() as u64 * sides
+  if (m to u32) < sides {
+    let threshold = (0 - sides) % sides
+    while (m to u32) < threshold {
+      m = g.next() as u64 * sides
+    }
+  }
+  return (m >> 32) to u32 + 1
+}
+
+data faces = mut [0:u32; max_dice]
+
+// Sorts the first n faces by insertion, highest first or lowest first. n is
+// at most max_dice, so the quadratic sort costs nothing worth a better one.
+// i and j are below max_dice, so faces is indexed with no check.
+func sort_faces(n: u32#(max_dice + 1), highest_first: bool) {
+  for i in n {
+    let x = faces[i]
+    let j: u32#max_dice = i
+    while j > 0 && (if highest_first { faces[j - 1] < x } else { faces[j - 1] > x }) {
+      faces[j] = faces[j - 1]
+      j -= 1
+    }
+    faces[j] = x
+  }
+}
+
+// One term's total, unsigned. Keeping some dice sorts them so that the kept
+// ones come first.
+func roll_term(t: Term, g: *mut Rng) -> (total: u32) {
+  total = 0
+  return t.count when t.sides == 0
+  let n = min(t.count, max_dice)
+  if let All = t.keep {
+    for _ in n { total += g.die(t.sides) }
+    return
+  }
+  for i in n { faces[i] = g.die(t.sides) }
+  let highest = if let Highest(_) = t.keep { true } else { false }
+  sort_faces(n, highest)
+  for i in min(kept(t), n) { total += faces[i] }
+}
+
+func roll(terms: []Term, g: *mut Rng) -> (total: i32) {
+  total = 0
+  for t in terms {
+    total += t.sign * roll_term(t, g) as i32
+  }
+}
+
+// === Bounds ===
+
+// How many dice of a term count toward its total.
+func kept(t: Term) -> u32 => if let Highest(k) = t.keep { k } elif let Lowest(k) = t.keep { k } else { t.count }
+
+// The least and greatest a term can give, unsigned.
+func term_range(t: Term) -> (lo: u32, hi: u32) {
+  return (t.count, t.count) when t.sides == 0
+  let k = kept(t)
+  return (k, k * t.sides)
+}
+
+// The least and greatest totals: a term taken away is least at its greatest.
+func bounds(terms: []Term) -> (lo: i32, hi: i32) {
+  (lo, hi) = (0, 0)
+  for t in terms {
+    let (a, b) = term_range(t)
+    if t.sign > 0 {
+      lo += a as i32
+      hi += b as i32
+    } else {
+      lo -= b as i32
+      hi -= a as i32
+    }
+  }
+}
+
+// The mean total, where every die is kept: a die of s sides averages
+// (s + 1) / 2. Keeping some is a harder sum, and gives none.
+func mean(terms: []Term) -> (value: f64, exact: bool) {
+  value = 0.0
+  exact = true
+  for t in terms {
+    let m = if t.sides == 0 {
+      t.count to f64
+    } else {
+      t.count to f64 * (t.sides + 1) to f64 / 2.0
+    }
+    if let All = t.keep {} else { exact = false }
+    value += t.sign to f64 * m
+  }
+}
+
+test "dice notation" {
+  data terms = mut [Term(1, 0, 0, All); 8]
+  data g = mut Rng(1, 2, 3, 4)
+
+  // The terms of text, which must parse.
+  func parsed(text: []u8) -> []Term {
+    if let Terms(n) = parse(text, terms) {
+      return terms[..n] ?? terms[..0]
+    }
+    assert false
+    return terms[..0]
+  }
+
+  // Where text fails to parse, or 9999 when it parses.
+  func error_at(text: []u8) -> u32 {
+    if let Error(at) = parse(text, terms) { return at }
+    return 9999
+  }
+
+  test "simple rolls parse to their terms" {
+    let d20 = parsed("d20")
+    assert d20.len == 1
+    let t = d20[0] ?? terms[0]
+    assert t.count == 1 && t.sides == 20 && t.sign == 1
+    let three = parsed("3d6+2")
+    assert three.len == 2
+    assert (three[0] ?? t).count == 3
+    assert (three[1] ?? t).sides == 0 && (three[1] ?? t).count == 2
+    assert ((parsed("d%")[0] ?? t).sides) == 100
+  }
+
+  test "keep, spaces and signs" {
+    let t = parsed(" 4d6kh3 ")[0] ?? terms[0]
+    assert if let Highest(k) = t.keep { k == 3 } else { false }
+    let u = parsed("2d20kl1")[0] ?? terms[0]
+    assert if let Lowest(k) = u.keep { k == 1 } else { false }
+    let v = parsed("3d8k2")[0] ?? terms[0]
+    assert if let Highest(k) = v.keep { k == 2 } else { false }
+    let mixed = parsed("-1 + 1d8 - 2d6")
+    assert mixed.len == 3
+    assert (mixed[0] ?? u).sign == -1
+    assert (mixed[2] ?? u).sign == -1 && (mixed[2] ?? u).count == 2
+  }
+
+  test "bad notation says where it went wrong" {
+    assert error_at("") == 0
+    assert error_at("d") == 1
+    assert error_at("3d") == 2
+    assert error_at("3d6+") == 4
+    assert error_at("3d6 x") == 4
+    assert error_at("0d6") == 0
+    assert error_at("3d0") == 2
+    assert error_at("2d6kh3") == 5     // keeps more than it rolls
+    assert error_at("101d6") == 0      // too many dice
+    assert error_at("1d6 + 2d6k") == 10
+    assert error_at("1d6+1d6+1d6+1d6+1d6+1d6+1d6+1d6+1") == 32   // a ninth term
+    assert error_at("3d6") == 9999
+  }
+
+  test "bounds without rolling" {
+    let (lo, hi) = bounds(parsed("3d6+2"))
+    assert lo == 5 && hi == 20
+    let (a, b) = bounds(parsed("4d6kh3"))
+    assert a == 3 && b == 18
+    let (c, d) = bounds(parsed("1d4-1d6"))
+    assert c == -5 && d == 3
+    let (e, f) = bounds(parsed("7"))
+    assert e == 7 && f == 7
+  }
+
+  test "the mean, where it is simple" {
+    let (m, exact) = mean(parsed("3d6+2"))
+    assert exact && m == 12.5
+    let (n, whole) = mean(parsed("d20-1d4"))
+    assert whole && n == 8.0
+    assert !mean(parsed("4d6kh3")).exact
+  }
+
+  test "rolls stay within their bounds, and reach both ends" {
+    g.* = seeded(2024)
+    let ts = parsed("2d6+1d4-3")
+    let (lo, hi) = bounds(ts)
+    let (least, most) = (hi, lo)
+    for _ in 5000 {
+      let r = roll(ts, g)
+      assert r >= lo && r <= hi
+      least = min(least, r)
+      most = max(most, r)
+    }
+    assert least == lo && most == hi
+  }
+
+  test "the average roll is near the mean" {
+    g.* = seeded(7)
+    let ts = parsed("3d6+2")
+    let sum: i32 = 0
+    for _ in 10000 { sum += roll(ts, g) }
+    // 12.5 each: 125000, with a standard deviation of about 296.
+    assert sum > 124000 && sum < 126000
+  }
+
+  test "keeping the highest raises the average, keeping the lowest lowers it" {
+    g.* = seeded(99)
+    let high = parsed("2d20kh1")
+    let (sum_high, sum_low, sum_one) = (0:i32, 0:i32, 0:i32)
+    for _ in 4000 { sum_high += roll(high, g) }
+    let low = parsed("2d20kl1")
+    for _ in 4000 { sum_low += roll(low, g) }
+    let one = parsed("1d20")
+    for _ in 4000 { sum_one += roll(one, g) }
+    // Advantage averages 13.825, a single die 10.5, disadvantage 7.175.
+    assert sum_high > 53500 && sum_high < 57100
+    assert sum_one > 40400 && sum_one < 43600
+    assert sum_low > 27100 && sum_low < 30300
+  }
+
+  test "only the kept dice count" {
+    // One-sided dice always show 1, so the total is how many are kept.
+    assert roll(parsed("5d1kh2"), g) == 2
+    assert roll(parsed("3d1kl1+4"), g) == 5
+    assert roll(parsed("100d1k100"), g) == 100
+    assert roll(parsed("-2d1"), g) == -2
+  }
+
+  test "the same seed rolls the same" {
+    let ts = parsed("10d10kh5+3")
+    g.* = seeded(5)
+    let first = roll(ts, g)
+    g.* = seeded(5)
+    assert roll(ts, g) == first
+  }
+}

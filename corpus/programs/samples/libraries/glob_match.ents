@@ -1,0 +1,184 @@
+// Shell-style wildcard matching, for choosing tests by name or files by path:
+//
+//   *         any run of bytes, the empty one too
+//   ?         any one byte
+//   [abc]     one of these bytes; [a-z] a range; [!abc] none of them
+//   \x        x itself, where x would be special
+//
+// The matcher walks both strings once, going back only to the last * it
+// passed, so even a pattern of many stars takes time in proportion to the
+// pattern times the name, never exponential time.
+//
+// A filter is a list of patterns where "!pattern" takes away what the ones
+// before it chose, as in .gitignore: the last pattern that matches decides.
+
+// Whether the class starting at pattern[at] (just after its '[') has c, and
+// the index just past its ']'. An unclosed class is no class: it returns
+// found false and an end of 0, and the '[' is then matched as itself.
+func class_match(pattern: []u8, at: u32, c: u8) -> (found: bool, end: u32) {
+  let negate = (pattern[at] ?? 0) == '!'
+  let i = if negate { at + 1 } else { at }
+  let hit = false
+  let first = true
+  while let p = pattern[i] {
+    // A ] first in the class is a member, not its end.
+    if p == ']' && !first {
+      return (hit != negate, i + 1)
+    }
+    first = false
+    let hi = p
+    if (pattern[i + 1] ?? 0) == '-' && (pattern[i + 2] ?? ']') != ']' {
+      hi = pattern[i + 2] ?? p
+      i += 2
+    }
+    if c >= p && c <= hi { hit = true }
+    i += 1
+  }
+  return (false, 0)
+}
+
+// Whether all of name matches all of pattern.
+export func glob(pattern: []u8, name: []u8) -> bool {
+  let (p, n):(u32, u32) = (0, 0)
+  // Where to go on from when what follows a * fails: the index after the
+  // star, and the name byte it is next tried against.
+  let (star, resume):(u32, u32) = (0xFFFFFFFF, 0)
+  while n < name.len || p < pattern.len {
+    let step = false
+    if let pc = pattern[p] {
+      if pc == '*' {
+        star = p + 1
+        resume = n
+        p += 1
+        continue
+      }
+      if let c = name[n] {
+        if pc == '?' {
+          (p, n, step) = (p + 1, n + 1, true)
+        } elif pc == '[' {
+          let (found:, end:) = class_match(pattern, p + 1, c)
+          if end == 0 {
+            if c == '[' { (p, n, step) = (p + 1, n + 1, true) }
+          } elif found {
+            (p, n, step) = (end, n + 1, true)
+          }
+        } elif pc == '\\' {
+          if (pattern[p + 1] ?? '\\') == c { (p, n, step) = (p + 2, n + 1, true) }
+        } elif pc == c {
+          (p, n, step) = (p + 1, n + 1, true)
+        }
+      }
+    }
+    continue when step
+    // A mismatch: let the last * take one more byte, if there was one and
+    // the name has a byte left for it.
+    return false when star == 0xFFFFFFFF || resume >= name.len
+    resume += 1
+    (p, n) = (star, resume)
+  }
+  return true
+}
+
+// Whether a filter chooses name. With no patterns, or only ones that take
+// away, everything is chosen to begin with; with any that choose, only what
+// they choose.
+export func selected(patterns: [][]u8, name: []u8) -> bool {
+  let chosen = true
+  for pat in patterns {
+    if (pat[0] ?? 0) != '!' {
+      chosen = false
+      break
+    }
+  }
+  for pat in patterns {
+    if (pat[0] ?? 0) == '!' {
+      if glob(pat[1..] ?? "", name) { chosen = false }
+    } elif glob(pat, name) {
+      chosen = true
+    }
+  }
+  return chosen
+}
+
+// How many of the names a filter chooses.
+export func count_selected(patterns: [][]u8, names: [][]u8) -> (n: u32) {
+  n = 0
+  for name in names {
+    if selected(patterns, name) { n += 1 }
+  }
+}
+
+test "literal text and ?" {
+  assert glob("abc", "abc")
+  assert !glob("abc", "abd")
+  assert !glob("abc", "ab")
+  assert !glob("ab", "abc")
+  assert glob("", "")
+  assert !glob("", "a")
+  assert glob("a?c", "abc")
+  assert !glob("a?c", "ac")
+  assert glob("???", "xyz")
+}
+
+test "stars" {
+  assert glob("*", "")
+  assert glob("*", "anything")
+  assert glob("a*", "a")
+  assert glob("*.ents", "ring_buffer.ents")
+  assert !glob("*.ents", "ring_buffer.ents.bak")
+  assert glob("a*b*c", "a__b__c")
+  assert glob("a*b*c", "abbbbc")
+  assert !glob("a*b*c", "acb")
+  assert glob("**x", "x")
+  assert glob("*a*", "banana")
+  assert glob("*ana", "banana")           // the first "ana" is not the end
+  assert !glob("*x*", "banana")
+}
+
+test "many stars against a long name stay fast" {
+  // Backtracking on every star would take 2^20 steps here.
+  assert !glob("*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+  assert glob("*a*a*a*a*a*b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab")
+}
+
+test "classes" {
+  assert glob("[abc]x", "bx")
+  assert !glob("[abc]x", "dx")
+  assert glob("v[0-9].[0-9]", "v1.2")
+  assert !glob("v[0-9]", "va")
+  assert glob("[!0-9]*", "name")
+  assert !glob("[!0-9]*", "9lives")
+  assert glob("[a-cx-z]", "y")
+  assert !glob("[a-cx-z]", "m")
+  assert glob("[]]", "]")                 // a ] first is a member
+  assert glob("[!]]", "a")
+  assert glob("[a-]", "-")                // a - last is a member
+  assert glob("[a-]", "a")
+}
+
+test "an unclosed class is a [ itself" {
+  assert glob("[abc", "[abc")
+  assert !glob("[abc", "a")
+}
+
+test "escapes" {
+  assert glob("\\*", "*")
+  assert !glob("\\*", "x")
+  assert glob("what\\?", "what?")
+  assert !glob("what\\?", "whats")
+  assert glob("a\\[b]", "a[b]")
+}
+
+test "filters" {
+  let names = &["parse > numbers", "parse > strings", "format > numbers", "format > slow", "io"]
+  assert count_selected(&[], names) == 5
+  assert count_selected(&["parse > *"], names) == 2
+  assert count_selected(&["* > numbers"], names) == 2
+  assert count_selected(&["!*slow*"], names) == 4
+  assert count_selected(&["format > *", "!*slow"], names) == 1
+  // The last pattern that matches decides.
+  assert selected(&["!format*", "format > slow"], "format > slow")
+  assert !selected(&["format > slow", "!format*"], "format > slow")
+  assert !selected(&["parse*"], "io")
+  assert count_selected(&["nothing"], names) == 0
+}

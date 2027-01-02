@@ -1,0 +1,120 @@
+// A lexer for JSON numbers, written as a table: the grammar
+//
+//   -? (0 | [1-9][0-9]*) (. [0-9]+)? ([eE] [+-]? [0-9]+)?
+//
+// is a deterministic automaton of ten states over seven classes of byte.
+// The code that runs it is four lines; everything the grammar says is in
+// `moves` and `kinds`. To lex another kind of token, change the tables.
+//
+// Both indexes are brands of ranged integers, so `moves[s][c]` is a plain
+// load with no bounds check, and a state can't be given where a class is
+// wanted by mistake.
+
+type State = brand u32#10
+type Class = brand u32#7
+
+enum Kind { NotNumber, Integer, Decimal }
+
+// The classes: 0 minus, 1 the digit 0, 2 the digits 1 to 9, 3 dot,
+// 4 e or E, 5 plus, 6 anything else.
+func class(c: u8) -> Class {
+  return 1 when c == '0'
+  return 2 when c >= '1' && c <= '9'
+  return 0 when c == '-'
+  return 3 when c == '.'
+  return 4 when c == 'e' || c == 'E'
+  return 5 when c == '+'
+  return 6
+}
+
+def start = 0 as State
+def dead = 9 as State
+
+// The states, by row: 0 start, 1 after the sign, 2 a lone 0, 3 integer
+// digits, 4 after the dot, 5 fraction digits, 6 after the e, 7 after the
+// exponent's sign, 8 exponent digits, 9 dead (no number can follow).
+data moves: *[State][Class]State = [
+  //  -  0  1-9  .  e  +  other
+  [1, 2, 3, 9, 9, 9, 9],
+  [9, 2, 3, 9, 9, 9, 9],
+  [9, 9, 9, 4, 6, 9, 9],
+  [9, 3, 3, 4, 6, 9, 9],
+  [9, 5, 5, 9, 9, 9, 9],
+  [9, 5, 5, 9, 6, 9, 9],
+  [7, 8, 8, 9, 9, 7, 9],
+  [9, 8, 8, 9, 9, 9, 9],
+  [9, 8, 8, 9, 9, 9, 9],
+  [9, 9, 9, 9, 9, 9, 9],
+]
+
+// What a number ending in each state is.
+data kinds: *[State]Kind = [
+  NotNumber, NotNumber, Integer, Integer, NotNumber,
+  Decimal, NotNumber, NotNumber, Decimal, NotNumber,
+]
+
+// The longest number s begins with: its kind and its length. The
+// automaton runs until it dies, remembering the last place it could have
+// stopped, so "12.x" is the integer 12 and the dot is left for the next
+// token.
+export func scan(s: []u8) -> (kind: Kind, len: u32) {
+  kind = NotNumber
+  len = 0
+  let state = start
+  for i, c in s {
+    state = moves[state][class(c)]
+    break when state == dead
+    if kinds[state] != NotNumber {
+      kind = kinds[state]
+      len = i + 1
+    }
+  }
+}
+
+// Whether all of s is one number.
+export func is_number(s: []u8) -> bool {
+  let (kind:, len:) = scan(s)
+  return kind != NotNumber && len == s.len
+}
+
+test "integers" {
+  assert scan("0").kind == Integer
+  assert scan("-17").len == 3
+  assert scan("9000,").len == 4
+  assert is_number("1234567890")
+}
+
+test "decimals and exponents" {
+  assert scan("3.25").kind == Decimal
+  assert scan("-0.5e10").len == 7
+  assert scan("6E+3").kind == Decimal
+  assert scan("1e-9]").len == 4
+  assert is_number("2.50e-003")
+}
+
+test "the longest number, and what follows is left" {
+  // a dot with no digit after it is not part of the number
+  let (kind:, len:) = scan("12.x")
+  assert kind == Integer && len == 2
+  assert scan("7e").len == 1
+  assert scan("7e+").len == 1
+  // JSON has no leading zeros: "012" is the number 0, then "12"
+  assert scan("012").len == 1
+}
+
+test "not numbers" {
+  assert scan("").kind == NotNumber
+  assert scan("-").kind == NotNumber
+  assert scan("+1").kind == NotNumber
+  assert scan(".5").kind == NotNumber
+  assert scan("abc").len == 0
+  assert !is_number("1.")
+  assert !is_number("--1")
+  assert !is_number("1 ")
+}
+
+test "every row of dead goes nowhere" {
+  for next in moves[dead] {
+    assert next == dead
+  }
+}

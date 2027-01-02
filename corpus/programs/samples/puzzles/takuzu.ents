@@ -1,0 +1,224 @@
+// Takuzu, also called binairo or the binary puzzle: fill an n by n grid (n
+// even) with 0s and 1s so that
+//   - no row or column has three of the same in a line,
+//   - each row and column has as many 0s as 1s,
+//   - no two rows are the same, nor any two columns.
+//
+// Each row and each column is kept as two bit masks, of its 1s and of its
+// 0s, so the rules are a few shifts and counts. The search fills the cells in
+// order, checking the row and the column of each cell as it goes, and counts
+// solutions up to a limit: a good puzzle has exactly one.
+//
+// The grid is a 16 by 16 frame with the puzzle in its top left corner, so a
+// row or column number is a u32#16 and every index into the masks is proven.
+
+def side = 16
+
+enum Cell {
+  Blank
+  Zero
+  One
+}
+
+type Masks = (ones: [side]u16, zeros: [side]u16)
+
+data rows = mut Masks([0; side], [0; side])
+data cols = mut Masks([0; side], [0; side])
+global size: u32 = 0
+
+func mark(m: *mut Masks, i: u32#side, bit: u16, one: bool) {
+  if one { m.ones[i] |= bit } else { m.zeros[i] |= bit }
+}
+
+func unmark(m: *mut Masks, i: u32#side, bit: u16) {
+  m.ones[i] &= ~bit
+  m.zeros[i] &= ~bit
+}
+
+func place(r: u32#side, c: u32#side, one: bool) {
+  mark(rows, r, 1:u16 << c, one)
+  mark(cols, c, 1:u16 << r, one)
+}
+
+func erase(r: u32#side, c: u32#side) {
+  unmark(rows, r, 1:u16 << c)
+  unmark(cols, c, 1:u16 << r)
+}
+
+func empty(m: *mut Masks) {
+  m.ones[..] = 0
+  m.zeros[..] = 0
+}
+
+export func cell(r: u32#side, c: u32#side) -> Cell {
+  let bit = 1:u16 << c
+  return if rows.ones[r] & bit != 0 { One } elif rows.zeros[r] & bit != 0 { Zero } else { Blank }
+}
+
+func three(bits: u16) -> bool => bits & bits >> 1 & bits >> 2 != 0
+
+// Whether line i of m breaks no rule yet: no three alike, no more than half
+// of either, and, when full, unlike every other full line.
+func line_ok(m: *Masks, i: u32#side) -> bool {
+  let (ones, zeros) = (m.ones[i], m.zeros[i])
+  let half = size / 2
+  return false when three(ones) || three(zeros)
+  return false when popcnt(ones) > half || popcnt(zeros) > half
+  return true when popcnt(ones | zeros) < size
+  for j in side {
+    continue when j == i || j >= size
+    return false when m.ones[j] == ones && m.zeros[j] == zeros
+  }
+  return true
+}
+
+// Reads a puzzle of n rows of n cells, '0', '1' and '.' for a blank; any
+// other byte is skipped. False when the cells don't fill an n by n grid,
+// n isn't even, or the givens already break a rule.
+export func load(text: []u8, n: u32) -> bool {
+  return false when n == 0 || n % 2 != 0 || n > side
+  size = n
+  empty(rows)
+  empty(cols)
+  let i: u32 = 0
+  for ch in text {
+    continue when ch != '0' && ch != '1' && ch != '.'
+    return false when i >= n * n
+    // i is below n * n, so its row and column are below n, at most side.
+    if ch != '.' { place((i / n) as u32#side, (i % n) as u32#side, ch == '1') }
+    i += 1
+  }
+  return false when i != n * n
+  for k in side {
+    continue when k >= n
+    return false when !line_ok(rows, k) || !line_ok(cols, k)
+  }
+  return true
+}
+
+data first = mut Masks([0; side], [0; side])
+
+// Fills the blanks, counting solutions up to limit. The grid is left with
+// the first solution found, where there is one, or as it was.
+export func solve(limit: u32) -> (count: u32) {
+  count = 0
+  func search(p: u32) {
+    return when count >= limit
+    if p >= side * side {
+      count += 1
+      if count == 1 { first.* = rows.* }
+      return
+    }
+    let (r, c) = (p / side, p % side)
+    if r >= size || c >= size || cell(r, c) != Blank {
+      search(p + 1)
+      return
+    }
+    for v in 2 {
+      place(r, c, v == 1)
+      if line_ok(rows, r) && line_ok(cols, c) { search(p + 1) }
+      erase(r, c)
+    }
+  }
+  search(0)
+  return when count == 0
+  // Put the first solution back, columns and all.
+  for r in side {
+    for c in side {
+      let bit = 1:u16 << c
+      if first.ones[r] & bit != 0 {
+        place(r, c, true)
+      } elif first.zeros[r] & bit != 0 {
+        place(r, c, false)
+      }
+    }
+  }
+}
+
+// The grid as text, a row a line: n * (n + 1) bytes into out.
+export func write(out: []mut u8) -> (len: u32) {
+  len = 0
+  func emit(ch: u8) {
+    if let slot = &out[len] { slot.* = ch }
+    len += 1
+  }
+  for r in side {
+    continue when r >= size
+    for c in side {
+      continue when c >= size
+      let here = cell(r, c)
+      emit(if let One = here { '1' } elif let Zero = here { '0' } else { '.' })
+    }
+    emit('\n')
+  }
+}
+
+// Whether the grid is full and keeps every rule.
+export func valid() -> bool {
+  for k in side {
+    continue when k >= size
+    return false when popcnt(rows.ones[k] | rows.zeros[k]) != size
+    return false when !line_ok(rows, k) || !line_ok(cols, k)
+  }
+  return true
+}
+
+data text = mut [0:u8; 300]
+
+test "the rules of a line" {
+  assert three(0b111) && three(0b0111000) && !three(0b110110)
+  assert load("0110 1001 1010 0101", 4) && valid()
+  assert !load("0110 1001 0110 1001", 4)      // rows 0 and 2 alike
+  assert !load("111. .... .... ....", 4)      // three in a row
+  assert !load("1... 1... 1... ....", 4)      // three in a column
+  assert !load("11.1 .... .... ....", 4)      // three 1s in a row of four
+}
+
+test "grids that aren't puzzles" {
+  assert !load("11. ... ...", 3)              // an odd side
+  assert !load("....", 4)                     // too few cells
+  assert !load("..... ..... .....", 4)        // too many
+  assert !load("", 0)
+}
+
+test "one cell left is settled by the counts" {
+  assert load("0110 1001 1.10 0101", 4)
+  assert solve(2) == 1
+  if let Zero = cell(2, 1) { assert valid() } else { assert false }
+}
+
+test "givens that leave no answer" {
+  // Rows 0 and 1 must both end 0 0, as must columns 0 and 1 end: two rows
+  // alike. No rule is broken yet, but the search finds nothing.
+  assert load("11.. 11.. .... ....", 4)
+  assert solve(2) == 0
+  if let Blank = cell(0, 2) { assert true } else { assert false }   // left as it was
+}
+
+test "counting every grid" {
+  assert load("....", 2)
+  assert solve(10) == 2                        // 01/10 and 10/01
+  assert load("................", 4)
+  assert solve(1000) == 72
+  assert load("....................................", 6)
+  assert solve(5000) == 4140
+  assert load("................................................................", 8)
+  assert solve(5) == 5                         // stops at the limit
+}
+
+test "a 6 by 6 puzzle from a solved grid" {
+  // Solve an empty grid, write it out, and blank every cell but a few.
+  assert load("....................................", 6)
+  assert solve(1) == 1 && valid()
+  assert write(text) == 42
+  for i in 42 {
+    if i % 3 != 0 && text[i] != '\n' { text[i] = '.' }
+  }
+  assert load(text[..42], 6)
+  assert solve(1) == 1 && valid()
+  // What was given is still there.
+  assert load(text[..42], 6)
+  let given = cell(0, 0)
+  assert solve(1) == 1
+  assert cell(0, 0) == given
+}

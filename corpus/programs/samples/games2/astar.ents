@@ -1,0 +1,212 @@
+// A* on a map of terrain with different costs: road is cheap, forest dear,
+// water impassable. A unit in a strategy game takes the road round the
+// wood when that's cheaper, which breadth-first search can't see.
+//
+// The open set is a binary min-heap of (estimate, tile). A tile whose cost
+// improves is pushed again rather than moved in the heap; the stale entry
+// is skipped when it comes out (its cost no longer matches). The heap's
+// capacity is a comptime parameter, so each index into it is proven by the
+// comparison with its length before it.
+
+def map_w = 16
+def map_h = 10
+def cells = map_w * map_h
+
+// Terrain, one byte a tile: `=` road, `.` grass, `T` forest, `~` water.
+data terrain: *[map_h]*[map_w]u8 = [
+  "................",
+  "..TTTTTTTTTT....",
+  "..TTTTTTTTTT....",
+  "..TTTT~~TTTT....",
+  "=====T~~T=======",
+  "..TTTT~~TTTT..=.",
+  "..TTTTTTTTTT..=.",
+  "..............=.",
+  "~~~~~~~~~~~~~.=.",
+  "..............=.",
+]
+
+def impassable = 0
+
+// The cost of entering a tile of terrain c.
+func cost(c: u8) -> u32 => if c == '=' { 1 } elif c == '.' { 2 } elif c == 'T' { 5 } else { impassable }
+
+func tile(x: u32#map_w, y: u32#map_h) -> u32#cells => y * map_w + x
+
+func at(t: u32#cells) -> u8 => terrain[t / map_w][t % map_w]
+
+// The cheapest step there is: the heuristic must never overestimate, or the
+// path it finds may not be the cheapest.
+func estimate(a: u32#cells, b: u32#cells) -> u32 {
+  let (ax, ay, bx, by) = (a % map_w, a / map_w, b % map_w, b / map_w)
+  let dx = if ax > bx { ax - bx } else { bx - ax }
+  let dy = if ay > by { ay - by } else { by - ay }
+  return dx + dy
+}
+
+// === The heap ===
+
+type Entry = (f: u32, t: u32#cells)
+
+func Heap(comptime n: u32) -> type => (len: u32#(n + 1), items: [n]Entry)
+
+// Pushes e, or gives false when the heap is full.
+func push(comptime n: u32, h: *mut Heap(n), e: Entry) -> bool {
+  let len = h.len
+  return false when len >= n
+  h.len = len + 1
+  let i: u32#n = len
+  // Sift up: move parents down until e's place is found.
+  while i > 0 {
+    let parent = (i - 1) / 2
+    let p = h.items[parent]
+    break when p.f <= e.f
+    h.items[i] = p
+    i = parent
+  }
+  h.items[i] = e
+  return true
+}
+
+// The entry of least f. Traps on an empty heap.
+func pop(comptime n: u32, h: *mut Heap(n)) -> (top: Entry) {
+  assert h.len > 0
+  top = h.items[0]
+  let last = h.len - 1
+  h.len = last
+  return when last == 0
+  let e = h.items[last]
+  // Sift down: move the smaller child up until e's place is found.
+  let i: u32#n = 0
+  loop {
+    let left = i * 2 + 1
+    break when left >= last
+    let right = left + 1
+    let c: u32#n = left
+    if right < last && h.items[right].f < h.items[left].f { c = right }
+    break when e.f <= h.items[c].f
+    h.items[i] = h.items[c]
+    i = c
+  }
+  h.items[i] = e
+}
+
+// === The search ===
+
+def heap_size = cells * 4
+data open: *mut Heap(heap_size) = mut (0, [(0, 0); heap_size])
+
+def unknown = 0xffffffff
+data best = mut [unknown:u32; cells]       // the cheapest cost found to each tile
+data came: *mut [cells]u32#cells = mut [0; cells]   // the tile each was reached from
+
+func neighbour(t: u32#cells, d: u32#4) -> u32#cells {
+  let x = t % map_w
+  let y = t / map_w
+  if d == 0 && y > 0 { return tile(x, y - 1) }
+  if d == 1 && x < map_w - 1 { return tile(x + 1, y) }
+  if d == 2 && y < map_h - 1 { return tile(x, y + 1) }
+  if d == 3 && x > 0 { return tile(x - 1, y) }
+  return t
+}
+
+// The cost of the cheapest path from start to goal, or unknown where there
+// is none. Leaves `came` set for path().
+export func search(start: u32#cells, goal: u32#cells) -> u32 {
+  best[..] = unknown
+  open.len = 0
+  best[start] = 0
+  came[start] = start
+  open.push(Entry(estimate(start, goal), start))
+  while open.len > 0 {
+    let e = open.pop()
+    let t = e.t
+    let g = best[t]
+    return g when t == goal
+    continue when e.f != g + estimate(t, goal)     // stale: t was improved
+    for d in 4 {
+      let n = neighbour(t, d)
+      let step = cost(at(n))
+      continue when n == t || step == impassable
+      let through = g + step
+      continue when through >= best[n]
+      best[n] = through
+      came[n] = t
+      assert open.push(Entry(through + estimate(n, goal), n))
+    }
+  }
+  return unknown
+}
+
+// The tiles of the path the last search found, from goal back to start
+// (both included), written into out; gives how many, or 0 where out is too
+// short.
+export func path(start: u32#cells, goal: u32#cells, out: []mut u32) -> (n: u32) {
+  n = 0
+  let t: u32#cells = goal
+  loop {
+    if let slot = &out[n] { slot.* = t } else { return 0 }
+    n += 1
+    return when t == start
+    t = came[t]
+  }
+}
+
+test "a straight road" {
+  let a = tile(0, 4)
+  let b = tile(4, 4)
+  assert search(a, b) == 4
+}
+
+test "the road round the wood is cheaper than through it" {
+  // Straight down the left edge: six steps of grass and one of road.
+  assert search(tile(0, 0), tile(0, 7)) == 13
+  // Through the wood from (3, 0) to (3, 7) would cost 28; round its edge,
+  // two steps left, seven down and two right, costs 21.
+  assert search(tile(3, 0), tile(3, 7)) == 21
+}
+
+test "water is impassable" {
+  // The bottom row is cut off by water except at x = 13 to 15: along it,
+  // up and back is 13 + 2 + 13 steps of grass.
+  assert search(tile(0, 9), tile(0, 7)) == 56
+  data out = mut [0:u32; 64]
+  let n = path(tile(0, 9), tile(0, 7), out)
+  assert n == 29
+  assert out[0] == tile(0, 7) && out[28] == tile(0, 9)
+  for i in n {
+    let t = (out[i] ?? 0) % cells
+    assert at(t) != '~'
+  }
+}
+
+test "a goal in the water can't be reached" {
+  assert search(tile(0, 0), tile(6, 3)) == unknown
+}
+
+test "the start is the goal" {
+  assert search(tile(5, 5), tile(5, 5)) == 0
+  data out = mut [0:u32; 4]
+  assert path(tile(5, 5), tile(5, 5), out) == 1
+  assert out[0] == tile(5, 5)
+}
+
+test "a path that doesn't fit" {
+  search(tile(0, 0), tile(15, 9))
+  data out = mut [0:u32; 4]
+  assert path(tile(0, 0), tile(15, 9), out) == 0
+}
+
+test "the heap gives entries in order" {
+  data h: *mut Heap(8) = mut (0, [(0, 0); 8])
+  for f in &[5:u32, 3, 8, 1, 9, 2, 7, 4] {
+    assert h.push(Entry(f, 0))
+  }
+  assert !h.push(Entry(0, 0))
+  for want in &[1:u32, 2, 3, 4, 5, 7, 8, 9] {
+    assert h.pop().f == want
+  }
+  assert h.len == 0
+  assert h.push(Entry(6, 0))
+  assert h.pop().f == 6
+}

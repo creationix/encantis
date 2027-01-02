@@ -1,0 +1,226 @@
+// Dijkstra's shortest paths, on a road network with a binary heap.
+//
+// The network keeps its roads as linked lists in arrays ("forward star"):
+// first[v] is the last road added out of v, and next[r] the road added out
+// of the same town before r. A road is added in constant time and no road
+// moves, so roads can arrive in any order. The end of a list is the road
+// number m, one past the last road: a u32#(m + 1) that, compared with m,
+// becomes a u32#m and indexes the road arrays with no check.
+//
+// Dijkstra settles towns in order of their distance from the source. The
+// heap holds (distance, town) offers; a better offer for a town is pushed
+// beside the old one rather than updating it in place, and an offer that is
+// popped after its town is settled is simply skipped ("lazy deletion"). Each
+// road pushes at most one offer, so the heap needs m + 1 places.
+
+def far = 0xffffffff:u32
+
+func Offer(comptime n: u32) -> type => (dist: u32, town: u32#n)
+
+func Network(comptime n: u32, comptime m: u32) -> type => (
+  first: [n]u32#(m + 1),
+  next: [m]u32#(m + 1),
+  dest: [m]u32#n,
+  length: [m]u32,
+  roads: u32#(m + 1),
+  dist: [n]u32,
+  prev: [n]u32#n,
+  heap: [m + 1]Offer(n),
+  queued: u32#(m + 2)
+)
+
+// Removes every road.
+func clear(comptime n: u32, comptime m: u32, net: *mut Network(n, m)) {
+  net.first[..] = m
+  net.roads = 0
+}
+
+// Adds a one-way road of the given length. False when the network is full.
+func add_road(comptime n: u32, comptime m: u32, net: *mut Network(n, m), from: u32#n, into: u32#n, length: u32) -> bool {
+  let r = net.roads
+  return false when r >= m
+  net.dest[r] = into
+  net.length[r] = length
+  net.next[r] = net.first[from]
+  net.first[from] = r
+  net.roads = r + 1
+  return true
+}
+
+// A road both ways.
+func add_street(comptime n: u32, comptime m: u32, net: *mut Network(n, m), a: u32#n, b: u32#n, length: u32) -> bool =>
+  net.add_road(a, b, length) && net.add_road(b, a, length)
+
+// Adds an offer to the heap. The parents farther than it move down a level,
+// each into the place below it, and the offer goes where they stop.
+func push(comptime n: u32, comptime m: u32, net: *mut Network(n, m), o: Offer(n)) {
+  let size = net.queued
+  assert size < m + 1            // one offer per road, and the source's
+  net.queued = size + 1
+  let i: u32#(m + 1) = size
+  while i > 0 {
+    let parent = (i - 1) / 2
+    let p = net.heap[parent]
+    break when p.dist <= o.dist
+    net.heap[i] = p
+    i = parent
+  }
+  net.heap[i] = o
+}
+
+// Takes the nearest offer off the heap. The last offer fills the hole at the
+// top, moving down past each nearer child, which moves up into its place.
+func pop(comptime n: u32, comptime m: u32, net: *mut Network(n, m)) -> Offer(n) {
+  let size = net.queued
+  assert size > 0
+  let top = net.heap[0]
+  let last = size - 1
+  let o = net.heap[last]
+  net.queued = last
+  let i: u32#(m + 1) = 0
+  loop {
+    let left = 2 * i + 1
+    break when left >= last
+    let right = left + 1
+    let child = if right < last && net.heap[right].dist < net.heap[left].dist { right } else { left }
+    let c = net.heap[child]
+    break when o.dist <= c.dist
+    net.heap[i] = c
+    i = child
+  }
+  net.heap[i] = o
+  return top
+}
+
+// Fills dist with each town's distance from source (far where there is no
+// way) and prev with the town before it on a shortest way.
+func shortest(comptime n: u32, comptime m: u32, net: *mut Network(n, m), source: u32#n) {
+  net.dist[..] = far
+  net.queued = 0
+  net.dist[source] = 0
+  net.prev[source] = source
+  net.push(Offer(n)(0, source))
+  while net.queued > 0 {
+    let o = net.pop()
+    let v = o.town
+    continue when o.dist > net.dist[v]      // a stale offer: v was settled nearer
+    let r = net.first[v]
+    while r < m {
+      let w = net.dest[r]
+      let d = o.dist + net.length[r]
+      if d < net.dist[w] {
+        net.dist[w] = d
+        net.prev[w] = v
+        net.push(Offer(n)(d, w))
+      }
+      r = net.next[r]
+    }
+  }
+}
+
+// The towns on a shortest way from the source to target, from the source on,
+// written into out; none when there is no way or out is too short.
+func route(comptime n: u32, comptime m: u32, net: *Network(n, m), target: u32#n, out: []mut u32) -> ?[]u32 {
+  return none when net.dist[target] == far
+  // Count the towns first, then fill out from the end.
+  let count: u32 = 1
+  let at: u32#n = target
+  while net.prev[at] != at {
+    at = net.prev[at]
+    count += 1
+  }
+  return none when count > out.len
+  let way = out[..count]
+  at = target
+  let k = count
+  while k > 0 {
+    k -= 1
+    if let slot = &way[k] { slot.* = at }
+    at = net.prev[at]
+  }
+  return way
+}
+
+data net = mut Network(6, 20)([0; 6], [0; 20], [0; 20], [0; 20], 0, [0; 6], [0; 6], [Offer(6)(0, 0); 21], 0)
+
+// Six towns: the direct road 0-5 is long, the way round is shorter.
+func towns() {
+  net.clear()
+  assert net.add_street(0, 1, 7)
+  assert net.add_street(0, 2, 9)
+  assert net.add_street(0, 5, 14)
+  assert net.add_street(1, 2, 10)
+  assert net.add_street(1, 3, 15)
+  assert net.add_street(2, 3, 11)
+  assert net.add_street(2, 5, 2)
+  assert net.add_street(3, 4, 6)
+  assert net.add_street(4, 5, 9)
+}
+
+test "distances from one town" {
+  towns()
+  net.shortest(0)
+  assert net.dist[0] == 0
+  assert net.dist[1] == 7
+  assert net.dist[2] == 9
+  assert net.dist[3] == 20
+  assert net.dist[4] == 20
+  assert net.dist[5] == 11
+}
+
+test "the way is read back through prev" {
+  towns()
+  net.shortest(0)
+  data out = mut [0:u32; 6]
+  if let way = net.route(4, out) {
+    assert way.len == 4
+    assert way[0] == 0 && way[1] == 2 && way[2] == 5 && way[3] == 4
+  } else {
+    assert false
+  }
+  if let way = net.route(0, out) {
+    assert way.len == 1 && way[0] == 0
+  } else {
+    assert false
+  }
+  assert net.route(4, out[..3]) == none
+}
+
+test "one-way roads and unreachable towns" {
+  net.clear()
+  assert net.add_road(0, 1, 5)
+  assert net.add_road(1, 2, 5)
+  assert net.add_road(2, 0, 1)
+  assert net.add_road(4, 3, 1)
+  net.shortest(1)
+  assert net.dist[0] == 6
+  assert net.dist[2] == 5
+  assert net.dist[3] == far && net.dist[4] == far
+  data out = mut [0:u32; 6]
+  assert net.route(3, out) == none
+}
+
+test "a full network refuses roads" {
+  net.clear()
+  for i in 20 {
+    assert net.add_road(0, 1, i)
+  }
+  assert !net.add_road(1, 0, 1)
+  net.shortest(0)
+  assert net.dist[1] == 0          // the road of length 0 wins
+}
+
+test "the heap gives offers nearest first" {
+  net.queued = 0
+  data ds = [5:u32, 1, 9, 3, 3, 0, 8]
+  for d in ds {
+    net.push(Offer(6)(d, 0))
+  }
+  let last: u32 = 0
+  while net.queued > 0 {
+    let o = net.pop()
+    assert o.dist >= last
+    last = o.dist
+  }
+  assert last == 9
+}

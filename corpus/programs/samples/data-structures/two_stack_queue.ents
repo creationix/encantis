@@ -1,0 +1,85 @@
+// A first-in, first-out queue made of two stacks: pushes go on `inbox`, pops
+// come off `outbox`, and when outbox is empty the whole inbox is poured
+// into it, which reverses it into the order the queue gives. Each element
+// is moved once, so a pop costs constant time on average, and neither stack
+// ever wraps round as a ring buffer's indices do.
+
+def room = 32
+
+type Stack = (len: u32#(room + 1), items: [room]u32)
+
+data inbox: *mut Stack = mut (0, [0; room])
+data outbox: *mut Stack = mut (0, [0; room])
+
+func push_on(s: *mut Stack, x: u32) -> bool {
+  let len = s.len
+  return false when len >= room
+  s.items[len] = x
+  s.len = len + 1
+  return true
+}
+
+// The top of s; the caller has checked there is one.
+func pop_off(s: *mut Stack) -> u32 {
+  let len = s.len
+  assert len > 0
+  s.len = len - 1
+  return s.items[len - 1]
+}
+
+export func size() -> u32 => inbox.len + outbox.len
+
+// Adds x at the back. False when the inbox is full: the two stacks hold up
+// to 2 * room between them, but only room can wait to be poured at once.
+export func enqueue(x: u32) -> bool => push_on(inbox, x)
+
+// Takes the element at the front, and whether there was one.
+export func dequeue() -> (ok: bool, x: u32) {
+  if outbox.len == 0 {
+    while inbox.len > 0 { push_on(outbox, pop_off(inbox)) }
+  }
+  return (false, 0) when outbox.len == 0
+  return (true, pop_off(outbox))
+}
+
+export func clear() {
+  inbox.len = 0
+  outbox.len = 0
+}
+
+test "first in, first out" {
+  clear()
+  for x in 5 { assert enqueue(x) }
+  for x in 5 {
+    let (ok, got) = dequeue()
+    assert ok && got == x
+  }
+  assert !dequeue().ok
+}
+
+test "pushes between pops keep their order" {
+  clear()
+  enqueue(1)
+  enqueue(2)
+  assert dequeue().x == 1           // pours 2 into the outbox
+  enqueue(3)                        // waits in the inbox behind it
+  enqueue(4)
+  assert dequeue().x == 2
+  assert dequeue().x == 3
+  enqueue(5)
+  assert dequeue().x == 4
+  assert dequeue().x == 5
+  assert size() == 0
+}
+
+test "it holds two stacks' worth" {
+  clear()
+  for x in room { assert enqueue(x) }
+  assert !enqueue(99)
+  assert dequeue().x == 0           // pours all 32: the inbox is empty again
+  for x in room { assert enqueue(100 + x) }
+  assert size() == 2 * room - 1
+  for x in room - 1 { assert dequeue().x == x + 1 }
+  for x in room { assert dequeue().x == 100 + x }
+  assert !dequeue().ok
+}

@@ -1,0 +1,131 @@
+// Rank undirected links by the number of unordered pairs that would
+// lose contact if that link failed. Parallel cables fail independently.
+// Number the sites 0..31. Unused sites are harmless isolated components.
+type Site = brand u32#32
+type Cable = (a: Site, b: Site)
+type Link = (other: Site, cable: *Cable, next: ?*Link)
+type SiteInfo = (first: ?*Link, order: u32, low: u32, size: u32)
+
+// A bridge cuts off the DFS subtree below it. Keep a pointer to the
+// component root so we can wait until its final size is known.
+type Cut = (cable: *Cable, root: *SiteInfo, below: u32)
+
+def limit = 128
+data sites: *mut [Site]SiteInfo = mut [SiteInfo(none, 0, 0, 0); 32]
+data unused = Cable(0, 0)
+data links = mut [Link(0, unused, none); 2 * limit]
+
+// A component on s sites has at most s - 1 bridges.
+data cuts = mut [Cut(unused, &sites[0], 0); 31]
+
+func attach(link: *mut Link, cable: *Cable, from: Site, other: Site) {
+  link.* = Link(other, cable, sites[from].first)
+  sites[from].first = link
+}
+
+func build(cables: []Cable) {
+  assert cables.len <= limit
+  sites[..] = SiteInfo(none, 0, 0, 0)
+  for i in limit {
+    break when i >= cables.len
+    let cable = &cables[i]
+    attach(&links[2 * i], cable, cable.a, cable.b)
+    attach(&links[2 * i + 1], cable, cable.b, cable.a)
+  }
+}
+
+// The slice borrows scratch space until the next survey. The cable
+// pointers in it refer to the caller's own records.
+func survey(cables: []Cable) -> []Cut {
+  build(cables)
+  let clock: u32 = 0
+  let count: u32#32 = 0
+
+  func visit(here: *mut SiteInfo, root: *SiteInfo, incoming: ?*Cable) {
+    clock += 1
+    here.order = clock
+    here.low = clock
+    here.size = 1
+    let at = here.first
+    while let link = at {
+      at = link.next
+      // Skip the exact cable used to enter. A second cable back to
+      // the same site is a genuine escape route.
+      continue when link.cable == incoming
+      let there = &sites[link.other]
+      if there.order != 0 {
+        here.low = min(here.low, there.order)
+        continue
+      }
+
+      visit(there, root, link.cable)
+      here.size += there.size
+      here.low = min(here.low, there.low)
+      if there.low > here.order {
+        assert count < cuts.len
+        cuts[count] = Cut(link.cable, root, there.size)
+        count += 1
+      }
+    }
+  }
+
+  for &site in sites {
+    if site.order == 0 { visit(site, site, none) }
+  }
+  return cuts[..count]
+}
+
+func impact(cut: Cut) -> u32 => cut.below * (cut.root.size - cut.below)
+
+// Return any worst failure, or none if every cable has a backup.
+export func worst(cables: []Cable) -> (cable: ?*Cable, pairs: u32, bridges: u32) {
+  let failures = survey(cables)
+  bridges = failures.len
+  cable = none
+  pairs = 0
+  for failure in failures {
+    let lost = failure.impact()
+    if lost > pairs {
+      pairs = lost
+      cable = failure.cable
+    }
+  }
+}
+
+test "two triangles connected by one cable, plus a separate pair" {
+  data network = [
+    Cable(0, 1), Cable(1, 2), Cable(2, 0),
+    Cable(2, 3),
+    Cable(3, 4), Cable(4, 5), Cable(5, 3),
+    Cable(30, 31),
+  ]
+  let result = worst(network)
+  assert result.cable == &network[3]
+  assert result.pairs == 9 && result.bridges == 2
+  let total: u32 = 0
+  for cut in survey(network) { total += cut.impact() }
+  assert total == 10
+}
+
+test "a loop backs up nothing but a parallel cable does" {
+  data network = [Cable(0, 0), Cable(0, 1), Cable(1, 0)]
+  assert worst(network[..2]).pairs == 1
+  assert worst(network).cable == none
+  assert worst(&[]).bridges == 0
+}
+
+test "a chain fills the cut table and splits evenly at its centre" {
+  data line = mut [Cable(0, 0); 31]
+  for i in 31 { line[i] = Cable(i as Site, (i + 1) as Site) }
+  let (cable, pairs, bridges) = worst(line)
+  assert bridges == 31 && pairs == 256
+  assert cable == &line[15]
+}
+
+test "both directions of the last cable fit" {
+  data many = mut [Cable(0, 1); limit]
+  many[limit - 1] = Cable(1, 2)
+  let result = worst(many)
+  assert result.pairs == 2 && result.bridges == 1
+  assert result.cable == &many[limit - 1]
+}

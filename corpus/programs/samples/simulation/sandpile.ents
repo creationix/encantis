@@ -1,0 +1,141 @@
+// The Abelian sandpile of Bak, Tang and Wiesenfeld, the first model of
+// self-organised criticality. Grains are dropped on a square table; a cell
+// holding four or more topples, giving one grain to each of its four
+// neighbours, and grains pushed over the edge fall off. One dropped grain
+// may set off an avalanche of any size, and the sizes follow a power law.
+//
+// The order in which cells topple doesn't change the final table (that is
+// what Abelian means), so topple() simply sweeps until nothing is unstable.
+// The side of the table is a comptime parameter: every index in the sweep is
+// then proven, with no bounds checks.
+
+func Table(comptime n: u32) -> type => [n][n]u32
+
+// Adds `grains` to the cell at (x, y) and topples until the table is stable.
+// Gives the number of topplings, the size of the avalanche.
+func drop(comptime n: u32, t: *mut Table(n), x: u32#n, y: u32#n, grains: u32) -> u32 {
+  t[y][x] += grains
+  return topple(t)
+}
+
+func topple(comptime n: u32, t: *mut Table(n)) -> (topplings: u32) {
+  topplings = 0
+  loop {
+    let unstable = false
+    for y in n {
+      for x in n {
+        let h = t[y][x]
+        continue when h < 4
+        unstable = true
+        // a cell holding 4k or more topples k times at once
+        let k = h / 4
+        t[y][x] = h % 4
+        topplings += k
+        if y > 0 { t[y - 1][x] += k }
+        if y + 1 < n { t[y + 1][x] += k }
+        if x > 0 { t[y][x - 1] += k }
+        if x + 1 < n { t[y][x + 1] += k }
+      }
+    }
+    break when !unstable
+  }
+}
+
+func grains(comptime n: u32, t: *Table(n)) -> (total: u32) {
+  total = 0
+  for &row in t {
+    for h in row {
+      total += h
+    }
+  }
+}
+
+func stable(comptime n: u32, t: *Table(n)) -> bool {
+  for &row in t {
+    for h in row {
+      return false when h >= 4
+    }
+  }
+  return true
+}
+
+func clear(comptime n: u32, t: *mut Table(n)) {
+  for &row in t {
+    row[..] = 0
+  }
+}
+
+test "sandpile" {
+  data small = mut [[0:u32; 3]; 3]
+  data table = mut [[0:u32; 9]; 9]
+
+  test "three grains sit still" {
+    clear(small)
+    assert drop(small, 1, 1, 3) == 0
+    assert small[1][1] == 3
+  }
+
+  test "the fourth grain topples to the four neighbours" {
+    clear(small)
+    assert drop(small, 1, 1, 4) == 1
+    assert small[1][1] == 0
+    assert small[0][1] == 1 && small[2][1] == 1
+    assert small[1][0] == 1 && small[1][2] == 1
+    assert small[0][0] == 0
+    assert grains(small) == 4
+  }
+
+  test "a corner loses two grains over the edge" {
+    clear(small)
+    assert drop(small, 0, 0, 4) == 1
+    assert small[0][1] == 1 && small[1][0] == 1
+    assert grains(small) == 2
+  }
+
+  test "a big pile in the middle spreads symmetrically" {
+    clear(table)
+    let size = drop(table, 4, 4, 1000)
+    assert size > 0
+    assert stable(table)
+    for y in 9 {
+      for x in 9 {
+        assert table[y][x] == table[x][y]          // the diagonal
+        assert table[y][x] == table[y][8 - x]      // left and right
+        assert table[y][x] == table[8 - y][x]      // top and bottom
+      }
+    }
+    assert grains(table) < 1000
+  }
+
+  test "the order of the drops doesn't matter" {
+    clear(table)
+    drop(table, 2, 3, 30)
+    drop(table, 6, 1, 17)
+    drop(table, 4, 4, 50)
+    data first = mut [[0:u32; 9]; 9]
+    first[..] = table[..]
+    clear(table)
+    drop(table, 4, 4, 50)
+    drop(table, 6, 1, 17)
+    drop(table, 2, 3, 30)
+    for y in 9 {
+      for x in 9 {
+        assert table[y][x] == first[y][x]
+      }
+    }
+  }
+
+  test "grain by grain, the pile settles into its critical state" {
+    // Dropping one grain at a time, the mean height climbs to about 2.1
+    // and stays there, whatever is dropped after: the critical state.
+    clear(table)
+    let biggest: u32 = 0
+    for k in 4000 {
+      let size = drop(table, (k * 7) % 9, (k * 5) % 9, 1)
+      biggest = max(biggest, size)
+    }
+    let mean = grains(table) to f64 / 81.0
+    assert mean > 1.9 && mean < 2.4
+    assert biggest > 50
+  }
+}

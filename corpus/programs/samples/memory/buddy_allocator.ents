@@ -1,0 +1,193 @@
+// A buddy allocator over 16 KiB. Every block is a power of two in size, from
+// 64 bytes (order 0) to the whole region (order 8), and starts at a multiple
+// of its size. A block of order k splits into two "buddies" of order k - 1,
+// and a block's buddy is found by flipping one bit of its offset: freeing
+// merges a block with its buddy whenever both are free, all the way up.
+//
+// A free block holds the links of its order's list in its own first bytes,
+// so the lists cost no memory. Each 64-byte unit has a byte of state: for
+// the first unit of a block, its order, with the top bit set when it's free.
+// That byte is how free finds a block's size, and how a merge knows that a
+// buddy is free and whole.
+
+def unit = 64:u32
+def units = 256
+def top_order = 8
+def free_bit = 0x80:u8
+def not_a_block = 0xFF:u8
+
+type Link = (next: ?*mut Link, prev: ?*mut Link)
+
+data region = mut [0:u8; 16384]
+data state = mut [0xFF:u8; 256]
+data heads: *mut [9]?*mut Link = mut [none; 9]
+global ready = false
+
+func size_of_order(k: u32) -> u32 => unit << k
+
+func offset_of(p: *Link) -> u32 => (p as u32) - (region as u32)
+
+func block_at(offset: u32) -> *mut Link => ((region as [*]mut u8) + offset) as *mut Link
+
+// The unit an offset starts, which every offset in the region has.
+func unit_of(offset: u32) -> u32#256 {
+  let u = offset / unit
+  assert u < units
+  return u
+}
+
+// The head of the free list of order k.
+func list(k: u32) -> *mut ?*mut Link {
+  assert k <= top_order
+  return &heads[k]
+}
+
+func push(k: u32, b: *mut Link) {
+  let head = list(k)
+  b.* = Link(head.*, none)
+  if let n = head.* { n.prev = b }
+  head.* = b
+  state[unit_of(offset_of(b))] = free_bit | k as u8
+}
+
+func unlink(k: u32, b: *mut Link) {
+  if let n = b.next { n.prev = b.prev }
+  if let p = b.prev {
+    p.next = b.next
+  } else {
+    let head = list(k)
+    head.* = b.next
+  }
+  state[unit_of(offset_of(b))] = not_a_block
+}
+
+func init() {
+  return when ready
+  push(top_order, block_at(0))
+  ready = true
+}
+
+// The smallest order whose blocks hold n bytes.
+func order_for(n: u32) -> u32 {
+  let k: u32 = 0
+  while k < top_order && size_of_order(k) < n { k += 1 }
+  return k
+}
+
+// n bytes, aligned to 64 at least, or none when no block that large is free.
+func alloc(n: u32) -> ?[*]mut u8 {
+  init()
+  return none when n > region.len
+  let want = order_for(n)
+  // The smallest free block that is large enough
+  let k = want
+  loop {
+    return none when k > top_order
+    if let b = list(k).* {
+      unlink(k, b)
+      // Split it down, keeping the low half and freeing the high one each time
+      while k > want {
+        k -= 1
+        push(k, block_at(offset_of(b) + size_of_order(k)))
+      }
+      state[unit_of(offset_of(b))] = k as u8
+      return b as [*]mut u8
+    }
+    k += 1
+  }
+}
+
+// Gives back a block alloc gave, merging it with its buddy while that is free
+// and of the same order.
+func free(p: [*]mut u8) {
+  let offset = (p as u32) - (region as u32)
+  let k = state[unit_of(offset)] as u32
+  assert k <= top_order                        // a block in use, not a free one
+  while k < top_order {
+    let buddy = offset ^ size_of_order(k)
+    break when state[unit_of(buddy)] != free_bit | k as u8
+    unlink(k, block_at(buddy))
+    offset = min(offset, buddy)
+    k += 1
+  }
+  push(k, block_at(offset))
+}
+
+// How many free blocks there are of order k.
+func free_blocks(k: u32#9) -> (n: u32) {
+  n = 0
+  let at = heads[k]
+  while let b = at {
+    n += 1
+    at = b.next
+  }
+}
+
+test "sizes round up to a power of two" {
+  assert order_for(0) == 0 && order_for(64) == 0 && order_for(65) == 1
+  assert order_for(1000) == 4 && order_for(16384) == 8
+}
+
+test "a small block splits the region all the way down" {
+  let p = alloc(10)
+  assert p != none
+  assert p as u32 == region as u32
+  // One free block of each order but the top: the high halves of each split
+  for k in top_order { assert free_blocks(k) == 1 }
+  assert free_blocks(top_order) == 0
+  free(p)
+  for k in top_order { assert free_blocks(k) == 0 }
+  assert free_blocks(top_order) == 1
+}
+
+test "buddies merge only when both are free" {
+  let a = alloc(64)
+  let b = alloc(64)
+  assert a != none && b != none
+  assert (b as u32) - (a as u32) == 64        // a's buddy
+  let c = alloc(128)
+  assert c != none
+  assert (c as u32) - (a as u32) == 128
+  free(a)
+  assert free_blocks(0) == 1                  // b is in use: no merge
+  free(b)
+  assert free_blocks(0) == 0 && free_blocks(1) == 1
+  free(c)
+  assert free_blocks(top_order) == 1
+}
+
+test "blocks are where their size says, and keep what is written" {
+  let a = alloc(200)                          // 256
+  let b = alloc(1000)                         // 1024
+  let c = alloc(64)
+  assert a != none && b != none && c != none
+  assert offset_of(a as *Link) % 256 == 0
+  assert offset_of(b as *Link) % 1024 == 0
+  a[..200] = 1
+  b[..1000] = 2
+  c[..64] = 3
+  assert a[199] == 1 && b[0] == 2 && b[999] == 2 && c[63] == 3
+  free(b)
+  free(c)
+  free(a)
+  assert free_blocks(top_order) == 1
+}
+
+test "the whole region, and no more" {
+  let all = alloc(region.len)
+  assert all != none
+  assert alloc(1) == none
+  free(all)
+  assert alloc(region.len + 1) == none
+  assert alloc(0xFFFFFFFF) == none
+  // Fill it with the smallest blocks, then free them all
+  data held = mut [0:u32; 256]
+  for i in units {
+    let p = alloc(1)
+    assert p != none
+    held[i] = p as u32
+  }
+  assert alloc(1) == none
+  for i in units { free(held[units - 1 - i] as [*]mut u8) }
+  assert free_blocks(top_order) == 1
+}

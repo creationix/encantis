@@ -1,0 +1,173 @@
+// A hashed timing wheel: timers that fire after a number of ticks, with
+// scheduling, cancelling and each tick costing the same however many timers
+// are pending. A timer due at tick `due` waits in slot `due % slots`; a
+// tick walks one slot and fires the timers of that slot whose time has come,
+// leaving the ones due on a later turn of the wheel.
+//
+// The timers are intrusive: the caller owns each Timer (in its own records,
+// in data) and the wheel only links them, so scheduling allocates nothing and
+// cancelling is an unlink through the timer's own pointers.
+
+def slots = 8
+
+type Timer = (next: ?*mut Timer, prev: ?*mut Timer, due: u32, id: u32, armed: bool)
+
+data heads: *mut [slots]?*mut Timer = mut [none; slots]
+
+// The ticks since the wheel started.
+global now: u32 = 0
+
+// The number of timers waiting.
+global pending: u32 = 0
+
+// Arms t to fire `delay` ticks from now, at the next tick for a delay of 0.
+// A timer that is armed already is moved to its new time.
+func schedule(t: *mut Timer, delay: u32, id: u32) {
+  cancel(t)
+  t.due = now + max(delay, 1)
+  t.id = id
+  t.armed = true
+  let slot = t.due % slots
+  let head = heads[slot]
+  t.prev = none
+  t.next = head
+  if let h = head { h.prev = t }
+  heads[slot] = t
+  pending += 1
+}
+
+// Disarms t. Cancelling a timer that isn't armed does nothing.
+func cancel(t: *mut Timer) {
+  return when !t.armed
+  if let p = t.prev {
+    p.next = t.next
+  } else {
+    heads[t.due % slots] = t.next
+  }
+  if let n = t.next { n.prev = t.prev }
+  t.next = none
+  t.prev = none
+  t.armed = false
+  pending -= 1
+}
+
+// Advances the wheel one tick and fires what is due: each fired timer's id
+// goes into `fired`, newest scheduled first within the slot. Returns how many
+// fired. A due timer that finds `fired` full is put off to the next tick, so
+// a burst larger than the caller's room is spread out and never lost.
+func tick(fired: []mut u32) -> (count: u32) {
+  now += 1
+  count = 0
+  let at = heads[now % slots]
+  while let t = at {
+    at = t.next
+    continue when t.due != now
+    if let out = &fired[count] {
+      out.* = t.id
+      count += 1
+      cancel(t)
+    } else {
+      schedule(t, 1, t.id)
+    }
+  }
+}
+
+// Ticks until the next timer fires or `limit` ticks pass, whichever is first,
+// and returns the ticks taken: how an idle loop sleeps.
+func advance(limit: u32, fired: []mut u32) -> (taken: u32, count: u32) {
+  taken = 0
+  count = 0
+  while taken < limit && count == 0 {
+    count = tick(fired)
+    taken += 1
+  }
+}
+
+func reset() {
+  heads[..] = none
+  now = 0
+  pending = 0
+}
+
+test "timers fire on their tick and not before" {
+  reset()
+  data ts = mut [Timer(none, none, 0, 0, false); 3]
+  data out = mut [0:u32; 4]
+  schedule(&ts[0], 3, 100)
+  schedule(&ts[1], 1, 101)
+  schedule(&ts[2], 3, 102)
+  assert pending == 3
+  assert tick(out) == 1 && out[0] == 101
+  assert tick(out) == 0
+  assert tick(out) == 2
+  assert out[0] == 102 && out[1] == 100        // newest first within a slot
+  assert pending == 0
+  assert !ts[0].armed && !ts[2].armed
+}
+
+test "a delay longer than the wheel waits whole turns" {
+  reset()
+  data ts = mut [Timer(none, none, 0, 0, false); 2]
+  data out = mut [0:u32; 2]
+  schedule(&ts[0], 2, 1)                       // slot 2, this turn
+  schedule(&ts[1], 2 + slots * 2, 2)           // slot 2, two turns on
+  let (taken:, count:) = advance(100, out)
+  assert taken == 2 && count == 1 && out[0] == 1
+  let later = advance(100, out)
+  assert later.taken == slots * 2 && later.count == 1 && out[0] == 2
+  assert now == 2 + slots * 2
+}
+
+test "cancel unlinks from the head, the middle and the tail" {
+  reset()
+  data ts = mut [Timer(none, none, 0, 0, false); 4]
+  data out = mut [0:u32; 4]
+  for i, &t in ts {
+    schedule(t, 5, i)                          // all four in one slot
+  }
+  cancel(&ts[3])                               // the head: scheduled last
+  cancel(&ts[1])                               // the middle
+  cancel(&ts[0])                               // the tail
+  cancel(&ts[0])                               // again: nothing
+  assert pending == 1
+  let (taken:, count:) = advance(10, out)
+  assert taken == 5 && count == 1 && out[0] == 2
+  assert pending == 0
+}
+
+test "rescheduling moves a timer" {
+  reset()
+  data ts = mut [Timer(none, none, 0, 0, false); 1]
+  data out = mut [0:u32; 1]
+  let t = &ts[0]
+  schedule(t, 2, 7)
+  schedule(t, 4, 8)                            // pushed back, with a new id
+  assert pending == 1
+  let first = advance(10, out)
+  assert first.taken == 4 && out[0] == 8
+  schedule(t, 0, 9)                            // a delay of 0 is the next tick
+  assert tick(out) == 1 && out[0] == 9
+}
+
+test "a burst larger than the room given spills into the next ticks" {
+  reset()
+  data ts = mut [Timer(none, none, 0, 0, false); 5]
+  data out = mut [0:u32; 2]
+  for i, &t in ts {
+    schedule(t, 1, 10 + i)
+  }
+  assert tick(out) == 2
+  assert out[0] == 14 && out[1] == 13
+  assert pending == 3
+  assert tick(out) == 2
+  assert tick(out) == 1
+  assert pending == 0
+  assert tick(out) == 0
+}
+
+test "nothing pending: advance stops at its limit" {
+  reset()
+  data out = mut [0:u32; 1]
+  let idle = advance(20, out)
+  assert idle.taken == 20 && idle.count == 0
+}

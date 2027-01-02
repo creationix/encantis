@@ -1,0 +1,163 @@
+// Bitsets of w * 32 bits over a *[w]u32, with the operations that make them
+// worth having: whole-set union, intersection and difference a word at a
+// time, the next set bit found with ctz, and rank, the number of set bits
+// below a position. A sieve of Eratosthenes over 1024 numbers shows them at
+// work.
+//
+// The number of words is a comptime parameter, found from the array type,
+// so every word index is proven: `i >> 5` of a u32#(w * 32) is below w.
+
+export func insert(comptime w: u32, b: *mut [w]u32, i: u32#(w * 32)) {
+  b[i >> 5] |= 1:u32 << (i & 31)
+}
+
+export func erase(comptime w: u32, b: *mut [w]u32, i: u32#(w * 32)) {
+  b[i >> 5] &= ~(1:u32 << (i & 31))
+}
+
+export func contains(comptime w: u32, b: *[w]u32, i: u32#(w * 32)) -> bool => (b[i >> 5] >> (i & 31)) & 1 == 1
+
+// a gets every bit of b too.
+export func union_with(comptime w: u32, a: *mut [w]u32, b: *[w]u32) {
+  for i in w { a[i] |= b[i] }
+}
+
+// a keeps only the bits b has too.
+export func intersect_with(comptime w: u32, a: *mut [w]u32, b: *[w]u32) {
+  for i in w { a[i] &= b[i] }
+}
+
+// a loses every bit b has.
+export func subtract(comptime w: u32, a: *mut [w]u32, b: *[w]u32) {
+  for i in w { a[i] &= ~b[i] }
+}
+
+export func size(comptime w: u32, b: *[w]u32) -> (total: u32) {
+  total = 0
+  for x in b { total += popcnt(x) }
+}
+
+// The first set bit at or after from, or w * 32 when there is none.
+export func next_from(comptime w: u32, b: *[w]u32, from: u32) -> u32 {
+  return w * 32 when from >= w * 32
+  let word = from >> 5
+  // The bits of the first word below from don't count.
+  let bits = b[word] & (0xFFFFFFFF:u32 << (from & 31))
+  loop {
+    return word * 32 + ctz(bits) when bits != 0
+    word += 1
+    return w * 32 when word >= w
+    bits = b[word]
+  }
+}
+
+// How many bits are set below i.
+export func rank(comptime w: u32, b: *[w]u32, i: u32#(w * 32)) -> (below: u32) {
+  below = 0
+  let word = i >> 5
+  for k in word { below += popcnt(b[k]) }
+  let low = (1:u32 << (i & 31)) - 1
+  below += popcnt(b[word] & low)
+}
+
+// The sieve: composite[k] is set for every k below 1024 that is not prime.
+def limit = 1024
+data composite = mut [0:u32; limit / 32]
+
+export func sieve() {
+  composite[..] = 0
+  composite.insert(0)
+  composite.insert(1)
+  for p in limit {
+    break when p * p >= limit
+    continue when composite.contains(p)
+    let m = p * p
+    while m < limit {
+      composite.insert(m)
+      m += p
+    }
+  }
+}
+
+// The number of primes below n, for n up to 1024: a rank of the primes, which
+// are the bits of composite that are clear.
+export func primes_below(n: u32#(limit + 1)) -> u32 => n - (if n < limit { composite.rank(n) } else { composite.size() })
+
+test "bits in and out" {
+  data b = mut [0:u32; 2]
+  b.insert(0)
+  b.insert(31)
+  b.insert(32)
+  b.insert(63)
+  assert b.contains(31) && b.contains(32)
+  assert !b.contains(30)
+  assert b.size() == 4
+  b.erase(31)
+  b.erase(31)                      // erasing twice is fine
+  assert !b.contains(31)
+  assert b[0] == 1 && b[1] == 0x80000001
+}
+
+test "union, intersection and difference" {
+  data evens = mut [0x55555555:u32, 0x55555555]
+  data low = mut [0xFFFFFFFF:u32, 0]
+  data scratch = mut [0:u32; 2]
+  scratch[..] = evens
+  scratch.intersect_with(low)
+  assert scratch.size() == 16
+  assert scratch[1] == 0
+  scratch[..] = evens
+  scratch.union_with(low)
+  assert scratch.size() == 48
+  scratch[..] = low
+  scratch.subtract(evens)
+  assert scratch[0] == 0xAAAAAAAA
+  assert !scratch.contains(0) && scratch.contains(1)
+}
+
+test "walking the set bits" {
+  data b = mut [0:u32; 3]
+  b.insert(5)
+  b.insert(40)
+  b.insert(95)
+  assert b.next_from(0) == 5
+  assert b.next_from(5) == 5
+  assert b.next_from(6) == 40
+  assert b.next_from(41) == 95
+  assert b.next_from(96) == 96     // past the end: none
+  assert b.next_from(500) == 96
+  let seen: u32 = 0
+  let at = b.next_from(0)
+  while at < 96 {
+    seen += 1
+    at = b.next_from(at + 1)
+  }
+  assert seen == 3
+  data empty = [0:u32; 3]
+  assert empty.next_from(0) == 96
+}
+
+test "rank counts the bits below" {
+  data b = mut [0:u32; 2]
+  for i in 64 {
+    if i % 3 == 0 { b.insert(i) }
+  }
+  assert b.rank(0) == 0
+  assert b.rank(1) == 1
+  assert b.rank(3) == 1
+  assert b.rank(4) == 2
+  assert b.rank(33) == 11          // 0, 3, ..., 30
+  assert b.rank(63) == 21
+}
+
+test "the sieve finds the primes" {
+  sieve()
+  assert !composite.contains(2)
+  assert !composite.contains(997)
+  assert composite.contains(1)
+  assert composite.contains(1000)
+  assert primes_below(10) == 4
+  assert primes_below(100) == 25
+  assert primes_below(1024) == 172
+  assert primes_below(0) == 0
+}

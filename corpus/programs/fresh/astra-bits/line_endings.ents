@@ -1,0 +1,77 @@
+// Inventory the line endings in a byte stream without normalizing it.
+// Record each CR immediately. A following LF reclassifies that CR as
+// part of a pair, even if the two bytes arrived in different buffers.
+export type Endings = (cr: u64, lf: u64, pairs: u64, after_cr: bool)
+
+def low = 0x7f7f7f7f7f7f7f7f:u64
+def ones = 0x0101010101010101:u64
+
+// An exact high bit per matching byte. Clear the high bits before
+// adding so no carry ever enters a neighbouring byte. A nonzero low
+// seven bits set the high bit, as does a high bit in the original xor.
+inline func equal_bytes(word: u64, byte: u8) -> u64 {
+  let x = word ^ (ones * byte)
+  return ~(((x & low) + low) | x | low)
+}
+
+export func feed(s: Endings, text: []u8) -> Endings {
+  // Wasm is little endian, so shifting toward the high end advances
+  // one byte in the input. The view includes only complete words.
+  for word in text.u64 {
+    let cr = equal_bytes(word, '\r')
+    let lf = equal_bytes(word, '\n')
+    let previous = (cr << 8) | (s.after_cr as u64 << 7)
+    let pairs = popcnt(previous & lf)
+    s.cr += popcnt(cr)
+    s.cr -= pairs
+    s.lf += popcnt(lf) - pairs
+    s.pairs += pairs
+    s.after_cr = cr >> 63 != 0
+  }
+
+  let i = text.len & ~7:u32
+  while i < text.len {
+    let b = text[i]
+    if b == '\r' {
+      s.cr += 1
+    } elif b == '\n' {
+      if s.after_cr {
+        s.cr -= 1
+        s.pairs += 1
+      } else {
+        s.lf += 1
+      }
+    }
+    s.after_cr = b == '\r'
+    i += 1
+  }
+  return s
+}
+
+export func count(text: []u8) -> Endings => Endings(0, 0, 0, false).feed(text)
+
+test "a single pair across each kind of boundary" {
+  let s = count("1234567\r\n")
+  assert s.cr == 0 && s.lf == 0 && s.pairs == 1
+  s = count("\r").feed("").feed("\n1234567")
+  assert s.cr == 0 && s.lf == 0 && s.pairs == 1
+  assert !s.after_cr
+  s = count("1234567\r\n1234567")
+  assert s.cr == 0 && s.lf == 0 && s.pairs == 1
+}
+
+test "zero, neighbours of CR and LF, and bytes with the high bit set" {
+  let s = count(&[0, 12, 13, 12, 10, 11, 141, 138])
+  assert s.cr == 1 && s.lf == 1 && s.pairs == 0
+  assert count("").pairs == 0
+  assert count("\r\r\r\r\r\r\r\r").cr == 8
+}
+
+test "every split gives the same counts" {
+  data text = "a\r\n\rb\n\r\r\n\nc\r\n\r\n\n\r"
+  for i in text.len + 1 {
+    let s = count(text[..i]).feed(text[i..])
+    assert s.pairs == 4 && s.cr == 3 && s.lf == 3
+    assert s.after_cr
+  }
+}

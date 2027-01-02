@@ -1,0 +1,115 @@
+// Reconciling the books with a bank statement.
+//
+// The books record a cheque the day it's written; the bank records it the
+// day it clears, days later, and the bank has fees the books haven't heard
+// of yet. Reconciling pairs each statement line with an entry in the books
+// of the same amount, the nearest in date within a window, each used once.
+// What is left unpaired on either side explains, to the cent, why the bank's
+// balance and the books' differ: if it doesn't, something was recorded wrong.
+
+type Entry = (day: u32, cents: i64, matched: bool)
+
+type Report = (paired: u32, bank_only: i64, books_only: i64)
+
+def window = 10 // days a statement line may lag or lead the books
+
+// The unmatched entry of the books with the amount, nearest the day and
+// within the window; the earlier one on a tie.
+func best_match(books: []mut Entry, cents: i64, day: u32) -> ?*mut Entry {
+  let best: ?*mut Entry = none
+  let best_gap: u32 = window + 1
+  for &e in books {
+    continue when e.matched || e.cents != cents
+    let gap = if e.day > day { e.day - day } else { day - e.day }
+    if gap < best_gap {
+      (best, best_gap) = (e, gap)
+    }
+  }
+  return best
+}
+
+// Pairs the statement with the books, marking what is paired, and sums what
+// isn't on each side.
+export func reconcile(bank: []mut Entry, books: []mut Entry) -> (r: Report) {
+  for &e in bank { e.matched = false }
+  for &e in books { e.matched = false }
+  r = Report(0, 0, 0)
+  for &line in bank {
+    if let e = best_match(books, line.cents, line.day) {
+      e.matched = true
+      line.matched = true
+      r.paired += 1
+    } else {
+      r.bank_only += line.cents
+    }
+  }
+  for e in books {
+    if !e.matched { r.books_only += e.cents }
+  }
+}
+
+func balance(entries: []Entry) -> (sum: i64) {
+  sum = 0
+  for e in entries { sum += e.cents }
+}
+
+// Whether the two balances differ by exactly what was left unpaired.
+export func explained(opening: i64, bank: []Entry, books: []Entry, r: Report) -> bool {
+  let bank_balance = opening + balance(bank)
+  let book_balance = opening + balance(books)
+  return bank_balance - r.bank_only == book_balance - r.books_only
+}
+
+test "a month's statement" {
+  data books = mut [
+    Entry(1, 250000, false),  // a deposit
+    Entry(3, -4599, false),   // cheque 101
+    Entry(5, -12000, false),  // cheque 102
+    Entry(9, -4599, false),   // cheque 103, the same amount as 101
+    Entry(28, -30000, false), // cheque 104, not yet cleared
+    Entry(30, 15000, false),  // a deposit in transit
+  ]
+  data bank = mut [
+    Entry(2, 250000, false),
+    Entry(8, -4599, false),   // 101 clears: nearer 9 than 3, so it pairs with 103
+    Entry(12, -12000, false),
+    Entry(15, -4599, false),  // 103 clears: 101 is the one left, 12 days back
+    Entry(31, -1500, false),  // a bank fee
+  ]
+
+  test "what pairs and what's left" {
+    let r = reconcile(bank, books)
+    // 101 was 12 days before the second -45.99: too far, so it stays unpaired
+    // along with the fee, and cheque 104 and the late deposit wait in the books.
+    assert r.paired == 3
+    assert r.bank_only == -1500 + -4599
+    assert r.books_only == -4599 + -30000 + 15000
+    assert !books[1].matched && books[3].matched
+    assert explained(100000, bank, books, r)
+  }
+
+  test "reconciling again gives the same answer" {
+    let first = reconcile(bank, books)
+    let again = reconcile(bank, books)
+    assert first.paired == again.paired && first.bank_only == again.bank_only
+  }
+
+  test "a mistake in the books is not explained away" {
+    let r = reconcile(bank, books)
+    // Books that lost the first deposit no longer agree with the bank.
+    assert !explained(100000, bank, books[1..], r)
+  }
+}
+
+test "the nearest date wins, and the earlier on a tie" {
+  data books = mut [Entry(10, -500, false), Entry(14, -500, false), Entry(18, -500, false)]
+  data bank = mut [Entry(16, -500, false)]
+  let r = reconcile(bank, books)
+  assert r.paired == 1
+  assert books[1].matched && !books[0].matched && !books[2].matched
+}
+
+test "nothing to reconcile" {
+  let r = reconcile(&[], &[])
+  assert r.paired == 0 && r.bank_only == 0 && r.books_only == 0
+}

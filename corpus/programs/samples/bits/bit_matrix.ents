@@ -1,0 +1,165 @@
+// 8 by 8 matrices of bits, each held in one u64: row r is byte r, and the
+// bit in column c of it is bit c of that byte, bit 8 * r + c of the word.
+// Whole-matrix operations are then a few word operations: a transpose is
+// three rounds of swapping blocks across the diagonal, and a vertical flip a
+// byte swap. Matrices over GF(2), where adding is xor and multiplying is and,
+// are what linear codes, CRCs and xorshift generators are built from.
+
+type Bits8x8 = u64
+
+def identity = 0x8040201008040201:u64
+
+func at(m: Bits8x8, r: u32#8, c: u32#8) -> bool => (m >> (r * 8 + c)) & 1 == 1
+
+func with(m: Bits8x8, r: u32#8, c: u32#8, on: bool) -> Bits8x8 {
+  let bit = 1:u64 << (r * 8 + c)
+  return if on { m | bit } else { m & ~bit }
+}
+
+func row(m: Bits8x8, r: u32#8) -> u8 => (m >> (r * 8)) to u8
+
+// Swaps the bits of x that `mask` selects with the ones `shift` above them:
+// a delta swap, the step every permutation of bits here is made of.
+inline func delta_swap(x: u64, mask: u64, shift: u32) -> u64 {
+  let t = (x ^ (x >> shift)) & mask
+  return x ^ t ^ (t << shift)
+}
+
+// Rows become columns: first the 1 by 1 blocks either side of the diagonal
+// swap within each 2 by 2, then the 2 by 2 blocks within each 4 by 4, then
+// the 4 by 4 blocks.
+func transpose(m: Bits8x8) -> Bits8x8 {
+  m = delta_swap(m, 0x00aa00aa00aa00aa, 7)
+  m = delta_swap(m, 0x0000cccc0000cccc, 14)
+  m = delta_swap(m, 0x00000000f0f0f0f0, 28)
+  return m
+}
+
+// The same, one bit at a time, to check the fast one against.
+func transpose_slow(m: Bits8x8) -> (t: Bits8x8) {
+  t = 0
+  for r in 8 {
+    for c in 8 {
+      t = t.with(c, r, m.at(r, c))
+    }
+  }
+}
+
+// The rows in the opposite order.
+func flip_vertical(m: Bits8x8) -> Bits8x8 {
+  m = delta_swap(m, 0x00ff00ff00ff00ff, 8)
+  m = delta_swap(m, 0x0000ffff0000ffff, 16)
+  return m >>> 32
+}
+
+// Each row's columns in the opposite order.
+func flip_horizontal(m: Bits8x8) -> Bits8x8 {
+  m = delta_swap(m, 0x5555555555555555, 1)
+  m = delta_swap(m, 0x3333333333333333, 2)
+  return delta_swap(m, 0x0f0f0f0f0f0f0f0f, 4)
+}
+
+// A quarter turn clockwise, with row 0 drawn at the top and column 0 at the
+// left: the transpose, then each row reversed.
+func rotate_clockwise(m: Bits8x8) -> Bits8x8 => flip_horizontal(transpose(m))
+
+// The product over GF(2). Row i of a * b is the xor of the rows of b picked
+// by the bits of row i of a.
+func multiply(a: Bits8x8, b: Bits8x8) -> (p: Bits8x8) {
+  p = 0
+  for i in 8 {
+    let picks = a.row(i)
+    let sum: u8 = 0
+    for k in 8 {
+      if (picks >> k) & 1 == 1 {
+        sum ^= b.row(k)
+      }
+    }
+    p |= (sum as u64) << (i * 8)
+  }
+}
+
+// The product by the other definition, each entry the parity of a row of a
+// and a column of b, to check multiply against.
+func multiply_by_entries(a: Bits8x8, b: Bits8x8) -> (p: Bits8x8) {
+  p = 0
+  let bt = transpose(b)
+  for i in 8 {
+    for j in 8 {
+      p = p.with(i, j, popcnt(a.row(i) & bt.row(j)) & 1 == 1)
+    }
+  }
+}
+
+// The matrix times a column vector of 8 bits.
+func apply(m: Bits8x8, v: u8) -> (out: u8) {
+  out = 0
+  for i in 8 {
+    out |= (popcnt(m.row(i) & v) & 1) << i
+  }
+}
+
+test "bit matrices" {
+  data samples = [0:u64, identity, 0xffffffffffffffff, 0x0123456789abcdef, 0x8000000000000001, 0xdeadbeefcafef00d, 0x00000000000000ff]
+
+  test "the fast transpose agrees with the slow one" {
+    for m in samples {
+      assert transpose(m) == transpose_slow(m)
+      assert transpose(transpose(m)) == m
+    }
+    assert transpose(0xff) == 0x0101010101010101      // the top row to the left column
+    assert transpose(identity) == identity
+  }
+
+  test "flips and turns" {
+    assert flip_vertical(0xff) == 0xff00000000000000
+    assert flip_horizontal(0x01) == 0x80
+    assert flip_horizontal(identity) == 0x0102040810204080
+    for m in samples {
+      assert flip_vertical(flip_vertical(m)) == m
+      assert flip_horizontal(flip_horizontal(m)) == m
+      let turned = m.rotate_clockwise().rotate_clockwise().rotate_clockwise().rotate_clockwise()
+      assert turned == m
+      // A half turn is both flips.
+      assert m.rotate_clockwise().rotate_clockwise() == flip_vertical(flip_horizontal(m))
+    }
+    // The top-left corner goes to the top-right.
+    assert rotate_clockwise(1) == 0x80
+  }
+
+  test "entries" {
+    let m = with(0, 2, 5, true)
+    assert m.at(2, 5) && !m.at(5, 2)
+    assert transpose(m).at(5, 2)
+    assert with(m, 2, 5, false) == 0
+  }
+
+  test "products" {
+    for a in samples {
+      assert multiply(a, identity) == a
+      assert multiply(identity, a) == a
+      assert multiply(a, 0) == 0
+      for b in samples {
+        assert multiply(a, b) == multiply_by_entries(a, b)
+        // The transpose of a product is the product of the transposes,
+        // the other way round.
+        assert transpose(multiply(a, b)) == multiply(transpose(b), transpose(a))
+      }
+    }
+  }
+
+  test "a matrix acts on a vector" {
+    assert apply(identity, 0xa5) == 0xa5
+    assert apply(0, 0xff) == 0
+    // The matrix whose row i picks bit i - 1 shifts a vector up by one.
+    assert apply(0x4020100804020100, 0b1011) == 0b10110
+    assert apply(0x4020100804020100, 0x80) == 0
+    // Applying a product is applying each in turn.
+    let a = 0x0123456789abcdef:u64
+    let b = 0xdeadbeefcafef00d:u64
+    for v in 256 {
+      let x = v as u8
+      assert apply(multiply(a, b), x) == apply(a, apply(b, x))
+    }
+  }
+}

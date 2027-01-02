@@ -1,0 +1,256 @@
+// URIs taken apart as RFC 3986 does it:
+//
+//   https://ada@example.com:8080/docs/../guide?lang=en#intro
+//   \___/   \_/ \_________/ \__/\____________/ \_____/ \___/
+//   scheme user    host     port     path       query  fragment
+//
+// Each part is a slice of the text. A part that may be missing is a ?[]u8:
+// none where the URI doesn't have it, which is not the same as empty.
+// "http://x/?" has an empty query and "http://x/" none, and a server may
+// well answer them differently. remove_dot_segments resolves the "." and
+// ".." of a path, as a server must before it maps the path to a file.
+
+type Uri = (
+  scheme: ?[]u8,
+  userinfo: ?[]u8,
+  host: ?[]u8,      // none where there is no authority (mailto:x, /a/b)
+  port: ?[]u8,      // the digits, as written
+  path: []u8,       // always there, maybe empty
+  query: ?[]u8,
+  fragment: ?[]u8
+)
+
+func is_alpha(c: u8) -> bool => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+
+func is_scheme_char(c: u8) -> bool => is_alpha(c) || c >= '0' && c <= '9' || c == '+' || c == '-' || c == '.'
+
+// The index of the first byte of s that is one of stops, or s.len
+func find_any(s: []u8, stops: []u8) -> u32 {
+  for i, c in s {
+    for stop in stops {
+      return i when c == stop
+    }
+  }
+  return s.len
+}
+
+// The authority, between "//" and the path: [userinfo@]host[:port]. The
+// host may be an IPv6 literal in brackets, whose colons are not a port's.
+func authority(a: []u8) -> (userinfo: ?[]u8, host: []u8, port: ?[]u8, ok: bool) {
+  userinfo = none
+  port = none
+  ok = true
+  for i, c in a {
+    if c == '@' {
+      userinfo = a[..i]
+      a = a[i + 1..] ?? ""
+      break
+    }
+  }
+  let host_end = a.len
+  if (a[0] ?? 0) == '[' {
+    host_end = find_any(a, "]") + 1
+    return ("", "", none, false) when host_end > a.len
+  } else {
+    host_end = find_any(a, ":")
+  }
+  host = a[..host_end] ?? a
+  let rest = a[host_end..] ?? ""
+  if rest.len > 0 {
+    return ("", "", none, false) when rest[0] != ':'
+    let digits = rest[1..] ?? ""
+    let value: u32 = 0
+    for c in digits {
+      return ("", "", none, false) when c < '0' || c > '9'
+      value = value * 10 + (c - '0')
+      return ("", "", none, false) when value > 65535
+    }
+    port = digits
+  }
+}
+
+// Takes a URI apart: ok is false for a scheme with a byte no scheme has, an
+// unclosed IPv6 literal, or a port that is no number up to 65535. It checks
+// no more than that: the parts are as written, %-escapes and all.
+export func parse(s: []u8) -> (uri: Uri, ok: bool) {
+  uri = Uri(none, none, none, none, "", none, none)
+  ok = false
+
+  // The fragment is everything after the first '#', and the query what is
+  // between the first '?' and it
+  let hash = find_any(s, "#")
+  if let fragment = s[hash + 1..] { uri.fragment = fragment }
+  s = s[..hash] ?? s
+  let question = find_any(s, "?")
+  if let query = s[question + 1..] { uri.query = query }
+  s = s[..question] ?? s
+
+  // A scheme ends at the first ':', if that comes before any '/'
+  let colon = find_any(s, ":/")
+  if (s[colon] ?? 0) == ':' && colon > 0 {
+    let scheme = s[..colon] ?? ""
+    return when !is_alpha(scheme[0] ?? 0)
+    for c in scheme {
+      return when !is_scheme_char(c)
+    }
+    uri.scheme = scheme
+    s = s[colon + 1..] ?? ""
+  }
+
+  if (s[0] ?? 0) == '/' && (s[1] ?? 0) == '/' {
+    let rest = s[2..] ?? ""
+    let end = find_any(rest, "/")
+    let (userinfo, host, port, good) = authority(rest[..end] ?? rest)
+    return when !good
+    uri.userinfo = userinfo
+    uri.host = host
+    uri.port = port
+    s = rest[end..] ?? ""
+  }
+  uri.path = s
+  ok = true
+}
+
+// A path being built; len counts what didn't fit too
+type Out = (buf: []mut u8, len: u32)
+
+func append(o: *mut Out, s: []u8) {
+  for c in s {
+    if let p = &o.buf[o.len] { p.* = c }
+    o.len += 1
+  }
+}
+
+// Takes the last segment, and the '/' before it, off what is built
+func pop_segment(o: *mut Out) {
+  let built = o.buf[..o.len] ?? o.buf
+  let cut: u32 = 0
+  for i, c in built {
+    if c == '/' { cut = i }
+  }
+  o.len = cut
+}
+
+func starts_with(s: []u8, prefix: []u8) -> bool {
+  if let head = s[..prefix.len] {
+    for i, c in prefix {
+      return false when c != (head[i] ?? 0)
+    }
+    return true
+  }
+  return false
+}
+
+func same(a: []u8, b: []u8) -> bool => a.len == b.len && starts_with(a, b)
+
+// The path without its "." and ".." segments, as RFC 3986 5.2.4 removes
+// them, into o. A ".." above the root stays at the root: "/../etc" is
+// "/etc", never a way out of it.
+export func remove_dot_segments(path: []u8, o: *mut Out) {
+  let input = path
+  while input.len > 0 {
+    if starts_with(input, "../") {
+      input = input[3..] ?? ""
+    } elif starts_with(input, "./") || starts_with(input, "/./") {
+      input = input[2..] ?? ""  // "/./x" goes on as "/x"
+    } elif same(input, "/.") {
+      input = "/"
+    } elif starts_with(input, "/../") {
+      input = input[3..] ?? ""
+      o.pop_segment()
+    } elif same(input, "/..") {
+      input = "/"
+      o.pop_segment()
+    } elif same(input, ".") || same(input, "..") {
+      input = ""
+    } else {
+      // The first segment, with the '/' before it, if any, moves to o
+      let end = find_any(input[1..] ?? "", "/") + 1
+      o.append(input[..end] ?? input)
+      input = input[end..] ?? ""
+    }
+  }
+}
+
+test "uri" {
+  data space = mut [0:u8; 64]
+  data out: *mut Out = mut (space, 0)
+
+  func is(part: ?[]u8, text: []u8) -> bool => if let p = part { same(p, text) } else { false }
+
+  func uri(s: []u8) -> Uri {
+    let (uri: u, ok:) = parse(s)
+    assert ok
+    return u
+  }
+
+  test "every part" {
+    let u = uri("https://ada@example.com:8080/docs/guide?lang=en&x=1#intro")
+    assert is(u.scheme, "https")
+    assert is(u.userinfo, "ada")
+    assert is(u.host, "example.com")
+    assert is(u.port, "8080")
+    assert same(u.path, "/docs/guide")
+    assert is(u.query, "lang=en&x=1")
+    assert is(u.fragment, "intro")
+  }
+
+  test "parts that are missing are none, and empty ones are not" {
+    let u = uri("http://example.com")
+    assert u.userinfo == none && u.port == none && u.query == none && u.fragment == none
+    assert u.path.len == 0
+    let e = uri("http://example.com/?#")
+    assert is(e.query, "") && is(e.fragment, "")
+    let mail = uri("mailto:ada@example.com")
+    assert is(mail.scheme, "mailto") && mail.host == none
+    assert same(mail.path, "ada@example.com")
+    let file = uri("file:///etc/hosts")
+    assert is(file.host, "") && same(file.path, "/etc/hosts")
+  }
+
+  test "references with no scheme" {
+    let rel = uri("../a/b?q")
+    assert rel.scheme == none && same(rel.path, "../a/b") && is(rel.query, "q")
+    let net = uri("//cdn.example.com/lib.js")
+    assert rel.host == none && is(net.host, "cdn.example.com")
+    let colon = uri("a/b:c")  // a ':' after a '/' is no scheme's
+    assert colon.scheme == none && same(colon.path, "a/b:c")
+    let frag = uri("#top")
+    assert same(frag.path, "") && is(frag.fragment, "top")
+  }
+
+  test "IPv6 hosts and ports" {
+    let v6 = uri("http://[2001:db8::1]:443/")
+    assert is(v6.host, "[2001:db8::1]") && is(v6.port, "443")
+    let bare = uri("http://[::1]/x")
+    assert is(bare.host, "[::1]") && bare.port == none
+    let empty_port = uri("http://h:/")
+    assert is(empty_port.port, "")
+  }
+
+  test "what is no URI" {
+    for s in &["1http://x", "ht tp://x", "http://[::1/x", "http://h:65536/", "http://h:8a/", "http://h:1:2/", "http://[::1]x/"] {
+      assert !parse(s).ok
+    }
+  }
+
+  func resolved(path: []u8) -> []u8 {
+    out.len = 0
+    remove_dot_segments(path, out)
+    return space[..out.len] ?? []
+  }
+
+  test "dot segments" {
+    assert same(resolved("/a/b/c/./../../g"), "/a/g")
+    assert same(resolved("mid/content=5/../6"), "mid/6")
+    assert same(resolved("/docs/../guide"), "/guide")
+    assert same(resolved("/a/./b/."), "/a/b/")
+    assert same(resolved("/a/b/.."), "/a/")
+    assert same(resolved("/../../etc/passwd"), "/etc/passwd")
+    assert same(resolved("../x"), "x")
+    assert same(resolved("."), "")
+    assert same(resolved(""), "")
+    assert same(resolved("/a//b"), "/a//b")
+    assert same(resolved("/a/..b/.c"), "/a/..b/.c")
+  }
+}

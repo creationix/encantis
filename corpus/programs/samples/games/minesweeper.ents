@@ -1,0 +1,250 @@
+// Minesweeper: the field, the numbers, and opening cells.
+//
+// Opening a cell with no mines around it opens its neighbours too, and so on
+// outwards. That flood is done with a stack of cells to visit, not by
+// recursion: a large empty field would otherwise recurse once per cell.
+// Each cell is marked open as it is pushed, so it is pushed at most once and
+// the stack never needs more room than the field has cells.
+//
+// A cell's neighbour may be off the board. `cell` gives a ?*mut Cell for a
+// position, none off the board, so each neighbour is looked at with if let.
+
+def w = 9
+def h = 9
+def cells = w * h
+
+type Cell = (mine: bool, open: bool, flagged: bool, around: u8)
+
+type Field = (grid: [h][w]Cell, mines: u32, opened: u32, exploded: bool)
+
+enum Reveal {
+  Boom
+  Opened(count: u32)
+  Nothing           // already open, flagged, or off the board
+}
+
+type Offset = (dx: i32, dy: i32)
+
+data neighbours = [
+  Offset(-1, -1), Offset(0, -1), Offset(1, -1),
+  Offset(-1, 0), Offset(1, 0),
+  Offset(-1, 1), Offset(0, 1), Offset(1, 1),
+]
+
+func cell(f: *mut Field, x: i32, y: i32) -> ?*mut Cell {
+  return none when x < 0 || y < 0
+  let (ux, uy) = (x as u32, y as u32)
+  return none when ux >= w || uy >= h
+  return &f.grid[uy][ux]
+}
+
+// Counts the mines around each cell. Done once, after the mines are laid.
+func number(f: *mut Field) {
+  for y in h {
+    for x in w {
+      let n: u8 = 0
+      for d in neighbours {
+        if let c = f.cell(x as i32 + d.dx, y as i32 + d.dy) {
+          if c.mine { n += 1 }
+        }
+      }
+      f.grid[y][x].around = n
+    }
+  }
+}
+
+func clear(f: *mut Field) {
+  f.* = Field([[Cell(false, false, false, 0); w]; h], 0, 0, false)
+}
+
+// Lays out a field from text, '*' for a mine and anything else for none.
+func load(f: *mut Field, rows: *[h]*[w]u8) {
+  f.clear()
+  for y, row in rows {
+    for x, c in row {
+      if c == '*' {
+        f.grid[y][x].mine = true
+        f.mines += 1
+      }
+    }
+  }
+  f.number()
+}
+
+// Lays `count` mines at random, never on (sx, sy) or around it, so the first
+// click always opens an area. xorshift32 from `seed`, which must not be 0.
+func lay(f: *mut Field, count: u32, seed: u32, sx: u32#w, sy: u32#h) {
+  f.clear()
+  assert count <= cells - 9 && seed != 0
+  let s = seed
+  while f.mines < count {
+    s ^= s << 13
+    s ^= s >> 17
+    s ^= s << 5
+    let k = s % cells
+    let (x, y) = (k % w, k / w)
+    let near_start = x + 1 >= sx && x <= sx + 1 && y + 1 >= sy && y <= sy + 1
+    let c = &f.grid[y][x]
+    if !near_start && !c.mine {
+      c.mine = true
+      f.mines += 1
+    }
+  }
+  f.number()
+}
+
+data stack = mut [0:u8; cells]
+
+// Opens the cell at (x, y). On a mine the game is lost; on a cell with no
+// mines around it, the flood opens every cell it reaches.
+func reveal(f: *mut Field, x: i32, y: i32) -> Reveal {
+  let start = f.cell(x, y)
+  return Nothing when start == none
+  return Nothing when start.open || start.flagged
+  if start.mine {
+    start.open = true
+    f.exploded = true
+    return Boom
+  }
+  let opened: u32 = 0
+  let top: u32 = 0
+  func push(cx: i32, cy: i32) {
+    if let c = f.cell(cx, cy) {
+      if !c.open && !c.flagged && !c.mine {
+        c.open = true
+        opened += 1
+        if let slot = &stack[top] {
+          slot.* = (cy * w + cx) as u8
+          top += 1
+        }
+      }
+    }
+  }
+  push(x, y)
+  while top > 0 {
+    top -= 1
+    let k = (stack[top] ?? 0) as u32
+    let (cx, cy) = ((k % w) as i32, (k / w) as i32)
+    if let c = f.cell(cx, cy) {
+      if c.around == 0 {
+        for d in neighbours { push(cx + d.dx, cy + d.dy) }
+      }
+    }
+  }
+  f.opened += opened
+  return Opened(opened)
+}
+
+// Puts a flag on a closed cell, or takes it off. Flags only remind the
+// player: a flagged cell can't be opened until the flag is taken off.
+func toggle_flag(f: *mut Field, x: i32, y: i32) {
+  if let c = f.cell(x, y) {
+    if !c.open { c.flagged = !c.flagged }
+  }
+}
+
+func won(f: *Field) -> bool => !f.exploded && f.opened == cells - f.mines
+
+func opened_count(r: Reveal) -> u32 => if let Opened(n) = r { n } else { 0 }
+func is_boom(r: Reveal) -> bool => if let Boom = r { true } else { false }
+func is_nothing(r: Reveal) -> bool => if let Nothing = r { true } else { false }
+
+test "minesweeper" {
+  data field: *mut Field = mut ([[(false, false, false, 0); w]; h], 0, 0, false)
+
+  data corner_mine: *[h]*[w]u8 = [
+    "*........",
+    ".........",
+    ".........",
+    ".........",
+    ".........",
+    ".........",
+    ".........",
+    ".........",
+    "........*",
+  ]
+
+  test "the numbers count the mines around" {
+    field.load(corner_mine)
+    assert field.mines == 2
+    assert field.grid[0][1].around == 1 && field.grid[1][1].around == 1
+    assert field.grid[2][2].around == 0
+    assert field.grid[7][7].around == 1 && field.grid[8][7].around == 1
+  }
+
+  test "off the board is none" {
+    field.load(corner_mine)
+    assert field.cell(-1, 0) == none && field.cell(0, 9) == none && field.cell(9, 0) == none
+    assert field.cell(8, 8) != none
+    assert field.reveal(-3, 4).is_nothing()
+  }
+
+  test "opening an empty cell floods to the numbers" {
+    field.load(corner_mine)
+    let r = field.reveal(4, 4)
+    assert r.opened_count() == cells - 2       // all but the two mines
+    assert field.won()
+    // Opening it again does nothing.
+    assert field.reveal(4, 4).is_nothing()
+  }
+
+  test "a numbered cell opens alone" {
+    field.load(corner_mine)
+    assert field.reveal(1, 1).opened_count() == 1
+    assert !field.grid[2][2].open
+  }
+
+  test "a wall of mines stops the flood" {
+    data wall: *[h]*[w]u8 = [
+      "....*....",
+      "....*....",
+      "....*....",
+      "....*....",
+      "....*....",
+      "....*....",
+      "....*....",
+      "....*....",
+      "....*....",
+    ]
+    field.load(wall)
+    // The left four columns: three of them empty and one of numbers.
+    assert field.reveal(0, 0).opened_count() == 36
+    assert !field.won()
+    assert field.reveal(8, 8).opened_count() == 36
+    assert field.won()
+  }
+
+  test "a flag stops a cell from opening, and the flood around it" {
+    field.load(corner_mine)
+    field.toggle_flag(4, 4)
+    assert field.reveal(4, 4).is_nothing()
+    field.toggle_flag(4, 4)
+    field.toggle_flag(2, 2)
+    let n = field.reveal(4, 4).opened_count()
+    assert n == cells - 3
+    assert !field.grid[2][2].open
+  }
+
+  test "a mine is the end" {
+    field.load(corner_mine)
+    assert field.reveal(0, 0).is_boom()
+    assert field.exploded && !field.won()
+  }
+
+  test "random mines never land by the first click" {
+    for seed in 50 {
+      field.lay(10, seed + 1, 4, 4)
+      assert field.mines == 10
+      for y in 3 {
+        for x in 3 {
+          assert !field.grid[3 + y][3 + x].mine
+        }
+      }
+      // So the first click opens at least the nine cells around it.
+      assert field.reveal(4, 4).opened_count() >= 9
+    }
+    field.lay(10, 7, 0, 0)                     // the start in a corner
+    assert !field.grid[0][0].mine && !field.grid[1][1].mine
+    assert field.reveal(0, 0).opened_count() >= 4
+  }
+}

@@ -1,0 +1,204 @@
+// Parsing decimal numbers into f64: "3.14", "-0.5", "6.022e23", ".5", "1.",
+// "inf" and "nan", as strtod and JSON readers meet them.
+//
+// The digits are gathered into a u64 (the first 19 significant ones, enough
+// for any f64) and a power of ten. Where both are small, the result is exact
+// and correctly rounded: a mantissa below 2^53 is an exact f64, so are the
+// powers of ten up to 10^22, and one IEEE multiply or divide rounds once
+// (Clinger's fast path, which covers nearly every number people write).
+// Beyond it, the power of ten is itself rounded, so the result may be one
+// ulp off the nearest; a full algorithm (Eisel-Lemire, or big integers)
+// would close that last gap.
+
+data powers = [1.0:f64, 1.0e1, 1.0e2, 1.0e3, 1.0e4, 1.0e5, 1.0e6, 1.0e7, 1.0e8, 1.0e9, 1.0e10, 1.0e11,
+  1.0e12, 1.0e13, 1.0e14, 1.0e15, 1.0e16, 1.0e17, 1.0e18, 1.0e19, 1.0e20, 1.0e21, 1.0e22]
+
+// There are no literals for these: they're written as their bits
+def infinity_bits = 0x7FF0000000000000:u64
+def nan_bits = 0x7FF8000000000000:u64
+func infinity() -> f64 => infinity_bits asbits f64
+func not_a_number() -> f64 => nan_bits asbits f64
+
+func is_digit(c: u8) -> bool => c >= '0' && c <= '9'
+
+// Whether s begins with word, in either case (word is lower case).
+func starts_folded(s: []u8, word: []u8) -> bool {
+  for i, c in word {
+    return false when ((s[i] ?? 0) | 0x20) != c
+  }
+  return true
+}
+
+// 10^(22k) for k up to 14: each literal is the f64 nearest its value
+data big_powers = [1.0:f64, 1.0e22, 1.0e44, 1.0e66, 1.0e88, 1.0e110, 1.0e132, 1.0e154, 1.0e176,
+  1.0e198, 1.0e220, 1.0e242, 1.0e264, 1.0e286, 1.0e308]
+
+// 10^n, within an ulp: a rounded big power times an exact small one.
+func power(n: u32#309) -> f64 => big_powers[n / 22] * powers[n % 22]
+
+// m times 10^e, as nearly as f64 holds it.
+func scale(m: u64, e: i32) -> f64 {
+  let x = m to f64
+  return x when m == 0
+  // exact operands, so one rounding: correctly rounded
+  if m < 0x20000000000000 {
+    let up = e as u32
+    if e >= 0 && up < powers.len { return x * powers[up] }
+    let down = (0 - e) as u32
+    if e < 0 && down < powers.len { return x / powers[down] }
+  }
+  if e >= 0 {
+    // m is at least 1, so 10^309 and up is past the largest f64
+    return infinity() when e > 308
+    return x * power(min(e as u32, 308))
+  }
+  let n = (0 - e) as u32
+  return x / power(min(n, 308)) when n <= 308
+  // below 10^-308 the result is subnormal or zero: divide in two steps, so
+  // the divisor itself doesn't overflow (m is below 10^19, so past 10^-650
+  // nothing is left)
+  return 0.0 when n > 650
+  return x / 1.0e308 / power(min(n - 308, 308))
+}
+
+// The number s begins with, and what follows it. ok is false when s begins
+// with no number, and rest is then all of s.
+export func parse_f64(s: []u8) -> (value: f64, rest: []u8, ok: bool) {
+  let t = s
+  let sign = t[0] ?? 0
+  let neg = sign == '-'
+  if neg || sign == '+' { t = t[1..] ?? "" }
+  let signed = if neg { -1.0 } else { 1.0 }
+
+  if starts_folded(t, "infinity") { return (signed * infinity(), t[8..] ?? "", true) }
+  if starts_folded(t, "inf") { return (signed * infinity(), t[3..] ?? "", true) }
+  if starts_folded(t, "nan") { return (not_a_number(), t[3..] ?? "", true) }
+
+  let m: u64 = 0
+  let kept: u32 = 0        // significant digits in m
+  let e: i32 = 0           // the power of ten m is to be scaled by
+  let any = false          // whether there was a digit at all
+  let seen_point = false
+  let i: u32 = 0
+  while let c = t[i] {
+    if c == '.' && !seen_point {
+      seen_point = true
+    } elif is_digit(c) {
+      any = true
+      if kept < 19 {
+        m = m * 10 + (c - '0')
+        if m != 0 { kept += 1 }      // leading zeros aren't significant
+        if seen_point { e -= 1 }
+      } elif !seen_point {
+        e += 1                        // a digit dropped before the point
+      }
+    } else {
+      break
+    }
+    i += 1
+  }
+  return (0.0, s, false) when !any
+
+  // an exponent counts only with a digit after it: "2e" is 2 and then "e"
+  let mark = (t[i] ?? 0) | 0x20
+  if mark == 'e' {
+    let j = i + 1
+    let esign = t[j] ?? 0
+    let eneg = esign == '-'
+    if eneg || esign == '+' { j += 1 }
+    if is_digit(t[j] ?? 0) {
+      let x: i32 = 0
+      while let c = t[j] {
+        break when !is_digit(c)
+        if x < 100000 { x = x * 10 + (c - '0') }    // large enough to mean 0 or infinity
+        j += 1
+      }
+      e += if eneg { -x } else { x }
+      i = j
+    }
+  }
+  return (signed * scale(m, e), t[i..] ?? "", true)
+}
+
+test "parsing floats" {
+  func value(s: []u8) -> f64 => parse_f64(s).value
+  func is_nan(x: f64) -> bool => x != x
+
+  test "plain decimals" {
+    assert value("0") == 0.0
+    assert value("1") == 1.0
+    assert value("3.14") == 3.14
+    assert value("-0.5") == -0.5
+    assert value("+2.25") == 2.25
+    assert value(".5") == 0.5
+    assert value("5.") == 5.0
+    assert value("0.1") == 0.1
+    assert value("123456.789") == 123456.789
+  }
+
+  test "negative zero keeps its sign" {
+    let z = value("-0.0")
+    assert z == 0.0 && copysign(1.0, z) == -1.0
+  }
+
+  test "exponents" {
+    assert value("6.022e23") == 6.022e23
+    assert value("1E3") == 1000.0
+    assert value("2.5e-3") == 0.0025
+    assert value("1e+2") == 100.0
+    assert value("1.0e22") == 1.0e22
+    assert value("1e308") == 1.0e308
+    assert value("1e400") == infinity()
+    assert value("1e-400") == 0.0
+    assert value("1e-99999999999") == 0.0
+  }
+
+  test "long mantissas" {
+    assert value("3.141592653589793") == 3.141592653589793
+    assert value("12345678901234567890123") == 1.2345678901234568e22
+    assert value("00000000000000000000000000001.5") == 1.5
+  }
+
+  // Whether a and b are at most one representable f64 apart
+  func within_ulp(a: f64, b: f64) -> bool {
+    let d = (a asbits i64) - (b asbits i64)
+    return d >= -1 && d <= 1
+  }
+
+  test "beyond the fast path, within an ulp" {
+    assert within_ulp(value("0.000000000000000000000000000001"), 1.0e-30)
+    assert within_ulp(value("1.7976931348623157e308"), 1.7976931348623157e308)
+    assert within_ulp(value("2.2250738585072014e-308"), 2.2250738585072014e-308)
+    assert within_ulp(value("6.02214076e-123"), 6.02214076e-123)
+    assert within_ulp(value("98765432109876543210e100"), 9.876543210987654e119)
+    assert value("4.9e-324") > 0.0                        // the smallest subnormal
+    assert value("4.9e-324") asbits u64 == 1
+  }
+
+  test "words" {
+    assert value("inf") == infinity()
+    assert value("-Infinity") == -infinity()
+    assert is_nan(value("NaN"))
+    assert parse_f64("info").rest.len == 1
+  }
+
+  test "what follows is left" {
+    let (value: v, rest:, ok:) = parse_f64("1.5em")
+    assert ok && v == 1.5 && rest.len == 2
+    let (rest: r2) = parse_f64("2e")
+    assert r2.len == 1
+    let (rest: r3) = parse_f64("7e+")
+    assert r3.len == 2
+    let (rest: r4) = parse_f64("1.2.3")
+    assert r4.len == 2
+  }
+
+  test "no number" {
+    assert !parse_f64("").ok
+    assert !parse_f64("-").ok
+    assert !parse_f64(".").ok
+    assert !parse_f64("e5").ok
+    let (rest:, ok:) = parse_f64("abc")
+    assert !ok && rest.len == 3
+  }
+}

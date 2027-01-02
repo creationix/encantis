@@ -1,0 +1,143 @@
+// The level-1 BLAS, the vector operations every larger linear algebra routine
+// is built from, for f32 and f64 alike. Each is generic over T: float, so
+// each element type gets its own copy, with its own instructions and no
+// conversion between them.
+//
+// The vectors are slices. A routine over two vectors checks once that their
+// lengths agree; after that the second is read through its many-pointer,
+// with the index proven by the count of the first.
+
+// The sum of x[i] y[i].
+func dot(comptime T: float, x: []T, y: []T) -> (sum: T) {
+  assert x.len == y.len
+  let yp = y.ptr
+  sum = 0.0
+  for i, xi in x { sum += xi * yp[i] }
+}
+
+// y += a x: the "axpy" at the heart of elimination and of iterative solvers.
+func axpy(comptime T: float, a: T, x: []T, y: []mut T) {
+  assert x.len == y.len
+  let xp = x.ptr
+  for i in y.len { y[i] += a * xp[i] }
+}
+
+// x *= a.
+func scal(comptime T: float, a: T, x: []mut T) {
+  for i in x.len { x[i] *= a }
+}
+
+// The sum of the absolute values: the 1-norm.
+func asum(comptime T: float, x: []T) -> (sum: T) {
+  sum = 0.0
+  for xi in x { sum += abs(xi) }
+}
+
+// The Euclidean length of x, computed without overflow or underflow. Squaring
+// an f32 of 1e20 overflows, though its length is fine, so the sum is kept
+// relative to the largest magnitude seen so far, as the reference BLAS does:
+// length = scale * sqrt(ssq).
+func nrm2(comptime T: float, x: []T) -> T {
+  let scale: T = 0.0
+  let ssq: T = 1.0
+  for xi in x {
+    continue when xi == 0.0
+    let a = abs(xi)
+    if scale < a {
+      let r = scale / a
+      ssq = 1.0 + ssq * r * r
+      scale = a
+    } else {
+      let r = a / scale
+      ssq += r * r
+    }
+  }
+  return scale * ssq.sqrt()
+}
+
+// The index of the element of largest magnitude, the first of them on a tie:
+// the pivot search of Gaussian elimination. found is false only for an empty
+// vector, which has no element to point at.
+func iamax(comptime T: float, x: []T) -> (found: bool, at: u32) {
+  found = false
+  at = 0
+  let best: T = 0.0
+  for i, xi in x {
+    if !found || abs(xi) > best {
+      (found, at, best) = (true, i, abs(xi))
+    }
+  }
+}
+
+// Applies the plane rotation [c s; -s c] to each pair (x[i], y[i]): the step
+// Givens QR and Jacobi eigenvalue methods repeat.
+func rot(comptime T: float, x: []mut T, y: []mut T, c: T, s: T) {
+  assert x.len == y.len
+  let yp = y.ptr
+  for i in x.len {
+    let (a, b) = (x[i], yp[i])
+    x[i] = c * a + s * b
+    yp[i] = c * b - s * a
+  }
+}
+
+test "dot and asum in both widths" {
+  assert dot(&[1.0:f32, 2.0, 3.0], &[4.0, -5.0, 6.0]) == 12.0
+  assert dot(&[1.0:f64, 2.0, 3.0], &[4.0, -5.0, 6.0]) == 12.0
+  assert dot(f64, &[], &[]) == 0.0
+  assert asum(&[-1.5:f32, 2.5, -3.0]) == 7.0
+  assert asum(f64, &[]) == 0.0
+}
+
+test "axpy and scal write in place" {
+  data y = mut [1.0:f64, 1.0, 1.0]
+  axpy(2.0, &[1.0, 2.0, 3.0], y)
+  assert y[0] == 3.0 && y[1] == 5.0 && y[2] == 7.0
+  scal(0.5, y)
+  assert y[0] == 1.5 && y[2] == 3.5
+  data z = mut [2.0:f32, -4.0]
+  scal(-1.0, z)
+  assert z[0] == -2.0 && z[1] == 4.0
+}
+
+test "nrm2 is the length" {
+  assert nrm2(&[3.0:f64, 4.0]) == 5.0
+  assert nrm2(&[0.0:f32, 0.0]) == 0.0
+  assert nrm2(f64, &[]) == 0.0
+  assert nrm2(&[-2.0:f64]) == 2.0
+  assert abs(nrm2(&[1.0:f64, 2.0, 2.0, 4.0]) - 5.0) < 1.0e-15
+}
+
+test "nrm2 survives what squaring would not" {
+  // Each square is 1e40, past the f32 limit of about 3.4e38.
+  let big = nrm2(&[3.0e20:f32, 4.0e20])
+  assert abs(big - 5.0e20) < 1.0e14
+  // Each square is 1e-50, below the smallest f32.
+  let small = nrm2(&[3.0e-25:f32, 4.0e-25])
+  assert abs(small - 5.0e-25) < 1.0e-30
+  let huge = nrm2(&[3.0e200:f64, 4.0e200])
+  assert abs(huge / 5.0e200 - 1.0) < 1.0e-15
+}
+
+test "iamax finds the largest magnitude" {
+  let (found:, at:) = iamax(&[1.0:f64, -7.0, 3.0, 7.0])
+  assert found && at == 1
+  assert iamax(&[0.0:f32, 0.0]).at == 0
+  assert !iamax(f64, &[]).found
+  assert iamax(&[-0.5:f32]).found
+}
+
+test "a quarter-turn rotation swaps the vectors, one negated" {
+  data x = mut [1.0:f64, 2.0]
+  data y = mut [3.0:f64, 4.0]
+  rot(x, y, 0.0, 1.0)
+  assert x[0] == 3.0 && x[1] == 4.0
+  assert y[0] == -1.0 && y[1] == -2.0
+  // A rotation keeps the sum of the squares of each pair.
+  data p = mut [3.0:f64]
+  data q = mut [4.0:f64]
+  rot(p, q, 0.6, 0.8)
+  assert abs(p[0] * p[0] + q[0] * q[0] - 25.0) < 1.0e-12
+  // The rotation that zeroes q: c = 3/5, s = 4/5 turns (3, 4) to (5, 0).
+  assert abs(p[0] - 5.0) < 1.0e-12 && abs(q[0]) < 1.0e-12
+}

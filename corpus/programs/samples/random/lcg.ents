@@ -1,0 +1,124 @@
+// Linear congruential generators: x -> (a * x + c) mod m.
+//
+// With m a power of two the modulus is the width of the integer, so a step is
+// one multiplication and one addition that wrap. The Hull-Dobell theorem says
+// when such a generator visits every value before it repeats: c odd, and
+// a - 1 divisible by 4. The low bits are weak (bit k has period 2^(k+1)), so
+// take outputs from the top.
+//
+// Park and Miller's "minimal standard" is the other classic kind: m the prime
+// 2^31 - 1, c = 0, a = 16807. Its product is worked in 64 bits.
+
+// One step of a power-of-two LCG of any width. Each (T, a, c) is its own
+// copy, with a and c written in as constants, wrapped to T's width.
+inline func lcg(comptime T: int, comptime a: u64, comptime c: u64, x: T) -> T => (a to T) * x + (c to T)
+
+// Numerical Recipes' ranqd1.
+func ranqd1(state: *mut u32) -> u32 {
+  state.* = lcg(u32, 1664525, 1013904223, state.*)
+  return state.*
+}
+
+// Knuth's MMIX constants, whose top 32 bits are a decent generator.
+func mmix(state: *mut u64) -> u32 {
+  state.* = lcg(u64, 6364136223846793005, 1442695040888963407, state.*)
+  return (state.* >> 32) to u32
+}
+
+// The LCG n steps on, in log2(n) steps: (a, c) composed with itself is
+// (a * a, a * c + c), and the bits of n pick which powers to apply.
+func skip(comptime T: int, comptime a: u64, comptime c: u64, x: T, n: u64) -> T {
+  let (mul, add) = (a to T, c to T)
+  while n > 0 {
+    if n & 1 != 0 {
+      x = mul * x + add
+    }
+    add = mul * add + add
+    mul *= mul
+    n >>= 1
+  }
+  return x
+}
+
+def prime = 2147483647:u64   // 2^31 - 1
+
+// Park and Miller's minimal standard. The state is in [1, 2^31 - 2]; 0 and
+// multiples of the prime would stay 0. The product of a 31-bit state and
+// 16807 fits in 46 bits, so a u64 holds it with no Schrage trick.
+func minstd(state: *mut u32) -> u32 {
+  let next = (state.* as u64 * 16807) % prime
+  state.* = next to u32
+  return state.*
+}
+
+// A seed in the state's range: 0, and the prime itself, would be stuck.
+func minstd_seed(s: u32) -> u32 {
+  let r = (s as u64 % prime) to u32
+  return if r == 0 { 1 } else { r }
+}
+
+test "linear congruential generators" {
+  data s32 = mut 0:u32
+  data s64 = mut 0:u64
+
+  test "ranqd1 from 0: the increment first, then Numerical Recipes' values" {
+    s32[0] = 0
+    assert ranqd1(s32) == 1013904223
+    assert ranqd1(s32) == 1196435762
+    assert ranqd1(s32) == 3519870697
+  }
+
+  test "Park and Miller's check: from 1, the 10000th value is 1043618065" {
+    s32[0] = 1
+    for _ in 9999 {
+      minstd(s32)
+    }
+    assert minstd(s32) == 1043618065
+  }
+
+  test "minstd_seed keeps the state off zero" {
+    assert minstd_seed(0) == 1
+    assert minstd_seed(2147483647) == 1
+    assert minstd_seed(5) == 5
+    assert minstd_seed(0xffffffff) == 1
+  }
+
+  test "skip lands where stepping does" {
+    s32[0] = 12345
+    let start = s32[0]
+    for _ in 777 {
+      ranqd1(s32)
+    }
+    assert skip(u32, 1664525, 1013904223, start, 777) == s32[0]
+    assert skip(u32, 1664525, 1013904223, start, 0) == start
+    s64[0] = 9
+    for _ in 100 {
+      mmix(s64)
+    }
+    assert skip(u64, 6364136223846793005, 1442695040888963407, 9, 100) == s64[0]
+  }
+
+  test "Hull-Dobell: an 8-bit LCG with c odd and 4 | a - 1 has period 256" {
+    data seen = mut [false; 256]
+    let x: u8 = 0
+    for _ in 256 {
+      assert !seen[x]
+      seen[x] = true
+      x = lcg(u8, 5, 3, x)
+    }
+    assert x == 0
+    // The whole period is one step of skip.
+    assert skip(u8, 5, 3, 0, 256) == 0
+  }
+
+  test "breaking the rule shortens the period" {
+    // a - 1 = 2 is not divisible by 4: the orbit of 0 is shorter than 256.
+    let x: u8 = lcg(u8, 3, 1, 0)
+    let period: u32 = 1
+    while x != 0 {
+      x = lcg(u8, 3, 1, x)
+      period += 1
+    }
+    assert period < 256
+  }
+}

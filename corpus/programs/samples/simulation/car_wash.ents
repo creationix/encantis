@@ -1,0 +1,236 @@
+// A discrete-event simulation of a car wash, in the classic shape: a clock,
+// a list of future events kept in time order, and a loop that takes the
+// earliest event, moves the clock to it, and handles it, which may schedule
+// more. Nothing happens between events, so a quiet hour costs nothing.
+//
+// The wash has a few bays and a short drive where cars wait. A car that finds
+// the drive full drives off (it balks). Each car wants a basic wash or a
+// deluxe one, which takes longer.
+//
+// The event list is a binary heap, generic over its capacity and element, and
+// ordered by a comptime function: events at the same minute come out in the
+// order they were scheduled, so runs are exactly repeatable.
+
+// === A binary heap of at most n elements ===
+
+func Heap(comptime n: u32, comptime T: type) -> type => (len: u32#(n + 1), items: [n]T)
+
+// Adds x. False, with nothing changed, when the heap is full.
+func push(comptime n: u32, comptime T: type, h: *mut Heap(n, T), x: T, comptime before: (T, T) -> bool) -> bool {
+  let len = h.len
+  return false when len >= n
+  h.len = len + 1
+  // sift up: move parents down until x's place is found
+  let i: u32#n = len
+  while i > 0 {
+    let parent = (i - 1) / 2
+    break when !before(x, h.items[parent])
+    h.items[i] = h.items[parent]
+    i = parent
+  }
+  h.items[i] = x
+  return true
+}
+
+// Takes the first element off. Traps when there is none.
+func pop(comptime n: u32, comptime T: type, h: *mut Heap(n, T), comptime before: (T, T) -> bool) -> T {
+  assert h.len > 0
+  let top = h.items[0]
+  let last_at = (h.len - 1) as u32#n
+  let last = h.items[last_at]
+  h.len = last_at
+  // sift down: move the smaller child up until last's place is found
+  let i: u32#n = 0
+  loop {
+    let left = 2 * i + 1
+    break when left >= last_at
+    // Both children are below last_at, which is below n.
+    let child: u32#n = left as u32#n
+    if left + 1 < last_at {
+      let right = (left + 1) as u32#n
+      if before(h.items[right], h.items[child]) { child = right }
+    }
+    break when !before(h.items[child], last)
+    h.items[i] = h.items[child]
+    i = child
+  }
+  h.items[i] = last
+  return top
+}
+
+// === The car wash ===
+
+def bays = 3
+def drive = 4        // cars that can wait
+def slots = 64       // events pending at once: at most an arrival and a car per bay
+
+enum Wash {
+  Basic
+  Deluxe
+}
+
+func minutes(w: Wash) -> u32 => if let Basic = w { 6 } elif let Deluxe = w { 15 }
+
+type Car = (arrive: u32, wash: Wash)
+
+enum Happening {
+  Arrive(car: u32)
+  Done(bay: u32#bays)
+}
+
+type Event = (time: u32, seq: u32, what: Happening)
+
+func sooner(a: Event, b: Event) -> bool => a.time < b.time || (a.time == b.time && a.seq < b.seq)
+
+type Report = (washed: u32, balked: u32, total_wait: u32, longest_wait: u32, closed: u32)
+
+data events = mut Heap(slots, Event)(0, [Event(0, 0, Arrive(0)); slots])
+data busy = mut [false; bays]
+data waiting = mut [0:u32; drive]       // the cars on the drive, oldest first
+
+global seq: u32 = 0
+
+func schedule(time: u32, what: Happening) {
+  seq += 1
+  assert events.push(Event(time, seq, what), sooner)
+}
+
+// Runs the day's cars, in order of arrival, to the last one washed.
+func run(cars: []Car) -> (r: Report) {
+  r = Report(0, 0, 0, 0, 0)
+  events.len = 0
+  busy[..] = false
+  seq = 0
+  let queued: u32#(drive + 1) = 0
+
+  // Puts car k in a free bay, if there is one.
+  func start(k: u32, now: u32) -> bool {
+    for b, taken in busy {
+      if !taken {
+        if let car = cars[k] {
+          busy[b] = true
+          let wait = now - car.arrive
+          r.total_wait += wait
+          r.longest_wait = max(r.longest_wait, wait)
+          schedule(now + car.wash.minutes(), Done(b))
+        }
+        return true
+      }
+    }
+    return false
+  }
+
+  if let first = cars[0] {
+    schedule(first.arrive, Arrive(0))
+  }
+  while events.len > 0 {
+    let e = events.pop(sooner)
+    let now = e.time
+    if let Arrive(k) = e.what {
+      if let next = cars[k + 1] {
+        assert next.arrive >= now
+        schedule(next.arrive, Arrive(k + 1))
+      }
+      if !start(k, now) {
+        if queued < drive {
+          waiting[queued] = k
+          queued += 1
+        } else {
+          r.balked += 1
+        }
+      }
+    } elif let Done(b) = e.what {
+      busy[b] = false
+      r.washed += 1
+      r.closed = now
+      if queued > 0 {
+        let k = waiting[0]
+        waiting[0..drive - 1] = waiting[1..drive]
+        queued -= 1
+        start(k, now)
+      }
+    }
+  }
+}
+
+func mean_wait(r: Report) -> f64 => if r.washed == 0 { 0.0 } else { r.total_wait to f64 / r.washed to f64 }
+
+func earlier(a: u32, b: u32) -> bool => a < b
+
+test "car wash" {
+  test "the heap gives its elements back in order" {
+    data h = mut Heap(8, u32)(0, [0; 8])
+    for x in &[5:u32, 1, 8, 3, 9, 2, 7, 4] {
+      assert h.push(x, earlier)
+    }
+    assert !h.push(6, earlier)
+    for want in &[1:u32, 2, 3, 4, 5, 7, 8, 9] {
+      assert h.pop(earlier) == want
+    }
+    assert h.len == 0
+  }
+
+  test "the heap keeps ties in the order they were scheduled" {
+    data h = mut Heap(4, Event)(0, [Event(0, 0, Arrive(0)); 4])
+    h.push(Event(5, 1, Arrive(10)), sooner)
+    h.push(Event(5, 2, Arrive(20)), sooner)
+    h.push(Event(3, 3, Arrive(30)), sooner)
+    h.push(Event(5, 4, Done(1)), sooner)
+    assert h.pop(sooner).seq == 3
+    assert h.pop(sooner).seq == 1
+    assert h.pop(sooner).seq == 2
+    assert h.pop(sooner).seq == 4
+  }
+
+  test "cars spread out never wait" {
+    let day = &[Car(0, Basic), Car(10, Deluxe), Car(30, Basic)]
+    let r = run(day)
+    assert r.washed == 3 && r.balked == 0
+    assert r.total_wait == 0
+    assert r.closed == 36
+  }
+
+  test "a rush fills the bays, then the drive, then drives cars off" {
+    // Nine deluxe cars at once: three wash, four wait, two balk.
+    let day = &[
+      Car(0, Deluxe), Car(0, Deluxe), Car(0, Deluxe), Car(0, Deluxe), Car(0, Deluxe),
+      Car(0, Deluxe), Car(0, Deluxe), Car(0, Deluxe), Car(0, Deluxe),
+    ]
+    let r = run(day)
+    assert r.washed == 7
+    assert r.balked == 2
+    // three start at 15 and one at 30
+    assert r.total_wait == 15 * 3 + 30
+    assert r.longest_wait == 30
+    assert r.closed == 45
+  }
+
+  test "waiting cars are washed in the order they came" {
+    // One bay's worth of demand on three bays: the 4th car takes the first
+    // bay to finish, a basic one.
+    let day = &[Car(0, Deluxe), Car(0, Basic), Car(0, Deluxe), Car(1, Basic), Car(2, Basic)]
+    let r = run(day)
+    assert r.washed == 5
+    // car 3 waits 6 - 1 = 5, car 4 waits 12 - 2 = 10
+    assert r.total_wait == 5 + 10
+    assert mean_wait(r) == 3.0
+  }
+
+  test "a day with no cars" {
+    let r = run(&[])
+    assert r.washed == 0 && r.closed == 0
+    assert mean_wait(r) == 0.0
+  }
+
+  test "a long steady day finishes every car it accepts" {
+    data day = mut [Car(0, Basic); 300]
+    for i, &car in day {
+      let wash = if i % 3 == 0 { Deluxe } else { Basic }
+      car.* = Car(i * 3, wash)
+    }
+    let r = run(day)
+    assert r.washed + r.balked == 300
+    assert r.balked == 0
+    assert r.longest_wait <= 15
+  }
+}

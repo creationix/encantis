@@ -1,0 +1,247 @@
+// An adaptive binary range coder, the entropy coder of LZMA, with an
+// order-1 model of bytes: each byte is coded as eight binary decisions down
+// a tree, and each decision has a probability that learns from what it
+// sees, one table of 255 for each possible previous byte.
+//
+// Unlike Huffman coding, a decision that is nearly certain costs a small
+// fraction of a bit, and the model needs no table sent ahead: the decoder
+// learns the same probabilities in the same order.
+//
+// A probability is 11 bits, the chance of a 0 in 2048ths; after each
+// decision it moves a 32nd of the way toward what happened. The encoder
+// keeps the low end of its interval in 33 bits, and a carry out of it can
+// ripple back into bytes already decided, so the last byte before a run of
+// 0xFF bytes is held back (cache and pending) until the carry is known.
+//
+// A stream is the byte count (4 bytes, little-endian), then the coder's
+// bytes.
+
+export memory
+
+def prob_bits = 11
+def one = 2048                 // 1 << prob_bits
+def move_bits = 5
+def top = 0x1000000            // the range is kept at 2^24 or more
+
+// The probability of a 0 at each node of each previous byte's tree: the
+// node for the previous byte p and the bits so far, with a 1 above them,
+// is p * 256 + node.
+data probs = mut [0:u16; 65536]
+
+export type Encoder = (out: []mut u8, used: u32, low: u64, range: u32, cache: u8, pending: u32, full: bool)
+export type Decoder = (src: []u8, at: u32, code: u32, range: u32)
+
+// The coders' state, in memory, as every decision changes it.
+data enc = mut Encoder("", 0, 0, 0, 0, 0, false)
+data dec = mut Decoder("", 0, 0, 0)
+
+func reset_model() {
+  probs[..] = one / 2
+}
+
+// The probability at node of prev's tree. Nodes stay below 256 on the way
+// down; `% 256` says so, and the index is proven.
+func prob_at(prev: u32#256, node: u32) -> *mut u16 => &probs[prev * 256 + node % 256]
+
+func emit(e: *mut Encoder, b: u8) {
+  if let slot = &e.out[e.used] {
+    slot.* = b
+    e.used += 1
+  } else {
+    e.full = true
+  }
+}
+
+// Moves the top byte of low out, once it is known no carry can change it.
+func shift_low(e: *mut Encoder) {
+  if e.low < 0xff000000 || e.low >= 0x100000000 {
+    let carry = (e.low >> 32) to u8
+    e.emit(e.cache + carry)
+    for _ in e.pending {
+      e.emit(0xff + carry)
+    }
+    e.pending = 0
+    e.cache = (e.low >> 24) to u8
+  } else {
+    e.pending += 1
+  }
+  e.low = (e.low & 0xffffff) << 8
+}
+
+func encode_bit(e: *mut Encoder, prob: *mut u16, bit: u32#2) {
+  let bound = (e.range >> prob_bits) * prob.*
+  if bit == 0 {
+    e.range = bound
+    prob.* += (one - prob.*) >> move_bits
+  } else {
+    e.low += bound
+    e.range -= bound
+    prob.* -= prob.* >> move_bits
+  }
+  while e.range < top {
+    e.range <<= 8
+    e.shift_low()
+  }
+}
+
+func decode_bit(d: *mut Decoder, prob: *mut u16) -> u32#2 {
+  let bound = (d.range >> prob_bits) * prob.*
+  let bit: u32#2 = 0
+  if d.code < bound {
+    d.range = bound
+    prob.* += (one - prob.*) >> move_bits
+  } else {
+    d.code -= bound
+    d.range -= bound
+    prob.* -= prob.* >> move_bits
+    bit = 1
+  }
+  while d.range < top {
+    d.range <<= 8
+    d.code = (d.code << 8) | (d.src[d.at] ?? 0)
+    d.at += 1
+  }
+  return bit
+}
+
+// Compresses src into out and gives the stream, or none when out is too
+// short.
+export func compress(src: []u8, out: []mut u8) -> ?[]u8 {
+  return none when out.len < 4
+  let p = out.ptr
+  for k in 4 {
+    p[k] = (src.len >> (8 * k)) as u8
+  }
+  reset_model()
+  enc.* = Encoder(out, 4, 0, 0xffffffff, 0, 0, false)
+
+  let prev: u8 = 0
+  for b in src {
+    // Down the tree from the top bit: node is 1 and the bits so far.
+    let node: u32 = 1
+    for k in 8 {
+      let bit = (b >> (7 - k)) & 1
+      enc.encode_bit(prob_at(prev, node), bit)
+      node = (node << 1) | bit
+    }
+    prev = b
+  }
+  // Five shifts push out the whole of low, and the held-back bytes with it.
+  for _ in 5 {
+    enc.shift_low()
+  }
+  return none when enc.full
+  return out[..enc.used]
+}
+
+// Decompresses a stream into out and gives the bytes, or none when out is
+// too short or the stream is cut short.
+export func decompress(src: []u8, out: []mut u8) -> ?[]u8 {
+  return none when src.len < 5
+  let p = src.ptr
+  let total = p[0] | (p[1]:u32 << 8) | (p[2]:u32 << 16) | (p[3]:u32 << 24)
+  let dest = if let d = out[..total] { d } else { return none }
+  reset_model()
+  dec.* = Decoder(src, 5, 0, 0xffffffff)
+  // The first byte the encoder writes is its empty cache, always 0.
+  for k in 4 {
+    dec.code = (dec.code << 8) | (src[5 + k] ?? 0)
+  }
+  dec.at = 9
+
+  let prev: u8 = 0
+  for &slot in dest {
+    let node: u32 = 1
+    for _ in 8 {
+      node = (node << 1) | dec.decode_bit(prob_at(prev, node))
+    }
+    slot.* = node as u8
+    prev = slot.*
+  }
+  // Reading past the end gives zeros; a stream that needed them was cut.
+  return none when dec.at > src.len
+  return dest
+}
+
+test "range coder" {
+  data packed = mut [0:u8; 8192]
+  data unpacked = mut [0:u8; 8192]
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, x in a {
+      return false when x != (b[i] ?? ~x)
+    }
+    return true
+  }
+
+  func size(src: []u8) -> u32 {
+    let p = compress(src, packed) ?? []
+    assert p.len >= 5
+    assert same(decompress(p, unpacked) ?? [], src)
+    return p.len
+  }
+
+  test "small inputs" {
+    assert size("") == 4 + 5
+    assert size("a") <= 4 + 6
+    assert size("hello, world") <= 4 + 5 + 12
+  }
+
+  test "a long run costs almost nothing" {
+    data run = mut [0:u8; 4000]
+    run[..] = 'z'
+    // A probability stops rising at 2017 in 2048 (the next step would be
+    // less than 1), about 0.022 bits a decision, 0.18 bits a byte: 88
+    // bytes for the run. Getting there from 1024 costs each of the eight
+    // nodes about 23 bits more.
+    assert size(run) < 4 + 88 + 23 + 10
+  }
+
+  test "text compresses well below eight bits a byte" {
+    data text = mut [0:u8; 4096]
+    let phrase = "the quick brown fox jumps over the lazy dog; "
+    for i in text.len {
+      text[i] = phrase[i % phrase.len] ?? 0
+    }
+    // After most letters of the phrase the next is certain; after a space
+    // it is one of eight: about a bit a byte, once learned. Learning costs
+    // more in so short a text: some 30 contexts each learn a path of eight
+    // nodes at about 23 bits a node, nearly 700 bytes.
+    assert size(text) < text.len * 3 / 8
+  }
+
+  test "noise barely grows" {
+    data noise = mut [0:u8; 4096]
+    let x: u32 = 12345
+    for i in noise.len {
+      x ^= x << 13
+      x ^= x >> 17
+      x ^= x << 5
+      noise[i] = (x >> 11) as u8
+    }
+    assert size(noise) < noise.len + noise.len / 8
+  }
+
+  test "carries that ripple through 0xff bytes" {
+    // Bytes that make the encoder's low sit just below a carry.
+    data tricky = mut [0:u8; 3000]
+    for i in tricky.len {
+      tricky[i] = if i % 97 == 0 { 0 } else { 0xff }
+    }
+    size(tricky)
+    for i in tricky.len {
+      tricky[i] = (i * i) as u8 ^ 0xff
+    }
+    size(tricky)
+  }
+
+  test "short outputs and cut streams are refused" {
+    let p = compress("abracadabra", packed) ?? []
+    assert decompress(p, unpacked[..10]) == none
+    assert decompress(p[..4] ?? [], unpacked) == none
+    assert decompress(p[..p.len - 1] ?? [], unpacked) == none
+    assert decompress(p[..p.len - 3] ?? [], unpacked) == none
+    assert compress("abracadabra", packed[..6]) == none
+  }
+}

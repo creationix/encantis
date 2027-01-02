@@ -1,0 +1,280 @@
+// LZSS, the classic byte-oriented LZ77 of Haruhiko Okumura's 1989 program: a
+// window of the last 4096 bytes, matches of 3 to 18 bytes, and eight items
+// under one flag byte.
+//
+//   flag byte: bit i set   item i is a literal byte
+//              bit i clear item i is a match, two bytes: position << 4 | length - 3
+//
+// The position is in a ring of 4096, indexed by a u32#4096, so every window
+// access is one load or store with no check: the ring position is always in
+// range by its type, and (p + n) & 4095 is below 4096 by the rule of &.
+//
+// The encoder keeps the next 18 input bytes in the window after its write
+// position, so a match is found by comparing the window with itself, the
+// look-ahead included: a run repeats from one byte back, and its match
+// reaches past the write position as it is decoded, byte by byte. Both sides
+// start with a window of zeros, so a zero in the input is a match from the
+// start. The encoder looks for a match at every position of the ring behind
+// the look-ahead, and takes the longest, the nearest on a tie.
+
+def size = 4096
+def longest = 18
+def shortest = 3
+
+data window = mut [0:u8; size]        // the ring: what was coded, and what is next
+
+enum Status {
+  Whole
+  Truncated                            // the input ends inside an item
+  NoRoom                               // the output filled first
+}
+
+// The longest match of the 18 bytes at r, and its position in the ring: 0
+// when there is none. remaining is how many input bytes are left: a match
+// stops at the end of the input.
+func find_match(r: u32#size, remaining: u32) -> (pos: u32, len: u32) {
+  pos = 0
+  len = 0
+  for p in size {
+    // Not r itself, nor the look-ahead after it: the decoder has not written those
+    continue when (p + size - r) & (size - 1) <= longest
+    let n: u32 = 0
+    while n < longest && n < remaining && window[(p + n) & (size - 1)] == window[(r + n) & (size - 1)] {
+      n += 1
+    }
+    if n > len {
+      len = n
+      pos = p
+    }
+  }
+}
+
+// input as LZSS: the bytes written, and how it ended.
+func encode(input: []u8, out: []mut u8) -> (written: u32, status: Status) {
+  window[..] = 0
+  let r: u32#size = 0                 // the ring position of the next input byte
+  let i: u32 = 0                      // and where that is in input
+  for j, b in input[..longest] ?? input {
+    window[(r + j) & (size - 1)] = b  // the look-ahead starts the window off
+  }
+
+  // Codes one byte: the ring moves on by it, and the look-ahead takes the
+  // input byte 17 ahead, when there is one: ring r + j holds input i + j.
+  func step() {
+    r = (r + 1) & (size - 1)
+    i += 1
+    if i + longest - 1 < input.len {
+      window[(r + longest - 1) & (size - 1)] = input[i + longest - 1]
+    }
+  }
+
+  let dst = out
+  while i < input.len {
+    return (out.len - dst.len, NoRoom) when dst.len == 0
+    let flags = &dst[0]               // the byte of the eight flags, filled in as they are known
+    flags.* = 0
+    let body = dst[1..]
+    for item in 8 {
+      break when i == input.len
+      let (pos, len) = find_match(r, input.len - i)
+      if len < shortest {
+        return (out.len - body.len, NoRoom) when body.len == 0
+        flags.* |= (1:u8) << item
+        body[0] = window[r]
+        body = body[1..]
+        step()
+      } else {
+        return (out.len - body.len, NoRoom) when body.len < 2
+        body[0] = (pos >> 4) as u8
+        body[1] = (pos << 4) as u8 | (len - shortest) as u8
+        for _ in len {
+          step()
+        }
+        body = body[2..]
+      }
+    }
+    dst = body
+  }
+  return (out.len - dst.len, Whole)
+}
+
+// The bytes of LZSS input: the bytes written, and how it ended.
+func decode(input: []u8, out: []mut u8) -> (written: u32, status: Status) {
+  window[..] = 0
+  let r: u32#size = 0
+  let src = input
+  let rest = out
+  while src.len > 0 {
+    let flags = src[0]                // there is a byte: the loop's test
+    let body = src[1..]
+    return (out.len - rest.len, Truncated) when body.len == 0   // a flag byte with no item
+    for item in 8 {
+      break when body.len == 0        // fewer than eight items: the group is done
+      if flags & (1 << item) != 0 {
+        return (out.len - rest.len, NoRoom) when rest.len == 0
+        rest[0] = body[0]
+        window[r] = body[0]           // every byte coded goes into the ring
+        body = body[1..]
+        rest = rest[1..]
+        r = (r + 1) & (size - 1)
+      } else {
+        return (out.len - rest.len, Truncated) when body.len < 2
+        let code = (body[0] as u32 << 8) | body[1]
+        let pos = (code >> 4) & (size - 1)
+        let len = (code & 15) + shortest
+        return (out.len - rest.len, NoRoom) when rest.len < len
+        let bytes = rest[..len]
+        for k in bytes.len {
+          let c = window[(pos + k) & (size - 1)]     // a byte back, maybe one this copy just wrote
+          bytes[k] = c
+          window[r] = c
+          r = (r + 1) & (size - 1)
+        }
+        rest = rest[len..]
+        body = body[2..]
+      }
+    }
+    src = body
+  }
+  return (out.len - rest.len, Whole)
+}
+
+test "LZSS" {
+  data buf = mut [0:u8; 8192]
+  data back = mut [0:u8; 8192]
+
+  // Whether a and b hold the same bytes
+  func eq(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+  func is_whole(s: Status) -> bool => if let Whole = s { true } else { false }
+  func is_truncated(s: Status) -> bool => if let Truncated = s { true } else { false }
+  func is_no_room(s: Status) -> bool => if let NoRoom = s { true } else { false }
+
+  // Whether input codes to code, and code decodes to input
+  func round_trips(input: []u8, code: []u8) -> bool {
+    let (n, s) = encode(input, buf)
+    let (m, t) = decode(code, back)
+    return is_whole(s) && n == code.len && eq(buf[..n] ?? [], code) && is_whole(t) && m == input.len && eq(back[..m] ?? [], input)
+  }
+
+  // Whether input comes back from its own coding
+  func both_ways(input: []u8) -> bool {
+    let (n, s) = encode(input, buf)
+    let (m, t) = decode(buf[..n] ?? [], back)
+    return is_whole(s) && is_whole(t) && m == input.len && eq(back[..m] ?? [], input)
+  }
+
+  test "what has no match is literals under all ones" {
+    assert round_trips("", "")
+    let (n, s) = encode("abc", buf)
+    assert is_whole(s) && n == 4
+    assert (buf[0] ?? 0) == 7 && (buf[1] ?? 0) == 'a' && (buf[2] ?? 0) == 'b' && (buf[3] ?? 0) == 'c'
+    let (m, t) = decode(buf[..n] ?? [], back)
+    assert is_whole(t) && m == 3
+    assert (back[0] ?? 0) == 'a' && (back[1] ?? 0) == 'b' && (back[2] ?? 0) == 'c'
+    assert round_trips("abc", x"07 616263")
+    let (n8, s8) = encode("abcdefgh", buf)
+    assert is_whole(s8) && n8 == 9
+    assert (buf[0] ?? 0) == 0xff
+    assert (buf[1] ?? 0) == 'a' && (buf[4] ?? 0) == 'd' && (buf[8] ?? 0) == 'h'
+    assert round_trips("abcdefgh", x"ff 6162636465666768")
+    assert round_trips("abcdefghi", x"ff 6162636465666768 01 69")   // nine: eight, then a group of one
+  }
+
+  test "a run repeats from one byte back, past the write position" {
+    let (n12, s12) = encode("aaaaaaaaaaaa", buf)
+    assert is_whole(s12) && n12 == 4
+    assert (buf[0] ?? 0) == 1 && (buf[1] ?? 0) == 'a' && (buf[2] ?? 0) == 0 && (buf[3] ?? 0) == 8
+    let (m12, t12) = decode(buf[..n12] ?? [], back)
+    assert is_whole(t12) && m12 == 12
+    assert (back[0] ?? 0) == 'a' && (back[11] ?? 0) == 'a'
+    assert eq(back[..m12] ?? [], "aaaaaaaaaaaa")
+    assert round_trips("aaaaaaaaaaaa", x"01 61 0008")            // a, then 11 from position 0
+    assert round_trips("abcabcabc", x"07 616263 0003")          // abc, then 6 from position 0
+    assert round_trips(x"00000000 00000000 00000000 00000000 00000000 00000000 00000000 0000", x"00 013f 0009")   // 30 zeros: matches of the empty window
+    // 48 zeros from a cell: a flag byte and three matches, 18, 18 and 12
+    data zeros = mut [0:u8; 48]
+    let (n, s) = encode(zeros, buf)
+    assert is_whole(s) && n == 7
+    assert eq(buf[..n] ?? [], x"00 013f 000f 0009")
+  }
+
+  test "the longest match is 18, and the shortest 3" {
+    // 40 a's: a literal, two matches of 18 and one of 3
+    let (n, s) = encode("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", buf)
+    assert is_whole(s) && n == 8
+    assert (buf[0] ?? 0) == 1 && (buf[2] ?? 0) == 0 && (buf[3] ?? 0) == 15 && (buf[7] ?? 0) == 0
+    assert both_ways("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    // Two bytes back to back are no match: three are
+    assert round_trips("abab", x"0f 61626162")
+    assert both_ways("ababab") && both_ways("abababab")
+  }
+
+  test "a repeated text is coded by its second half" {
+    let text = "the quick brown fox jumps over the lazy dog. "
+    data twice = mut [0:u8; 90]
+    twice[..45] = text
+    twice[45..] = text
+    let (n, s) = encode(twice, buf)
+    assert is_whole(s) && n < 60                                    // 90 bytes, in fewer than 60
+    assert both_ways(twice)
+    assert both_ways("the quick brown fox jumps over the lazy dog")
+    assert both_ways("mississippi")
+    assert both_ways(x"0001 0203 0405 0607 0809 0a0b 0c0d 0e0f")
+  }
+
+  test "the window reaches back 4096 bytes, and no further" {
+    data long = mut [0:u8; 4400]
+    for i in long.len {
+      long[i] = 'a' + (i % 7) as u8                 // a pattern of seven, repeated
+    }
+    assert both_ways(long)
+    let (n, s) = encode(long, buf)
+    assert is_whole(s) && n < 700                   // most of it in matches of 18
+    // A pattern 3990 bytes back is found; 4200 bytes back is past the window
+    data far = mut [0:u8; 4400]
+    far[..] = 'x'
+    for i in 10 {
+      far[i] = 'A' + i as u8
+      far[4000 + i] = 'A' + i as u8
+    }
+    assert both_ways(far)
+    for i in 10 {
+      far[4000 + i] = 'x'
+      far[4210 + i] = 'A' + i as u8
+    }
+    assert both_ways(far)
+  }
+
+  test "every length of a run, and of random bytes, round trips" {
+    data sample = mut [0:u8; 120]
+    for run in 40 {
+      for i in sample.len {
+        sample[i] = if i < run { 7 } else { (i * 71 + run * 13 + 5) as u8 }
+      }
+      assert both_ways(sample)
+    }
+  }
+
+  test "bad input: a cut item, and an output too short" {
+    assert is_truncated(decode(x"07", back).1)                    // a flag byte with no item
+    let (n, s) = decode(x"07 61", back)
+    assert is_whole(s) && n == 1                                   // one literal, and the group ends with its bytes
+    assert is_truncated(decode(x"00 61", back).1)
+    let (m, t) = decode(x"03 6162 00", back)
+    assert is_truncated(t) && m == 2                               // two literals, then a match with one byte of two
+    let (k, u) = decode(x"07 616263", back[..2] ?? [])
+    assert is_no_room(u) && k == 2
+    let (j, v) = decode(x"01 61 0008", back[..5] ?? [])
+    assert is_no_room(v) && j == 1                                 // a literal, then a match of 11 into four
+    let (h, w) = encode("abc", buf[..3] ?? [])
+    assert is_no_room(w) && h == 3                                 // the flag byte and two literals, then no room for the third
+    let (g, x) = encode("aaaaaaaaaaaa", buf[..3] ?? [])
+    assert is_no_room(x) && g == 2                                 // the flag byte and the literal, then no room for the match
+  }
+}

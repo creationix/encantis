@@ -1,0 +1,130 @@
+// Line of sight on a grid, by Bresenham's line: can an archer at one tile
+// hit a target at another, or is a wall in the way? And how much cover, in
+// bushes, does the arrow pass through?
+//
+// The line is walked in integers only, so both players of a networked game
+// agree on every shot. It is symmetric: the walk always starts from the end
+// with the smaller coordinate along the major axis, so the tiles from a to
+// b are the tiles from b to a. An asymmetric line lets one unit shoot
+// another that can't shoot back, which players notice.
+//
+// The walk takes what to do at each tile as a comptime function: each use
+// is its own copy of the loop with a direct call, or none once inlined.
+
+def map_w = 16
+def map_h = 10
+
+type Level = *[map_h]*[map_w]u8
+
+// `#` a wall, `*` a bush: it hides, but doesn't stop an arrow.
+data yard: Level = [
+  "................",
+  "................",
+  "....#...........",
+  "....#.....##....",
+  "....#...........",
+  "......**........",
+  "..........#.....",
+  "........#.......",
+  "..**............",
+  "................",
+]
+
+type Point = (x: i32, y: i32)
+
+// The tile at p, or a wall off the map.
+func at(m: Level, p: Point) -> u8 {
+  return '#' when p.x < 0 || p.y < 0 || p.x >= map_w || p.y >= map_h
+  return m[p.y as u32 % map_h][p.x as u32 % map_w]
+}
+
+// Walks the tiles strictly between a and b, calling visit on each. Stops
+// early, and gives false, where visit does.
+func walk(comptime visit: (u8) -> bool, m: Level, a: Point, b: Point) -> bool {
+  let dx = abs(b.x - a.x)
+  let dy = abs(b.y - a.y)
+  let steep = dy > dx
+  let (near, far) = if (steep && a.y > b.y) || (!steep && a.x > b.x) { (b, a) } else { (a, b) }
+  let (major, minor) = if steep { (dy, dx) } else { (dx, dy) }
+  let step = if steep { (if far.x > near.x { 1 } else { -1 }) } else { (if far.y > near.y { 1 } else { -1 }) }
+  let err = major / 2
+  let p = near
+  for _ in major - 1 {
+    if steep { p.y += 1 } else { p.x += 1 }
+    err -= minor
+    if err < 0 {
+      if steep { p.x += step } else { p.y += step }
+      err += major
+    }
+    return false when !visit(at(m, p))
+  }
+  return true
+}
+
+func see_through(c: u8) -> bool => c != '#'
+
+// Whether a can see b: no wall strictly between them. The ends themselves
+// may be anything, so a unit can see the wall it stands beside.
+export func sees(m: Level, a: Point, b: Point) -> bool => walk(see_through, m, a, b)
+
+global bushes: u32 = 0
+
+func count_bush(c: u8) -> bool {
+  if c == '*' { bushes += 1 }
+  return true
+}
+
+// The bushes an arrow from a to b flies through: each one halves the
+// chance to hit, in the caller's rules.
+export func cover(m: Level, a: Point, b: Point) -> u32 {
+  bushes = 0
+  walk(count_bush, m, a, b)
+  return bushes
+}
+
+test "open ground" {
+  assert sees(yard, Point(0, 0), Point(15, 0))
+  assert sees(yard, Point(0, 9), Point(3, 0))
+  assert sees(yard, Point(2, 2), Point(2, 2))
+  assert sees(yard, Point(2, 2), Point(3, 2))
+}
+
+test "a wall in the way" {
+  assert !sees(yard, Point(2, 3), Point(7, 3))
+  assert !sees(yard, Point(8, 3), Point(13, 3))
+  assert sees(yard, Point(2, 1), Point(7, 1))       // over the top of it
+  assert sees(yard, Point(4, 2), Point(4, 0))       // from the wall itself
+}
+
+test "sight is symmetric" {
+  for ay in map_h {
+    for bx in map_w {
+      let a = Point(1, ay as i32)
+      let b = Point(bx as i32, 9)
+      assert sees(yard, a, b) == sees(yard, b, a)
+      assert cover(yard, a, b) == cover(yard, b, a)
+    }
+  }
+}
+
+test "a diagonal past a corner" {
+  // From (9, 8) up to (11, 4): the line passes (10, 6), which is a wall.
+  assert !sees(yard, Point(9, 8), Point(11, 4))
+  assert !sees(yard, Point(11, 4), Point(9, 8))
+  // One column over, it misses it.
+  assert sees(yard, Point(10, 8), Point(12, 4))
+}
+
+test "bushes hide but don't block" {
+  assert sees(yard, Point(0, 8), Point(6, 8))
+  assert cover(yard, Point(0, 8), Point(6, 8)) == 2
+  assert cover(yard, Point(5, 5), Point(8, 5)) == 2
+  assert cover(yard, Point(6, 5), Point(7, 5)) == 0  // the ends don't count
+  assert cover(yard, Point(0, 0), Point(15, 0)) == 0
+}
+
+test "off the map is wall" {
+  assert at(yard, Point(-1, 0)) == '#'
+  assert at(yard, Point(0, map_h)) == '#'
+  assert at(yard, Point(6, 5)) == '*'
+}

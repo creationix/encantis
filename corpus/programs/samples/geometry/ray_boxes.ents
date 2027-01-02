@@ -1,0 +1,102 @@
+// Casting a ray through a scene of axis-aligned boxes, to find the first box
+// it hits: line of sight, a bullet, a mouse pick in a 2D editor.
+//
+// The slab test: a box is the overlap of two slabs, lo.x ≤ x ≤ hi.x and
+// lo.y ≤ y ≤ hi.y. The ray o + t·d is inside each slab for an interval of t,
+// found by dividing by d, and it is inside the box where both intervals
+// overlap. Dividing by a zero direction gives ±∞ in floating point, which
+// is just what the test needs: a ray parallel to a slab is inside it for
+// every t or for none. The inverse of the direction is computed once per ray
+// and the test is then multiplications and min and max, with no branches.
+
+type V = (x: f32, y: f32)
+type Box = (lo: V, hi: V)
+type Ray = (o: V, inv: V)
+
+// A ray from o along d. d need not be of length one: t is then measured in
+// lengths of d.
+func ray(o: V, d: V) -> Ray => (o, (1.0 / d.x, 1.0 / d.y))
+
+// The t at which the ray enters the box, or -1 when it misses it or the box
+// is behind it. A ray that starts inside enters at 0.
+func enter(r: Ray, b: Box) -> f32 {
+  let (tx0, tx1) = ((b.lo.x - r.o.x) * r.inv.x, (b.hi.x - r.o.x) * r.inv.x)
+  let (ty0, ty1) = ((b.lo.y - r.o.y) * r.inv.y, (b.hi.y - r.o.y) * r.inv.y)
+  let near = max(max(min(tx0, tx1), min(ty0, ty1)), 0.0)
+  let far = min(max(tx0, tx1), max(ty0, ty1))
+  return if near <= far { near } else { -1.0 }
+}
+
+// The first box the ray hits before max_t, or none.
+func first_hit(r: Ray, boxes: []Box, max_t: f32) -> ?*Box {
+  let best: ?*Box = none
+  let best_t = max_t
+  for &b in boxes {
+    let t = enter(r, b.*)
+    if t >= 0.0 && t < best_t {
+      best = b
+      best_t = t
+    }
+  }
+  return best
+}
+
+// How far the ray gets before it hits anything, up to max_t.
+func reach(r: Ray, boxes: []Box, max_t: f32) -> (t: f32) {
+  t = max_t
+  for &b in boxes {
+    let e = enter(r, b.*)
+    if e >= 0.0 { t = min(t, e) }
+  }
+}
+
+// Whether a can see b, with nothing in the way.
+func visible(a: V, b: V, boxes: []Box) -> bool => reach(ray(a, (b.x - a.x, b.y - a.y)), boxes, 1.0) == 1.0
+
+// Walls of a small room with a pillar.
+data scene = [
+  Box((0.0, 0.0), (10.0, 1.0)),
+  Box((0.0, 9.0), (10.0, 10.0)),
+  Box((0.0, 0.0), (1.0, 10.0)),
+  Box((9.0, 0.0), (10.0, 10.0)),
+  Box((4.0, 4.0), (6.0, 6.0)),
+]
+
+test "the slab test" {
+  let b = Box((2.0, 2.0), (4.0, 3.0))
+  assert enter(ray((0.0, 2.5), (1.0, 0.0)), b) == 2.0
+  assert enter(ray((0.0, 0.0), (1.0, 1.0)), b) == 2.0      // in through the corner
+  assert enter(ray((0.0, 5.0), (1.0, 0.0)), b) == -1.0     // passes above
+  assert enter(ray((5.0, 2.5), (1.0, 0.0)), b) == -1.0     // the box is behind
+  assert enter(ray((3.0, 2.5), (1.0, 0.0)), b) == 0.0      // starts inside
+  assert enter(ray((0.0, 2.5), (4.0, 0.0)), b) == 0.5      // t in lengths of d
+}
+
+test "a ray along an axis divides by zero and still works" {
+  let b = Box((2.0, 2.0), (4.0, 3.0))
+  assert enter(ray((3.0, 0.0), (0.0, 1.0)), b) == 2.0
+  assert enter(ray((5.0, 0.0), (0.0, 1.0)), b) == -1.0
+  assert enter(ray((3.0, 9.0), (0.0, -2.0)), b) == 3.0
+}
+
+test "the first box along the ray" {
+  let r = ray((2.0, 5.0), (1.0, 0.0))
+  if let hit = first_hit(r, scene, 100.0) {
+    assert hit.lo.x == 4.0    // the pillar, not the wall behind it
+  } else {
+    assert false
+  }
+  assert reach(r, scene, 100.0) == 2.0
+  let up = ray((2.0, 5.0), (0.0, 1.0))
+  assert reach(up, scene, 100.0) == 4.0
+  assert first_hit(up, scene, 3.0) == none                 // the wall is too far
+  assert first_hit(ray((20.0, 20.0), (1.0, 1.0)), scene, 100.0) == none
+}
+
+test "line of sight" {
+  assert visible((2.0, 2.0), (8.0, 2.0), scene)
+  assert !visible((2.0, 5.0), (8.0, 5.0), scene)          // the pillar between
+  assert visible((2.0, 2.0), (2.0, 8.0), scene)
+  assert !visible((2.0, 7.0), (7.0, 2.0), scene)          // across the pillar's corner
+  assert visible((2.0, 8.0), (8.0, 7.0), scene)
+}

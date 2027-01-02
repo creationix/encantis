@@ -1,0 +1,125 @@
+// Barycentric coordinates: a point of a triangle's plane as weights on its
+// three corners.
+//
+// p = u·a + v·b + w·c with u + v + w = 1. Each weight is the area of the
+// triangle p makes with the opposite edge, over the whole triangle's area,
+// so the weights say at once whether p is inside (all three at least 0) and
+// how to blend anything the corners carry: a colour, a depth, a texture
+// coordinate. This is what a rasterizer does at each pixel after its edge
+// test, and what a game does to find the height of the ground under a
+// player standing on a triangle of terrain.
+
+type V = (x: f32, y: f32)
+type Weights = (u: f32, v: f32, w: f32)
+type Rgb = (r: u8, g: u8, b: u8)
+
+func cross(o: V, a: V, b: V) -> f32 => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+
+enum Bary {
+  Of(w: Weights)
+  Degenerate    // the triangle has no area, and no point has weights
+}
+
+func weights(a: V, b: V, c: V, p: V) -> Bary {
+  let area = cross(a, b, c)
+  return Degenerate when area == 0.0
+  let u = cross(b, c, p) / area
+  let v = cross(c, a, p) / area
+  return Of((u, v, 1.0 - u - v))
+}
+
+func inside(w: Weights) -> bool => w.u >= 0.0 && w.v >= 0.0 && w.w >= 0.0
+
+// The point the weights stand for: the inverse of weights.
+func point(a: V, b: V, c: V, w: Weights) -> V => (w.u * a.x + w.v * b.x + w.w * c.x, w.u * a.y + w.v * b.y + w.w * c.y)
+
+func blend(x: f32, y: f32, z: f32, w: Weights) -> f32 => w.u * x + w.v * y + w.w * z
+
+// A colour channel blended and rounded to the nearest level.
+func channel(x: u8, y: u8, z: u8, w: Weights) -> u8 =>
+  min(max(nearest(blend(x to f32, y to f32, z to f32, w)), 0.0), 255.0) to u8
+
+func mix(a: Rgb, b: Rgb, c: Rgb, w: Weights) -> Rgb => (channel(a.r, b.r, c.r, w), channel(a.g, b.g, c.g, w), channel(a.b, b.b, c.b, w))
+
+// A tile of terrain: two triangles over the unit square, split along the
+// diagonal from (0, 0) to (1, 1), with a height at each corner.
+type Tile = (h00: f32, h10: f32, h01: f32, h11: f32)
+
+// The height of the ground at (x, y) in the tile, each in [0, 1]: flat on
+// each triangle, so a player walks on the same surface that is drawn.
+func ground(t: Tile, x: f32, y: f32) -> f32 {
+  let (a, c) = (V(0.0, 0.0), V(1.0, 1.0))
+  let p = V(x, y)
+  if x >= y {
+    if let Of(w) = weights(a, V(1.0, 0.0), c, p) { return blend(t.h00, t.h10, t.h11, w) }
+  } elif let Of(w) = weights(a, c, V(0.0, 1.0), p) {
+    return blend(t.h00, t.h11, t.h01, w)
+  }
+  return t.h00
+}
+
+func of(b: Bary) -> Weights {
+  if let Of(w) = b { return w }
+  return (-1.0, -1.0, -1.0)
+}
+
+data tri = [V(0.0, 0.0), V(6.0, 0.0), V(0.0, 6.0)]
+
+test "the corners and the centre" {
+  let (a, b, c) = (tri[0], tri[1], tri[2])
+  let wa = weights(a, b, c, a).of()
+  assert wa.u == 1.0 && wa.v == 0.0 && wa.w == 0.0
+  let wc = weights(a, b, c, c).of()
+  assert wc.u == 0.0 && wc.v == 0.0 && wc.w == 1.0
+  let mid = weights(a, b, c, V(2.0, 2.0)).of()
+  assert abs(mid.u * 3.0 - 1.0) < 0.000001 && abs(mid.v * 3.0 - 1.0) < 0.000001
+}
+
+test "inside and outside" {
+  let (a, b, c) = (tri[0], tri[1], tri[2])
+  assert weights(a, b, c, V(1.0, 1.0)).of().inside()
+  assert weights(a, b, c, V(3.0, 3.0)).of().inside()           // on the long edge
+  assert !weights(a, b, c, V(3.5, 3.0)).of().inside()
+  assert !weights(a, b, c, V(-0.5, 1.0)).of().inside()
+  let out = weights(a, b, c, V(7.0, -1.0)).of()
+  assert out.v > 1.0 && out.w < 0.0                             // still sums to one
+  assert abs(out.u + out.v + out.w - 1.0) < 0.000001
+}
+
+test "the weights give the point back" {
+  let (a, b, c) = (V(1.0, 2.0), V(7.0, -1.0), V(3.0, 6.0))
+  let p = V(3.5, 2.25)
+  let q = point(a, b, c, weights(a, b, c, p).of())
+  assert abs(q.x - p.x) < 0.00001 && abs(q.y - p.y) < 0.00001
+  // The winding doesn't change the weights, only which is which.
+  let r = weights(a, c, b, p).of()
+  let s = weights(a, b, c, p).of()
+  assert abs(r.v - s.w) < 0.00001 && abs(r.w - s.v) < 0.00001
+}
+
+test "blending colours" {
+  let (red, green, blue) = (Rgb(255, 0, 0), Rgb(0, 255, 0), Rgb(0, 0, 255))
+  let corner = mix(red, green, blue, (1.0, 0.0, 0.0))
+  assert corner.r == 255 && corner.g == 0 && corner.b == 0
+  let edge = mix(red, green, blue, (0.5, 0.5, 0.0))
+  assert edge.r == 128 && edge.g == 128 && edge.b == 0          // 127.5 rounds to even
+  let outside = mix(red, green, blue, (1.5, -0.5, 0.0))
+  assert outside.r == 255 && outside.g == 0                     // clamped
+}
+
+test "no weights on a flat triangle" {
+  let b = weights(V(0.0, 0.0), V(1.0, 1.0), V(2.0, 2.0), V(1.0, 0.0))
+  if let Of(w) = b { assert false }
+}
+
+test "the height of the ground" {
+  let t = Tile(0.0, 1.0, 2.0, 4.0)
+  assert ground(t, 0.0, 0.0) == 0.0
+  assert ground(t, 1.0, 0.0) == 1.0
+  assert ground(t, 0.0, 1.0) == 2.0
+  assert ground(t, 1.0, 1.0) == 4.0
+  assert ground(t, 0.5, 0.5) == 2.0      // on the diagonal, the mean of its ends
+  assert ground(t, 1.0, 0.5) == 2.5      // the right edge, halfway up
+  assert ground(t, 0.5, 1.0) == 3.0      // the top edge, halfway along
+  assert ground(t, 0.5, 0.0) == 0.5
+}

@@ -1,0 +1,1997 @@
+// Markdown to HTML, as CommonMark reads it, for the Markdown people write:
+// headings (# and underlined), paragraphs, thematic breaks, fenced and
+// indented code, block quotes, bullet and ordered lists nested to any depth,
+// tight and loose, and inside them emphasis, code spans, links, images,
+// autolinks, backslash escapes and hard line breaks. The HTML is the
+// reference renderer's, byte for byte, so a test can hold it to the spec's
+// own examples.
+//
+//   render(markdown, html) -> Rendered
+//
+// writes the HTML into a buffer the caller gives, and allocates nothing of
+// its own: the text of a container is put together in `arena`, a bump
+// stack that each container frees on its way out.
+//
+// What it leaves out of CommonMark, on purpose: raw HTML is text, escaped
+// like any other (so the HTML is safe to put in a page whatever the
+// Markdown says); an entity such as &copy; is text too, its & escaped; there
+// are no reference links ([text][label] and their definitions). Only ASCII
+// counts as punctuation and whitespace for emphasis, and a tab that is
+// partly a container's indentation is spaces in the text inside it.
+//
+// How it works. A block is read from the first line that starts it:
+// classify says what a line starts, and next_block reads the lines of one
+// block from there, as the Block it is. Leaves (headings, paragraphs, code)
+// are written as they are read. A container (a quote, a list item) is
+// rewritten in the arena without its markers and indentation, and that
+// text is read as blocks again, one level deeper. A paragraph's text is read
+// into pieces (literal text, code spans, runs of * and _, brackets), which
+// the spec's delimiter-stack algorithm then matches into emphasis and links,
+// and the pieces are written out in order.
+
+export memory
+
+// ---- What can go wrong ----
+
+// Markdown has no syntax errors: every text is a document. What stops a
+// rendering is room, or nesting deeper than a host's stack should take.
+enum Fault {
+  Fine         // nothing has gone wrong
+  OutputFull   // the HTML is longer than the buffer it goes into
+  ScratchFull  // the document needs more working memory than the arena has
+  TooDeep      // quotes and lists nest deeper than max_depth
+}
+
+// The HTML of a whole document, or why there is none.
+enum Rendered {
+  Html([]u8)
+  Failed(Fault)
+}
+
+// Containers inside containers: each level is a few calls on the host's stack.
+def max_depth = 48
+
+global fault: Fault = Fine
+
+// Notes what went wrong. The first fault is the one reported: what goes
+// wrong after it is a consequence of it.
+func fail(why: Fault) {
+  if fault == Fine { fault = why }
+}
+
+// ---- Bytes ----
+
+func is_space(c: u8) -> bool => c == ' ' || c == '\t'
+
+func is_whitespace(c: u8) -> bool => c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 0x0b || c == 0x0c
+
+func is_digit(c: u8) -> bool => c >= '0' && c <= '9'
+
+func is_letter(c: u8) -> bool => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+
+func is_hex(c: u8) -> bool => is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+
+// ASCII punctuation: what a backslash escapes, and what the emphasis rules
+// look for beside a run of * or _.
+func is_punct(c: u8) -> bool =>
+  (c >= '!' && c <= '/') || (c >= ':' && c <= '@') || (c >= '[' && c <= '`') || (c >= '{' && c <= '~')
+
+// Whether a and b hold the same bytes.
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  let other = b[..a.len]
+  for i, c in a { return false when c != other[i] }
+  return true
+}
+
+// The index of the first c in s, or s.len where there is none.
+func index_of(s: []u8, c: u8) -> u32 {
+  for i, x in s { return i when x == c }
+  return s.len
+}
+
+// How many times c repeats at the start of s.
+func run_length(s: []u8, c: u8) -> u32 {
+  for i, x in s { return i when x != c }
+  return s.len
+}
+
+// s without the spaces and tabs it starts and ends with.
+func trim(s: []u8) -> []u8 {
+  let from: u32 = 0
+  while from < s.len && is_space(s[from] ?? 0) { from += 1 }
+  let end = s.len
+  while end > from && is_space(s[end - 1] ?? 0) { end -= 1 }
+  return s[from..end] ?? ""
+}
+
+// The part of s before rest, where rest is what is left of s after a read.
+func before(s: []u8, rest: []u8) -> []u8 => s[..s.len - rest.len] ?? s
+
+// ---- Lines and columns ----
+
+// The first line of s, without its \n, and the text after the \n.
+func split_line(s: []u8) -> (line: []u8, rest: []u8) {
+  for i, c in s { return (s[..i], s[i + 1..] ?? "") when c == '\n' }
+  return (s, "")
+}
+
+func first_line(s: []u8) -> []u8 => split_line(s).line
+
+func is_blank(line: []u8) -> bool {
+  for c in line { return false when !is_space(c) }
+  return true
+}
+
+// s after its first lines that are blank.
+func skip_blank_lines(s: []u8) -> []u8 {
+  while s.len > 0 {
+    let (line, rest) = split_line(s)
+    break when !is_blank(line)
+    s = rest
+  }
+  return s
+}
+
+// The column that the spaces and tabs s starts with reach, from column col,
+// where a tab goes on to the next multiple of 4; and the bytes they take.
+func indentation(s: []u8, col: u32) -> (reach: u32, bytes: u32) {
+  for i, c in s {
+    if c == ' ' {
+      col += 1
+    } elif c == '\t' {
+      col += 4 - col % 4
+    } else {
+      return (col, i)
+    }
+  }
+  return (col, s.len)
+}
+
+// Takes up to n columns of leading spaces and tabs off s, whose first byte
+// is at column col. A tab that reaches past the n-th column is cut: the
+// columns of it left over come back as pad, spaces to write before rest,
+// which starts at column at.
+func skip_columns(s: []u8, col: u32, n: u32) -> (pad: u32, rest: []u8, at: u32) {
+  let end = col + n
+  for i, c in s {
+    return (0, s[i..], col) when col >= end || !is_space(c)
+    if c == ' ' {
+      col += 1
+    } else {
+      let next = col + 4 - col % 4
+      return (next - end, s[i + 1..] ?? "", next) when next > end
+      col = next
+    }
+  }
+  return (0, "", col)
+}
+
+// ---- The output ----
+
+// The HTML goes into the caller's buffer, as far as `used`.
+global sink: []mut u8 = &[]
+global used: u32 = 0
+
+func put(s: []u8) {
+  let at = used
+  let end = at + s.len
+  if let room = sink[at..end] {
+    room[..] = s
+    used = end
+  } else {
+    fail(OutputFull)
+  }
+}
+
+func put_byte(c: u8) {
+  let at = used
+  if let slot = &sink[at] {
+    slot.* = c
+    used = at + 1
+  } else {
+    fail(OutputFull)
+  }
+}
+
+// A line break, unless the HTML is empty or ends in one: blocks start and
+// end on lines of their own, as the reference renderer puts them.
+func cr() {
+  let at = used
+  return when at == 0
+  if (sink[at - 1] ?? '\n') != '\n' { put_byte('\n') }
+}
+
+// A tag on a line of its own, as a container's and a rule's are.
+func put_line(tag: []u8) {
+  cr()
+  put(tag)
+  cr()
+}
+
+// <h1> to <h6>, or their ends: open is "<h" or "</h".
+func put_heading_tag(open: []u8, level: Level) {
+  put(open)
+  put_byte('0' + level)
+  put(">")
+}
+
+// n in decimal.
+func put_number(n: u32) {
+  if n >= 10 { put_number(n / 10) }
+  put_byte('0' + n % 10)
+}
+
+// The entity HTML writes a byte as, or "" for one written as it is.
+func entity(c: u8) -> []u8 =>
+  if c == '&' { "&amp;" } elif c == '<' { "&lt;" } elif c == '>' { "&gt;" } elif c == '"' { "&quot;" } else { "" }
+
+// Text as HTML: &, <, > and " as entities, the rest in runs between them.
+func put_escaped(text: []u8) {
+  let from: u32 = 0
+  for i, c in text {
+    let e = entity(c)
+    if e.len > 0 {
+      put(text[from..i] ?? "")
+      put(e)
+      from = i + 1
+    }
+  }
+  put(text[from..] ?? "")
+}
+
+// Text with backslash escapes, as an attribute's value: a \ before
+// punctuation is taken off, and what is left escaped.
+func put_unescaped(text: []u8) {
+  let from: u32 = 0
+  let i: u32 = 0
+  while i < text.len {
+    if text[i] == '\\' && is_punct(text[i + 1] ?? 0) {
+      put_escaped(text[from..i] ?? "")
+      from = i + 1
+      i += 1
+    }
+    i += 1
+  }
+  put_escaped(text[from..] ?? "")
+}
+
+data hex_digits = "0123456789ABCDEF"
+
+// What a URL holds as it is, besides letters and digits.
+data url_safe = ";/?:@&=+$,-_.!~*'()#"
+
+// A URL as an attribute value: a byte a URL may not hold is
+// percent-encoded, as the reference renderer does, and a % that starts an
+// encoding is kept; & is &amp;. A link's destination has its backslash
+// escapes taken off first (escapes), an autolink's is as it is written.
+func put_url(url: []u8, escapes: bool) {
+  let i: u32 = 0
+  while i < url.len {
+    let c = url[i]
+    if escapes && c == '\\' {
+      if let next = url[i + 1] {
+        if is_punct(next) {
+          c = next
+          i += 1
+        }
+      }
+    }
+    if c == '&' {
+      put("&amp;")
+    } elif is_letter(c) || is_digit(c) || index_of(url_safe, c) < url_safe.len {
+      put_byte(c)
+    } elif c == '%' && is_hex(url[i + 1] ?? 0) && is_hex(url[i + 2] ?? 0) {
+      put_byte(c)
+    } else {
+      put_byte('%')
+      put_byte(hex_digits[c >> 4])
+      put_byte(hex_digits[c & 15])
+    }
+    i += 1
+  }
+}
+
+// ---- The arena ----
+
+// Working memory for one rendering: the text of each container as it is
+// rewritten, and the pieces of each paragraph. It is a stack: what a block
+// takes it gives back when it is done, with defer, so the arena needs room
+// for the deepest nest of containers, not for the whole document.
+def arena_size = 1048576
+
+data arena = mut [0:u8; arena_size]
+global arena_top: u32 = 0
+
+func mark() -> u32 => arena_top
+
+func release(m: u32) { arena_top = m }
+
+// n more bytes at the top of the arena, right after what is there; none,
+// and the fault noted, when they do not fit.
+func extend(n: u32) -> ?[]mut u8 {
+  let at = arena_top
+  if let bytes = arena[at..at + n] {
+    arena_top = at + n
+    return bytes
+  }
+  fail(ScratchFull)
+  return none
+}
+
+// Room for n values of T, at an address T may be read from.
+func take(comptime T: type, n: u32) -> ?[]mut T {
+  let pad = (8 - ((arena as u32) + arena_top) & 7) & 7
+  if n > 0xFFFFFFFF / max(1, sizeof(T)) {
+    fail(ScratchFull)
+    return none
+  }
+  return none when extend(pad) == none
+  if let bytes = extend(n * sizeof(T)) { return (bytes.ptr as [*]mut T)[..n] }
+  return none
+}
+
+// The text being put together at the top of the arena, a line at a time.
+func grow(s: []u8) {
+  if let room = extend(s.len) { room[..] = s }
+}
+
+// A container's line, without its first n columns, from column col where
+// the line starts. The spaces and tabs left at its start are written as
+// spaces, so that a block inside reads the columns of the source.
+func grow_dedented(line: []u8, col: u32, n: u32) {
+  let (pad, rest, at) = skip_columns(line, col, n)
+  let (reach, bytes) = indentation(rest, at)
+  if let room = extend(pad + reach - at) { room[..] = ' ' }
+  grow(rest[bytes..] ?? "")
+  grow("\n")
+}
+
+// What was put together since the mark m.
+func since(m: u32) -> []mut u8 => arena[m..arena_top] ?? arena[..0]
+
+// A list of values that the arena holds, with room for as many as its
+// maker worked out it can need.
+func List(comptime T: type) -> type => (len: u32, items: []mut T)
+
+func list(comptime T: type, capacity: u32) -> ?*mut List(T) {
+  let header = if let h = take(List(T), 1) { h } else { return none }
+  let items = if let room = take(T, capacity) { room } else { return none }
+  let l = header.ptr as *mut List(T)
+  l.* = List(T)(0, items)
+  return l
+}
+
+// Adds x at the end. The capacity was worked out to be enough, so a list
+// that is full is a mistake in this program, and traps.
+func push(comptime T: type, l: *mut List(T), x: T) {
+  let n = l.len
+  let items = l.items
+  assert n < items.len
+  items[n] = x
+  l.len = n + 1
+}
+
+// The values pushed, to read or change in place.
+func filled(comptime T: type, l: *List(T)) -> []mut T {
+  let n = l.len
+  let items = l.items
+  assert n <= items.len
+  return items[..n]
+}
+
+// ---- What a line starts ----
+
+// A heading's level: 1 to 6 (0 is none).
+type Level = u32#7
+
+// A list item's marker: ch is the bullet (- + *) or, for an ordered list,
+// the delimiter after the number (. or )), which is the number it starts at.
+type Marker = (ch: u8, start: u32)
+
+func ordered(m: Marker) -> bool => m.ch == '.' || m.ch == ')'
+
+// The first line of a list item: its marker, the text after the marker,
+// which starts at column col, and the column its content is indented to
+// (CommonMark's W), which the item's other lines need to reach.
+type ItemHead = (marker: Marker, width: u32, col: u32, after: []u8)
+
+// What a line starts, read at its own indentation.
+enum Start {
+  PlainLine                                       // a line of a paragraph
+  BlankLine                                       // nothing, or spaces and tabs
+  IndentLine                                      // 4 columns in or more: code
+  AtxLine(level: Level, text: []u8)               // # a heading
+  RuleLine                                        // *** a thematic break
+  FenceLine(mark: u8, size: u32, indent: u32, info: []u8)  // ``` a fence
+  QuoteLine(after: []u8, col: u32)                // > a block quote
+  ItemLine(head: ItemHead)                        // - a list item
+}
+
+func classify(line: []u8) -> Start {
+  let (reach, bytes) = indentation(line, 0)
+  let text = line[bytes..] ?? ""
+  return BlankLine when text.len == 0
+  return IndentLine when reach >= 4
+  let c = text[0]
+  return QuoteLine(text[1..] ?? "", reach + 1) when c == '>'
+  return RuleLine when is_rule(text)
+  return atx(text) when c == '#'
+  return fence(text, reach) when c == '`' || c == '~'
+  return item(text, reach)
+}
+
+// Three or more of one of * - _, and nothing else but spaces and tabs.
+func is_rule(text: []u8) -> bool {
+  let mark = text[0] ?? 0
+  return false when mark != '*' && mark != '-' && mark != '_'
+  let count: u32 = 0
+  for c in text {
+    if c == mark {
+      count += 1
+    } elif !is_space(c) {
+      return false
+    }
+  }
+  return count >= 3
+}
+
+// 1 to 6 #s, then a space or the end of the line. The heading's text is
+// what follows, with a closing run of # taken off where a space is before
+// it.
+func atx(text: []u8) -> Start {
+  let level = run_length(text, '#')
+  return PlainLine when level > 6
+  let rest = text[level..] ?? ""
+  return PlainLine when rest.len > 0 && !is_space(rest[0])
+  let words = trim(rest)
+  let hashes = 0:u32
+  while hashes < words.len && (words[words.len - 1 - hashes] ?? 0) == '#' { hashes += 1 }
+  if hashes == words.len {
+    words = ""
+  } elif is_space(words[words.len - 1 - hashes] ?? 0) {
+    words = trim(words[..words.len - hashes] ?? words)
+  }
+  return AtxLine(level, words)
+}
+
+// Three or more ` or ~, and an info string. A fence of ` has no ` in its
+// info string.
+func fence(text: []u8, indent: u32) -> Start {
+  let mark = text[0] ?? 0
+  let size = run_length(text, mark)
+  return PlainLine when size < 3
+  let info = trim(text[size..] ?? "")
+  return PlainLine when mark == '`' && index_of(info, '`') < info.len
+  return FenceLine(mark, size, indent, info)
+}
+
+// A bullet, or 1 to 9 digits and . or ), then a space, a tab or the end of
+// the line.
+func item(text: []u8, indent: u32) -> Start {
+  let c = text[0] ?? 0
+  let marker = Marker(c, 1)
+  let size: u32 = 1
+  if c != '-' && c != '+' && c != '*' {
+    let digits = 0:u32
+    let start = 0:u32
+    while digits < 9 && is_digit(text[digits] ?? 0) {
+      start = start * 10 + ((text[digits] ?? '0') - '0')
+      digits += 1
+    }
+    return PlainLine when digits == 0
+    let delimiter = text[digits] ?? 0
+    return PlainLine when delimiter != '.' && delimiter != ')'
+    marker = Marker(delimiter, start)
+    size = digits + 1
+  }
+  let after = text[size..] ?? ""
+  return PlainLine when after.len > 0 && !is_space(after[0])
+  let col = indent + size
+  let (reach, _) = indentation(after, col)
+  // Content indented 5 or more past the marker is indented code, one column in.
+  let width = if is_blank(after) || reach - col >= 5 { col + 1 } else { reach }
+  return ItemLine(ItemHead(marker, width, col, after))
+}
+
+// The text of an item's first line, after the marker and the spaces that
+// take it to the item's width.
+func content(head: ItemHead) -> []u8 => skip_columns(head.after, head.col, head.width - head.col).rest
+
+// A line of = or - under a paragraph makes it a heading of level 1 or 2.
+// 0 for any other line.
+func underline(line: []u8) -> u32#3 {
+  let (reach, bytes) = indentation(line, 0)
+  return 0 when reach >= 4
+  let text = trim(line[bytes..] ?? "")
+  let mark = text[0] ?? 0
+  return 0 when mark != '=' && mark != '-'
+  return 0 when run_length(text, mark) != text.len
+  return if mark == '=' { 1 } else { 2 }
+}
+
+// Whether a line that starts this ends the paragraph above it. An empty
+// list item doesn't, nor does an ordered one that starts at another number
+// than 1, so that a paragraph can say "in 1999. It was..." across lines.
+// Every kind of line is named, so a new one cannot be forgotten here.
+func interrupts(start: Start) -> bool =>
+  if let ItemLine(head) = start { !is_blank(head.after) && (!head.marker.ordered() || head.marker.start == 1) }
+  elif let PlainLine = start { false } elif let BlankLine = start { false } elif let IndentLine = start { false }
+  elif let AtxLine = start { true } elif let RuleLine = start { true } elif let FenceLine = start { true }
+  elif let QuoteLine = start { true }
+
+// Whether a paragraph is open after this line, read as the start of what a
+// container holds: the line opens one, inside any quotes and list items it
+// starts. It decides whether the next line can carry the paragraph on
+// lazily, without the container's markers.
+func opens_paragraph(line: []u8) -> bool {
+  let start = classify(line)
+  if let PlainLine = start {
+    return true
+  } elif let QuoteLine(after, col) = start {
+    return opens_paragraph(skip_columns(after, col, 1).rest)
+  } elif let ItemLine(head) = start {
+    return !is_blank(head.after) && opens_paragraph(head.content())
+  }
+  return false
+}
+
+// Whether a paragraph is still open after a container's line: an indented
+// line carries on one that is open, as indented code cannot interrupt a
+// paragraph; any other line is read for itself.
+func open_after(open: bool, line: []u8) -> bool {
+  if let IndentLine = classify(line) { return open }
+  return opens_paragraph(line)
+}
+
+// Whether a line outside a container's indentation carries on a paragraph
+// that is open in it: text that starts no block of its own.
+func is_lazy(line: []u8) -> bool {
+  let start = classify(line)
+  return if let PlainLine = start { true } elif let IndentLine = start { true } else { false }
+}
+
+// ---- Blocks ----
+
+enum Block {
+  Gap                                           // blank lines
+  Heading(level: Level, text: []u8)
+  Rule
+  CodeFence(info: []u8, body: []u8, indent: u32)  // body: the lines between the fences
+  CodeIndent(body: []u8)                        // its lines, still indented
+  BlockQuote(body: []u8)                        // its lines, > and all
+  ListBlock(marker: Marker, body: []u8)         // the lines of its items
+  Para(text: []u8)                              // its lines
+}
+
+// The first block of s, and the text after it.
+func next_block(s: []u8) -> (block: Block, rest: []u8) {
+  let (line, after) = split_line(s)
+  let start = classify(line)
+  if let BlankLine = start {
+    return (Gap, skip_blank_lines(after))
+  } elif let IndentLine = start {
+    rest = indented_end(after)
+    return (CodeIndent(before(s, rest)), rest)
+  } elif let AtxLine(level, text) = start {
+    return (Heading(level, text), after)
+  } elif let RuleLine = start {
+    return (Rule, after)
+  } elif let FenceLine(mark, size, indent, info) = start {
+    let (body:, rest: end) = fenced_end(after, mark, size)
+    return (CodeFence(info, body, indent), end)
+  } elif let QuoteLine = start {
+    rest = quote_end(s)
+    return (BlockQuote(before(s, rest)), rest)
+  } elif let ItemLine(head) = start {
+    rest = list_end(s, head)
+    return (ListBlock(head.marker, before(s, rest)), rest)
+  }
+  return paragraph(s)
+}
+
+// The text after indented code whose first line came before s: its lines
+// are indented 4 columns, with blank lines among them but not at its end.
+func indented_end(s: []u8) -> []u8 {
+  let end = s
+  while s.len > 0 {
+    let (line, rest) = split_line(s)
+    if !is_blank(line) {
+      break when indentation(line, 0).reach < 4
+      end = rest
+    }
+    s = rest
+  }
+  return end
+}
+
+// The lines of fenced code up to its closing fence, of the same mark and
+// at least as long, and the text after that fence. Without one it runs to
+// the end of its container.
+func fenced_end(s: []u8, mark: u8, size: u32) -> (body: []u8, rest: []u8) {
+  let t = s
+  while t.len > 0 {
+    let (line, after) = split_line(t)
+    if let FenceLine(mark: m, size: n, info:) = classify(line) {
+      return (before(s, t), after) when m == mark && n >= size && info.len == 0
+    }
+    t = after
+  }
+  return (s, "")
+}
+
+// The text after a block quote that starts s: lines that start with >, and
+// lines that carry on a paragraph open in it.
+func quote_end(s: []u8) -> []u8 {
+  let open = false
+  while s.len > 0 {
+    let (line, rest) = split_line(s)
+    if let QuoteLine(after, col) = classify(line) {
+      open = open_after(open, skip_columns(after, col, 1).rest)
+    } else { break when !open || !is_lazy(line) }
+    s = rest
+  }
+  return s
+}
+
+// The text after the list item whose first line starts s: its lines reach
+// its width, with blank lines among them, or carry on a paragraph open in
+// it. Blank lines after it are left for the list to read.
+func item_end(s: []u8, head: ItemHead) -> []u8 {
+  let rest = split_line(s).rest
+  let empty = is_blank(head.after)
+  let open = !empty && opens_paragraph(head.content())
+  let end = rest
+  let blank = false
+  while rest.len > 0 {
+    let (line, after) = split_line(rest)
+    if is_blank(line) {
+      // An item can start with one blank line, not two
+      break when empty && end.len == rest.len
+      open = false
+      blank = true
+    } elif indentation(line, 0).reach >= head.width {
+      open = open_after(open, skip_columns(line, 0, head.width).rest)
+      blank = false
+      end = after
+    } else {
+      break when !open || !is_lazy(line)
+      end = after
+    }
+    rest = after
+  }
+  return end
+}
+
+// The text after a list whose first item starts s: items of the same
+// marker, one after another, with blank lines between them or not.
+func list_end(s: []u8, head: ItemHead) -> []u8 {
+  loop {
+    let rest = item_end(s, head)
+    let next = skip_blank_lines(rest)
+    if let ItemLine(head: following) = classify(first_line(next)) {
+      if following.marker.ch == head.marker.ch {
+        s = next
+        head = following
+        continue
+      }
+    }
+    return rest
+  }
+}
+
+// A paragraph that starts s: its lines, up to a blank line or a line that
+// starts a block that can interrupt it. A line of = or - under it makes it
+// a heading instead.
+func paragraph(s: []u8) -> (block: Block, rest: []u8) {
+  let t = split_line(s).rest
+  while t.len > 0 {
+    let (line, after) = split_line(t)
+    let level = underline(line)
+    return (Heading(level, before(s, t)), after) when level > 0
+    break when is_blank(line) || interrupts(classify(line))
+    t = after
+  }
+  return (Para(before(s, t)), t)
+}
+
+// ---- Writing blocks ----
+
+// Writes the blocks of s. In a tight list a paragraph is its text alone,
+// with no <p> around it. Any fault stops it.
+func render_blocks(s: []u8, tight: bool, depth: u32) {
+  if depth > max_depth { fail(TooDeep) }
+  while s.len > 0 && fault == Fine {
+    let (block, rest) = next_block(s)
+    render_block(block, tight, depth)
+    s = rest
+  }
+}
+
+func render_block(block: Block, tight: bool, depth: u32) {
+  if let Gap = block {
+    // Blank lines separate blocks, and are nothing in the HTML.
+  } elif let Heading(level, text) = block {
+    cr()
+    put_heading_tag("<h", level)
+    put_inlines(text)
+    put_heading_tag("</h", level)
+    cr()
+  } elif let Rule = block {
+    put_line("<hr />")
+  } elif let CodeFence(info, body, indent) = block {
+    put_code_block(first_word(info), body, indent)
+  } elif let CodeIndent(body) = block {
+    put_code_block("", body, 4)
+  } elif let BlockQuote(body) = block {
+    put_quote(body, depth)
+  } elif let ListBlock(marker, body) = block {
+    put_list(marker, body, depth)
+  } elif let Para(text) = block {
+    if tight {
+      put_inlines(text)
+    } else {
+      cr()
+      put("<p>")
+      put_inlines(text)
+      put("</p>")
+      cr()
+    }
+  }
+}
+
+// The info string up to its first space: the code's language.
+func first_word(info: []u8) -> []u8 {
+  for i, c in info { return info[..i] when is_space(c) }
+  return info
+}
+
+// Code, each line taken in by up to `indent` columns: the fence's own
+// indentation, or the 4 columns that make indented code.
+func put_code_block(language: []u8, body: []u8, indent: u32) {
+  cr()
+  put("<pre><code")
+  if language.len > 0 {
+    put(" class=\"language-")
+    put_unescaped(language)
+    put("\"")
+  }
+  put(">")
+  while body.len > 0 {
+    let (line, rest) = split_line(body)
+    let (pad, text, _) = skip_columns(line, 0, indent)
+    for _ in pad { put_byte(' ') }
+    put_escaped(text)
+    put_byte('\n')
+    body = rest
+  }
+  put("</code></pre>")
+  cr()
+}
+
+// A block quote: its lines without their >, and the space after it, are
+// blocks of their own.
+func put_quote(body: []u8, depth: u32) {
+  let scope = mark()
+  defer release(scope)
+  while body.len > 0 {
+    let (line, rest) = split_line(body)
+    if let QuoteLine(after, col) = classify(line) {
+      grow_dedented(after, col, 1)
+    } else {
+      grow_dedented(line, 0, 0)   // a lazy line
+    }
+    body = rest
+  }
+  let inner = since(scope)
+  put_line("<blockquote>")
+  render_blocks(inner, false, depth + 1)
+  put_line("</blockquote>")
+}
+
+// Puts the text an item holds together at the top of the arena: its lines
+// without the marker and the item's indentation.
+func item_text(head: ItemHead, lines: []u8) -> []u8 {
+  let scope = mark()
+  grow_dedented(head.after, head.col, head.width - head.col)
+  let rest = split_line(lines).rest
+  while rest.len > 0 {
+    let (line, after) = split_line(rest)
+    grow_dedented(line, 0, head.width)
+    rest = after
+  }
+  return since(scope)
+}
+
+// Whether two blocks of an item have a blank line between them, which makes
+// its list loose.
+func has_gap(head: ItemHead, lines: []u8) -> bool {
+  let scope = mark()
+  defer release(scope)
+  let s = item_text(head, lines)
+  let seen = false
+  let gap = false
+  while s.len > 0 {
+    let (block, rest) = next_block(s)
+    if let Gap = block {
+      gap = seen
+    } elif gap {
+      return true
+    } else {
+      seen = true
+    }
+    s = rest
+  }
+  return false
+}
+
+// Whether a list is tight. It is loose when a blank line is between two of
+// its items, or between two blocks of one.
+func is_tight(body: []u8) -> bool {
+  while body.len > 0 {
+    let head = if let ItemLine(head) = classify(first_line(body)) { head } else { return true }
+    let rest = item_end(body, head)
+    let next = skip_blank_lines(rest)
+    return false when next.len > 0 && next.len < rest.len
+    return false when has_gap(head, before(body, rest))
+    body = next
+  }
+  return true
+}
+
+func put_list(marker: Marker, body: []u8, depth: u32) {
+  let tight = is_tight(body)
+  if !marker.ordered() {
+    put_line("<ul>")
+  } elif marker.start == 1 {
+    put_line("<ol>")
+  } else {
+    cr()
+    put("<ol start=\"")
+    put_number(marker.start)
+    put("\">")
+    cr()
+  }
+  while body.len > 0 && fault == Fine {
+    let head = if let ItemLine(head) = classify(first_line(body)) { head } else { break }
+    let rest = item_end(body, head)
+    put_item(head, before(body, rest), tight, depth)
+    body = skip_blank_lines(rest)
+  }
+  put_line(if marker.ordered() { "</ol>" } else { "</ul>" })
+}
+
+func put_item(head: ItemHead, lines: []u8, tight: bool, depth: u32) {
+  let scope = mark()
+  defer release(scope)
+  put("<li>")
+  render_blocks(item_text(head, lines), tight, depth + 1)
+  put("</li>")
+  cr()
+}
+
+// ---- Inlines ----
+
+// A run of * or _, as the emphasis algorithm reads and changes it. What it
+// becomes is written in three parts: the tags it closes, the characters no
+// tag took, and the tags it opens. Tags are 2 bits each, 1 for <em> and 2
+// for <strong>, in the order they are written.
+type Run = (
+  mark: u8,        // * or _
+  length: u32,     // its characters as written
+  left: u32,       // those no tag has taken
+  opener: bool,    // it can open emphasis
+  closer: bool,    // it can close emphasis
+  live: bool,      // it is on the delimiter stack
+  opens: u64,
+  open_count: u32,
+  closes: u64,
+  close_count: u32
+)
+
+// A run's place among the runs of its paragraph.
+type RunId = brand u32
+
+// A paragraph's text, read.
+enum Piece {
+  Text([]u8)                                       // literal text
+  Code([]u8)                                       // a code span's text
+  Delims(RunId)                                    // a run of * or _
+  Bracket(image: bool, active: bool, bottom: u32)  // a [ or ![ no ] has closed; bottom: the runs before it
+  LinkStart(dest: []u8, title: []u8, image: bool)
+  LinkEnd(title: []u8, image: bool)
+  Autolink([]u8)
+  HardBreak
+  SoftBreak
+}
+
+// The bytes that end a run of literal text.
+func is_special(c: u8) -> bool =>
+  c == '\\' || c == '`' || c == '*' || c == '_' || c == '[' || c == ']' || c == '!' || c == '<' || c == '\n'
+
+// Writes the text of a paragraph or a heading as HTML.
+func put_inlines(raw: []u8) {
+  let scope = mark()
+  defer release(scope)
+  let text = normalized(raw)
+  let specials: u32 = 0
+  let marks: u32 = 0
+  for c in text {
+    if is_special(c) { specials += 1 }
+    if c == '*' || c == '_' { marks += 1 }
+  }
+  // Each special byte makes a piece at most, and ends the literal text
+  // before it: a piece more, with the text after the last.
+  let pieces = if let l = list(Piece, 2 * specials + 1) { l } else { return }
+  let runs = if let l = list(Run, marks) { l } else { return }
+  parse_inlines(text, pieces, runs)
+  match_emphasis(runs.filled() as [RunId]mut Run, 0)
+  emit(pieces.filled(), runs.filled() as [RunId]mut Run)
+}
+
+// A paragraph's lines, put together in the arena without the spaces they
+// start with, and without those it ends with.
+func normalized(raw: []u8) -> []mut u8 {
+  let scope = mark()
+  let first = true
+  while raw.len > 0 {
+    let (line, rest) = split_line(raw)
+    if !first { grow("\n") }
+    grow(line[indentation(line, 0).bytes..] ?? "")
+    first = false
+    raw = rest
+  }
+  let text = since(scope)
+  let end = text.len
+  while end > 0 && is_space(text[end - 1] ?? 0) { end -= 1 }
+  return text[..end] ?? text
+}
+
+// Whether a run of * or _, size long at text[at], can open emphasis and
+// can close it: CommonMark's left- and right-flanking rules, where the
+// start and the end of the text count as whitespace.
+func flanking(text: []u8, at: u32, size: u32, mark: u8) -> (opener: bool, closer: bool) {
+  let before = if at > 0 { text[at - 1] ?? '\n' } else { '\n' }
+  let after = text[at + size] ?? '\n'
+  let left = !is_whitespace(after) && (!is_punct(after) || is_whitespace(before) || is_punct(before))
+  let right = !is_whitespace(before) && (!is_punct(before) || is_whitespace(after) || is_punct(after))
+  return (left, right) when mark == '*'
+  // _ inside a word is no emphasis: snake_case_names stay as they are.
+  return (left && (!right || is_punct(before)), right && (!left || is_punct(after)))
+}
+
+// The end of the backtick run that closes a code span opened by size
+// backticks, from text[at] on; 0 where none does.
+func code_end(text: []u8, at: u32, size: u32) -> u32 {
+  let i = at
+  while i < text.len {
+    let n = run_length(text[i..] ?? "", '`')
+    return i + n when n == size
+    i += if n > 0 { n } else { 1 }
+  }
+  return 0
+}
+
+// A code span's text: one space is taken off each end where both have one,
+// unless it is nothing else.
+func code_text(s: []u8) -> []u8 {
+  return s when (s[0] ?? 0) != ' ' || (s[s.len - 1] ?? 0) != ' '
+  for c in s { return s[1..s.len - 1] ?? s when c != ' ' }
+  return s
+}
+
+// The end of a URI autolink, <scheme:anything but spaces and < >>, that
+// starts at text[at]; 0 where there is none. A scheme is a letter, then 1
+// to 31 letters, digits and + . -.
+func autolink_end(text: []u8, at: u32) -> u32 {
+  let i = at + 1
+  let scheme: u32 = 0
+  loop {
+    let c = text[i] ?? 0
+    break when !(is_letter(c) || (scheme > 0 && (is_digit(c) || c == '+' || c == '.' || c == '-')))
+    scheme += 1
+    i += 1
+  }
+  return 0 when scheme < 2 || scheme > 32 || (text[i] ?? 0) != ':'
+  loop {
+    i += 1
+    let c = text[i] ?? 0
+    return i + 1 when c == '>'
+    return 0 when c <= ' ' || c == '<' || c == 0x7f
+  }
+}
+
+// The destination and title of an inline link, (dest "title"), that starts
+// at text[at], and where it ends; ok is false where there is none.
+type Tail = (dest: []u8, title: []u8, end: u32, ok: bool)
+
+func no_tail() -> Tail => Tail("", "", 0, false)
+
+// After spaces and tabs, with one line break among them at most.
+func skip_link_space(text: []u8, i: u32) -> u32 {
+  let broken = false
+  loop {
+    let c = text[i] ?? 0
+    return i when !is_space(c) && (c != '\n' || broken)
+    broken = broken || c == '\n'
+    i += 1
+  }
+}
+
+// The index of the close that ends a part of a link from text[j] on, past
+// backslash escapes; 0 where the text ends first, or has a byte no part of
+// it may hold: a line break where lines is false, or `bad`.
+func closing(text: []u8, j: u32, close: u8, bad: u8, lines: bool) -> u32 {
+  while j < text.len {
+    let c = text[j]
+    return j when c == close
+    return 0 when c == bad || (c == '\n' && !lines)
+    j += if c == '\\' && is_punct(text[j + 1] ?? 0) { 2 } else { 1 }
+  }
+  return 0
+}
+
+func link_tail(text: []u8, at: u32) -> Tail {
+  return no_tail() when (text[at] ?? 0) != '('
+  let i = skip_link_space(text, at + 1)
+  let dest: []u8 = ""
+  if (text[i] ?? 0) == '<' {
+    // <anything but a line break or <>
+    let j = closing(text, i + 1, '>', '<', false)
+    return no_tail() when j == 0
+    dest = text[i + 1..j] ?? ""
+    i = j + 1
+  } else {
+    // Anything but spaces and control characters, with its ( ) balanced
+    let j = i
+    let depth: u32 = 0
+    loop {
+      let c = text[j] ?? ' '
+      break when c <= ' ' || c == 0x7f
+      if c == '\\' && is_punct(text[j + 1] ?? 0) {
+        j += 1   // and the byte it escapes with the j += 1 below
+      } elif c == '(' {
+        depth += 1
+      } elif c == ')' {
+        break when depth == 0
+        depth -= 1
+      }
+      j += 1
+    }
+    return no_tail() when depth > 0
+    dest = text[i..j] ?? ""
+    i = j
+  }
+  let k = skip_link_space(text, i)
+  let title: []u8 = ""
+  let open = text[k] ?? 0
+  if k > i && (open == '"' || open == '\'' || open == '(') {
+    // "title", 'title' or (title), which holds no unescaped (
+    let j = if open == '(' { closing(text, k + 1, ')', '(', true) } else { closing(text, k + 1, open, open, true) }
+    return no_tail() when j == 0
+    title = text[k + 1..j] ?? ""
+    k = skip_link_space(text, j + 1)
+  }
+  return no_tail() when (text[k] ?? 0) != ')'
+  return Tail(dest, title, k + 1, true)
+}
+
+// Reads text into pieces, and the runs of * and _ among them. A link is
+// made where its ] is read, and the emphasis inside it matched then, as
+// the spec's algorithm does. text is the arena's copy, which a code span
+// changes: a line break in one is a space.
+func parse_inlines(text: []mut u8, pieces: *mut List(Piece), runs: *mut List(Run)) {
+  let from: u32 = 0   // where the literal text not yet pushed starts
+  let i: u32 = 0
+
+  // The literal text from `from` up to end, as a piece.
+  func literal(end: u32) {
+    if let t = text[from..end] {
+      if t.len > 0 { pieces.push(Text(t)) }
+    }
+  }
+
+  while i < text.len {
+    let c = text[i]
+    if !is_special(c) {
+      i += 1
+      continue
+    }
+    let next = text[i + 1] ?? 0
+    if c == '\\' {
+      if is_punct(next) {
+        literal(i)
+        pieces.push(Text(text[i + 1..i + 2] ?? ""))
+        i += 2
+      } elif next == '\n' {
+        literal(i)
+        pieces.push(HardBreak)
+        i += 2
+      } else {
+        i += 1
+        continue
+      }
+    } elif c == '`' {
+      let size = run_length(text[i..] ?? "", '`')
+      let end = code_end(text, i + size, size)
+      if end == 0 {
+        i += size   // no closing run: the backticks are literal
+        continue
+      }
+      literal(i)
+      let body = text[i + size..end - size] ?? text[..0]
+      for k, b in body { if b == '\n' { body[k] = ' ' } }
+      pieces.push(Code(code_text(body)))
+      i = end
+    } elif c == '*' || c == '_' {
+      let size = run_length(text[i..] ?? "", c)
+      let (opener, closer) = flanking(text, i, size, c)
+      literal(i)
+      pieces.push(Delims(runs.len as RunId))
+      runs.push(Run(c, size, size, opener, closer, true, 0, 0, 0, 0))
+      i += size
+    } elif c == '[' || (c == '!' && next == '[') {
+      literal(i)
+      pieces.push(Bracket(c == '!', true, runs.len))
+      i += if c == '!' { 2 } else { 1 }
+    } elif c == ']' {
+      literal(i)
+      let end = close_bracket(text, i + 1, pieces, runs)
+      if end == 0 {
+        from = i    // a literal ], the start of the next text
+        i += 1
+        continue
+      }
+      i = end
+    } elif c == '<' {
+      let end = autolink_end(text, i)
+      if end == 0 {
+        i += 1
+        continue
+      }
+      literal(i)
+      pieces.push(Autolink(text[i + 1..end - 1] ?? ""))
+      i = end
+    } elif c == '\n' {
+      // Two spaces or more before a line break make it a hard one.
+      let end = i
+      while end > from && (text[end - 1] ?? 0) == ' ' { end -= 1 }
+      literal(end)
+      pieces.push(if i - end >= 2 { HardBreak } else { SoftBreak })
+      i += 1
+    } else {
+      i += 1   // a ! with no [ after it
+      continue
+    }
+    from = i
+  }
+  literal(text.len)
+}
+
+// At a ], which text[at] is just after: a link or an image, where a [ or
+// ![ is open before it and a destination follows it, and the index after
+// the destination. 0 where the ] is literal; a [ it closes without a link
+// is literal too.
+func close_bracket(text: []u8, at: u32, pieces: *mut List(Piece), runs: *mut List(Run)) -> u32 {
+  let items = pieces.filled()
+  let k = items.len
+  loop {
+    return 0 when k == 0
+    k -= 1
+    let slot = if let p = &items[k] { p } else { return 0 }
+    if let Bracket(image, active, bottom) = slot.* {
+      let tail = if active { link_tail(text, at) } else { no_tail() }
+      if !tail.ok {
+        slot.* = Text(if image { "![" } else { "[" })
+        return 0
+      }
+      slot.* = LinkStart(tail.dest, tail.title, image)
+      pieces.push(LinkEnd(tail.title, image))
+      match_emphasis(runs.filled() as [RunId]mut Run, bottom)
+      // No link inside a link: the [s before this one are literal now
+      if !image {
+        for j in k {
+          if let other = &items[j] {
+            if let Bracket(image: earlier, bottom: b) = other.* {
+              if !earlier { other.* = Bracket(false, false, b) }
+            }
+          }
+        }
+      }
+      return tail.end
+    }
+  }
+}
+
+// Where the search for an opener stops, for each kind of closer: by its
+// mark, whether it can open too, and its length mod 3 (the spec's
+// openers_bottom).
+data floors = mut [0:u32; 12]
+
+func floor_of(r: *Run) -> u32#12 =>
+  (if r.mark == '_' { 6:u32 } else { 0 }) + (if r.opener { 3:u32 } else { 0 }) + r.length % 3
+
+// Whether an opener and a closer may not match: where one of them can both
+// open and close, their lengths may not add to a multiple of 3 unless both
+// are one ("rule of 3").
+func odd_match(opener: *Run, closer: *Run) -> bool =>
+  (opener.closer || closer.opener) && (opener.length + closer.length) % 3 == 0 &&
+  !(opener.length % 3 == 0 && closer.length % 3 == 0)
+
+// The nearest run before c that can open what it closes, and no lower than
+// floor: its index, and whether there is one.
+func find_opener(runs: [RunId]mut Run, c: u32, floor: u32) -> (at: u32, found: bool) {
+  let closer = if let r = &runs[c as RunId] { r } else { return (0, false) }
+  let j = c
+  while j > floor {
+    j -= 1
+    if let o = &runs[j as RunId] {
+      return (j, true) when o.live && o.opener && o.mark == closer.mark && o.left > 0 && !odd_match(o, closer)
+    }
+  }
+  return (0, false)
+}
+
+// Matches the runs from bottom on into <em> and <strong>, as the spec's
+// "process emphasis" does, and takes them off the delimiter stack.
+func match_emphasis(runs: [RunId]mut Run, bottom: u32) {
+  floors[..] = bottom
+  for id, &closer in runs {
+    let c = id as u32
+    continue when c < bottom || !closer.live || !closer.closer
+    loop {
+      let (at, found) = find_opener(runs, c, floors[floor_of(closer)])
+      if !found {
+        floors[floor_of(closer)] = c
+        if !closer.opener { closer.live = false }
+        break
+      }
+      let opener = if let o = &runs[at as RunId] { o } else { break }
+      // Two characters on both sides make <strong>, else one makes <em>.
+      let n: u32 = if opener.left >= 2 && closer.left >= 2 { 2 } else { 1 }
+      opener.opens = (opener.opens << 2) | n
+      opener.open_count += 1
+      closer.closes |= (n as u64) << (2 * closer.close_count)
+      closer.close_count += 1
+      opener.left -= n
+      closer.left -= n
+      // The runs between them can match nothing now.
+      for k in c - at - 1 { if let r = &runs[(at + 1 + k) as RunId] { r.live = false } }
+      if opener.left == 0 { opener.live = false }
+      if closer.left == 0 {
+        closer.live = false
+        break
+      }
+    }
+  }
+  for id, &r in runs { if id as u32 >= bottom { r.live = false } }
+}
+
+// Tags of a run, 2 bits each: <em> and <strong>, or their ends.
+func put_tags(codes: u64, count: u32, ending: bool) {
+  for k in count {
+    let strong = (codes >> (2 * k)) & 3 == 2
+    put(if ending { if strong { "</strong>" } else { "</em>" } } else { if strong { "<strong>" } else { "<em>" } })
+  }
+}
+
+// Writes the pieces as HTML. Inside an image its description is the alt
+// attribute, so there only text is written, no tags.
+func emit(pieces: []Piece, runs: [RunId]Run) {
+  let images: u32 = 0   // images open around this piece
+  for piece in pieces {
+    let tags = images == 0
+    if let Text(t) = piece {
+      put_escaped(t)
+    } elif let Code(t) = piece {
+      if tags { put("<code>") }
+      put_escaped(t)
+      if tags { put("</code>") }
+    } elif let Delims(id) = piece {
+      if let r = runs[id] {
+        if tags { put_tags(r.closes, r.close_count, true) }
+        for _ in r.left { put_byte(r.mark) }
+        if tags { put_tags(r.opens, r.open_count, false) }
+      }
+    } elif let Bracket(image, _, _) = piece {
+      put(if image { "![" } else { "[" })
+    } elif let LinkStart(dest, title, image) = piece {
+      if tags && image {
+        put("<img src=\"")
+        put_url(dest, true)
+        put("\" alt=\"")
+      } elif tags {
+        put_link(dest, true, title)
+      }
+      if image { images += 1 }
+    } elif let LinkEnd(title, image) = piece {
+      if image { images -= 1 }
+      if images == 0 && image {
+        put("\"")
+        put_title(title)
+        put(" />")
+      } elif images == 0 {
+        put("</a>")
+      }
+    } elif let Autolink(url) = piece {
+      if tags { put_link(url, false, "") }
+      put_escaped(url)
+      if tags { put("</a>") }
+    } elif let HardBreak = piece {
+      if tags { put("<br />") }
+      cr()
+    } elif let SoftBreak = piece {
+      put_byte('\n')
+    }
+  }
+}
+
+// A title attribute, where there is a title.
+func put_title(title: []u8) {
+  return when title.len == 0
+  put(" title=\"")
+  put_unescaped(title)
+  put("\"")
+}
+
+// The start of a link, <a href="url" title="title">.
+func put_link(url: []u8, escapes: bool, title: []u8) {
+  put("<a href=\"")
+  put_url(url, escapes)
+  put("\"")
+  put_title(title)
+  put(">")
+}
+
+// ---- Rendering ----
+
+// Renders markdown as HTML into html: the part of html written, or what
+// stopped it, in which case what html holds is no document.
+export func render(markdown: []u8, html: []mut u8) -> Rendered {
+  sink = html
+  used = 0
+  fault = Fine
+  arena_top = 0
+  render_blocks(markdown, false, 0)
+  return Failed(fault) when fault != Fine
+  return Html(html[..used] ?? "")
+}
+
+// ---- Tests ----
+
+// The Markdown and the HTML of the tests marked "spec" are examples of the
+// CommonMark spec (0.31.2), with the HTML its reference renderers give.
+
+test "markdown" {
+  import "wasi_snapshot_preview1" "fd_write" func fd_write(fd: i32, iovs: [][]u8, written: *mut u32) -> i32
+
+  data written = mut 0:u32
+  data out = mut [0:u8; 262144]
+
+  func html(markdown: []u8) -> []u8 => if let Html(h) = render(markdown, out) { h } else { "(failed)" }
+
+  // Whether markdown renders as want; where not, what it rendered is shown.
+  func renders(markdown: []u8, want: []u8) -> bool {
+    let got = html(markdown)
+    return true when same(got, want)
+    fd_write(1, &["--- markdown:\n", markdown, "\n--- rendered:\n", got, "--- wanted:\n", want, "---\n"], written)
+    return false
+  }
+
+  test "paragraphs and breaks" {
+    assert renders("", "")
+    assert renders("\n\n  \n", "")
+    assert renders("aaa\n\nbbb", "<p>aaa</p>\n<p>bbb</p>\n")                              // spec
+    assert renders("aaa\nbbb\n\nccc\nddd", "<p>aaa\nbbb</p>\n<p>ccc\nddd</p>\n")            // spec
+    assert renders("  aaa\n bbb", "<p>aaa\nbbb</p>\n")                                      // spec
+    assert renders("aaa     \nbbb     ", "<p>aaa<br />\nbbb</p>\n")                         // spec
+    assert renders("foo  \nbaz", "<p>foo<br />\nbaz</p>\n")                                 // spec
+    assert renders("foo\\\nbaz", "<p>foo<br />\nbaz</p>\n")                                 // spec
+    assert renders("foo  \n     bar", "<p>foo<br />\nbar</p>\n")                            // spec
+    assert renders("foo\\", "<p>foo\\</p>\n")                                              // spec
+    assert renders("foo  ", "<p>foo</p>\n")                                                // spec
+    assert renders("foo \nbaz", "<p>foo\nbaz</p>\n")                                       // spec
+  }
+
+  test "headings" {
+    assert renders("# foo\n## foo\n### foo\n#### foo\n##### foo\n###### foo",
+      "<h1>foo</h1>\n<h2>foo</h2>\n<h3>foo</h3>\n<h4>foo</h4>\n<h5>foo</h5>\n<h6>foo</h6>\n")   // spec
+    assert renders("####### foo", "<p>####### foo</p>\n")                                  // spec
+    assert renders("#5 bolt\n\n#hashtag", "<p>#5 bolt</p>\n<p>#hashtag</p>\n")             // spec
+    assert renders("# foo *bar* \\*baz\\*", "<h1>foo <em>bar</em> *baz*</h1>\n")           // spec
+    assert renders("## foo ##\n  ###   bar    ###", "<h2>foo</h2>\n<h3>bar</h3>\n")         // spec
+    assert renders("### foo ### b", "<h3>foo ### b</h3>\n")                                // spec
+    assert renders("# foo#", "<h1>foo#</h1>\n")                                            // spec
+    assert renders("## \n#\n### ###", "<h2></h2>\n<h1></h1>\n<h3></h3>\n")                  // spec
+    assert renders("Foo bar\n# baz\nBar foo", "<p>Foo bar</p>\n<h1>baz</h1>\n<p>Bar foo</p>\n")  // spec
+    assert renders("Foo *bar*\n=========\n\nFoo *bar*\n---------",
+      "<h1>Foo <em>bar</em></h1>\n<h2>Foo <em>bar</em></h2>\n")                           // spec
+    assert renders("Foo *bar\nbaz*\n====", "<h1>Foo <em>bar\nbaz</em></h1>\n")             // spec
+    assert renders("Foo\n    ---", "<p>Foo\n---</p>\n")                                    // spec
+    assert renders("Foo\n= =", "<p>Foo\n= =</p>\n")                                        // spec
+  }
+
+  test "thematic breaks" {
+    assert renders("***\n---\n___", "<hr />\n<hr />\n<hr />\n")                              // spec
+    assert renders("+++", "<p>+++</p>\n")                                                   // spec
+    assert renders("--\n**\n__", "<p>--\n**\n__</p>\n")                                     // spec
+    assert renders(" - - -", "<hr />\n")                                                    // spec
+    assert renders(" **  * ** * ** * **", "<hr />\n")                                       // spec
+    assert renders("_ _ _ _ a\n\na------\n\n---a---", "<p>_ _ _ _ a</p>\n<p>a------</p>\n<p>---a---</p>\n")  // spec
+    assert renders("Foo\n***\nbar", "<p>Foo</p>\n<hr />\n<p>bar</p>\n")                      // spec
+    assert renders("- foo\n***\n- bar", "<ul>\n<li>foo</li>\n</ul>\n<hr />\n<ul>\n<li>bar</li>\n</ul>\n")  // spec
+  }
+
+  test "code blocks" {
+    assert renders("    a simple\n      indented code block",
+      "<pre><code>a simple\n  indented code block\n</code></pre>\n")                      // spec
+    assert renders("    chunk1\n\n    chunk2\n  \n \n \n    chunk3",
+      "<pre><code>chunk1\n\nchunk2\n\n\n\nchunk3\n</code></pre>\n")                      // spec
+    assert renders("Foo\n    bar", "<p>Foo\nbar</p>\n")                                    // spec
+    assert renders("    foo\nbar", "<pre><code>foo\n</code></pre>\n<p>bar</p>\n")             // spec
+    assert renders("```\n<\n >\n```", "<pre><code>&lt;\n &gt;\n</code></pre>\n")           // spec
+    assert renders("~~~\naaa\n```\n~~~", "<pre><code>aaa\n```\n</code></pre>\n")             // spec
+    assert renders("`````\n\n```\naaa", "<pre><code>\n```\naaa\n</code></pre>\n")           // spec
+    assert renders("```", "<pre><code></code></pre>\n")                                    // spec
+    assert renders(" ```\n aaa\naaa\n```", "<pre><code>aaa\naaa\n</code></pre>\n")          // spec
+    assert renders("   ```\n   aaa\n    aaa\n  aaa\n   ```", "<pre><code>aaa\n aaa\naaa\n</code></pre>\n")  // spec
+    assert renders("```ruby\ndef foo(x)\n  return 3\nend\n```",
+      "<pre><code class=\"language-ruby\">def foo(x)\n  return 3\nend\n</code></pre>\n")   // spec
+    assert renders("``` aa ```\nfoo", "<p><code>aa</code>\nfoo</p>\n")                      // spec
+    assert renders("```\naaa\n    ```", "<pre><code>aaa\n    ```\n</code></pre>\n")        // spec
+    assert renders("foo\n```\nbar\n```\nbaz", "<p>foo</p>\n<pre><code>bar\n</code></pre>\n<p>baz</p>\n")  // spec
+  }
+
+  test "block quotes" {
+    assert renders("> # Foo\n> bar\n> baz", "<blockquote>\n<h1>Foo</h1>\n<p>bar\nbaz</p>\n</blockquote>\n")  // spec
+    assert renders("> bar\nbaz\n> foo", "<blockquote>\n<p>bar\nbaz\nfoo</p>\n</blockquote>\n")             // spec
+    assert renders("> foo\n---", "<blockquote>\n<p>foo</p>\n</blockquote>\n<hr />\n")                      // spec
+    assert renders(">", "<blockquote>\n</blockquote>\n")                                                  // spec
+    assert renders("> foo\n\n> bar", "<blockquote>\n<p>foo</p>\n</blockquote>\n<blockquote>\n<p>bar</p>\n</blockquote>\n")  // spec
+    assert renders("> aaa\n***\n> bbb", "<blockquote>\n<p>aaa</p>\n</blockquote>\n<hr />\n<blockquote>\n<p>bbb</p>\n</blockquote>\n")  // spec
+    assert renders("> > > foo\nbar", "<blockquote>\n<blockquote>\n<blockquote>\n<p>foo\nbar</p>\n</blockquote>\n</blockquote>\n</blockquote>\n")  // spec
+    assert renders(">     code\n\n>    not code", "<blockquote>\n<pre><code>code\n</code></pre>\n</blockquote>\n<blockquote>\n<p>not code</p>\n</blockquote>\n")  // spec
+  }
+
+  test "lists" {
+    assert renders("- foo\n- bar\n+ baz", "<ul>\n<li>foo</li>\n<li>bar</li>\n</ul>\n<ul>\n<li>baz</li>\n</ul>\n")  // spec
+    assert renders("1. foo\n2. bar\n3) baz", "<ol>\n<li>foo</li>\n<li>bar</li>\n</ol>\n<ol start=\"3\">\n<li>baz</li>\n</ol>\n")  // spec
+    assert renders("- foo\n\n- bar\n\n\n- baz", "<ul>\n<li>\n<p>foo</p>\n</li>\n<li>\n<p>bar</p>\n</li>\n<li>\n<p>baz</p>\n</li>\n</ul>\n")  // spec
+    assert renders("- a\n - b\n  - c\n   - d\n  - e\n - f\n- g",
+      "<ul>\n<li>a</li>\n<li>b</li>\n<li>c</li>\n<li>d</li>\n<li>e</li>\n<li>f</li>\n<li>g</li>\n</ul>\n")  // spec
+    assert renders("* a\n*\n\n* c", "<ul>\n<li>\n<p>a</p>\n</li>\n<li></li>\n<li>\n<p>c</p>\n</li>\n</ul>\n")  // spec
+    assert renders("- a\n  - b\n\n    c\n- d",
+      "<ul>\n<li>a\n<ul>\n<li>\n<p>b</p>\n<p>c</p>\n</li>\n</ul>\n</li>\n<li>d</li>\n</ul>\n")  // spec
+    assert renders("- a\n  > b\n  ```\n  c\n  ```\n- d",
+      "<ul>\n<li>a\n<blockquote>\n<p>b</p>\n</blockquote>\n<pre><code>c\n</code></pre>\n</li>\n<li>d</li>\n</ul>\n")  // spec
+    assert renders("The number of windows in my house is\n14.  The number of doors is 6.",
+      "<p>The number of windows in my house is\n14.  The number of doors is 6.</p>\n")  // spec
+    assert renders("- foo\n  - bar\n    - baz\n\n\n      bim",
+      "<ul>\n<li>foo\n<ul>\n<li>bar\n<ul>\n<li>\n<p>baz</p>\n<p>bim</p>\n</li>\n</ul>\n</li>\n</ul>\n</li>\n</ul>\n")  // spec
+    assert renders("1.  A paragraph\n    with two lines.\n\n        indented code\n\n    > A block quote.",
+      "<ol>\n<li>\n<p>A paragraph\nwith two lines.</p>\n<pre><code>indented code\n</code></pre>\n<blockquote>\n<p>A block quote.</p>\n</blockquote>\n</li>\n</ol>\n")  // spec
+    assert renders("-\n  foo\n-\n  ```\n  bar\n  ```\n-\n      baz",
+      "<ul>\n<li>foo</li>\n<li>\n<pre><code>bar\n</code></pre>\n</li>\n<li>\n<pre><code>baz\n</code></pre>\n</li>\n</ul>\n")  // spec
+    assert renders("-\n\n  foo", "<ul>\n<li></li>\n</ul>\n<p>foo</p>\n")                   // spec
+    assert renders("123456789. ok", "<ol start=\"123456789\">\n<li>ok</li>\n</ol>\n")        // spec
+    assert renders("1234567890. not ok", "<p>1234567890. not ok</p>\n")                     // spec
+    assert renders("- foo\n\n  bar", "<ul>\n<li>\n<p>foo</p>\n<p>bar</p>\n</li>\n</ul>\n")   // spec
+    assert renders("> 1. > Blockquote\ncontinued here.",
+      "<blockquote>\n<ol>\n<li>\n<blockquote>\n<p>Blockquote\ncontinued here.</p>\n</blockquote>\n</li>\n</ol>\n</blockquote>\n")  // spec
+  }
+
+  test "code spans" {
+    assert renders("`foo`", "<p><code>foo</code></p>\n")                                    // spec
+    assert renders("`` foo ` bar ``", "<p><code>foo ` bar</code></p>\n")                    // spec
+    assert renders("` `` `", "<p><code>``</code></p>\n")                                    // spec
+    assert renders("`  ``  `", "<p><code> `` </code></p>\n")                                // spec
+    assert renders("` a`", "<p><code> a</code></p>\n")                                      // spec
+    assert renders("` `\n`  `", "<p><code> </code>\n<code>  </code></p>\n")                  // spec
+    assert renders("``\nfoo\nbar  \nbaz\n``", "<p><code>foo bar   baz</code></p>\n")         // spec
+    assert renders("`foo\\`bar`", "<p><code>foo\\</code>bar`</p>\n")                        // spec
+    assert renders("```foo``", "<p>```foo``</p>\n")                                          // spec
+    assert renders("`foo", "<p>`foo</p>\n")                                                  // spec
+    assert renders("`foo``bar``", "<p>`foo<code>bar</code></p>\n")                           // spec
+    assert renders("*foo`*`", "<p>*foo<code>*</code></p>\n")                                 // spec
+  }
+
+  test "emphasis" {
+    assert renders("*foo bar*", "<p><em>foo bar</em></p>\n")                                // spec
+    assert renders("a * foo bar*", "<p>a * foo bar*</p>\n")                                 // spec
+    assert renders("a*\"foo\"*", "<p>a*&quot;foo&quot;*</p>\n")                              // spec
+    assert renders("foo*bar*", "<p>foo<em>bar</em></p>\n")                                  // spec
+    assert renders("5*6*78", "<p>5<em>6</em>78</p>\n")                                      // spec
+    assert renders("_foo_bar", "<p>_foo_bar</p>\n")                                         // spec
+    assert renders("foo_bar_", "<p>foo_bar_</p>\n")                                         // spec
+    assert renders("_(bar)_.", "<p><em>(bar)</em>.</p>\n")                                  // spec
+    assert renders("**foo bar**", "<p><strong>foo bar</strong></p>\n")                      // spec
+    assert renders("__foo, __bar__, baz__", "<p><strong>foo, <strong>bar</strong>, baz</strong></p>\n")  // spec
+    assert renders("*foo**bar**baz*", "<p><em>foo<strong>bar</strong>baz</em></p>\n")        // spec
+    assert renders("*foo**bar*", "<p><em>foo**bar</em></p>\n")                               // spec
+    assert renders("***foo** bar*", "<p><em><strong>foo</strong> bar</em></p>\n")           // spec
+    assert renders("*foo *bar**", "<p><em>foo <em>bar</em></em></p>\n")                     // spec
+    assert renders("foo***bar***baz", "<p>foo<em><strong>bar</strong></em>baz</p>\n")       // spec
+    assert renders("foo******bar*********baz",
+      "<p>foo<strong><strong><strong>bar</strong></strong></strong>***baz</p>\n")          // spec
+    assert renders("**foo*", "<p>*<em>foo</em></p>\n")                                       // spec
+    assert renders("*foo**", "<p><em>foo</em>*</p>\n")                                       // spec
+    assert renders("***foo***", "<p><em><strong>foo</strong></em></p>\n")                    // spec
+    assert renders("_____foo_____", "<p><em><strong><strong>foo</strong></strong></em></p>\n")  // spec
+    assert renders("*foo _bar* baz_", "<p><em>foo _bar</em> baz_</p>\n")                     // spec
+    assert renders("**foo \"*bar*\" foo**", "<p><strong>foo &quot;<em>bar</em>&quot; foo</strong></p>\n")  // spec
+    assert renders("*(*foo*)*", "<p><em>(<em>foo</em>)</em></p>\n")                           // spec
+    assert renders("** is not an empty emphasis", "<p>** is not an empty emphasis</p>\n")    // spec
+    assert renders("*foo\nbar*", "<p><em>foo\nbar</em></p>\n")                               // spec
+  }
+
+  test "links and images" {
+    assert renders("[link](/uri \"title\")", "<p><a href=\"/uri\" title=\"title\">link</a></p>\n")  // spec
+    assert renders("[link](/uri)", "<p><a href=\"/uri\">link</a></p>\n")                    // spec
+    assert renders("[link]()", "<p><a href=\"\">link</a></p>\n")                            // spec
+    assert renders("[link](<>)", "<p><a href=\"\">link</a></p>\n")                          // spec
+    assert renders("[link](/my uri)", "<p>[link](/my uri)</p>\n")                           // spec
+    assert renders("[a](<b)c>)", "<p><a href=\"b)c\">a</a></p>\n")                           // spec
+    assert renders("[link](\\(foo\\))", "<p><a href=\"(foo)\">link</a></p>\n")               // spec
+    assert renders("[link](foo(and(bar)))", "<p><a href=\"foo(and(bar))\">link</a></p>\n")   // spec
+    assert renders("[link](foo\\)\\:)", "<p><a href=\"foo):\">link</a></p>\n")               // spec
+    assert renders("[link](foo\\bar)", "<p><a href=\"foo%5Cbar\">link</a></p>\n")            // spec
+    assert renders("[link](\"title\")", "<p><a href=\"%22title%22\">link</a></p>\n")         // spec
+    assert renders("[link](/url 'title')", "<p><a href=\"/url\" title=\"title\">link</a></p>\n")  // spec
+    assert renders("[link](/url (title))", "<p><a href=\"/url\" title=\"title\">link</a></p>\n")  // spec
+    assert renders("[link [foo [bar]]](/uri)", "<p><a href=\"/uri\">link [foo [bar]]</a></p>\n")  // spec
+    assert renders("[link] bar](/uri)", "<p>[link] bar](/uri)</p>\n")                        // spec
+    assert renders("[link [bar](/uri)", "<p>[link <a href=\"/uri\">bar</a></p>\n")           // spec
+    assert renders("[link *foo **bar** `#`*](/uri)",
+      "<p><a href=\"/uri\">link <em>foo <strong>bar</strong> <code>#</code></em></a></p>\n")  // spec
+    assert renders("[![moon](moon.jpg)](/uri)", "<p><a href=\"/uri\"><img src=\"moon.jpg\" alt=\"moon\" /></a></p>\n")  // spec
+    assert renders("[foo [bar](/uri)](/uri)", "<p>[foo <a href=\"/uri\">bar</a>](/uri)</p>\n")  // spec
+    assert renders("*[foo*](/uri)", "<p>*<a href=\"/uri\">foo*</a></p>\n")                    // spec
+    assert renders("[foo *bar](baz*)", "<p><a href=\"baz*\">foo *bar</a></p>\n")             // spec
+    assert renders("*foo [bar* baz]", "<p><em>foo [bar</em> baz]</p>\n")                     // spec
+    assert renders("[foo`](/uri)`", "<p>[foo<code>](/uri)</code></p>\n")                      // spec
+    assert renders("![foo](/url \"title\")", "<p><img src=\"/url\" alt=\"foo\" title=\"title\" /></p>\n")  // spec
+    assert renders("![foo *bar*](train.jpg \"train & tracks\")",
+      "<p><img src=\"train.jpg\" alt=\"foo bar\" title=\"train &amp; tracks\" /></p>\n")
+    assert renders("![foo ![bar](/url)](/url2)", "<p><img src=\"/url2\" alt=\"foo bar\" /></p>\n")  // spec
+    assert renders("My ![foo bar](/path/to/train.jpg  \"title\"   )",
+      "<p>My <img src=\"/path/to/train.jpg\" alt=\"foo bar\" title=\"title\" /></p>\n")      // spec
+  }
+
+  test "autolinks and escapes" {
+    assert renders("<http://foo.bar.baz>", "<p><a href=\"http://foo.bar.baz\">http://foo.bar.baz</a></p>\n")  // spec
+    assert renders("<http://foo.bar.baz/test?q=hello&id=22&boolean>",
+      "<p><a href=\"http://foo.bar.baz/test?q=hello&amp;id=22&amp;boolean\">http://foo.bar.baz/test?q=hello&amp;id=22&amp;boolean</a></p>\n")  // spec
+    assert renders("<MAILTO:FOO@BAR.BAZ>", "<p><a href=\"MAILTO:FOO@BAR.BAZ\">MAILTO:FOO@BAR.BAZ</a></p>\n")  // spec
+    assert renders("<http://foo.bar/baz bim>", "<p>&lt;http://foo.bar/baz bim&gt;</p>\n")    // spec
+    assert renders("<http://example.com/\\[\\>",
+      "<p><a href=\"http://example.com/%5C%5B%5C\">http://example.com/\\[\\</a></p>\n")   // spec
+    assert renders("<m:abc>", "<p>&lt;m:abc&gt;</p>\n")                                      // spec
+    assert renders("<foo.bar.baz>", "<p>&lt;foo.bar.baz&gt;</p>\n")                          // spec
+    assert renders("\\*not emphasized*\n\\<br/> not a tag\n\\[not a link](/foo)\n\\`not code`\n1\\. not a list\n\\* not a list\n\\# not a heading",
+      "<p>*not emphasized*\n&lt;br/&gt; not a tag\n[not a link](/foo)\n`not code`\n1. not a list\n* not a list\n# not a heading</p>\n")  // spec
+    assert renders("\\\\*emphasis*", "<p>\\<em>emphasis</em></p>\n")                          // spec
+    assert renders("`` \\[\\` ``", "<p><code>\\[\\`</code></p>\n")                           // spec
+    assert renders("\\\t\\A\\a\\ \\3", "<p>\\\t\\A\\a\\ \\3</p>\n")
+  }
+
+  test "bytes, lines and columns" {
+    assert same("abc", "abc") && !same("abc", "abd") && !same("ab", "abc")
+    assert index_of("a=b", '=') == 1 && index_of("ab", '=') == 2
+    assert run_length("###x", '#') == 3 && run_length("##", '#') == 2 && run_length("", '#') == 0
+    assert same(trim(" \t a b \t"), "a b") && trim("   ").len == 0
+    let (line:, rest:) = split_line("one\ntwo")
+    assert same(line, "one") && same(rest, "two")
+    assert same(split_line("last").line, "last") && split_line("last").rest.len == 0
+    assert same(first_line("\nx"), "") && same(skip_blank_lines(" \n\t\n x\n"), " x\n")
+    assert is_blank(" \t ") && is_blank("") && !is_blank("  .")
+    assert same(before("abcdef", "ef"), "abcd")
+    let (reach:, bytes:) = indentation(" \t x", 0)
+    assert reach == 5 && bytes == 3
+    assert indentation("\tx", 2).reach == 4 && indentation("  ", 0).bytes == 2
+    // A tab cut part way leaves the columns past the cut as pad
+    let (pad:, rest: after, at:) = skip_columns("\tx", 0, 2)
+    assert pad == 2 && same(after, "x") && at == 4
+    let (pad: none_left, rest: text, at: col) = skip_columns("  \tx", 0, 4)
+    assert none_left == 0 && same(text, "x") && col == 4
+    assert same(skip_columns("     x", 0, 2).rest, "   x") && skip_columns("  x", 0, 9).at == 2
+  }
+
+  test "what a line starts" {
+    assert if let BlankLine = classify("  \t") { true } else { false }
+    assert if let IndentLine = classify("    code") { true } else { false }
+    assert if let PlainLine = classify("   text") { true } else { false }
+    assert if let RuleLine = classify(" - - -") { true } else { false }
+    assert if let QuoteLine(after, col) = classify("  >x") { same(after, "x") && col == 3 } else { false }
+    assert if let AtxLine(level, text) = classify("### a b ##") { level == 3 && same(text, "a b") } else { false }
+    assert if let AtxLine(level, text) = classify("# #") { level == 1 && text.len == 0 } else { false }
+    assert if let FenceLine(mark, size, indent, info) = classify("  ~~~~ c x") {
+      mark == '~' && size == 4 && indent == 2 && same(info, "c x")
+    } else { false }
+    assert if let PlainLine = classify("``` a`b") { true } else { false }
+    assert if let PlainLine = classify("``") { true } else { false }
+    // The width an item's lines reach: past the marker and its spaces...
+    assert if let ItemLine(head) = classify("-   x") { head.width == 4 && head.marker.ch == '-' } else { false }
+    // ...one column past the marker when more spaces make indented code, or the line is empty
+    assert if let ItemLine(head) = classify("-     x") { head.width == 2 } else { false }
+    assert if let ItemLine(head) = classify(" 10) ") { head.width == 5 && head.marker.start == 10 && head.marker.ordered() } else { false }
+    assert if let PlainLine = classify("-x") { true } else { false }
+    assert if let PlainLine = classify("1.x") { true } else { false }
+    assert underline("===") == 1 && underline(" -- ") == 2 && underline("=-") == 0 && underline("    ==") == 0
+    assert interrupts(classify("- x")) && interrupts(classify("1. x")) && interrupts(classify("> x"))
+    assert !interrupts(classify("-")) && !interrupts(classify("2. x")) && !interrupts(classify("    x"))
+    assert opens_paragraph("> - text") && !opens_paragraph("> # h") && !opens_paragraph("-")
+    assert open_after(true, "    x") && !open_after(false, "    x") && is_lazy("x") && !is_lazy("# x")
+  }
+
+  test "writing HTML" {
+    // Whether the output is want, and it starts again.
+    func wrote(want: []u8) -> bool {
+      let ok = same(out[..used] ?? "", want)
+      used = 0
+      return ok
+    }
+    sink = out
+    used = 0
+    put_escaped("a<b>&\"c\"")
+    assert wrote("a&lt;b&gt;&amp;&quot;c&quot;")
+    put_unescaped("\\*x\\q\\\\")
+    assert wrote("*x\\q\\")
+    put_url("/a b\\)%20%zz&\xc3\xa9", true)
+    assert wrote("/a%20b)%20%25zz&amp;%C3%A9")
+    put_url("x\\)", false)
+    assert wrote("x%5C)")
+    put_number(0)
+    put_number(4096)
+    assert wrote("04096")
+    cr()
+    assert used == 0
+    put_line("<hr />")
+    cr()
+    put_heading_tag("</h", 6)
+    assert wrote("<hr />\n</h6>")
+  }
+
+  test "the arena" {
+    arena_top = 3
+    let scope = mark()
+    let words = if let w = take(u64, 2) { w } else { return }
+    assert ((words.ptr as u32) & 7) == 0 && words.len == 2
+    assert take(u8, arena_size) == none && fault == ScratchFull
+    assert take(u64, 0x20000000) == none
+    let l = if let made = list(u32, 2) { made } else { return }
+    l.push(5)
+    l.push(6)
+    assert l.filled().len == 2 && (l.filled()[1] ?? 0) == 6
+    release(scope)
+    assert arena_top == 3
+    fault = Fine
+    fail(TooDeep)
+    fail(OutputFull)
+    assert fault == TooDeep
+  }
+
+  test "pieces of inline text" {
+    assert same(code_text(" a "), "a") && same(code_text("  "), "  ") && same(code_text(" a"), " a")
+    assert same(code_text("a "), "a ") && same(code_text(""), "")
+    assert code_end("`a``b`", 1, 1) == 6 && code_end("a``", 0, 1) == 0 && code_end("a`b``", 0, 2) == 5
+    assert same(first_word("rb x"), "rb") && same(first_word("rb"), "rb") && first_word("").len == 0
+    assert autolink_end("<ab:c>", 0) == 6 && autolink_end("<a:c>", 0) == 0 && autolink_end("<ab:c d>", 0) == 0
+    assert autolink_end("<a+b.c-d:>", 0) == 10 && autolink_end("<ab:c", 0) == 0
+    let tail = link_tail("(<a b> 'c\\'d')", 0)
+    assert tail.ok && same(tail.dest, "a b") && same(tail.title, "c\\'d") && tail.end == 14
+    assert link_tail("( x\n \"t\"\n )", 0).ok && !link_tail("(x\n\n)", 0).ok
+    assert !link_tail("(a(b)", 0).ok && !link_tail("(x \"t)", 0).ok && !link_tail("(<a\n>)", 0).ok
+    assert !link_tail("(x (t(u)))", 0).ok && !link_tail("x", 0).ok && same(link_tail("(x\"t\")", 0).dest, "x\"t\"")
+    // Flanking: each side of a run against whitespace, punctuation and letters
+    assert flanking("*a", 0, 1, '*').opener && !flanking("*a", 0, 1, '*').closer
+    assert flanking("a*", 1, 1, '*').closer && !flanking("a*", 1, 1, '*').opener
+    assert flanking("a*b", 1, 1, '*').opener && flanking("a*b", 1, 1, '*').closer
+    assert !flanking("a_b", 1, 1, '_').opener && !flanking("a_b", 1, 1, '_').closer
+    assert flanking(".\"_a", 2, 1, '_').opener && !flanking("a * b", 2, 1, '*').opener
+    data run = mut [Run('_', 4, 4, true, false, true, 0, 0, 0, 0), Run('*', 2, 2, false, true, true, 0, 0, 0, 0)]
+    assert floor_of(&run[0]) == 10 && floor_of(&run[1]) == 2
+    assert !odd_match(&run[1], &run[1]) && odd_match(&run[0], &run[1]) == false
+  }
+
+  test "faults" {
+    // The HTML fits a buffer exactly its size, and no smaller one
+    data small = mut [0:u8; 12]
+    assert if let Html(h) = render("# Hi", small) { same(h, "<h1>Hi</h1>\n") } else { false }
+    assert if let Failed(why) = render("# Hi", small[..11]) { why == OutputFull } else { false }
+    assert if let Failed(why) = render("- `<`", small) { why == OutputFull } else { false }
+    // Containers nest max_depth deep, and no deeper
+    data deep = mut [0:u8; 200]
+    deep[..] = '>'
+    deep[max_depth] = 'x'
+    assert if let Html(_) = render(deep[..max_depth + 1], out) { true } else { false }
+    deep[max_depth] = '>'
+    deep[max_depth + 1] = 'x'
+    assert if let Failed(why) = render(deep[..max_depth + 2], out) { why == TooDeep } else { false }
+    for i in 100 { deep[i * 2] = '-' deep[i * 2 + 1] = ' ' }
+    deep[199] = 'x'
+    assert if let Failed(why) = render(deep, out) { why == TooDeep } else { false }
+    // A paragraph of 60000 * and _ needs a piece and a run for each, more than
+    // the arena holds (a line of * alone would be a thematic break)
+    data stars = mut [0:u8; 60000]
+    for i in 30000 { stars[i * 2] = '*' stars[i * 2 + 1] = '_' }
+    assert if let Failed(why) = render(stars, out) { why == ScratchFull } else { false }
+    stars[..] = 'a'
+    for i in 10000 { stars[i * 6] = '*' }
+    // 5000 pairs of * make 5000 <em></em>, where the arena holds the runs
+    assert html(stars).len == 60000 - 10000 + 5000 * 9 + 8
+    // The next rendering starts afresh
+    assert renders("ok", "<p>ok</p>\n")
+  }
+
+  // Random documents: xorshift32, the same numbers on every run.
+  data state = mut [0x9E3779B9:u32]
+
+  // A number below n.
+  func random(n: u32) -> u32 {
+    let x = state[0]
+    x ^= x << 13
+    x ^= x >> 17
+    x ^= x << 5
+    state[0] = x
+    return x % n
+  }
+
+  test "random documents against a model" {
+    // Each part of a document says its Markdown and its HTML together: the
+    // HTML is what a renderer far simpler than this one writes, one that
+    // knows the document's structure because it made it.
+    data doc = mut [0:u8; 65536]
+    data model = mut [0:u8; 65536]
+    data ends = mut [0:u32, 0]    // how much of doc (0) and of model (1) is written
+
+    func append(k: u32#2, s: []u8) {
+      let buf = if k == 0 { doc } else { model }
+      let at = ends[k]
+      if let room = buf[at..at + s.len] {
+        room[..] = s
+        ends[k] = at + s.len
+      }
+    }
+    func md(s: []u8) { append(0, s) }
+    func want(s: []u8) { append(1, s) }
+    func both(s: []u8) { md(s) want(s) }
+    func number(k: u32#2, n: u32) {
+      if n >= 10 { number(k, n / 10) }
+      append(k, &['0' + n % 10])
+    }
+    // The model's escaping, a byte at a time.
+    func want_text(s: []u8) {
+      for c in s {
+        if c == '<' { want("&lt;") } elif c == '>' { want("&gt;") } elif c == '&' { want("&amp;") }
+        elif c == '"' { want("&quot;") } else { want(&[c]) }
+      }
+    }
+
+    // Words that mean nothing to Markdown wherever they are, in emphasis too
+    data words = ["alpha", "beta", "snake_case", "x<y", "a&b", "\"q\"", "1.5", "end.", "it's", "(see)"]
+
+    func pick() -> []u8 => words[random(words.len)] ?? ""
+
+    // w between Markdown's marks, and in the HTML between tags.
+    func wrapped(w: []u8, before: []u8, after: []u8, open: []u8, close: []u8) {
+      md(before) md(w) md(after)
+      want(open) want_text(w) want(close)
+    }
+    // A word, as it is or in emphasis, in a code span or a link.
+    func inline_word() {
+      let w = pick()
+      let k = random(10)
+      if k == 0 { wrapped(w, "*", "*", "<em>", "</em>") }
+      elif k == 1 { wrapped(w, "__", "__", "<strong>", "</strong>") }
+      elif k == 2 { wrapped(w, "`", "`", "<code>", "</code>") }
+      elif k == 3 { wrapped(w, "[", "](/p?a=1&b)", "<a href=\"/p?a=1&amp;b\">", "</a>") }
+      else { wrapped(w, "", "", "", "") }
+    }
+    func words_line() {
+      for i in 1 + random(5) {
+        if i > 0 { both(" ") }
+        inline_word()
+      }
+    }
+    // A paragraph's lines, each after prefix in the Markdown.
+    func para(prefix: []u8) {
+      want("<p>")
+      for i in 1 + random(3) {
+        if i > 0 { md("\n") md(prefix) want("\n") }
+        words_line()
+      }
+      want("</p>\n")
+    }
+    // One block of kind k, and the kind it was. A block the one before would
+    // take in is a paragraph instead: a list after a list would be one loose
+    // list, and indented code after a list or indented code part of it.
+    // Each line gives the Markdown, then the HTML.
+    func block(before: u32) -> (k: u32) {
+      k = random(8)
+      let after_list = before == 4 || before == 5
+      if (k == 6 && (after_list || before == 6)) || ((k == 4 || k == 5) && after_list) { k = 7 }
+      if k == 0 {
+        let level = 1 + random(6)
+        for _ in level { md("#") }
+        md(" ") want("<h") number(1, level) want(">")
+        words_line()
+        want("</h") number(1, level) want(">\n")
+      } elif k == 1 {
+        md("* * *") want("<hr />\n")
+      } elif k == 2 {
+        md("```")
+        if random(2) == 0 { md("py") want("<pre><code class=\"language-py\">") } else { want("<pre><code>") }
+        for _ in random(3) {
+          let w = pick()
+          md("\n") md(w) want_text(w) want("\n")
+        }
+        md("\n```") want("</code></pre>\n")
+      } elif k == 3 {
+        md("> ") want("<blockquote>\n")
+        para("> ")
+        want("</blockquote>\n")
+      } elif k == 4 {
+        want("<ul>\n")
+        for i in 1 + random(3) {
+          if i > 0 { md("\n") }
+          md("- ") want("<li>")
+          words_line()
+          if random(3) == 0 {
+            md("\n  + ") want("\n<ul>\n<li>")
+            words_line()
+            want("</li>\n</ul>\n")
+          }
+          want("</li>\n")
+        }
+        want("</ul>\n")
+      } elif k == 5 {
+        let first = random(20)
+        want("<ol")
+        if first != 1 { want(" start=\"") number(1, first) want("\"") }
+        want(">\n")
+        for i in 1 + random(3) {
+          if i > 0 { md("\n") }
+          number(0, first + i) md(". ") want("<li>")
+          words_line()
+          want("</li>\n")
+        }
+        want("</ol>\n")
+      } elif k == 6 {
+        let w = pick()
+        md("    ") md(w) want("<pre><code>") want_text(w) want("\n</code></pre>\n")
+      } else {
+        para("")
+      }
+    }
+
+    for _ in 400 {
+      ends[0] = 0
+      ends[1] = 0
+      let kind: u32 = 7
+      for i in random(7) {
+        if i > 0 { md("\n\n") }
+        kind = block(kind)
+      }
+      assert renders(doc[..ends[0]] ?? "", model[..ends[1]] ?? "")
+    }
+  }
+
+  test "any text renders as well-formed HTML" {
+    // The tags this renderer writes; the last three are void, <hr />.
+    data tags = ["p", "h1", "h2", "h3", "h4", "h5", "h6", "em", "strong", "code", "pre", "a", "ul", "ol", "li", "blockquote", "hr", "br", "img"]
+    def first_void = 16
+    data open = mut [0:u32; 256]
+
+    func tag_index(name: []u8) -> u32 {
+      for i, t in tags { return i when same(t, name) }
+      return tags.len
+    }
+
+    // Whether html is well formed: each tag is one this renderer writes,
+    // they nest, and each < and & starts a tag or an entity.
+    func well_formed(page: []u8) -> bool {
+      let depth: u32 = 0
+      let i: u32 = 0
+      while i < page.len {
+        let c = page[i]
+        let rest = page[i + 1..] ?? ""
+        i += 1
+        return false when c == '>'
+        if c == '&' {
+          let known = false
+          for e in &["amp;", "lt;", "gt;", "quot;"] { known = known || same(rest[..e.len] ?? "", e) }
+          return false when !known
+        } elif c == '<' {
+          let end = index_of(rest, '>')
+          let tag = rest[..end] ?? ""
+          let closing = (tag[0] ?? 0) == '/'
+          let k = tag_index(first_word(if closing { tag[1..] ?? "" } else { tag }))
+          let void = k >= first_void
+          return false when end == rest.len || k == tags.len
+          if closing {
+            return false when void || depth == 0
+            depth -= 1
+            return false when (open[depth] ?? tags.len) != k
+          } elif void {
+            return false when (tag[tag.len - 1] ?? 0) != '/'
+          } else {
+            let slot = if let p = &open[depth] { p } else { return false }
+            slot.* = k
+            depth += 1
+          }
+          i += end + 1
+        }
+      }
+      return depth == 0
+    }
+
+    assert well_formed("<p><em>a</em> &amp;<br />\n<img src=\"x\" alt=\"&lt;\" /></p>\n")
+    assert !well_formed("<p><em>a</p></em>") && !well_formed("<p>a") && !well_formed("a > b")
+    assert !well_formed("<div>") && !well_formed("&copy;") && !well_formed("<hr>") && !well_formed("</p>")
+
+    data alphabet = "**__``[]()!<>\\#-+>\n\n  \t1.a&\"'~=:/"
+    data text = mut [0:u8; 160]
+    for _ in 3000 {
+      let markdown = text[..random(text.len + 1)] ?? text
+      for i in markdown.len { markdown[i] = alphabet[random(alphabet.len)] ?? ' ' }
+      let page = if let Html(h) = render(markdown, out) { h } else { "<div>" }
+      if !well_formed(page) {
+        fd_write(1, &["--- markdown:\n", markdown, "\n--- rendered:\n", page, "---\n"], written)
+        assert false
+      }
+    }
+  }
+
+  test "tabs" {
+    assert renders("\tfoo\tbaz\t\tbim", "<pre><code>foo\tbaz\t\tbim\n</code></pre>\n")       // spec
+    assert renders("  \tfoo\tbaz\t\tbim", "<pre><code>foo\tbaz\t\tbim\n</code></pre>\n")     // spec
+    assert renders("  - foo\n\n\tbar", "<ul>\n<li>\n<p>foo</p>\n<p>bar</p>\n</li>\n</ul>\n")  // spec
+    assert renders("- foo\n\n\t\tbar", "<ul>\n<li>\n<p>foo</p>\n<pre><code>  bar\n</code></pre>\n</li>\n</ul>\n")  // spec
+    assert renders(">\t\tfoo", "<blockquote>\n<pre><code>  foo\n</code></pre>\n</blockquote>\n")  // spec
+    assert renders("-\t\tfoo", "<ul>\n<li>\n<pre><code>  foo\n</code></pre>\n</li>\n</ul>\n")  // spec
+    assert renders("    foo\n\tbar", "<pre><code>foo\nbar\n</code></pre>\n")                  // spec
+    assert renders(" - foo\n   - bar\n\t - baz",
+      "<ul>\n<li>foo\n<ul>\n<li>bar\n<ul>\n<li>baz</li>\n</ul>\n</li>\n</ul>\n</li>\n</ul>\n")  // spec
+    assert renders("#\tFoo", "<h1>Foo</h1>\n")                                              // spec
+    assert renders("*\t*\t*\t", "<hr />\n")                                                 // spec
+  }
+
+  test "what the spec leaves to this renderer" {
+    // Raw HTML and entities are text, so any Markdown makes safe HTML.
+    assert renders("<b>bold</b> &copy; <!-- x -->", "<p>&lt;b&gt;bold&lt;/b&gt; &amp;copy; &lt;!-- x --&gt;</p>\n")
+    assert renders("<script>alert(1)</script>", "<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>\n")
+    assert renders("[x](javascript:\"a\")", "<p><a href=\"javascript:%22a%22\">x</a></p>\n")
+    // No reference links: the brackets are text.
+    assert renders("[foo]\n\n[foo]: /url", "<p>[foo]</p>\n<p>[foo]: /url</p>\n")
+  }
+
+  test "a whole document" {
+    assert renders("# Notes
+
+Some *text* with `code` and a [link](http://x.y/?a=1&b=2 \"T\").
+
+> Quoted
+> - one
+> - two
+
+1. first
+
+   more
+2. second
+
+```sh
+echo <hi>
+```
+
+---
+end\\
+final
+", "<h1>Notes</h1>
+<p>Some <em>text</em> with <code>code</code> and a <a href=\"http://x.y/?a=1&amp;b=2\" title=\"T\">link</a>.</p>
+<blockquote>\n<p>Quoted</p>\n<ul>\n<li>one</li>\n<li>two</li>\n</ul>\n</blockquote>
+<ol>\n<li>\n<p>first</p>\n<p>more</p>\n</li>\n<li>\n<p>second</p>\n</li>\n</ol>
+<pre><code class=\"language-sh\">echo &lt;hi&gt;\n</code></pre>\n<hr />
+<p>end<br />\nfinal</p>
+")
+  }
+}

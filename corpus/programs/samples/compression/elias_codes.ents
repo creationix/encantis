@@ -1,0 +1,226 @@
+// Universal codes for positive integers, which need no table and no
+// knowledge of the largest value: small numbers get short codes, and any
+// number gets one.
+//
+//   gamma(n)   as many zeros as n has bits after its first, then n itself:
+//              1 is "1", 2 is "010", 5 is "00101"
+//   delta(n)   the number of n's bits in gamma, then n without its top bit:
+//              shorter than gamma from 32 on
+//   ue(n)      Exp-Golomb of order 0, as H.264 writes its headers: gamma
+//              of n + 1, so that 0 has a code
+//   se(n)      signed Exp-Golomb: 1, -1, 2, -2 ... as 1, 2, 3, 4 ...
+//
+// Bits are written most significant first into a zeroed buffer. A cursor
+// is a value, the buffer and a bit position, held in registers: each write
+// gives the cursor after it.
+
+export memory
+
+export type Cursor = (buf: []mut u8, at: u32)
+
+// Writes the low n bits of value at the cursor. Bits past the end of the
+// buffer are dropped; fits() says whether any were.
+export func put(c: Cursor, value: u32, n: u32#33) -> Cursor {
+  for k in n {
+    let bit = (value >> (n - 1 - k)) & 1
+    let pos = c.at + k
+    if bit == 1 {
+      if let byte = &c.buf[pos >> 3] {
+        byte.* |= 0x80:u8 >> (pos & 7)
+      }
+    }
+  }
+  return Cursor(c.buf, c.at + n)
+}
+
+export func fits(c: Cursor) -> bool => c.at <= c.buf.len * 8
+
+// The bytes written so far, the last padded with zeros.
+export func written(c: Cursor) -> ?[]u8 => c.buf[..(c.at + 7) / 8]
+
+// The position of n's top bit: 0 for 1, 31 for the top bit itself. The clz
+// of a value that isn't 0 is below 32; `% 32` puts that in its type.
+func top_bit(n: u32) -> u32#32 => 31 - clz(n | 1):u32 % 32
+
+export func put_gamma(c: Cursor, n: u32) -> Cursor {
+  assert n > 0
+  let bits = top_bit(n)
+  return c.put(0, bits).put(n, bits + 1)
+}
+
+export func put_delta(c: Cursor, n: u32) -> Cursor {
+  assert n > 0
+  let bits = top_bit(n)
+  return c.put_gamma(bits + 1).put(n, bits)
+}
+
+// n + 1 is put in 64 bits' worth when n is the largest u32: gamma of
+// 2^32, 32 zeros and then a one and 32 zeros.
+export func put_ue(c: Cursor, n: u32) -> Cursor {
+  if n == 0xffffffff {
+    return c.put(0, 32).put(1, 1).put(0, 32)
+  }
+  return c.put_gamma(n + 1)
+}
+
+// n is at least -2^31 + 1: the most negative i32 would map to 2^32, which
+// no u32 holds.
+export func put_se(c: Cursor, n: i32) -> Cursor {
+  assert n != -2147483647 - 1
+  let mapped = if n > 0 { 2 * n as u32 - 1 } else { 2 * abs(n) as u32 }
+  return c.put_ue(mapped)
+}
+
+// Reading: a Reader is the bytes and a bit position. Past the end, it
+// reads zeros, and the position goes on: done() says when it has.
+export type Reader = (src: []u8, at: u32)
+
+export func done(r: Reader) -> bool => r.at > r.src.len * 8
+
+export func get(r: Reader, n: u32#33) -> (value: u32, next: Reader) {
+  value = 0
+  for k in n {
+    let pos = r.at + k
+    let byte = r.src[pos >> 3] ?? 0
+    value = (value << 1) | ((byte >> (7 - (pos & 7))) & 1)
+  }
+  next = Reader(r.src, r.at + n)
+}
+
+// Counts the zeros before the next one bit, and takes the one bit too.
+// Gives a count of 33 or more for a run of zeros too long for a u32's code.
+func zeros(r: Reader) -> (count: u32, next: Reader) {
+  count = 0
+  next = r
+  loop {
+    let (bit, after) = next.get(1)
+    next = after
+    return when bit == 1 || count > 32
+    count += 1
+  }
+}
+
+// A gamma code; value 0 (which no gamma code is) when the code is broken.
+export func get_gamma(r: Reader) -> (value: u32, next: Reader) {
+  let (bits, after) = zeros(r)
+  return (0, after) when bits > 31
+  let (low, rest) = after.get(bits % 32)
+  return ((1:u32 << bits) | low, rest)
+}
+
+export func get_delta(r: Reader) -> (value: u32, next: Reader) {
+  let (len, after) = get_gamma(r)
+  return (0, after) when len == 0 || len > 32
+  let bits = len - 1
+  let (low, rest) = after.get(bits % 32)
+  return ((1:u32 << bits) | low, rest)
+}
+
+export func get_ue(r: Reader) -> (value: u32, next: Reader) {
+  let (bits, after) = zeros(r)
+  if bits == 32 {
+    // 2^32 - 1, whose code is 32 zeros, a one and 32 zeros.
+    let (_, rest) = after.get(32)
+    return (0xffffffff, rest)
+  }
+  return (0, after) when bits > 32
+  let (low, rest) = after.get(bits % 32)
+  return (((1:u32 << bits) | low) - 1, rest)
+}
+
+export func get_se(r: Reader) -> (value: i32, next: Reader) {
+  let (m, rest) = get_ue(r)
+  let half = ((m >> 1) + (m & 1)) as i32
+  return (if m & 1 == 1 { half } else { 0 - half }, rest)
+}
+
+test "elias codes" {
+  data buf = mut [0:u8; 4096]
+
+  func start() -> Cursor {
+    buf[..] = 0
+    return Cursor(buf, 0)
+  }
+
+  // Whether the cursor wrote exactly the bits of expected, as a string of
+  // '0's and '1's.
+  func wrote(c: Cursor, expected: []u8) -> bool {
+    return false when c.at != expected.len
+    let r = Reader(buf, 0)
+    for ch in expected {
+      let (bit, next) = r.get(1)
+      return false when bit != (ch - '0')
+      r = next
+    }
+    return true
+  }
+
+  test "gamma codes" {
+    assert wrote(start().put_gamma(1), "1")
+    assert wrote(start().put_gamma(2), "010")
+    assert wrote(start().put_gamma(5), "00101")
+    assert wrote(start().put_gamma(8), "0001000")
+    assert start().put_gamma(0xffffffff).at == 63
+  }
+
+  test "delta codes" {
+    assert wrote(start().put_delta(1), "1")
+    assert wrote(start().put_delta(2), "0100")
+    assert wrote(start().put_delta(10), "00100010")
+    // From 32 on, delta is shorter than gamma.
+    assert start().put_delta(31).at == start().put_gamma(31).at
+    assert start().put_delta(32).at < start().put_gamma(32).at
+  }
+
+  test "exp-golomb, unsigned and signed" {
+    assert wrote(start().put_ue(0), "1")
+    assert wrote(start().put_ue(1), "010")
+    assert wrote(start().put_ue(2), "011")
+    assert wrote(start().put_ue(3), "00100")
+    assert wrote(start().put_se(1), "010")
+    assert wrote(start().put_se(-1), "011")
+    assert wrote(start().put_se(0), "1")
+    assert start().put_ue(0xffffffff).at == 65
+  }
+
+  test "a mixed sequence reads back" {
+    let c = start()
+    for n in 200 {
+      c = c.put_gamma(n + 1).put_delta(n * n + 1).put_ue(n).put_se(n as i32 - 100)
+    }
+    c = c.put_gamma(0xffffffff).put_delta(0xffffffff).put_ue(0xffffffff)
+    c = c.put_se(-2147483647).put_se(2147483647)
+    assert c.fits()
+
+    let r = Reader(c.written() ?? [], 0)
+    for n in 200 {
+      let (g, r1) = r.get_gamma()
+      let (d, r2) = r1.get_delta()
+      let (u, r3) = r2.get_ue()
+      let (s, r4) = r3.get_se()
+      assert g == n + 1 && d == n * n + 1 && u == n && s == n as i32 - 100
+      r = r4
+    }
+    let (g, r1) = r.get_gamma()
+    let (d, r2) = r1.get_delta()
+    let (u, r3) = r2.get_ue()
+    let (lo, r4) = r3.get_se()
+    let (hi, r5) = r4.get_se()
+    assert g == 0xffffffff && d == 0xffffffff && u == 0xffffffff
+    assert lo == -2147483647 && hi == 2147483647
+    assert !r5.done()
+  }
+
+  test "a full buffer is noticed" {
+    let c = Cursor(buf[..1] ?? [], 0).put_gamma(300)
+    assert !c.fits()
+    assert c.written() == none
+  }
+
+  test "broken codes read as 0" {
+    assert Reader(x"0000000000", 0).get_gamma().value == 0
+    assert Reader(x"00000000", 0).get_ue().value == 0
+    let (_, past) = Reader(x"00", 0).get_gamma()
+    assert past.done()
+  }
+}

@@ -1,0 +1,144 @@
+// Natural ordering of strings, the order people expect for file names and
+// versions: "file2" before "file10", "v1.9" before "v1.10". Runs of digits
+// compare as numbers, everything else byte by byte.
+//
+// Numbers are compared without being parsed, so a run of any length works:
+// after leading zeros, a longer run is the larger number, and runs of the same
+// length compare digit by digit. Where two runs are equal in value but not in
+// zeros ("a01", "a1"), fewer leading zeros come first, as a tiebreak only.
+
+func is_digit(c: u8) -> bool => c >= '0' && c <= '9'
+
+// The run of digits s begins with, and what follows it.
+func digits(s: []u8) -> (run: []u8, rest: []u8) {
+  for i, c in s {
+    return (s[..i], s[i..]) when !is_digit(c)
+  }
+  return (s, "")
+}
+
+// run without its leading zeros (keeping a last zero isn't needed: an empty
+// run is the number 0 here).
+func skip_zeros(run: []u8) -> []u8 {
+  for i, c in run {
+    return run[i..] when c != '0'
+  }
+  return ""
+}
+
+// -1, 0 or 1 as a comes before, with, or after b, in natural order.
+export func compare(a: []u8, b: []u8) -> i32 {
+  let zeros_tiebreak: i32 = 0
+  loop {
+    let x = if let x = a[0] { x } else { return if b.len > 0 { -1 } else { zeros_tiebreak } }
+    let y = if let y = b[0] { y } else { return 1 }
+    if is_digit(x) && is_digit(y) {
+      let (run: ra, rest: after_a) = digits(a)
+      let (run: rb, rest: after_b) = digits(b)
+      let na = skip_zeros(ra)
+      let nb = skip_zeros(rb)
+      return if na.len < nb.len { -1 } else { 1 } when na.len != nb.len
+      for i, d in na {
+        let e = nb[i] ?? 0
+        return if d < e { -1 } else { 1 } when d != e
+      }
+      // equal numbers: remember which had fewer zeros, in case all else ties
+      if zeros_tiebreak == 0 && ra.len != rb.len {
+        zeros_tiebreak = if ra.len < rb.len { -1 } else { 1 }
+      }
+      a = after_a
+      b = after_b
+    } else {
+      return if x < y { -1 } else { 1 } when x != y
+      a = a[1..] ?? ""
+      b = b[1..] ?? ""
+    }
+  }
+}
+
+export func before(a: []u8, b: []u8) -> bool => compare(a, b) < 0
+
+// Sorts xs in place by before, which a caller gives at compile time: an
+// insertion sort, stable, for the short lists that are sorted for display.
+export func sort(xs: []mut []u8, comptime less: ([]u8, []u8) -> bool) {
+  let p = xs.ptr       // every index below is below i, which is below xs.len
+  for i in xs.len {
+    let x = p[i]
+    let j = i
+    while j > 0 && less(x, p[j - 1]) {
+      p[j] = p[j - 1]
+      j -= 1
+    }
+    p[j] = x
+  }
+}
+
+// Plain byte order, to sort by for comparison
+func bytewise(a: []u8, b: []u8) -> bool {
+  for i, c in a {
+    let d = if let d = b[i] { d } else { return false }
+    return c < d when c != d
+  }
+  return a.len < b.len
+}
+
+test "natural order" {
+  func same(a: []u8, b: []u8) -> bool => compare(a, b) == 0 && a.len == b.len
+
+  test "numbers inside text" {
+    assert compare("file2", "file10") < 0
+    assert compare("file10", "file2") > 0
+    assert compare("file10", "file10") == 0
+    assert compare("v1.9.2", "v1.10.0") < 0
+    assert compare("img12b", "img12a") > 0
+    assert compare("x99999999999999999999999", "x100000000000000000000000") < 0
+  }
+
+  test "plain text and prefixes" {
+    assert compare("apple", "banana") < 0
+    assert compare("app", "apple") < 0
+    assert compare("", "") == 0
+    assert compare("", "a") < 0
+    assert compare("a", "") > 0
+    assert compare("a1", "a") > 0
+  }
+
+  test "numbers against letters go by byte" {
+    assert compare("a1", "ab") < 0       // '1' is below 'b'
+    assert compare("1", "a") < 0
+  }
+
+  test "leading zeros break ties only" {
+    assert compare("a01", "a1") > 0
+    assert compare("a1", "a01") < 0
+    assert compare("a01b", "a1c") < 0    // c after b decides, not the zeros
+    assert compare("a0", "a00") < 0
+    assert compare("007", "7") > 0 && compare("007", "8") < 0
+  }
+
+  test "sorting" {
+    data names = mut ["file10.txt":[]u8, "file2.txt", "File1.txt", "file1.txt", "file01.txt", "file20.txt"]
+    sort(names, before)
+    assert same(names[0], "File1.txt")       // 'F' is below 'f'
+    assert same(names[1], "file1.txt")
+    assert same(names[2], "file01.txt")
+    assert same(names[3], "file2.txt")
+    assert same(names[4], "file10.txt")
+    assert same(names[5], "file20.txt")
+
+    sort(names, bytewise)
+    assert same(names[0], "File1.txt")
+    assert same(names[1], "file01.txt")
+    assert same(names[2], "file1.txt")
+    assert same(names[3], "file10.txt")
+    assert same(names[4], "file2.txt")
+    assert same(names[5], "file20.txt")
+  }
+
+  test "sorting nothing, and one" {
+    data one = mut ["only":[]u8]
+    sort(one[..0], before)
+    sort(one, before)
+    assert same(one[0], "only")
+  }
+}

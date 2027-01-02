@@ -1,0 +1,178 @@
+// Division by multiplication. A divide instruction is many times slower
+// than a multiply, and some chips have none; two ways around it:
+//
+// - 1 / x for a Q16.16 x by Newton's method, y' = y (2 - x y), which
+//   doubles the correct bits each step from a straight-line first guess.
+// - Division of a u32 by a divisor known ahead of time, as when every pixel
+//   is divided by a width: one reciprocal, worked out once, and then each
+//   quotient and remainder is a mul_hi (Lemire, Kaser and Kurz, "Faster
+//   remainder by direct computation", 2019).
+
+def one = 0x10000
+
+// 1 / x for a Q16.16 x above 0, as y * 2^(s - 46) with y in (2^30, 2^31]:
+// the reciprocal with all 30 of its fraction bits, and where its point is.
+// x scaled up into [0.5, 1) is n = x * 2^(s - 16), so 1/x is
+// (1/n) * 2^(s - 16), and y is 1/n in Q2.30.
+func reciprocal(x: i32) -> (y: u64, s: u32) {
+  assert x > 0
+  s = clz(x)
+  let n: u64 = x as u64 << s              // Q0.32
+  // The line 48/17 - 32/17 n is within 1/17 of 1/n all over [0.5, 1),
+  // and three steps take 1/17 to 1/17^8, below 2^-32
+  y = 3031741621 - (2021161081 * n >> 32)
+  for _ in 3 {
+    let ny = n * y >> 32                  // n * y, Q2.30
+    y = y * ((2:u64 << 30) - ny) >> 30
+  }
+}
+
+// x shifted right by n, 0 to 63, rounded to the nearest, a half up
+func shr_round(x: i64, n: u32) -> i64 => if n == 0 { x } else { (x + (1:i64 << (n - 1))) >> n }
+
+// 1 / x for a Q16.16 x above 0, within 1 of the last bit, pinned at the
+// largest Q16.16 for x of 1 or 2 (1/65536 and 2/65536), whose reciprocals
+// don't fit.
+export func recip(x: i32) -> i32 {
+  let (y, s) = reciprocal(x)
+  // y * 2^(s - 46) in Q16.16 is y * 2^(s - 30): x of 1 would be y * 2, 2^32
+  return 0x7fffffff when s == 31
+  return min(shr_round(y as i64, 30 - s), 0x7fffffff) to i32
+}
+
+// a / b for a Q16.16 b above 0, rounded to the nearest, a half away from
+// zero, and pinned at the ends: exactly what a division would give, with
+// no divide. Not a times recip(b): that reciprocal is rounded to 16
+// fraction bits, and a large a magnifies its last bit (7 / 7 would be
+// 65534 of 65536). Even the whole y is a few bits short near 2^31, so it
+// gives an estimate, and one multiply back, q * b against a, corrects it.
+export func div_by_recip(a: i32, b: i32) -> i32 {
+  let (y, s) = reciprocal(b)
+  // On magnitudes, so rounding up is rounding away from zero
+  let size: i64 = abs(a as i64)
+  let num = size << 16                      // |a| in units of 2^-16 of b's
+  // |a| * y * 2^(s - 46): |a| and y are at most 2^31, the product 2^62
+  let q = (size * (y as i64)) >> (46 - s)
+  let pinned: i64 = if a < 0 { 0x80000000 } else { 0x7fffffff }
+  if q <= pinned + 2 {
+    // What is left of num once q b are taken, brought to within half a b
+    let d: i64 = b
+    let rest = num - q * d
+    while 2 * rest >= d {
+      q += 1
+      rest -= d
+    }
+    while 2 * rest < -d {
+      q -= 1
+      rest += d
+    }
+  }
+  q = min(q, pinned)
+  return (if a < 0 { -q } else { q }) to i32
+}
+
+// A divisor d, with M = ceil(2^64 / d) worked out once. d of 1 is its own
+// case: its M would be 2^64, one past a u64.
+export type Divisor = (d: u32, m: u64)
+
+export func divisor(d: u32) -> Divisor {
+  assert d > 0
+  // (2^64 - 1) / d + 1 is ceil(2^64 / d), for powers of 2 too
+  return Divisor(d, if d == 1 { 0 } else { 0xffffffffffffffff:u64 / d + 1 })
+}
+
+// n / d: the top 64 bits of n * M. Exact for every u32 n, as the paper
+// proves: M is high by less than 1 / n's share of a step of 1 / d.
+export func quotient(n: u32, v: Divisor) -> u32 {
+  return n when v.d == 1
+  return mul_hi(n, v.m) to u32
+}
+
+// n % d: the low 64 bits of n * M are the fraction n / d, in 64 bits;
+// times d, its top bits are the remainder.
+export func remainder(n: u32, v: Divisor) -> u32 {
+  return 0 when v.d == 1
+  let fraction = v.m * n
+  return mul_hi(fraction, v.d) to u32
+}
+
+// Whether d divides n, with no remainder worked out: n * M wraps to below
+// M exactly when n is a multiple of d
+export func divides(n: u32, v: Divisor) -> bool => v.d == 1 || v.m * n < v.m
+
+test "recip" {
+  assert recip(one) == one
+  assert recip(2 * one) == one / 2
+  assert recip(one / 2) == 2 * one
+  assert recip(4) == 0x40000000                   // 1 / 2^-14 = 16384
+  assert recip(1) == 0x7fffffff                   // 65536 doesn't fit
+  assert recip(0x7fffffff) == 2                   // 1 / 32768 is 2 of the last bit
+  assert recip(2) == 0x7fffffff                   // 32768 doesn't fit either
+  assert recip(3) == 1431655765                   // 21845.33: fits
+  // Against a division, within 1 of the rounded quotient. x is stepped
+  // in i64, so the last step can pass the top of an i32 and stop.
+  let x: i64 = 3
+  while x <= 0x7fffffff {
+    let exact = ((1:i64 << 32) + x / 2) / x
+    assert abs(recip(x to i32) - exact) <= 1
+    x += x / 7 + 1
+  }
+}
+
+test "div_by_recip" {
+  assert div_by_recip(one, 3 * one) == 21845
+  assert div_by_recip(10 * one, 4 * one) == 5 * one / 2
+  assert div_by_recip(-10 * one, 4 * one) == -5 * one / 2
+  assert div_by_recip(7 * one, 7 * one) == one
+  assert div_by_recip(30000 * one, one / 2) == 0x7fffffff
+  assert div_by_recip(-30000 * one, one / 2) == -0x80000000
+  assert div_by_recip(one, 2) == 0x7fffffff       // 32768: one past the top
+  assert div_by_recip(-one, 2) == -0x80000000     // -32768 fits
+  assert div_by_recip(3, 2 * one) == 2            // 1.5 of the last bit: away from zero
+  assert div_by_recip(-3, 2 * one) == -2
+  // The same as a division, rounded a half away from zero and pinned, for
+  // large and small b and positive and negative a
+  let b: i64 = 1
+  while b <= 0x7fffffff {
+    let a: i64 = -0x80000000
+    while a <= 0x7fffffff {
+      let num = a << 16
+      let exact = (if num < 0 { num - b / 2 } else { num + b / 2 }) / b
+      let want = max(min(exact, 0x7fffffff), -0x80000000)
+      assert div_by_recip(a to i32, b to i32) == want
+      a += 0x7654321
+    }
+    b += b / 3 + 1
+  }
+}
+
+test "quotient and remainder by a fixed divisor" {
+  data divisors = [1:u32, 2, 3, 7, 10, 60, 255, 641, 65535, 65536, 1000000007, 0x7fffffff, 0xfffffffe, 0xffffffff]
+  for d in divisors {
+    let v = divisor(d)
+    // The numbers around each multiple, where an error would show first
+    let n: u32 = 0
+    for _ in 3000 {
+      assert quotient(n, v) == n / d
+      assert remainder(n, v) == n % d
+      assert divides(n, v) == (n % d == 0)
+      n += 1431647 + d                     // wraps: n goes round the u32s
+    }
+    for k in 3 {
+      let m = d * (k + 1) - 1              // just under a multiple, and at it
+      assert quotient(m, v) == m / d && quotient(m + 1, v) == (m + 1) / d
+      assert remainder(m, v) == m % d
+    }
+    assert quotient(0xffffffff, v) == 0xffffffff / d
+    assert remainder(0xffffffff, v) == 0xffffffff % d
+  }
+}
+
+test "a row of pixels, split by a width" {
+  // The x and y of each index in an image 640 wide, with no division
+  let width = divisor(640)
+  assert quotient(0, width) == 0 && remainder(0, width) == 0
+  assert quotient(639, width) == 0 && remainder(639, width) == 639
+  assert quotient(640, width) == 1 && remainder(640, width) == 0
+  assert quotient(307199, width) == 479 && remainder(307199, width) == 639
+}

@@ -1,0 +1,136 @@
+// A slot map: a pool of 64 particles handed out by handle, where a handle
+// to a particle that was freed is refused, even after its slot is used
+// again. The handle holds the slot and a generation; the slot counts its
+// generations, so a stale handle no longer matches.
+//
+// Free slots are chained through `next_free`, so taking and giving back a
+// slot is a few stores, with no search. Live particles stay where they are,
+// and an update walks the slots that are live.
+
+def capacity = 64
+def no_slot = capacity               // the end of the free chain
+
+type Particle = (x: f32, y: f32, vx: f32, vy: f32)
+type Handle = (slot: u32#capacity, gen: u32)
+type Slot = (gen: u32, live: bool, next_free: u32, item: Particle)
+
+data slots = mut [Slot(0, false, 0, Particle(0.0, 0.0, 0.0, 0.0)); capacity]
+global free_head: u32 = no_slot
+global live_count: u32 = 0
+
+// Every slot free, chained in order.
+export func reset() {
+  for i, &s in slots {
+    s.live = false
+    s.next_free = i + 1
+  }
+  free_head = 0
+  live_count = 0
+}
+
+// A new particle at rest at x, y, and its handle; not ok when the pool is
+// full.
+export func spawn(x: f32, y: f32) -> (ok: bool, h: Handle) {
+  let head = free_head
+  return (false, Handle(0, 0)) when head >= capacity
+  let s = &slots[head]
+  free_head = s.next_free
+  s.live = true
+  s.item = Particle(x, y, 0.0, 0.0)
+  live_count += 1
+  return (true, Handle(head, s.gen))
+}
+
+// The particle of a handle, or none where it was freed.
+export func get(h: Handle) -> ?*mut Particle {
+  let s = &slots[h.slot]
+  return none when !s.live || s.gen != h.gen
+  return &s.item
+}
+
+// Frees the particle of a handle. False where it was freed already.
+export func free(h: Handle) -> bool {
+  let s = &slots[h.slot]
+  return false when !s.live || s.gen != h.gen
+  s.live = false
+  s.gen += 1                         // every handle to it is stale now
+  s.next_free = free_head
+  free_head = h.slot
+  live_count -= 1
+  return true
+}
+
+// Moves every live particle by its velocity, pulled down by gravity, and
+// frees those that fall below the floor. Gives how many were freed.
+export func step(dt: f32, floor: f32) -> (fell: u32) {
+  fell = 0
+  for i, &s in slots {
+    continue when !s.live
+    let p = &s.item
+    p.vy -= 9.8 * dt
+    p.x += p.vx * dt
+    p.y += p.vy * dt
+    if p.y < floor && free(Handle(i, s.gen)) { fell += 1 }
+  }
+}
+
+test "spawn, get and free" {
+  reset()
+  let (ok, a) = spawn(1.0, 2.0)
+  assert ok
+  let (_, b) = spawn(3.0, 4.0)
+  assert live_count == 2
+  if let p = get(a) { assert p.x == 1.0 && p.y == 2.0 } else { assert false }
+  if let p = get(b) { p.vx = 5.0 }
+  assert (get(b) ?? &slots[0].item).vx == 5.0
+  assert free(a)
+  assert !free(a)                    // twice
+  assert get(a) == none
+  assert get(b) != none
+  assert live_count == 1
+}
+
+test "a stale handle stays stale when its slot is used again" {
+  reset()
+  let (_, old) = spawn(0.0, 0.0)
+  assert free(old)
+  let (_, fresh) = spawn(7.0, 7.0)
+  assert fresh.slot == old.slot      // the slot freed last is taken first
+  assert fresh.gen != old.gen
+  assert get(old) == none
+  assert !free(old)
+  assert (get(fresh) ?? &slots[0].item).x == 7.0
+}
+
+test "the pool fills, and frees make room" {
+  reset()
+  data handles = mut [Handle(0, 0); capacity]
+  for &h in handles {
+    let (ok, made) = spawn(0.0, 0.0)
+    assert ok
+    h.* = made
+  }
+  assert !spawn(0.0, 0.0).ok
+  assert free(handles[10])
+  assert free(handles[20])
+  assert spawn(0.0, 0.0).ok
+  assert spawn(0.0, 0.0).ok
+  assert !spawn(0.0, 0.0).ok
+  assert live_count == capacity
+}
+
+test "particles fall and are freed below the floor" {
+  reset()
+  let (_, high) = spawn(0.0, 100.0)
+  let (_, low) = spawn(0.0, 0.5)
+  if let p = get(low) { p.vx = 2.0 }
+  assert step(0.25, 0.0) == 1        // low falls 0.6125 and is gone
+  assert get(low) == none
+  if let p = get(high) {
+    assert p.vy == -2.45
+    assert p.y > 99.0 && p.y < 100.0
+  } else {
+    assert false
+  }
+  assert live_count == 1
+}

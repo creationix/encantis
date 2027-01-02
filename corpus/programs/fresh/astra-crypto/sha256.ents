@@ -1,0 +1,155 @@
+// Streaming SHA-256, including a final partial byte for the bit-oriented
+// RFC 6234 vectors. Each stream owns one 64-byte buffer. Finishing consumes it.
+
+export memory
+
+// Fractional cube roots of the first primes, as specified in FIPS 180-4.
+data constants = [
+  0x428a2f98:u32, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5,
+  0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
+  0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
+  0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+  0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+  0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
+  0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5,
+  0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+  0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]
+
+type State = (a: u32, b: u32, c: u32, d: u32, e: u32, f: u32, g: u32, h: u32)
+type Stream = (state: State, bytes: u64, buf: *mut [64]u8)
+
+func begin(buf: *mut [64]u8) -> Stream {
+  let iv = State(0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19)
+  return Stream(iv, 0, buf)
+}
+
+inline func swap(x: u32) -> u32 =>
+  ((x <<< 8) & 0x00ff00ff) | ((x >>> 8) & 0xff00ff00)
+
+inline func step(s: State, term: u32) -> State {
+  let choose = s.g ^ (s.e & (s.f ^ s.g))
+  let major = (s.a & s.b) ^ ((s.a ^ s.b) & s.c)
+  let upper = (s.e >>> 6) ^ (s.e >>> 11) ^ (s.e >>> 25)
+  let lower = (s.a >>> 2) ^ (s.a >>> 13) ^ (s.a >>> 22)
+  let t = s.h + upper + choose + term
+  return State(t + lower + major, s.a, s.b, s.c, s.d + t, s.e, s.f, s.g)
+}
+
+// The input is already in our buffer. Replace each word as soon as its
+// last use in the schedule has supplied the word sixteen places ahead.
+func compress(initial: State, w: *mut [16]u32) -> State {
+  let s = initial
+  for i, k in constants {
+    let slot = i % 16
+    if i < 16 {
+      w[slot] = swap(w[slot])
+    } else {
+      let x = w[(i + 1) % 16]
+      let y = w[(i + 14) % 16]
+      let sigma0 = (x >>> 7) ^ (x >>> 18) ^ (x >> 3)
+      let sigma1 = (y >>> 17) ^ (y >>> 19) ^ (y >> 10)
+      w[slot] += sigma0 + w[(i + 9) % 16] + sigma1
+    }
+    s = s.step(k + w[slot])
+  }
+  return State(initial.a + s.a, initial.b + s.b, initial.c + s.c, initial.d + s.d,
+    initial.e + s.e, initial.f + s.f, initial.g + s.g, initial.h + s.h)
+}
+
+func feed(s: Stream, part: []u8) -> Stream {
+  assert s.bytes < (1:u64 << 61) - part.len
+  let at: u32#64 = (s.bytes to u32) & 63
+  for byte in part {
+    s.buf[at] = byte
+    at = (at + 1) & 63
+    if at == 0 { s.state = s.state.compress(s.buf.u32) }
+  }
+  s.bytes += part.len
+  return s
+}
+
+// Only the high n bits of extra belong to the message. The next bit
+// marks the start of the padding, even when n is zero.
+func finish(s: Stream, extra: u8, n: u32#8, out: *mut [32]u8) {
+  let at: u32#64 = (s.bytes to u32) & 63
+  let mark = 0x80:u8 >> n
+  s.buf[at] = (extra & ~(mark - 1)) | mark
+  s.buf[at + 1..] = 0
+  if at >= 56 {
+    s.state = s.state.compress(s.buf.u32)
+    s.buf[..56] = 0
+  }
+  let length = s.bytes * 8 + n
+  s.buf.u32[14] = swap((length >> 32) to u32)
+  s.buf.u32[15] = swap(length to u32)
+  let h = s.state.compress(s.buf.u32)
+  out.u32[..] = [swap(h.a), swap(h.b), swap(h.c), swap(h.d), swap(h.e), swap(h.f), swap(h.g), swap(h.h)]
+}
+
+data scratch = mut [0:u8; 64]
+export func sha256(input: []u8, out: *mut [32]u8) {
+  begin(scratch).feed(input).finish(0, 0, out)
+}
+
+test "SHA-256" {
+  data result = mut [0:u8; 32]
+  data work = mut [0:u8; 64]
+  func expect(digest: *[32]u8) {
+    assert result.u256[0] == digest.u256[0]
+  }
+
+  test "empty and RFC 6234 cases 1 and 6" {
+    sha256("", result)
+    expect(x"e3b0c44298fc1c149afbf4c8996fb924 27ae41e4649b934ca495991b7852b855")
+    sha256("abc", result)
+    expect(x"ba7816bf8f01cfea414140de5dae2223 b00361a396177a9cb410ff61f20015ad")
+    sha256(x"19", result)
+    expect(x"68aa2e2ee5dff96e3355e6c7ee373e3d 6a4e17f75f9518d843709c0c9bc3e3d4")
+  }
+
+  test "RFC 6234 case 2 needs a second padding block at every split" {
+    data text = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+    for i in text.len + 1 {
+      begin(work).feed(text[..i]).feed("").feed(text[i..]).finish(0, 0, result)
+      expect(x"248d6a61d20638b8e5c026930c3e6039 a33ce45964ff2167f6ecedd419db06c1")
+    }
+  }
+
+  test "RFC 6234 case 3, a million a bytes" {
+    data chunk = ['a':u8; 1000]
+    let s = begin(work)
+    for _ in 1000 { s = s.feed(chunk) }
+    s.finish(0, 0, result)
+    expect(x"cdc76e5c9914fb9281a1c7e284d73e67 f1809a48a497200e046d39ccc7112cd0")
+  }
+
+  test "RFC 6234 case 4, ten exact blocks interleaved with another stream" {
+    data block = "0123456701234567012345670123456701234567012345670123456701234567"
+    data other = mut [0:u8; 64]
+    let short = begin(other).feed("ab")
+    let long = begin(work)
+    for _ in 10 {
+      long = long.feed(block[..63]).feed(block[63..])
+    }
+    long.finish(0, 0, result)
+    expect(x"594847328451bdfa85056225462cc1d8 67d877fb388df0ce35f25ab5562bfbb5")
+    short.feed("c").finish(0, 0, result)
+    expect(x"ba7816bf8f01cfea414140de5dae2223 b00361a396177a9cb410ff61f20015ad")
+  }
+
+  test "RFC 6234 case 5, five bits with and without garbage below them" {
+    for i in 8 {
+      begin(work).finish(0x68 + i, 5, result)
+      expect(x"d6d3e02a31a84a8caa9718ed6c2057be 09db45e7823eb5079ce7a573a3760f95")
+    }
+  }
+}

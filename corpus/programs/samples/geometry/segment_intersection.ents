@@ -1,0 +1,153 @@
+// Where two line segments meet: nowhere, at one point, or along a shared
+// piece when they lie on one line.
+//
+// The segments are p + t·r and q + u·s for t and u in [0, 1]. Crossing them,
+// t = (q - p) × s / (r × s) and u = (q - p) × r / (r × s). When r × s is zero
+// the segments are parallel, and they overlap only if q is on p's line too;
+// then the overlap is found by projecting q and q + s onto r. The test of
+// whether they meet is done in exact integer arithmetic, and only the point
+// where they meet is computed in floating point. Coordinates are within
+// ±2^29, so that a difference fits 31 bits, a product 61, and a sum of four
+// products an i64.
+
+type Point = (x: i32, y: i32)
+type Seg = (a: Point, b: Point)
+type Spot = (x: f64, y: f64)
+
+enum Meet {
+  Apart
+  At(p: Spot)
+  Along(first: Spot, last: Spot)
+}
+
+func diff(a: Point, b: Point) -> (x: i64, y: i64) => (a.x as i64 - b.x as i64, a.y as i64 - b.y as i64)
+
+func cross(a: (x: i64, y: i64), b: (x: i64, y: i64)) -> i64 => a.x * b.y - a.y * b.x
+func dot(a: (x: i64, y: i64), b: (x: i64, y: i64)) -> i64 => a.x * b.x + a.y * b.y
+
+// The point a fraction num / den of the way along s.
+func along(s: Seg, num: i64, den: i64) -> Spot {
+  let t = num to f64 / den to f64
+  let (ax, ay) = (s.a.x to f64, s.a.y to f64)
+  return (ax + (s.b.x to f64 - ax) * t, ay + (s.b.y to f64 - ay) * t)
+}
+
+// Whether the segments touch at all, without working out where: the cheap
+// test a sweep or a broad phase wants.
+func touches(s: Seg, o: Seg) -> bool {
+  if let Apart = meet(s, o) { return false }
+  return true
+}
+
+func meet(s: Seg, o: Seg) -> Meet {
+  let r = diff(s.b, s.a)
+  let v = diff(o.b, o.a)
+  let qp = diff(o.a, s.a)
+  let denom = cross(r, v)
+  let t_num = cross(qp, v)
+  let u_num = cross(qp, r)
+
+  if denom != 0 {
+    // Keep the denominator positive so each range test is two comparisons.
+    let (d, tn, un) = if denom > 0 { (denom, t_num, u_num) } else { (-denom, -t_num, -u_num) }
+    return Apart when tn < 0 || tn > d || un < 0 || un > d
+    return At(along(s, tn, d))
+  }
+
+  return Apart when u_num != 0    // parallel, on lines of their own
+
+  // On one line. A segment that is a point has no direction to project on.
+  let rr = dot(r, r)
+  if rr == 0 {
+    let vv = dot(v, v)
+    if vv == 0 {
+      return Apart when qp.x != 0 || qp.y != 0
+      return At(along(s, 0, 1))
+    }
+    // s is a point: it is on o where it is on o's line, between its ends.
+    let w = diff(s.a, o.a)
+    return Apart when cross(w, v) != 0
+    let k = dot(w, v)
+    return Apart when k < 0 || k > vv
+    return At(along(s, 0, 1))
+  }
+  // Where o's ends fall along s, as fractions of rr, in order.
+  let t0 = dot(qp, r)
+  let t1 = t0 + dot(v, r)
+  let (lo, hi) = (max(min(t0, t1), 0), min(max(t0, t1), rr))
+  return Apart when lo > hi
+  return At(along(s, lo, rr)) when lo == hi
+  return Along(along(s, lo, rr), along(s, hi, rr))
+}
+
+func at(m: Meet) -> Spot {
+  if let At(p) = m { return p }
+  return (-1.0, -1.0)
+}
+
+func seg(ax: i32, ay: i32, bx: i32, by: i32) -> Seg => Seg(Point(ax, ay), Point(bx, by))
+
+test "crossing segments" {
+  let p = at(meet(seg(0, 0, 4, 4), seg(0, 4, 4, 0)))
+  assert p.x == 2.0 && p.y == 2.0
+  let q = at(meet(seg(0, 0, 3, 0), seg(1, -1, 2, 2)))
+  assert q.y == 0.0 && q.x > 1.333 && q.x < 1.334
+}
+
+test "order and direction don't matter" {
+  let a = seg(0, 0, 10, 5)
+  let b = seg(2, 6, 6, -2)
+  let p = at(meet(a, b))
+  let q = at(meet(b, a))
+  let r = at(meet(seg(10, 5, 0, 0), seg(6, -2, 2, 6)))
+  assert p.x == 4.0 && p.y == 2.0
+  assert q.x == p.x && q.y == p.y
+  assert r.x == p.x && r.y == p.y
+}
+
+test "segments that miss" {
+  assert !touches(seg(0, 0, 1, 1), seg(2, 0, 3, -5))
+  assert !touches(seg(0, 0, 4, 0), seg(5, -1, 5, 1))        // the lines cross past the end
+  assert !touches(seg(0, 0, 4, 0), seg(0, 1, 4, 1))         // parallel
+  assert !touches(seg(0, 0, 2, 2), seg(3, 3, 5, 5))         // one line, a gap between
+}
+
+test "touching at an end" {
+  let p = at(meet(seg(0, 0, 4, 0), seg(4, 0, 6, 3)))
+  assert p.x == 4.0 && p.y == 0.0
+  let t = at(meet(seg(0, 0, 4, 0), seg(2, 0, 2, 5)))        // a T
+  assert t.x == 2.0 && t.y == 0.0
+  let e = at(meet(seg(0, 0, 2, 2), seg(2, 2, 5, 5)))        // end to end on one line
+  assert e.x == 2.0 && e.y == 2.0
+}
+
+test "overlapping on one line" {
+  let m = meet(seg(0, 0, 6, 0), seg(8, 0, 3, 0))
+  if let Along(first, last) = m {
+    assert first.x == 3.0 && last.x == 6.0
+  } else {
+    assert false
+  }
+  let inside = meet(seg(0, 0, 9, 9), seg(2, 2, 5, 5))
+  if let Along(first, last) = inside {
+    assert first.x == 2.0 && first.y == 2.0 && last.x == 5.0 && last.y == 5.0
+  } else {
+    assert false
+  }
+}
+
+test "segments that are points" {
+  let p = at(meet(seg(1, 1, 1, 1), seg(0, 0, 2, 2)))
+  assert p.x == 1.0 && p.y == 1.0
+  assert !touches(seg(1, 2, 1, 2), seg(0, 0, 2, 2))
+  assert !touches(seg(3, 3, 3, 3), seg(0, 0, 2, 2))         // on the line, past the end
+  assert touches(seg(0, 0, 2, 2), seg(1, 1, 1, 1))
+  assert touches(seg(7, 7, 7, 7), seg(7, 7, 7, 7))
+  assert !touches(seg(7, 7, 7, 7), seg(7, 8, 7, 8))
+}
+
+test "large coordinates stay exact" {
+  let big = 1 << 29
+  assert !touches(seg(-big, -big, big, big - 1), seg(-big, -big + 1, big, big))
+  assert touches(seg(-big, -big, big, big), seg(-big, big, big, -big))
+}

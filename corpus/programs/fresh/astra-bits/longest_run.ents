@@ -1,0 +1,27 @@
+// Each bit is a free time slot, earliest first. Find the longest stretch
+// and prefer the earliest start on a tie. A run cannot cross midnight.
+export func longest(free: u64) -> (start: u8, length: u8) {
+  start = 64
+  length = 0
+  while free != 0 {
+    start = ctz(free)
+    length += 1
+    // Keep only starts that can extend one more slot.
+    free &= free >> 1
+  }
+}
+
+test "ties go to the first stretch" {
+  let (at, n) = longest(0b11101110010)
+  assert at == 4 && n == 3
+  assert longest(0xaaaaaaaaaaaaaaaa).start == 1
+}
+
+test "empty, full and split across the ends" {
+  let (at, n) = longest(0)
+  assert at == 64 && n == 0
+  (at, n) = longest(~0:u64)
+  assert at == 0 && n == 64
+  (at, n) = longest(0xf000000000000007)
+  assert at == 60 && n == 4
+}

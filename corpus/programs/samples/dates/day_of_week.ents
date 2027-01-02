@@ -1,0 +1,119 @@
+// The day of the week of a date, three ways.
+//
+// A Weekday is a brand of u32#7, Monday 0 to Sunday 6 as ISO 8601 orders
+// them: no plain number passes for one, and it claims its tables, so
+// day_names[d] is proven and needs no check.
+//
+// - from a count of days since 1970-01-01, a Thursday: a remainder by 7;
+// - Sakamoto's method: a table of month offsets, with January and February
+//   counted as part of the year before, so the leap day comes last;
+// - Zeller's congruence, the classic formula, with March as month 3 and
+//   January and February as months 13 and 14 of the year before.
+//
+// They agree, and the tests check that they do for four centuries.
+
+type Weekday = brand u32#7
+
+def monday = 0 as Weekday
+def thursday = 3 as Weekday
+def saturday = 5 as Weekday
+def sunday = 6 as Weekday
+
+data day_names: *[Weekday][]u8 = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+// Sakamoto's offsets: how far each month's first day is shifted from
+// January's, counting January and February with the year before
+data month_offsets = [0:u32, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4]
+
+// The weekday of a count of days since 1970-01-01, which was a Thursday.
+// The remainder of a negative count is negative, so it is moved up by 7.
+export func weekday_of_days(days: i64) -> Weekday {
+  let r = (days + 3) % 7
+  let k = if r < 0 { r + 7 } else { r }
+  return (k to u32 % 7) as Weekday
+}
+
+// Sakamoto's method, for a year from 1 on, a month 1 to 12 and a day
+export func weekday_sakamoto(year: u32, month: u32, day: u32) -> Weekday {
+  assert month >= 1 && month <= 12
+  let y = if month < 3 { year - 1 } else { year }
+  // 0 is a Sunday here; + 6 turns it to Monday first
+  let sunday_first = y + y / 4 - y / 100 + y / 400 + month_offsets[month - 1] + day
+  return ((sunday_first + 6) % 7) as Weekday
+}
+
+// Zeller's congruence, for the same dates
+export func weekday_zeller(year: u32, month: u32, day: u32) -> Weekday {
+  let (m, y) = if month < 3 { (month + 12, year - 1) } else { (month, year) }
+  let k = y % 100
+  let j = y / 100
+  // 0 is a Saturday here; + 5 turns it to Monday first
+  let saturday_first = day + 13 * (m + 1) / 5 + k + k / 4 + j / 4 + 5 * j
+  return ((saturday_first + 5) % 7) as Weekday
+}
+
+export func is_weekend(d: Weekday) -> bool => d >= saturday
+
+// The weekday n days after d, n from 0
+export func advance(d: Weekday, n: u32) -> Weekday => ((d as u32 + n % 7) % 7) as Weekday
+
+// Days from d on to the next target, 0 when d is target
+export func days_until(d: Weekday, target: Weekday) -> u32 => (target as u32 + 7 - d as u32) % 7
+
+export func day_name(d: Weekday) -> []u8 => day_names[d]
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+test "known days" {
+  assert weekday_of_days(0) == thursday               // 1970-01-01
+  assert weekday_of_days(-1) == 2                     // 1969-12-31, a Wednesday
+  assert weekday_of_days(-7) == thursday
+  assert weekday_of_days(20818) == thursday           // 2026-12-31
+  assert weekday_sakamoto(2026, 12, 31) == thursday
+  assert weekday_zeller(2026, 12, 31) == thursday
+  assert weekday_sakamoto(2000, 1, 1) == saturday
+  assert weekday_zeller(2000, 2, 29) == 1             // a Tuesday
+  assert weekday_sakamoto(1969, 7, 20) == sunday      // the Moon landing
+  assert weekday_zeller(1582, 10, 15) == 4            // the first Gregorian day, a Friday
+}
+
+test "three ways agree for four centuries" {
+  data lengths = [31:u32, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+  // 1600-01-01 is 135140 days before 1970-01-01
+  let days: i64 = -135140
+  for year in 400 {
+    let y = 1600 + year
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+    for month in 12 {
+      let length = lengths[month] + if month == 1 && leap { 1 } else { 0 }
+      for day in length {
+        let expected = weekday_of_days(days)
+        assert weekday_sakamoto(y, month + 1, day + 1) == expected
+        assert weekday_zeller(y, month + 1, day + 1) == expected
+        days += 1
+      }
+    }
+  }
+  assert days == 10957    // 2000-01-01, 400 years on
+}
+
+test "names, weekends and stepping" {
+  assert same(day_name(monday), "Monday")
+  assert same(day_name(sunday), "Sunday")
+  assert same(day_name(weekday_of_days(0)), "Thursday")
+  assert is_weekend(saturday) && is_weekend(sunday)
+  assert !is_weekend(monday) && !is_weekend(4)
+  assert advance(sunday, 1) == monday
+  assert advance(thursday, 7) == thursday
+  assert advance(thursday, 4294967295) == advance(thursday, 4294967295 % 7)
+  assert days_until(thursday, monday) == 4
+  assert days_until(monday, monday) == 0
+  assert days_until(sunday, saturday) == 6
+}

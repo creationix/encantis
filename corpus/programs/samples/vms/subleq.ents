@@ -1,0 +1,88 @@
+// SUBLEQ, the one-instruction computer. Every instruction is three words
+// a, b, c: mem[b] -= mem[a], then jump to c if the result is at most zero,
+// else go on to the next instruction. It is Turing complete, which makes it
+// the smallest machine worth writing a VM for.
+//
+// A jump to a negative address halts the machine. Memory is a slice of
+// i32 words the caller owns, so the program and its data share it and a
+// program may rewrite itself, as SUBLEQ programs usually must.
+
+enum Halt {
+  Done(steps: u32)       // jumped to a negative address
+  OutOfBounds(pc: u32)   // an operand or the next instruction left memory
+  TooLong                // ran out of fuel first
+}
+
+// Runs the program in mem from address 0, for at most `fuel` instructions.
+export func run(mem: []mut i32, fuel: u32) -> Halt {
+  let pc: u32 = 0
+  for step in fuel {
+    return OutOfBounds(pc) when pc >= mem.len || mem.len - pc < 3
+    // All three words are in memory now: the ?? never gives its 0
+    let a = mem[pc] ?? 0
+    let b = mem[pc + 1] ?? 0
+    let c = mem[pc + 2] ?? 0
+    // A negative operand, as a u32, is past any memory: out of bounds too
+    let x = mem[a as u32] ?? 0
+    return OutOfBounds(pc) when a as u32 >= mem.len
+    let target: *mut i32
+    if let t = &mem[b as u32] { target = t } else { return OutOfBounds(pc) }
+    target.* -= x
+    if target.* <= 0 {
+      return Done(step + 1) when c < 0
+      pc = c as u32
+    } else {
+      pc += 3
+    }
+  }
+  return TooLong
+}
+
+test "a negative jump halts at once" {
+  data mem = mut [3:i32, 3, -1, 0]
+  let h = run(mem, 10)
+  if let Done(steps) = h { assert steps == 1 } else { assert false }
+  assert mem[3] == 0
+}
+
+test "adding with a scratch cell: b += a is two subtractions" {
+  // Z -= A; B -= Z; Z -= Z, then halt
+  //   0: 9 11 3     Z = -A
+  //   3: 11 10 6    B = B - Z = B + A
+  //   6: 11 11 -1   Z = 0, and halt
+  //   9: A = 7, 10: B = 5, 11: Z = 0
+  data mem = mut [9:i32, 11, 3, 11, 10, 6, 11, 11, -1, 7, 5, 0]
+  let h = run(mem, 100)
+  if let Done(steps) = h { assert steps == 3 } else { assert false }
+  assert mem[10] == 12
+  assert mem[11] == 0
+  assert mem[9] == 7
+}
+
+test "a loop that counts down by repeated subtraction" {
+  // Subtracts ONE from N until it is at most zero, counting each pass in C
+  // by subtracting MINUS_ONE from it.
+  //   0: 12 13 -1    N -= 1; halt when N <= 0
+  //   3: 14 15 6     C -= -1 (C += 1), result > 0 so falls through to 6
+  //   6: 16 16 0     T -= T: always 0, so always jumps back to 0
+  //   9: padding
+  //  12: ONE = 1, 13: N = 5, 14: MINUS_ONE = -1, 15: C = 0, 16: T = 0
+  data mem = mut [12:i32, 13, -1, 14, 15, 6, 16, 16, 0, 0, 0, 0, 1, 5, -1, 0, 0]
+  let h = run(mem, 1000)
+  if let Done(steps) = h { assert steps == 13 } else { assert false }
+  assert mem[13] == 0
+  assert mem[15] == 4
+}
+
+test "out of fuel, and out of memory" {
+  data spin = mut [3:i32, 3, 0, 0]   // mem[3] stays 0, so it jumps to 0 forever
+  if let TooLong = run(spin, 50) {} else { assert false }
+  data wild = mut [0:i32, 7, 0]      // b points past the end
+  if let OutOfBounds(pc) = run(wild, 5) { assert pc == 0 } else { assert false }
+  data short = mut [0:i32, 0]        // no third word
+  if let OutOfBounds(pc) = run(short, 5) { assert pc == 0 } else { assert false }
+  data negative = mut [-2:i32, 0, 0]  // a before the start of memory
+  if let OutOfBounds(pc) = run(negative, 5) { assert pc == 0 } else { assert false }
+  data empty = mut [0:i32; 0]
+  if let OutOfBounds(_) = run(empty, 5) {} else { assert false }
+}

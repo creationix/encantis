@@ -1,0 +1,286 @@
+// Semantic versions (semver.org 2.0.0): parsing, precedence, and the caret
+// and tilde ranges that package managers write in their manifests.
+//
+// A version is MAJOR.MINOR.PATCH, then an optional pre-release after a '-'
+// and optional build metadata after a '+'. Nothing is copied: the
+// pre-release and build of a parsed version are slices of the text.
+
+type Version = (major: u64, minor: u64, patch: u64, pre: []u8, build: []u8)
+
+enum Parsed {
+  Valid(v: Version)
+  Invalid(at: u32)  // the offset of the first byte that is wrong
+}
+
+enum Order { Less, Same, More }
+
+func is_digit(c: u8) -> bool => c >= '0' && c <= '9'
+
+func is_ident(c: u8) -> bool => is_digit(c) || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '-'
+
+func all_digits(s: []u8) -> bool {
+  for c in s {
+    return false when !is_digit(c)
+  }
+  return true
+}
+
+// The numeric part s begins with: its value and how many digits it took.
+// None taken (0) when s begins with no digit, when there is a leading zero,
+// or when the number passes a u64.
+func number(s: []u8) -> (value: u64, len: u32) {
+  value = 0
+  len = 0
+  for c in s {
+    break when !is_digit(c)
+    let d: u64 = c - '0'
+    return (0, 0) when value > (0xffffffffffffffff - d) / 10
+    value = value * 10 + d
+    len += 1
+  }
+  return (0, 0) when len > 1 && (s[0] ?? 0) == '0'
+}
+
+// Dot-separated identifiers at the start of s, up to the first byte that
+// is neither: how many bytes they take, and whether each is well formed
+// (not empty, and for a pre-release, a numeric one has no leading zero).
+// Where one is wrong, len is where.
+func identifiers(s: []u8, pre: bool) -> (len: u32, ok: bool) {
+  let start: u32 = 0
+  len = 0
+  loop {
+    let c = s[len] ?? 0
+    if c == '.' || !is_ident(c) {
+      let ident = s[start..len] ?? ""
+      return (start, false) when ident.len == 0
+      let leading_zero = ident.len > 1 && ident[0] == '0' && all_digits(ident)
+      return (start, false) when pre && leading_zero
+      return (len, true) when c != '.'
+      start = len + 1
+    }
+    len += 1
+  }
+}
+
+export func parse(s: []u8) -> Parsed {
+  let rest = s
+  func at() -> u32 => s.len - rest.len
+
+  func numeric() -> (value: u64, ok: bool) {
+    let (v, n) = number(rest)
+    rest = rest[n..] ?? ""
+    return (v, n > 0)
+  }
+
+  // Takes c off the front of rest, if that's what is there
+  func skip(c: u8) -> bool {
+    return false when (rest[0] ?? 0) != c
+    rest = rest[1..] ?? ""
+    return true
+  }
+
+  func tail(pre: bool) -> (part: []u8, ok: bool) {
+    let (len, good) = identifiers(rest, pre)
+    part = rest[..len] ?? ""
+    rest = rest[len..] ?? ""
+    ok = good
+  }
+
+  let (major, has_major) = numeric()
+  return Invalid(at()) when !has_major || !skip('.')
+  let (minor, has_minor) = numeric()
+  return Invalid(at()) when !has_minor || !skip('.')
+  let (patch, has_patch) = numeric()
+  return Invalid(at()) when !has_patch
+
+  let pre: []u8 = ""
+  let build: []u8 = ""
+  if skip('-') {
+    let (part, ok) = tail(true)
+    return Invalid(at()) when !ok
+    pre = part
+  }
+  if skip('+') {
+    let (part, ok) = tail(false)
+    return Invalid(at()) when !ok
+    build = part
+  }
+  return Invalid(at()) when rest.len > 0
+  return Valid(Version(major, minor, patch, pre, build))
+}
+
+func compare_u64(a: u64, b: u64) -> Order => if a < b { Less } elif a > b { More } else { Same }
+
+// Byte by byte, then the shorter first: ASCII order, as the spec asks
+func compare_bytes(a: []u8, b: []u8) -> Order {
+  for i, x in a {
+    if let y = b[i] {
+      return compare_u64(x, y) when x != y
+    } else {
+      return More  // b is a prefix of a
+    }
+  }
+  return if a.len < b.len { Less } else { Same }
+}
+
+// One pre-release identifier against another: numbers by value (without
+// leading zeros, the longer is larger), a number before any word
+func compare_ident(a: []u8, b: []u8) -> Order {
+  let (na, nb) = (all_digits(a), all_digits(b))
+  if na && nb {
+    return compare_u64(a.len, b.len) when a.len != b.len
+    return compare_bytes(a, b)
+  }
+  return Less when na
+  return More when nb
+  return compare_bytes(a, b)
+}
+
+// The identifier before the first '.', and what is after it
+func split_dot(s: []u8) -> (head: []u8, rest: []u8) {
+  for i, c in s {
+    return (s[..i], s[i + 1..] ?? "") when c == '.'
+  }
+  return (s, "")
+}
+
+// Precedence, which ignores build metadata. A pre-release comes before its
+// release, and pre-releases compare identifier by identifier, fewer first.
+export func compare(a: Version, b: Version) -> Order {
+  let core = compare_u64(a.major, b.major)
+  return core when core != Same
+  let minor = compare_u64(a.minor, b.minor)
+  return minor when minor != Same
+  let patch = compare_u64(a.patch, b.patch)
+  return patch when patch != Same
+
+  return Same when a.pre.len == 0 && b.pre.len == 0
+  return More when a.pre.len == 0
+  return Less when b.pre.len == 0
+  let (x, y) = (a.pre, b.pre)
+  loop {
+    return Same when x.len == 0 && y.len == 0
+    return Less when x.len == 0
+    return More when y.len == 0
+    let (ha, ra) = split_dot(x)
+    let (hb, rb) = split_dot(y)
+    let order = compare_ident(ha, hb)
+    return order when order != Same
+    (x, y) = (ra, rb)
+  }
+}
+
+// Whether v is in a range: "^1.2.3" takes what is compatible with 1.2.3
+// (below 2.0.0; below 0.3.0 for ^0.2.3, and only 0.0.3 for ^0.0.3),
+// "~1.2.3" takes its patches (below 1.3.0), and a bare version only
+// itself. The upper bound leaves out its own pre-releases too: ^1.2.3 does
+// not take 2.0.0-beta. A range that does not parse takes nothing.
+export func satisfies(range: []u8, v: Version) -> bool {
+  let kind = range[0] ?? 0
+  let text = if kind == '^' || kind == '~' { range[1..] ?? "" } else { range }
+  let low: Version
+  if let Valid(parsed) = parse(text) { low = parsed } else { return false }
+  if kind != '^' && kind != '~' {
+    return compare(v, low) == Same
+  }
+  return false when compare(v, low) == Less
+
+  // The first core version past the range
+  let (major, minor, patch) = (low.major, low.minor, low.patch)
+  let limit = if kind == '~' {
+    Version(major, minor + 1, 0, "", "")
+  } elif major > 0 {
+    Version(major + 1, 0, 0, "", "")
+  } elif minor > 0 {
+    Version(0, minor + 1, 0, "", "")
+  } else {
+    Version(0, 0, patch + 1, "", "")
+  }
+  let core = Version(v.major, v.minor, v.patch, "", "")
+  return compare(core, limit) == Less
+}
+
+test "semver" {
+  func same(a: []u8, b: []u8) -> bool => a.len == b.len && compare_bytes(a, b) == Same
+
+  func version(s: []u8) -> Version {
+    if let Valid(v) = parse(s) { return v }
+    assert false
+    return Version(0, 0, 0, "", "")
+  }
+
+  func invalid_at(s: []u8) -> u32 => if let Invalid(at) = parse(s) { at } else { 0xffffffff }
+
+  func order(a: []u8, b: []u8) -> Order => compare(version(a), version(b))
+
+  test "the three numbers, a pre-release and build metadata" {
+    let v = version("1.22.333-beta.11+sha.5114f85")
+    assert v.major == 1 && v.minor == 22 && v.patch == 333
+    assert same(v.pre, "beta.11")
+    assert same(v.build, "sha.5114f85")
+    let plain = version("0.0.0")
+    assert plain.pre.len == 0 && plain.build.len == 0
+    let built = version("1.0.0+20130313144700")
+    assert built.pre.len == 0 && same(built.build, "20130313144700")
+    assert version("18446744073709551615.0.0").major == 0xffffffffffffffff
+  }
+
+  test "what is wrong, and where" {
+    assert invalid_at("") == 0
+    assert invalid_at("1") == 1
+    assert invalid_at("1.2") == 3
+    assert invalid_at("01.2.3") == 0          // a leading zero
+    assert invalid_at("1.2.3-") == 6          // an empty pre-release
+    assert invalid_at("1.2.3-a..b") == 8      // an empty identifier
+    assert invalid_at("1.2.3-01") == 6        // a numeric one with a leading zero
+    assert invalid_at("1.2.3+") == 6
+    assert invalid_at("1.2.3 ") == 5
+    assert invalid_at("v1.2.3") == 0
+    assert invalid_at("1.2.3-a_b") == 7
+    assert invalid_at("18446744073709551616.0.0") == 0
+  }
+
+  test "build metadata may have leading zeros" {
+    let v = version("1.0.0-0a+001")
+    assert same(v.pre, "0a") && same(v.build, "001")
+  }
+
+  test "precedence, in the order of the spec's example" {
+    data ordered = [
+      "1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta",
+      "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0", "2.0.0", "2.1.0", "2.1.1",
+    ]
+    for i, a in ordered {
+      for j, b in ordered {
+        let want = if i < j { Less } elif i > j { More } else { Same }
+        assert order(a, b) == want
+      }
+    }
+  }
+
+  test "build metadata does not count, numbers are numbers" {
+    assert order("1.0.0+a", "1.0.0+b") == Same
+    assert order("1.10.0", "1.9.0") == More
+    assert order("1.0.0-2", "1.0.0-10") == Less
+    assert order("1.0.0-999", "1.0.0-a") == Less
+    assert order("1.0.0-a.b.c", "1.0.0-a.b") == More
+  }
+
+  test "caret, tilde and exact ranges" {
+    assert satisfies("^1.2.3", version("1.2.3"))
+    assert satisfies("^1.2.3", version("1.9.0"))
+    assert !satisfies("^1.2.3", version("1.2.2"))
+    assert !satisfies("^1.2.3", version("2.0.0"))
+    assert !satisfies("^1.2.3", version("2.0.0-beta"))
+    assert satisfies("^0.2.3", version("0.2.9"))
+    assert !satisfies("^0.2.3", version("0.3.0"))
+    assert satisfies("^0.0.3", version("0.0.3"))
+    assert !satisfies("^0.0.3", version("0.0.4"))
+    assert satisfies("~1.2.3", version("1.2.7"))
+    assert !satisfies("~1.2.3", version("1.3.0"))
+    assert satisfies("1.2.3", version("1.2.3+build"))
+    assert !satisfies("1.2.3", version("1.2.4"))
+    assert !satisfies("^1.2", version("1.2.3"))
+    assert !satisfies("", version("1.2.3"))
+  }
+}

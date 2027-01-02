@@ -1,0 +1,140 @@
+// A sensor's calibration curve: a thermistor read by a 12-bit ADC, turned
+// into degrees Celsius. The curve isn't a formula anyone wants to run on
+// a microcontroller (it's a logarithm inside a reciprocal), so it is
+// measured at a few points, knots, and read between them along straight
+// lines. More knots where the curve bends more keeps the error even.
+//
+// A curve is any sorted *[n]Knot, so the search is compiled for its size
+// and every index into it is proven: lo and hi are u32#n, and the probe
+// between them is too.
+
+// A point of a curve: the raw reading, and what it means in Q16.16
+type Knot = (x: i32, y: i32)
+
+def one = 0x10000
+
+// A 10 kΩ NTC thermistor in a divider with 10 kΩ, read by a 12-bit ADC:
+// the reading falls as it warms. Sorted by reading, so by falling
+// temperature.
+data thermistor: *[9]Knot = [
+  Knot(230, 125 * one),
+  Knot(420, 95 * one),
+  Knot(780, 65 * one),
+  Knot(1250, 45 * one),
+  Knot(2048, 25 * one),
+  Knot(2560, 15 * one),
+  Knot(3030, 5 * one),
+  Knot(3560, -10 * one),
+  Knot(3900, -30 * one),
+]
+
+// The index of the last knot whose x is at most x, for an x at least the
+// first knot's and below the last one's: the segment x lies on.
+func segment(comptime n: u32, knots: *[n]Knot, x: i32) -> u32#n {
+  let lo: u32#n = 0
+  let hi: u32#n = n - 1
+  // knots[lo].x <= x < knots[hi].x, narrowed until they're neighbours
+  while hi - lo > 1 {
+    // Two u32#n add to a u32#(2n - 1), and half that is a u32#n again:
+    // the probe is proven, and a table can't be long enough to overflow
+    let mid = (lo + hi) / 2
+    if knots[mid].x <= x {
+      lo = mid
+    } else {
+      hi = mid
+    }
+  }
+  return lo
+}
+
+// The curve at x, along the line between the knots either side of it, and
+// held at the end values outside them. Rounded to the nearest.
+export func evaluate(comptime n: u32, knots: *[n]Knot, x: i32) -> i32 {
+  let first = knots[0]
+  let last = knots[n - 1]
+  return first.y when x <= first.x
+  return last.y when x >= last.x
+  let i = segment(knots, x)
+  let a = knots[i]
+  let b = knots[i + 1] ?? last
+  // a.y + (x - a.x) * (b.y - a.y) / (b.x - a.x), to the nearest
+  let num = (x as i64 - a.x) * (b.y as i64 - a.y)
+  let span = b.x as i64 - a.x
+  let bias = if num < 0 { -span / 2 } else { span / 2 }
+  return a.y + ((num + bias) / span) to i32
+}
+
+// The temperature for a reading of the thermistor, Q16.16 °C
+export func celsius(reading: u16) -> i32 => evaluate(thermistor, reading)
+
+// Whether a curve's knots are sorted by x, each x past the last: the one
+// thing evaluate needs of it.
+export func sorted(comptime n: u32, knots: *[n]Knot) -> bool {
+  for i, k in knots {
+    if let next = knots[i + 1] {
+      return false when next.x <= k.x
+    }
+  }
+  return true
+}
+
+test "the thermistor's table is sorted" {
+  assert sorted(thermistor)
+  data bad: *[3]Knot = [Knot(1, 0), Knot(5, 0), Knot(5, 0)]
+  assert !sorted(bad)
+}
+
+test "at the knots, the knots' values" {
+  for k in thermistor {
+    assert evaluate(thermistor, k.x) == k.y
+  }
+  assert celsius(2048) == 25 * one
+}
+
+test "between knots, along the line" {
+  // Halfway from 2048 (25 °C) to 2560 (15 °C)
+  assert celsius(2304) == 20 * one
+  // 47 of the 190 steps from 230 (125 °C) to 420 (95 °C):
+  // 125 - 30 * 47 / 190 = 117.5789 °C
+  assert celsius(277) == 7705654
+  assert celsius(3730) == -20 * one                   // halfway, 3560 to 3900
+  // A reading of one step more is never warmer
+  let last = celsius(0)
+  for r in 4096 {
+    let t = celsius(r to u16)
+    assert t <= last
+    last = t
+  }
+}
+
+test "outside the table, the end values" {
+  assert celsius(0) == 125 * one
+  assert celsius(100) == 125 * one
+  assert celsius(4000) == -30 * one
+  assert celsius(65535) == -30 * one
+}
+
+test "any curve, any size" {
+  // A gamma curve of five knots, in Q16.16 on both sides
+  data gamma: *[5]Knot = [
+    Knot(0, 0),
+    Knot(one / 4, 2090),
+    Knot(one / 2, 14290),
+    Knot(3 * one / 4, 35930),
+    Knot(one, one),
+  ]
+  assert sorted(gamma)
+  assert evaluate(gamma, one / 2) == 14290
+  assert evaluate(gamma, one / 8) == 1045
+  assert evaluate(gamma, 2 * one) == one
+  // Two knots are one straight line
+  data line: *[2]Knot = [Knot(-10, -100), Knot(10, 100)]
+  assert evaluate(line, 0) == 0
+  assert evaluate(line, -3) == -30
+  assert evaluate(line, 7) == 70
+}
+
+test "knots farther apart than an i32 counts" {
+  data wide: *[2]Knot = [Knot(-1073741824, 0), Knot(1073741824, 100)]
+  assert evaluate(wide, 0) == 50
+}

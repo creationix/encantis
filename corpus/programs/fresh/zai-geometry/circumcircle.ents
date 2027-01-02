@@ -1,0 +1,173 @@
+// The circumcircle of a triangle, the circle through its corners: whether a
+// fourth point is inside it is the Delaunay test, which says whether a
+// triangulation is the right one, and its centre and radius are what a mesh
+// wants to know about each of its triangles.
+//
+//   a.circum_place(b, c, p)          // Inside, On or Outside the circle through a, b and c
+//   a.in_circle(b, c, d)             // strictly inside: the Delaunay test
+//   a.circumcenter(b, c)             // the centre, as fractions
+//   a.circumradius(b, c)             // the radius, an f64
+//
+// The place of a point is the sign of a 3 by 3 determinant of differences
+// from it, the incircle determinant. Its terms are products of three
+// differences, too many for 64 bits, so they are made in u128, which holds
+// any of them for 32-bit corners; a negative result shows as its top bit.
+// Nothing is divided, so the answer is exact for every lattice point. The
+// centre is a ratio of such sums, given as fractions in i64, which holds for
+// corners within about half a million; the radius is the one float here.
+
+type Point = (x: i32, y: i32)
+
+// A fraction in lowest terms, its denominator above 0.
+type Part = (num: i64, den: i64)
+
+// Twice the signed area of the triangle o-a-b: positive when o, a, b turn left.
+func cross(o: Point, a: Point, b: Point) -> i64 =>
+  (a.x as i64 - o.x) * (b.y as i64 - o.y) - (a.y as i64 - o.y) * (b.x as i64 - o.x)
+
+// The sign of the incircle determinant: positive while d is inside the circle
+// through a, b, c run counterclockwise, zero on it, negative outside it. Each
+// corner less d, and its distance squared from d, in u128.
+func incircle(a: Point, b: Point, c: Point, d: Point) -> i32 {
+  let adx = ((a.x as i64) - d.x) as u128
+  let ady = ((a.y as i64) - d.y) as u128
+  let bdx = ((b.x as i64) - d.x) as u128
+  let bdy = ((b.y as i64) - d.y) as u128
+  let cdx = ((c.x as i64) - d.x) as u128
+  let cdy = ((c.y as i64) - d.y) as u128
+  let adist = adx * adx + ady * ady
+  let bdist = bdx * bdx + bdy * bdy
+  let cdist = cdx * cdx + cdy * cdy
+  let det = adist * (bdx * cdy - bdy * cdx) - bdist * (adx * cdy - ady * cdx) + cdist * (adx * bdy - ady * bdx)
+  return -1 when det >> 127 != 0
+  return 0 when det == 0
+  return 1
+}
+
+enum Place { Outside, On, Inside }
+
+// Where p is relative to the circle through a, b and c, whichever way the
+// corners run: a clockwise triangle flips the determinant's sign back.
+// Traps for a triangle of no area, which has no circle.
+func circum_place(p: Point, a: Point, b: Point, c: Point) -> Place {
+  let total = a.cross(b, c)
+  assert total != 0
+  let s = incircle(a, b, c, p) * (if total > 0 { 1 } else { -1 })
+  return if s > 0 { Inside } elif s < 0 { Outside } else { On }
+}
+
+// The Delaunay test: d is strictly inside the circle, so the edge opposite d
+// in the quadrilateral a-b-c-d is not Delaunay and wants a flip.
+func in_circle(p: Point, a: Point, b: Point, c: Point) -> bool => p.circum_place(a, b, c) == Inside
+
+func gcd(a: u64, b: u64) -> u64 {
+  while b != 0 {
+    (a, b) = (b, a % b)
+  }
+  return a
+}
+
+func frac(num: i64, den: i64) -> Part {
+  assert den != 0
+  let n = if den < 0 { -num } else { num }
+  let d = if den < 0 { -den } else { den }
+  let g = gcd(abs(n) as u64, d as u64)
+  return Part(n / g as i64, d / g as i64)
+}
+
+func same_part(a: Part, b: Part) -> bool => a.num == b.num && a.den == b.den
+
+// The centre of the circle, as fractions: each coordinate a sum of squared
+// corner distances weighted by the opposite differences, over four times the
+// triangle's area. Traps for a triangle of no area.
+func circumcenter(a: Point, b: Point, c: Point) -> (x: Part, y: Part) {
+  let total = a.cross(b, c)
+  assert total != 0
+  let sa = (a.x as i64) * (a.x as i64) + (a.y as i64) * (a.y as i64)
+  let sb = (b.x as i64) * (b.x as i64) + (b.y as i64) * (b.y as i64)
+  let sc = (c.x as i64) * (c.x as i64) + (c.y as i64) * (c.y as i64)
+  let ux = sa * ((b.y as i64) - c.y) + sb * ((c.y as i64) - a.y) + sc * ((a.y as i64) - b.y)
+  let uy = sa * ((c.x as i64) - b.x) + sb * ((a.x as i64) - c.x) + sc * ((b.x as i64) - a.x)
+  return (frac(ux, 2 * total), frac(uy, 2 * total))
+}
+
+// The square of the distance from p to q.
+func dist2(p: Point, q: Point) -> i64 =>
+  ((p.x as i64) - q.x) * ((p.x as i64) - q.x) + ((p.y as i64) - q.y) * ((p.y as i64) - q.y)
+
+// The radius: the product of the three sides over four times the area, by
+// the sine rule, which for the twice-area is the root of the product of
+// their squares over twice that. Traps for a triangle of no area.
+func circumradius(a: Point, b: Point, c: Point) -> f64 {
+  let total = a.cross(b, c)
+  assert total != 0
+  let sides = (a.dist2(b) to f64) * (b.dist2(c) to f64) * (c.dist2(a) to f64)
+  return sides.sqrt() / (2.0 * (total to f64))
+}
+
+test "the place of a point is exact, with corners near a billion" {
+  // A right triangle with legs of a billion: its circle is centred at
+  // (500000000, 500000000) with radius squared 5e17. The determinant's terms
+  // reach 1e36, which only 128 bits hold.
+  let a = Point(0, 0)
+  let b = Point(1000000000, 0)
+  let c = Point(0, 1000000000)
+  assert Point(1, 1).circum_place(a, b, c) == Inside
+  assert Point(999999999, 1).circum_place(a, b, c) == Inside
+  assert Point(-1, -1).circum_place(a, b, c) == Outside
+  assert Point(1000000001, 1).circum_place(a, b, c) == Outside
+  assert Point(1000000000, 1000000000).circum_place(a, b, c) == On
+  assert Point(0, 0).circum_place(a, b, c) == On
+  assert Point(1, 1).in_circle(a, b, c)
+  assert !Point(-1, -1).in_circle(a, b, c)
+  // The corners the other way round: the same places.
+  assert Point(1, 1).circum_place(a, c, b) == Inside
+  assert Point(-1, -1).circum_place(a, c, b) == Outside
+  assert Point(1000000000, 1000000000).circum_place(a, c, b) == On
+}
+
+test "the unit circle through four lattice points" {
+  data tri = [Point(1, 0), Point(0, 1), Point(-1, 0)]
+  assert Point(0, 0).circum_place(tri[0], tri[1], tri[2]) == Inside
+  assert Point(0, -1).circum_place(tri[0], tri[1], tri[2]) == On
+  assert Point(1, 1).circum_place(tri[0], tri[1], tri[2]) == Outside
+  assert Point(-2, 0).circum_place(tri[0], tri[1], tri[2]) == Outside
+  // A corner is on its own circle.
+  assert Point(0, 1).circum_place(tri[0], tri[1], tri[2]) == On
+  // The incircle determinant itself, before the orientation is undone.
+  assert incircle(tri[0], tri[1], tri[2], Point(0, 0)) == 1
+  assert incircle(tri[0], tri[1], tri[2], Point(1, 1)) == -1
+  assert incircle(tri[0], tri[1], tri[2], Point(0, -1)) == 0
+}
+
+test "the centre and the radius" {
+  // A right triangle: the centre is the middle of the hypotenuse.
+  let a = Point(0, 0)
+  let b = Point(4, 0)
+  let c = Point(0, 4)
+  let (x, y) = a.circumcenter(b, c)
+  assert x.same_part(Part(2, 1)) && y.same_part(Part(2, 1))
+  let r = a.circumradius(b, c)
+  assert r > 2.8284271 && r < 2.8284272
+  assert Point(3, 1).in_circle(a, b, c)
+  assert Point(4, 4).circum_place(a, b, c) == On
+  assert Point(5, 1).circum_place(a, b, c) == Outside
+  // An acute one, with a centre off the lattice.
+  let s = Point(0, 0)
+  let t = Point(5, 0)
+  let u = Point(2, 3)
+  let (sx, sy) = s.circumcenter(t, u)
+  assert sx.same_part(Part(5, 2)) && sy.same_part(Part(1, 2))
+  let sr = s.circumradius(t, u)
+  assert sr > 2.5495097 && sr < 2.5495098           // the root of 13/2
+  assert Point(1, 0).circum_place(s, t, u) == Inside
+  assert Point(4, 0).circum_place(s, t, u) == Inside
+  assert Point(-1, 1).circum_place(s, t, u) == Outside
+  assert Point(5, 1).circum_place(s, t, u) == On
+  assert Point(0, 1).circum_place(s, t, u) == On
+  // An obtuse one: the centre lies outside the triangle, below its base,
+  // which changes nothing.
+  let (ox, oy) = Point(0, 0).circumcenter(Point(8, 0), Point(1, 1))
+  assert ox.same_part(Part(4, 1)) && oy.same_part(Part(-3, 1))
+  assert Point(0, 0).circumradius(Point(8, 0), Point(1, 1)) == 5.0
+}

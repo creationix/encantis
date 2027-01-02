@@ -1,0 +1,526 @@
+// A tiny Lisp: a reader, an evaluator with closures, and a printer.
+//
+//   (define (fact n) (if (< n 2) 1 (* n (fact (- n 1)))))
+//   (fact 10)                                  => 3628800
+//
+// Values are numbers, symbols, pairs, primitives and closures. The special
+// forms are quote (also written '), if, lambda and define; the primitives
+// are + - * / < = car cdr cons null?. Everything but () is true, and the
+// comparisons give the symbol t for true.
+//
+// Pairs live in a table of cells, allocated by a bump and never freed: a
+// run of a program starts the heap afresh, so a program is its own arena.
+// An environment is a list of (symbol . value) pairs, newest first, so a
+// closure captures its environment by holding the list, and a call extends
+// it without copying. Definitions go in one global environment that every
+// closure falls back on, which is what lets a function call itself.
+//
+// A symbol's name is a slice of the source it was read from: the source
+// must live as long as the symbols are used, as a string literal does.
+
+def max_cells = 4096
+def max_symbols = 128
+def max_depth = 256
+def out_size = 256
+
+enum Val {
+  Nil
+  Num(n: i32)
+  Sym(id: u32#max_symbols)
+  Pair(at: u32#max_cells)
+  Prim(op: u8)
+  Closure(at: u32#max_cells)   // a pair of the parameters and (body . env)
+}
+
+type Cell = (car: Val, cdr: Val)
+
+data cells = mut [Cell(Nil, Nil); max_cells]
+global top: u32 = 0
+
+data names: *mut [max_symbols][]u8 = mut [""; max_symbols]
+global nsyms: u32#(max_symbols + 1) = 0
+
+// The symbols the evaluator knows by number: interned first, in this order
+def sym_quote = 0
+def sym_if = 1
+def sym_lambda = 2
+def sym_define = 3
+def sym_t = 4
+data special: [][]u8 = ["quote", "if", "lambda", "define", "t"]
+
+def prim_add = 0:u8
+def prim_sub = 1:u8
+def prim_mul = 2:u8
+def prim_div = 3:u8
+def prim_lt = 4:u8
+def prim_eq = 5:u8
+def prim_car = 6:u8
+def prim_cdr = 7:u8
+def prim_cons = 8:u8
+def prim_null = 9:u8
+data prim_names: [][]u8 = ["+", "-", "*", "/", "<", "=", "car", "cdr", "cons", "null?"]
+
+global globals: Val = Nil
+global depth: u32 = 0
+// What went wrong, once something has: the first problem is the one kept
+global problem: []u8 = ""
+
+func fail(why: []u8) -> Val {
+  if problem.len == 0 { problem = why }
+  return Nil
+}
+
+func failed() -> bool => problem.len > 0
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, x in a {
+    return false when x != (b[i] ?? 0)
+  }
+  return true
+}
+
+// ---- Pairs ----
+
+func cons(a: Val, b: Val) -> Val {
+  let at = top
+  return fail("out of memory") when at >= max_cells
+  cells[at] = Cell(a, b)
+  top = at + 1
+  return Pair(at)
+}
+
+func car(v: Val) -> Val => if let Pair(at) = v { cells[at].car } else { Nil }
+func cdr(v: Val) -> Val => if let Pair(at) = v { cells[at].cdr } else { Nil }
+
+func is_nil(v: Val) -> bool => if let Nil = v { true } else { false }
+
+func is_sym(v: Val, id: u32) -> bool => if let Sym(s) = v { s == id } else { false }
+
+func boolean(b: bool) -> Val => if b { Sym(sym_t) } else { Nil }
+
+// ---- Symbols and environments ----
+
+func intern(name: []u8) -> Val {
+  for i in nsyms {
+    return Sym(i) when same(names[i], name)
+  }
+  let n = nsyms
+  return fail("too many symbols") when n >= max_symbols
+  names[n] = name
+  nsyms = n + 1
+  return Sym(n)
+}
+
+// The (symbol . value) pair of id in env, then in the globals; Nil if none.
+func binding(id: u32, env: Val) -> Val {
+  func find(scope: Val) -> Val {
+    while let Pair(at) = scope {
+      let b = cells[at].car
+      return b when is_sym(car(b), id)
+      scope = cells[at].cdr
+    }
+    return Nil
+  }
+  let local = find(env)
+  return local when !is_nil(local)
+  return find(globals)
+}
+
+func define(name: Val, v: Val) {
+  let id: u32 = if let Sym(s) = name { s } else { 0 }
+  let b = binding(id, Nil)
+  if let Pair(at) = b {
+    cells[at].cdr = v
+  } else {
+    globals = cons(cons(name, v), globals)
+  }
+}
+
+// ---- The reader ----
+
+global src: []u8 = ""
+
+func peek() -> u8 => src[0] ?? 0
+
+func advance(n: u32) {
+  src = src[n..] ?? ""
+}
+
+func is_blank(c: u8) -> bool => c == ' ' || c == '\n' || c == '\t' || c == '\r'
+
+func is_delimiter(c: u8) -> bool => is_blank(c) || c == '(' || c == ')' || c == '\'' || c == ';'
+
+// Skips blanks, and comments from ; to the end of the line.
+func skip() {
+  while src.len > 0 {
+    let c = peek()
+    if c == ';' {
+      while src.len > 0 && peek() != '\n' { advance(1) }
+    } elif is_blank(c) {
+      advance(1)
+    } else {
+      return
+    }
+  }
+}
+
+// A number or a symbol: the characters up to the next delimiter.
+func atom() -> Val {
+  let n: u32 = 0
+  while n < src.len && !is_delimiter(src[n] ?? 0) { n += 1 }
+  let text = src[..n] ?? ""
+  advance(n)
+  let negative = text.len > 1 && (text[0] ?? 0) == '-'
+  let digits = if negative { text[1..] ?? "" } else { text }
+  let value: i32 = 0
+  for c in digits {
+    return intern(text) when c < '0' || c > '9'
+    value = value * 10 + (c - '0') as i32
+  }
+  return Num(if negative { -value } else { value })
+}
+
+func read() -> Val {
+  skip()
+  return fail("unexpected end") when src.len == 0
+  let c = peek()
+  if c == '(' {
+    advance(1)
+    return read_list()
+  } elif c == ')' {
+    return fail("unexpected )")
+  } elif c == '\'' {
+    advance(1)
+    let quoted = read()
+    return cons(Sym(sym_quote), cons(quoted, Nil))
+  }
+  return atom()
+}
+
+// The rest of a list, after its (
+func read_list() -> Val {
+  skip()
+  return fail("unexpected end") when src.len == 0
+  if peek() == ')' {
+    advance(1)
+    return Nil
+  }
+  let head = read()
+  return Nil when failed()
+  let tail = read_list()
+  return cons(head, tail)
+}
+
+// ---- The evaluator ----
+
+func leave() {
+  depth -= 1
+}
+
+// The number v holds, or a failure.
+func number(v: Val) -> i32 {
+  if let Num(n) = v { return n }
+  fail("not a number")
+  return 0
+}
+
+func apply_prim(op: u8, args: Val) -> Val {
+  let a = car(args)
+  let b = car(cdr(args))
+  if op <= prim_div {
+    // + and * fold from their identity; - and / from their first argument,
+    // and - of one argument negates it
+    let rest = args
+    let acc: i32 = if op == prim_add { 0 } elif op == prim_mul { 1 } else { number(a) }
+    if op == prim_sub || op == prim_div {
+      rest = cdr(args)
+      if op == prim_sub && is_nil(rest) { return Num(-acc) }
+    }
+    while let Pair(at) = rest {
+      let n = number(cells[at].car)
+      if op == prim_add {
+        acc += n
+      } elif op == prim_sub {
+        acc -= n
+      } elif op == prim_mul {
+        acc *= n
+      } else {
+        return fail("division by zero") when n == 0
+        acc = if n == -1 { -acc } else { acc / n }
+      }
+      rest = cells[at].cdr
+    }
+    return Num(acc)
+  } elif op == prim_lt {
+    return boolean(number(a) < number(b))
+  } elif op == prim_eq {
+    return boolean(number(a) == number(b))
+  } elif op == prim_car {
+    return car(a)
+  } elif op == prim_cdr {
+    return cdr(a)
+  } elif op == prim_cons {
+    return cons(a, b)
+  } elif op == prim_null {
+    return boolean(is_nil(a))
+  }
+  return fail("no such primitive")
+}
+
+// Evaluates each expression of body in env: the value of the last.
+func eval_body(body: Val, env: Val) -> (last: Val) {
+  last = Nil
+  while let Pair(at) = body {
+    last = eval(cells[at].car, env)
+    return Nil when failed()
+    body = cells[at].cdr
+  }
+}
+
+func apply(f: Val, args: Val) -> Val {
+  if let Prim(op) = f {
+    return apply_prim(op, args)
+  } elif let Closure(at) = f {
+    let params = cells[at].car
+    let rest = cells[at].cdr
+    let env = cdr(rest)
+    while let Pair(p) = params {
+      return fail("too few arguments") when is_nil(args)
+      env = cons(cons(cells[p].car, car(args)), env)
+      args = cdr(args)
+      params = cells[p].cdr
+    }
+    return fail("too many arguments") when !is_nil(args)
+    return eval_body(car(rest), env)
+  }
+  return fail("not a function")
+}
+
+func eval(x: Val, env: Val) -> Val {
+  return fail("too deep") when depth >= max_depth
+  depth += 1
+  defer leave()
+
+  if let Sym(id) = x {
+    let b = binding(id, env)
+    return fail("unbound symbol") when is_nil(b)
+    return cdr(b)
+  } elif let Pair(_) = x {
+    let head = car(x)
+    let rest = cdr(x)
+    if is_sym(head, sym_quote) {
+      return car(rest)
+    } elif is_sym(head, sym_if) {
+      let test = eval(car(rest), env)
+      return Nil when failed()
+      let branch = if is_nil(test) { cdr(cdr(rest)) } else { cdr(rest) }
+      return eval(car(branch), env)
+    } elif is_sym(head, sym_lambda) {
+      if let Pair(at) = cons(car(rest), cons(cdr(rest), env)) { return Closure(at) }
+      return Nil
+    } elif is_sym(head, sym_define) {
+      let target = car(rest)
+      let v: Val
+      if let Pair(_) = target {
+        // (define (f params...) body...) is (define f (lambda (params...) body...))
+        let lambda = cons(Sym(sym_lambda), cons(cdr(target), cdr(rest)))
+        v = eval(lambda, env)
+        target = car(target)
+      } else {
+        v = eval(car(cdr(rest)), env)
+      }
+      if let Sym(_) = target {} else { return fail("define needs a name") }
+      return Nil when failed()
+      define(target, v)
+      return target
+    }
+    let f = eval(head, env)
+    // The arguments, evaluated left to right into a list of their values
+    let args = Nil
+    let last = Nil
+    while let Pair(at) = rest {
+      let cell = cons(eval(cells[at].car, env), Nil)
+      return Nil when failed()
+      if let Pair(l) = last { cells[l].cdr = cell } else { args = cell }
+      last = cell
+      rest = cells[at].cdr
+    }
+    return apply(f, args)
+  }
+  return x   // numbers, (), primitives and closures are themselves
+}
+
+// ---- The printer ----
+
+data out = mut [0:u8; out_size]
+global outn: u32 = 0
+
+func emit(c: u8) {
+  if let slot = &out[outn] {
+    slot.* = c
+    outn += 1
+  }
+}
+
+func emit_all(s: []u8) {
+  for c in s { emit(c) }
+}
+
+func emit_number(n: i32) {
+  // -n of the most negative i32 is itself, and as a u32 it is right
+  let magnitude = if n < 0 { (-n) as u32 } else { n as u32 }
+  if n < 0 { emit('-') }
+  func digits(m: u32) {
+    if m >= 10 { digits(m / 10) }
+    emit('0' + (m % 10) as u8)
+  }
+  digits(magnitude)
+}
+
+func print(v: Val) {
+  if let Nil = v {
+    emit_all("()")
+  } elif let Num(n) = v {
+    emit_number(n)
+  } elif let Sym(id) = v {
+    emit_all(names[id])
+  } elif let Pair(_) = v {
+    emit('(')
+    print(car(v))
+    let rest = cdr(v)
+    while let Pair(at) = rest {
+      emit(' ')
+      print(cells[at].car)
+      rest = cells[at].cdr
+    }
+    if !is_nil(rest) {
+      emit_all(" . ")
+      print(rest)
+    }
+    emit(')')
+  } elif let Prim(_) = v {
+    emit_all("#<primitive>")
+  } elif let Closure(_) = v {
+    emit_all("#<lambda>")
+  }
+}
+
+// ---- Running a program ----
+
+// Starts afresh: an empty heap, and only the built-in symbols.
+func reset() {
+  top = 0
+  nsyms = 0
+  globals = Nil
+  depth = 0
+  problem = ""
+  for name in special { intern(name) }
+  for i, name in prim_names { define(intern(name), Prim(i as u8)) }
+}
+
+// Reads and evaluates every expression of program, and gives the printed
+// value of the last, or "error: " and what went wrong.
+export func run(program: []u8) -> []u8 {
+  reset()
+  src = program
+  let value = Nil
+  skip()
+  while src.len > 0 && !failed() {
+    let x = read()
+    if !failed() { value = eval(x, Nil) }
+    skip()
+  }
+  outn = 0
+  if failed() {
+    emit_all("error: ")
+    emit_all(problem)
+  } else {
+    print(value)
+  }
+  return out[..outn] ?? out[..]
+}
+
+test "numbers and arithmetic" {
+  assert same(run("42"), "42")
+  assert same(run("-17"), "-17")
+  assert same(run("(+ 1 2 3)"), "6")
+  assert same(run("(+)"), "0")
+  assert same(run("(*)"), "1")
+  assert same(run("(- 10 3 2)"), "5")
+  assert same(run("(- 5)"), "-5")
+  assert same(run("(/ 7 2)"), "3")
+  assert same(run("(* (+ 1 2) (- 10 4))"), "18")
+  assert same(run("(- -2147483647 1)"), "-2147483648")
+}
+
+test "quote, lists and pairs" {
+  assert same(run("'(1 2 (3 4) ())"), "(1 2 (3 4) ())")
+  assert same(run("(cons 1 2)"), "(1 . 2)")
+  assert same(run("(cons 1 '(2 3))"), "(1 2 3)")
+  assert same(run("(car '(a b c))"), "a")
+  assert same(run("(cdr '(a b c))"), "(b c)")
+  assert same(run("(null? '())"), "t")
+  assert same(run("(null? '(1))"), "()")
+  assert same(run("'foo ; a comment\n"), "foo")
+}
+
+test "if, and what is true" {
+  assert same(run("(if (< 1 2) 'yes 'no)"), "yes")
+  assert same(run("(if (= 1 2) 'yes 'no)"), "no")
+  assert same(run("(if 0 'yes 'no)"), "yes")
+  assert same(run("(if '() 'yes)"), "()")
+}
+
+test "lambda and closures" {
+  assert same(run("((lambda (x y) (* x y)) 6 7)"), "42")
+  assert same(run("(lambda (x) x)"), "#<lambda>")
+  assert same(run("car"), "#<primitive>")
+  let adder = "(define (adder n) (lambda (x) (+ x n)))
+               (define add5 (adder 5))
+               (define add10 (adder 10))
+               (+ (add5 1) (add10 1))"
+  assert same(run(adder), "17")
+}
+
+test "recursion through the global environment" {
+  let fact = "(define (fact n) (if (< n 2) 1 (* n (fact (- n 1))))) (fact 10)"
+  assert same(run(fact), "3628800")
+  let map = "(define (map f xs)
+               (if (null? xs) '() (cons (f (car xs)) (map f (cdr xs)))))
+             (map (lambda (x) (* x x)) '(1 2 3 4))"
+  assert same(run(map), "(1 4 9 16)")
+  let fib = "(define (fib n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2))))) (fib 10)"
+  assert same(run(fib), "55")
+}
+
+test "nothing is freed during a run, so a long one runs out of cells" {
+  // Each call takes cells for its arguments and its environment: fib 15
+  // makes nearly 2000 calls
+  let fib = "(define (fib n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2))))) (fib 15)"
+  assert same(run(fib), "error: out of memory")
+  // And the next run starts with the heap empty again
+  // Two cells for each primitive's binding, three for the list read, and
+  // two for the list of the arguments' values
+  assert same(run("(+ 1 1)"), "2")
+  assert top == 2 * prim_names.len + 3 + 2
+}
+
+test "define gives the name, and a second define replaces the first" {
+  assert same(run("(define x 1)"), "x")
+  assert same(run("(define x 1) (define x 2) x"), "2")
+  assert same(run("(define (f) 1 2 3) (f)"), "3")
+}
+
+test "what goes wrong is said" {
+  assert same(run("nothing"), "error: unbound symbol")
+  assert same(run("(1 2)"), "error: not a function")
+  assert same(run("(+ 1"), "error: unexpected end")
+  assert same(run(")"), "error: unexpected )")
+  assert same(run("(/ 1 0)"), "error: division by zero")
+  assert same(run("(+ 1 'a)"), "error: not a number")
+  assert same(run("((lambda (x) x))"), "error: too few arguments")
+  assert same(run("((lambda (x) x) 1 2)"), "error: too many arguments")
+  assert same(run("(define (loop) (loop)) (loop)"), "error: too deep")
+  assert same(run("(define 5 1)"), "error: define needs a name")
+}

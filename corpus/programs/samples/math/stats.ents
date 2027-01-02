@@ -1,0 +1,201 @@
+// Descriptive statistics of f64 samples: a running summary that takes one
+// value at a time, medians and percentiles, and a least-squares line.
+//
+// The running summary uses Welford's update, which stays accurate where the
+// textbook sum of squares minus square of sums cancels catastrophically
+// (large values with a small spread). Two summaries of separate parts merge
+// into the summary of the whole, so the parts can be counted apart.
+
+type Summary = (n: u64, mean: f64, m2: f64, lo: f64, hi: f64)
+
+func empty() -> Summary => Summary(0, 0.0, 0.0, 0.0, 0.0)
+
+// s with x added.
+func push(s: Summary, x: f64) -> Summary {
+  let n = s.n + 1
+  let delta = x - s.mean
+  let mean = s.mean + delta / n to f64
+  let lo = if s.n == 0 { x } else { min(s.lo, x) }
+  let hi = if s.n == 0 { x } else { max(s.hi, x) }
+  return Summary(n, mean, s.m2 + delta * (x - mean), lo, hi)
+}
+
+// The summary of a and b together (Chan, Golub and LeVeque).
+func merge(a: Summary, b: Summary) -> Summary {
+  return b when a.n == 0
+  return a when b.n == 0
+  let n = a.n + b.n
+  let delta = b.mean - a.mean
+  let mean = a.mean + delta * b.n to f64 / n to f64
+  let m2 = a.m2 + b.m2 + delta * delta * a.n to f64 * b.n to f64 / n to f64
+  return Summary(n, mean, m2, min(a.lo, b.lo), max(a.hi, b.hi))
+}
+
+// The variance of the samples as a whole population, and as a sample of a
+// larger one (Bessel's n - 1); 0 where there are too few values.
+func variance(s: Summary) -> f64 => if s.n > 0 { s.m2 / s.n to f64 } else { 0.0 }
+func sample_variance(s: Summary) -> f64 => if s.n > 1 { s.m2 / (s.n - 1) to f64 } else { 0.0 }
+func stddev(s: Summary) -> f64 => sqrt(s.sample_variance())
+
+func summarize(xs: []f64) -> (s: Summary) {
+  s = empty()
+  for x in xs { s = s.push(x) }
+}
+
+// Rearranges xs so that the element of rank k (from 0, in increasing order)
+// is at k, the smaller ones before it and the larger after (Hoare's
+// selection, with the middle element as the pivot). k must be below xs.len.
+func select(xs: []mut f64, k: u32) -> f64 {
+  assert k < xs.len
+  let p = xs.ptr
+  let lo: u32 = 0
+  let hi = xs.len - 1
+  while lo < hi {
+    let pivot = p[lo + (hi - lo) / 2]
+    let (i, j) = (lo, hi)
+    while i <= j {
+      while p[i] < pivot { i += 1 }
+      while p[j] > pivot { j -= 1 }
+      if i <= j {
+        let t = p[i]
+        p[i] = p[j]
+        p[j] = t
+        i += 1
+        // j may step below lo, which is 0: stop before it wraps.
+        break when j == 0
+        j -= 1
+      }
+    }
+    // Keep only the side that holds rank k.
+    if k <= j {
+      hi = j
+    } elif k >= i {
+      lo = i
+    } else {
+      break
+    }
+  }
+  return p[k]
+}
+
+// The value below which a fraction q of the samples lie, interpolating
+// between the two nearest ranks; reorders xs. NaN for no samples.
+func percentile(xs: []mut f64, q: f64) -> f64 {
+  return (0x7FF8000000000000:u64) asbits f64 when xs.len == 0     // a quiet NaN
+  let pos = max(0.0, min(q, 1.0)) * (xs.len - 1) to f64
+  let below = floor(pos) to u32
+  let lo = select(xs, below)
+  return lo when below + 1 >= xs.len
+  // select left everything above rank `below` after it: the next rank is
+  // their least.
+  let next = xs[below + 1] ?? lo
+  for x in xs[below + 1..] ?? xs { next = min(next, x) }
+  return lo + (next - lo) * (pos - below to f64)
+}
+
+func median(xs: []mut f64) -> f64 => percentile(xs, 0.5)
+
+// A least-squares line through the points, with r^2, the fraction of the
+// variance of y that it explains, or none: too few points, or all at one x.
+enum Fit {
+  Line(slope: f64, intercept: f64, r2: f64)
+  NoFit
+}
+
+func fit(xs: []f64, ys: []f64) -> Fit {
+  assert xs.len == ys.len
+  return NoFit when xs.len < 2
+  // Welford's update for the means and the co-moment together.
+  let (mx, my, sxx, syy, sxy) = (0.0, 0.0, 0.0, 0.0, 0.0)
+  for i, x in xs {
+    let y = ys[i] ?? 0.0
+    let n = (i + 1) to f64
+    let dx = x - mx
+    let dy = y - my
+    mx += dx / n
+    my += dy / n
+    sxx += dx * (x - mx)
+    syy += dy * (y - my)
+    sxy += dx * (y - my)
+  }
+  return NoFit when sxx == 0.0
+  let slope = sxy / sxx
+  let r2 = if syy == 0.0 { 1.0 } else { sxy * sxy / (sxx * syy) }
+  return Line(slope, my - slope * mx, r2)
+}
+
+func close(a: f64, b: f64) -> bool => abs(a - b) <= 1.0e-9 * max(1.0, abs(b))
+
+test "a running summary" {
+  let s = summarize(&[2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0])
+  assert s.n == 8
+  assert s.mean == 5.0
+  assert s.variance() == 4.0
+  assert close(s.sample_variance(), 32.0 / 7.0)
+  assert s.lo == 2.0 && s.hi == 9.0
+  let blank = empty()
+  assert blank.variance() == 0.0 && blank.stddev() == 0.0
+  let one = blank.push(-3.0)
+  assert one.mean == -3.0 && one.lo == -3.0 && one.hi == -3.0 && one.sample_variance() == 0.0
+}
+
+test "accurate where the naive formula cancels" {
+  // Large values, a spread of 1: the sum of squares is ~1e18 and loses it.
+  let s = empty()
+  for i in 1000 { s = s.push(1.0e9 + (i % 2) to f64) }
+  assert close(s.mean, 1.0e9 + 0.5)
+  assert close(s.variance(), 0.25)
+}
+
+test "merged summaries equal the summary of the whole" {
+  data xs = [3.5, -1.0, 8.25, 0.0, 2.0, 2.0, 11.0, -4.5, 6.0]
+  let whole = summarize(xs)
+  let parts = merge(summarize(xs[..4]), summarize(xs[4..]))
+  assert parts.n == whole.n
+  assert close(parts.mean, whole.mean)
+  assert close(parts.m2, whole.m2)
+  assert parts.lo == -4.5 && parts.hi == 11.0
+  assert merge(empty(), whole).m2 == whole.m2
+}
+
+test "medians and percentiles" {
+  data odd = mut [9.0, 1.0, 5.0, 3.0, 7.0]
+  assert median(odd) == 5.0
+  data even = mut [4.0, 1.0, 3.0, 2.0]
+  assert median(even) == 2.5
+  data many = mut [0.0; 101]
+  for i, &x in many { x.* = ((i * 37) % 101) to f64 }  // 0 to 100, shuffled
+  assert percentile(many, 0.0) == 0.0
+  assert percentile(many, 0.25) == 25.0
+  assert percentile(many, 0.9) == 90.0
+  assert percentile(many, 1.0) == 100.0
+  data dup = mut [2.0, 2.0, 2.0, 1.0, 2.0]
+  assert median(dup) == 2.0
+  data one = mut [42.0]
+  assert median(one) == 42.0
+  data nothing = mut [0.0; 0]
+  let nan = median(nothing)
+  assert nan != nan
+}
+
+test "selection finds every rank" {
+  data xs = mut [5.0, 3.0, 9.0, 1.0, 7.0, 3.0, 8.0, 2.0]
+  data sorted = [1.0, 2.0, 3.0, 3.0, 5.0, 7.0, 8.0, 9.0]
+  for k, want in sorted { assert select(xs, k) == want }
+}
+
+test "a least-squares line" {
+  if let Line(slope, intercept, r2) = fit(&[0.0, 1.0, 2.0, 3.0], &[1.0, 3.0, 5.0, 7.0]) {
+    assert slope == 2.0 && intercept == 1.0 && r2 == 1.0
+  } else {
+    assert false
+  }
+  if let Line(slope, intercept, r2) = fit(&[1.0, 2.0, 3.0, 4.0, 5.0], &[2.0, 4.0, 5.0, 4.0, 5.0]) {
+    assert close(slope, 0.6) && close(intercept, 2.2)
+    assert close(r2, 0.6)
+  } else {
+    assert false
+  }
+  assert if let NoFit = fit(&[1.0], &[1.0]) { true } else { false }
+  assert if let NoFit = fit(&[2.0, 2.0, 2.0], &[1.0, 5.0, 9.0]) { true } else { false }
+}

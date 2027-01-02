@@ -1,0 +1,155 @@
+// Morton codes, or Z-order: the bits of x and y interleaved into one number,
+// x in the even bits and y in the odd. Sorting points by their code keeps
+// points that are near in the plane mostly near in the list, which is what a
+// quadtree, a spatial hash or a cache-friendly texture layout wants. The top
+// 2k bits of a code name the quadtree cell of level k the point is in.
+
+type Cell = (x: u16, y: u16)
+
+// In the masks, x's bits are the even ones and y's the odd ones.
+def x_bits = 0x55555555:u32
+def y_bits = 0xaaaaaaaa:u32
+
+// Spreads the 16 bits of v to the even bits of a u32: each step moves the top
+// half of each group over by the group's size, halving the group.
+func spread(v: u16) -> u32 {
+  let x: u32 = v
+  x = (x | x << 8) & 0x00ff00ff
+  x = (x | x << 4) & 0x0f0f0f0f
+  x = (x | x << 2) & 0x33333333
+  x = (x | x << 1) & 0x55555555
+  return x
+}
+
+// The inverse: gathers the even bits of x into the low 16.
+func gather(x: u32) -> u16 {
+  x &= 0x55555555
+  x = (x | x >> 1) & 0x33333333
+  x = (x | x >> 2) & 0x0f0f0f0f
+  x = (x | x >> 4) & 0x00ff00ff
+  x = (x | x >> 8) & 0x0000ffff
+  return x as u16
+}
+
+func encode(c: Cell) -> u32 => spread(c.x) | spread(c.y) << 1
+
+func decode(m: u32) -> Cell => Cell(gather(m), gather(m >> 1))
+
+// The neighbours of a code, found in the code itself. Setting every bit
+// that isn't x's lets a carry out of one of x's bits run through y's bits to
+// the next of x's: so adding 1 to the filled-in code adds 1 to x alone.
+// Subtracting works the same way with y's bits cleared. Each wraps at the
+// edge of the grid, as a u16 would.
+func right(m: u32) -> u32 => ((m | y_bits) + 1) & x_bits | m & y_bits
+func left(m: u32) -> u32 => ((m & x_bits) - 1) & x_bits | m & y_bits
+func down(m: u32) -> u32 => ((m | x_bits) + 1) & y_bits | m & x_bits
+func up(m: u32) -> u32 => ((m & y_bits) - 1) & y_bits | m & x_bits
+
+// The quadtree cell of level `level` holding code m: its code with the bits
+// below that level cleared. Level 0 is the whole grid, level 16 one cell.
+func quadrant(m: u32, level: u32#17) -> u32 {
+  return 0 when level == 0
+  return m & ~0:u32 << (32 - 2 * level)
+}
+
+// The 3D form, for an octree: 21 bits of each of x, y and z in a u64, each
+// in every third bit.
+func spread3(v: u32) -> u64 {
+  let x: u64 = v & 0x1fffff
+  x = (x | x << 32) & 0x001f00000000ffff
+  x = (x | x << 16) & 0x001f0000ff0000ff
+  x = (x | x << 8) & 0x100f00f00f00f00f
+  x = (x | x << 4) & 0x10c30c30c30c30c3
+  x = (x | x << 2) & 0x1249249249249249
+  return x
+}
+
+func gather3(x: u64) -> u32 {
+  x &= 0x1249249249249249
+  x = (x | x >> 2) & 0x10c30c30c30c30c3
+  x = (x | x >> 4) & 0x100f00f00f00f00f
+  x = (x | x >> 8) & 0x001f0000ff0000ff
+  x = (x | x >> 16) & 0x001f00000000ffff
+  x = (x | x >> 32) & 0x00000000001fffff
+  return x to u32
+}
+
+func encode3(x: u32, y: u32, z: u32) -> u64 => spread3(x) | spread3(y) << 1 | spread3(z) << 2
+
+func decode3(m: u64) -> (x: u32, y: u32, z: u32) => (gather3(m), gather3(m >> 1), gather3(m >> 2))
+
+// The slow and obvious interleave, one bit at a time, to check the fast one.
+func encode_slow(c: Cell) -> (m: u32) {
+  m = 0
+  for i in 16 {
+    m |= ((c.x >> i) & 1) as u32 << (2 * i)
+    m |= ((c.y >> i) & 1) as u32 << (2 * i + 1)
+  }
+}
+
+test "morton codes" {
+  test "small cells trace the Z" {
+    assert encode(Cell(0, 0)) == 0
+    assert encode(Cell(1, 0)) == 1
+    assert encode(Cell(0, 1)) == 2
+    assert encode(Cell(1, 1)) == 3
+    assert encode(Cell(2, 0)) == 4
+    assert encode(Cell(3, 5)) == 0b100111
+    assert encode(Cell(0xffff, 0)) == 0x55555555
+    assert encode(Cell(0, 0xffff)) == 0xaaaaaaaa
+  }
+
+  test "the fast interleave agrees with the slow one and round-trips" {
+    let s: u32 = 12345
+    for _ in 500 {
+      s = s * 1103515245 + 12345
+      let c = Cell((s >> 16) as u16, s as u16)
+      let m = encode(c)
+      assert m == encode_slow(c)
+      let back = decode(m)
+      assert back.x == c.x && back.y == c.y
+    }
+  }
+
+  test "neighbours, without decoding" {
+    let m = encode(Cell(7, 9))
+    let r = decode(right(m))
+    assert r.x == 8 && r.y == 9
+    let l = decode(left(m))
+    assert l.x == 6 && l.y == 9
+    let d = decode(down(m))
+    assert d.x == 7 && d.y == 10
+    let u = decode(up(m))
+    assert u.x == 7 && u.y == 8
+    assert left(right(m)) == m && up(down(m)) == m
+  }
+
+  test "neighbours wrap at the edge" {
+    assert decode(right(encode(Cell(0xffff, 3)))).x == 0
+    assert decode(right(encode(Cell(0xffff, 3)))).y == 3
+    assert decode(left(encode(Cell(0, 3)))).x == 0xffff
+    assert decode(up(encode(Cell(5, 0)))).y == 0xffff
+  }
+
+  test "quadtree cells" {
+    // x is 11.. and y 01.., so from the top the pairs (y, x) are 01, 11.
+    let m = encode(Cell(0xc000, 0x4000))
+    assert quadrant(m, 0) == 0
+    assert quadrant(m, 1) == 0b01 << 30
+    assert quadrant(m, 2) == 0b0111 << 28
+    assert quadrant(m, 16) == m
+    // Every cell of a quadrant shares its prefix.
+    assert quadrant(encode(Cell(0xffff, 0x7fff)), 1) == quadrant(m, 1)
+  }
+
+  test "three dimensions" {
+    assert encode3(1, 0, 0) == 1
+    assert encode3(0, 1, 0) == 2
+    assert encode3(0, 0, 1) == 4
+    assert encode3(0x1fffff, 0x1fffff, 0x1fffff) == 0x7fffffffffffffff
+    let (x, y, z) = decode3(encode3(123456, 2000000, 7))
+    assert x == 123456 && y == 2000000 && z == 7
+    // Only 21 bits of each are kept.
+    assert decode3(encode3(0x200001, 0, 0)).x == 1
+  }
+}

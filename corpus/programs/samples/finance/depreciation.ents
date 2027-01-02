@@ -1,0 +1,120 @@
+// Depreciation schedules: how an asset's cost is spread over its useful life.
+//
+// A $10,000 machine that will sell for $1,000 after five years loses $9,000
+// of value, and the books expense that loss a year at a time. Straight line
+// takes the same each year; declining balance takes a fixed rate of the book
+// value, front-loading the expense, and switches to straight line once that
+// takes more, so the asset still reaches its salvage value on time; sum of
+// the years' digits falls off linearly. Each year is rounded to the cent,
+// and the last year takes whatever rounding left, so the years always add up
+// to exactly the cost less the salvage.
+
+enum Method {
+  StraightLine
+  DecliningBalance(rate_bp: u64) // of straight line's rate: 20000 is double declining
+  SumOfYears
+}
+
+// The expense of year `year` (from 0) of `years`, with the book value and
+// what is left to depreciate at the start of it.
+func year_expense(method: Method, base: u64, book: u64, left: u64, year: u32, years: u32) -> u64 {
+  let remaining: u64 = years - year
+  if let StraightLine = method {
+    return (base + years / 2) / years
+  } elif let DecliningBalance(rate_bp) = method {
+    // rate / years of the book value, until straight line over the years
+    // that remain would take more.
+    let whole = years as u64 * 10000
+    let declining = (book * rate_bp + whole / 2) / whole
+    let straight = (left + remaining / 2) / remaining
+    return max(declining, straight)
+  } elif let SumOfYears = method {
+    // Year k of n takes (n - k) / (n (n + 1) / 2) of the base.
+    let digits: u64 = years * (years + 1) / 2
+    return (base * remaining + digits / 2) / digits
+  }
+}
+
+// Fills out with each year's expense, and gives the book value at the end,
+// which is the salvage value.
+export func schedule(cost: u64, salvage: u64, method: Method, out: []mut u64) -> (book: u64) {
+  book = cost
+  let years = out.len
+  return when years == 0
+  let base = cost - min(salvage, cost)
+  let left = base
+  for year, &slot in out {
+    let expense = if year == years - 1 { left } else { min(year_expense(method, base, book, left, year, years), left) }
+    slot.* = expense
+    left -= expense
+    book -= expense
+  }
+}
+
+func sum(xs: []u64) -> (total: u64) {
+  total = 0
+  for x in xs { total += x }
+}
+
+test "straight line" {
+  data years = mut [0:u64; 5]
+  assert schedule(1000000, 100000, StraightLine, years) == 100000
+  for x in years { assert x == 180000 }
+}
+
+test "straight line with a cent left over for the last year" {
+  data years = mut [0:u64; 3]
+  assert schedule(100000, 0, StraightLine, years) == 0
+  assert years[0] == 33333 && years[1] == 33333 && years[2] == 33334
+}
+
+test "sum of the years' digits falls off evenly" {
+  data years = mut [0:u64; 5]
+  schedule(1000000, 100000, SumOfYears, years)
+  // 5/15, 4/15, 3/15, 2/15, 1/15 of 9000
+  assert years[0] == 300000 && years[1] == 240000 && years[2] == 180000
+  assert years[3] == 120000 && years[4] == 60000
+}
+
+test "double declining balance front-loads, then reaches salvage" {
+  data years = mut [0:u64; 5]
+  assert schedule(1000000, 100000, DecliningBalance(20000), years) == 100000
+  // 40% of a book value of 10000, 6000, 3600 and 2160; the last year takes
+  // the book value down to the salvage.
+  assert years[0] == 400000 && years[1] == 240000 && years[2] == 144000
+  assert years[3] == 86400 && years[4] == 29600
+  assert sum(years) == 900000
+}
+
+test "declining balance hands over to straight line" {
+  data years = mut [0:u64; 5]
+  // 150% over 5 years is 30% of the book value: 3000 of 10000, 2100 of
+  // 7000, 1470 of 4900. Then 30% of 3430 is 1029, less than the 2430 left
+  // spread over two years, so straight line takes over.
+  assert schedule(1000000, 100000, DecliningBalance(15000), years) == 100000
+  assert years[0] == 300000 && years[1] == 210000 && years[2] == 147000
+  assert years[3] == 121500 && years[4] == 121500
+}
+
+test "each method depreciates the same total" {
+  data years = mut [0:u64; 7]
+  let cost: u64 = 1234567
+  let salvage: u64 = 34567
+  schedule(cost, salvage, StraightLine, years)
+  assert sum(years) == cost - salvage
+  schedule(cost, salvage, SumOfYears, years)
+  assert sum(years) == cost - salvage
+  schedule(cost, salvage, DecliningBalance(15000), years)
+  assert sum(years) == cost - salvage
+}
+
+test "odd cases" {
+  data one = mut [0:u64; 1]
+  assert schedule(5000, 1000, DecliningBalance(20000), one) == 1000
+  assert one[0] == 4000
+  // A salvage above the cost leaves nothing to depreciate.
+  assert schedule(5000, 9000, SumOfYears, one) == 5000
+  assert one[0] == 0
+  // No years: nothing happens.
+  assert schedule(5000, 0, StraightLine, one[0..0]) == 5000
+}

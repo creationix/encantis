@@ -1,0 +1,211 @@
+// Quicksort and quickselect, on a three-way partition.
+//
+// A two-way partition degrades to n^2 on a slice of many equal elements: every
+// pivot splits off almost nothing. Dijkstra's three-way partition ("the Dutch
+// national flag") puts everything equal to the pivot in the middle, where it
+// is finished, so equal keys cost one pass instead of n. The pivot is the
+// median of the first, middle and last elements, which keeps sorted and
+// reversed input from being the worst case.
+//
+// Quicksort loops on the larger side and recurses only on the smaller, so its
+// stack is at most log2(n) calls deep. Runs of 16 or fewer go to insertion
+// sort, which is faster than partitioning at that size.
+
+def small = 16
+
+// The median of a, b and c.
+func median3(comptime T: ord, a: T, b: T, c: T) -> T {
+  if a < b {
+    return if b < c { b } elif a < c { c } else { a }
+  }
+  return if a < c { a } elif b < c { c } else { b }
+}
+
+// The pivot: the median of the first, middle and last elements. xs is not
+// empty.
+func choose_pivot(comptime T: ord, xs: []T) -> T {
+  let n = xs.len
+  assert n > 0
+  let p = xs.ptr                   // 0, n / 2 and n - 1 are all below n
+  return median3(p[0], p[n / 2], p[n - 1])
+}
+
+// Sorts xs by insertion: each element moves back past the larger ones before
+// it, which shift up one to make room.
+func insertion_sort(comptime T: ord, xs: []mut T) {
+  let p = xs.ptr                   // j stays at or below i, below xs.len
+  for i, x in xs {
+    let j = i
+    while j > 0 && p[j - 1] > x {
+      p[j] = p[j - 1]
+      j -= 1
+    }
+    p[j] = x
+  }
+}
+
+// Rearranges xs into three runs, the elements below pivot, those equal to it
+// and those above, and gives the first and last runs.
+//
+// Invariant: xs[..lt] < pivot, xs[lt..i] == pivot, xs[gt..] > pivot, and
+// xs[i..gt] not yet seen. Every index is below gt, which is at most xs.len.
+func partition3(comptime T: ord, xs: []mut T, pivot: T) -> (below: []mut T, above: []mut T) {
+  let p = xs.ptr
+  let lt: u32 = 0
+  let i: u32 = 0
+  let gt = xs.len
+  while i < gt {
+    let x = p[i]
+    if x < pivot {
+      p[i] = p[lt]
+      p[lt] = x
+      lt += 1
+      i += 1
+    } elif x > pivot {
+      gt -= 1
+      p[i] = p[gt]
+      p[gt] = x
+    } else {
+      i += 1
+    }
+  }
+  return (p[..lt], p[gt..xs.len])
+}
+
+// Sorts xs in place, ascending.
+func quicksort(comptime T: ord, xs: []mut T) {
+  while xs.len > small {
+    let (below:, above:) = partition3(xs, choose_pivot(xs))
+    if below.len < above.len {
+      quicksort(below)
+      xs = above
+    } else {
+      quicksort(above)
+      xs = below
+    }
+  }
+  insertion_sort(xs)
+}
+
+// The element that would be at index k if xs were sorted, found by
+// partitioning only the side k is on: n steps on average, where a sort takes
+// n log n. xs is left partly reordered. Traps when k is not below xs.len.
+func select(comptime T: ord, xs: []mut T, k: u32) -> T {
+  assert k < xs.len
+  loop {
+    let pivot = choose_pivot(xs)
+    let (below:, above:) = partition3(xs, pivot)
+    let equal_end = xs.len - above.len
+    if k < below.len {
+      xs = below
+    } elif k < equal_end {
+      return pivot
+    } else {
+      k -= equal_end
+      xs = above
+    }
+  }
+}
+
+// The median of xs, the lower of the middle two when there is an even number.
+func median(comptime T: ord, xs: []mut T) -> T => select(xs, (xs.len - 1) / 2)
+
+// Whether xs is in ascending order.
+func ascending(comptime T: ord, xs: []T) -> bool {
+  for i, x in xs[1..] ?? xs[..] {
+    return false when x < (xs[i] ?? x)
+  }
+  return true
+}
+
+data scratch = mut [0:i32; 1000]
+
+// Fills scratch with a pseudo-random sequence in [0, range), from a linear
+// congruential generator.
+func scramble(seed: u32, range: u32) {
+  let s = seed
+  for i in scratch.len {
+    s = s * 1103515245 + 12345
+    scratch[i] = ((s >> 16) % range) as i32
+  }
+}
+
+test "the median of three" {
+  assert median3(1, 2, 3) == 2
+  assert median3(3, 2, 1) == 2
+  assert median3(2, 3, 1) == 2
+  assert median3(1, 3, 2) == 2
+  assert median3(5, 5, 1) == 5
+  assert median3(7, 7, 7) == 7
+}
+
+test "a three-way partition" {
+  data xs = mut [4:i32, 9, 4, 1, 7, 4, 0, 8]
+  let (below:, above:) = partition3(xs, 4)
+  assert below.len == 2 && above.len == 3
+  for x in below { assert x < 4 }
+  for x in above { assert x > 4 }
+  assert xs[2] == 4 && xs[3] == 4 && xs[4] == 4
+}
+
+test "small slices are sorted by insertion" {
+  data xs = mut [3:i32, -1, 2, -1, 0]
+  quicksort(xs)
+  assert xs[0] == -1 && xs[1] == -1 && xs[2] == 0 && xs[3] == 2 && xs[4] == 3
+  let empty: []mut i32 = &[]
+  quicksort(empty)
+}
+
+test "large slices: random, few keys, sorted and reversed" {
+  scramble(1, 1000000)
+  quicksort(scratch)
+  assert ascending(scratch)
+  scramble(2, 3)
+  quicksort(scratch)
+  assert ascending(scratch)
+  assert scratch[0] == 0 && scratch[999] == 2
+  quicksort(scratch)
+  assert ascending(scratch)
+  for i in scratch.len {
+    scratch[i] = (1000 - i) as i32
+  }
+  quicksort(scratch)
+  assert ascending(scratch)
+  assert scratch[0] == 1 && scratch[999] == 1000
+}
+
+test "other element types" {
+  data fs = mut [2.5:f64, -1.0, 0.5, 9.0]
+  quicksort(fs)
+  assert fs[0] == -1.0 && fs[3] == 9.0
+  data bs = mut [200:u8, 3, 77, 3]
+  quicksort(bs)
+  assert bs[0] == 3 && bs[1] == 3 && bs[3] == 200
+}
+
+test "select finds the k-th smallest" {
+  data xs = mut [9:i32, 1, 8, 2, 7, 3, 6, 4, 5]
+  for k in xs.len {
+    assert select(xs, k) == k as i32 + 1
+  }
+  data ys = mut [10:i32, 40, 20, 30]
+  assert median(ys) == 20
+  data one = mut [-4:i32]
+  assert median(one) == -4
+}
+
+test "select on a large slice agrees with sorting" {
+  scramble(7, 50)
+  let m = median(scratch)
+  quicksort(scratch)
+  assert scratch[499] == m
+  scramble(9, 1000000)
+  let least = scratch[0]
+  let most = least
+  for x in scratch {
+    least = min(least, x)
+    most = max(most, x)
+  }
+  assert select(scratch, 0) == least
+  assert select(scratch, scratch.len - 1) == most
+}

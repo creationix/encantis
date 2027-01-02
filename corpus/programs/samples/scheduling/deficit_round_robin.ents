@@ -1,0 +1,151 @@
+// Deficit round robin (Shreedhar and Varghese): fair queuing for packets of
+// different sizes. Plain round robin, one packet per flow per turn, gives a
+// flow of large packets more bandwidth than a flow of small ones. Here each
+// flow earns `quantum` bytes of credit per round and sends packets while its
+// credit covers the one at its head; what it doesn't spend carries to the
+// next round. A flow with nothing queued loses its credit, so idle time
+// can't be saved up for a burst.
+//
+// Each flow's queue is a ring of 64 packet sizes. Flows and slots are
+// ranged numbers, so every access to the rings is proven in range.
+
+def flows = 4
+def depth = 64
+
+type Flow = (quantum: u32, deficit: u32, head: u32#depth, count: u32#(depth + 1))
+
+data flow = mut [Flow(0, 0, 0, 0); flows]
+data sizes = mut [[0:u16; depth]; flows]
+
+// A packet sent: which flow, and its size.
+type Sent = (from: u32#flows, size: u16)
+
+// Sets each flow's quantum and empties every queue.
+func setup(quanta: *[flows]u32) {
+  for f, q in quanta {
+    flow[f] = Flow(q, 0, 0, 0)
+  }
+}
+
+// Queues a packet on flow f. False, with nothing queued, when its ring is full.
+func enqueue(f: u32#flows, size: u16) -> bool {
+  let fl = &flow[f]
+  let count = fl.count
+  return false when count >= depth
+  sizes[f][(fl.head + count) % depth] = size
+  fl.count = count + 1
+  return true
+}
+
+// One round: each flow with packets earns its quantum and sends what its
+// credit covers. Each packet sent goes into `sent` from `at` on, while it
+// has room; returns how many were sent.
+func round(sent: []mut Sent, at: u32) -> (count: u32) {
+  count = 0
+  for f in flows {
+    let fl = &flow[f]
+    if fl.count == 0 {
+      fl.deficit = 0
+      continue
+    }
+    fl.deficit += fl.quantum
+    while fl.count > 0 {
+      let size = sizes[f][fl.head]
+      break when size > fl.deficit
+      fl.deficit -= size
+      fl.head = (fl.head + 1) % depth
+      fl.count = (fl.count - 1) as u32#(depth + 1)
+      if let slot = &sent[at + count] { slot.* = Sent(f, size) }
+      count += 1
+    }
+    if fl.count == 0 { fl.deficit = 0 }
+  }
+}
+
+// Rounds until every queue is empty, or `rounds` of them; returns the
+// packets sent.
+func drain(sent: []mut Sent, rounds: u32) -> (count: u32) {
+  count = 0
+  for _ in rounds {
+    count += round(sent, count)
+  }
+}
+
+// The bytes of `sent` from flow f.
+func bytes_from(sent: []Sent, f: u32#flows) -> (total: u32) {
+  total = 0
+  for s in sent {
+    if s.from == f { total += s.size }
+  }
+}
+
+test "equal quanta give equal bytes, whatever the packet sizes" {
+  setup(&[500, 500, 0, 0])
+  for _ in 4 {
+    assert enqueue(0, 1500)
+  }
+  for _ in 20 {
+    assert enqueue(1, 500)
+  }
+  data sent = mut [Sent(0, 0); 32]
+  // Flow 0 saves up for two rounds and sends its 1500 on the third.
+  let n = drain(sent, 6)
+  assert n == 2 + 6
+  assert bytes_from(sent[..n] ?? sent, 0) == 3000
+  assert bytes_from(sent[..n] ?? sent, 1) == 3000
+  assert sent[0].from == 1 && sent[2].from == 0 && sent[2].size == 1500
+}
+
+test "quanta weigh the shares" {
+  setup(&[200, 100, 0, 0])
+  for _ in 30 {
+    enqueue(0, 100)
+    enqueue(1, 100)
+  }
+  data sent = mut [Sent(0, 0); 64]
+  let n = drain(sent, 10)
+  assert n == 30
+  let s = sent[..n] ?? sent
+  assert bytes_from(s, 0) == 2000 && bytes_from(s, 1) == 1000
+}
+
+test "an idle flow keeps no credit" {
+  setup(&[300, 300, 0, 0])
+  data sent = mut [Sent(0, 0); 16]
+  assert enqueue(1, 300)
+  drain(sent, 5)                               // flow 0 idle all along
+  assert flow[0].deficit == 0
+  for _ in 3 {
+    enqueue(0, 300)
+    enqueue(1, 300)
+  }
+  // No burst from flow 0: one packet a round, alternating.
+  let n = round(sent, 0)
+  assert n == 2 && sent[0].from == 0 && sent[1].from == 1
+}
+
+test "a packet larger than the quantum waits rounds, then goes" {
+  setup(&[100, 0, 0, 0])
+  enqueue(0, 350)
+  data sent = mut [Sent(0, 0); 2]
+  assert round(sent, 0) == 0 && round(sent, 0) == 0 && round(sent, 0) == 0
+  assert round(sent, 0) == 1 && sent[0].size == 350
+  assert flow[0].deficit == 0                  // emptied: the 50 left is dropped
+}
+
+test "a full ring refuses, and its slots wrap" {
+  setup(&[1000, 0, 0, 0])
+  for _ in depth {
+    assert enqueue(2, 1)
+  }
+  assert !enqueue(2, 1)
+  setup(&[70, 0, 0, 0])
+  data sent = mut [Sent(0, 0); 8]
+  for round_no in 100 {
+    assert enqueue(0, (round_no % 7 + 1) * 10)
+    let n = round(sent, 0)
+    assert n <= 1
+  }
+  // Every packet fits in one quantum: each round sends the one queued.
+  assert flow[0].count == 0
+}

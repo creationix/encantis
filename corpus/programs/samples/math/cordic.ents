@@ -1,0 +1,171 @@
+// Sines, cosines, arctangents and lengths in fixed point by CORDIC: only
+// shifts, adds and a table of angles, so the results are the same bits on
+// every machine, and no float is used once the table is built.
+//
+// Numbers are i32 with 28 bits after the point (Q3.28, range about ±8).
+// CORDIC turns a vector by the angles atan(2^-i), each one way or the
+// other, so that the turns add up to the angle wanted (rotation), or until
+// the vector lies on the x axis (vectoring). Each turn also stretches the
+// vector by sqrt(1 + 2^-2i); the product of the stretches, about 1.6468,
+// is divided out by starting from its inverse.
+
+def frac_bits = 28
+def steps = 28
+def one_f = 268435456.0               // 2^28
+
+data atans = mut [0:i32; steps]       // atan(2^-i) in Q28
+global gain: i32 = 0                  // 1 / the product of the stretches
+global pi_q: i32 = 0
+global half_pi_q: i32 = 0
+
+func fix(x: f64) -> i32 => nearest(x * one_f) to i32
+func real(x: i32) -> f64 => x to f64 / one_f
+
+// atan(x) for |x| at most 1/2, by its alternating series, which then
+// gains a bit or more of precision per term.
+func atan_series(x: f64) -> (sum: f64) {
+  sum = 0.0
+  let power = x
+  let sign = 1.0
+  for k in 40 {
+    sum += sign * power / (2 * k + 1) to f64
+    power *= x * x
+    sign = -sign
+  }
+}
+
+// Fills the table on first use.
+func tables() {
+  return when gain != 0
+  let pi = 3.141592653589793
+  atans[0] = fix(pi / 4.0)            // atan(1)
+  let stretch = 1.0
+  let t = 1.0
+  for i in steps {
+    if i > 0 { atans[i] = fix(atan_series(t)) }
+    stretch *= sqrt(1.0 + t * t)
+    t *= 0.5
+  }
+  gain = fix(1.0 / stretch)
+  pi_q = fix(pi)
+  half_pi_q = fix(pi / 2.0)
+}
+
+// The sine and cosine of an angle in radians, in Q28, for any angle from
+// -pi to pi.
+func sin_cos(angle: i32) -> (s: i32, c: i32) {
+  tables()
+  assert angle >= -pi_q && angle <= pi_q
+  // CORDIC converges for angles within about ±1.74: fold the outer
+  // quadrants in by a half turn, which negates both results.
+  let flip = false
+  if angle > half_pi_q {
+    angle -= pi_q
+    flip = true
+  } elif angle < -half_pi_q {
+    angle += pi_q
+    flip = true
+  }
+  let (x, y, z) = (gain, 0, angle)
+  for i, a in atans {
+    let (dx, dy) = (y >> i, x >> i)
+    if z >= 0 {
+      (x, y, z) = (x - dx, y + dy, z - a)
+    } else {
+      (x, y, z) = (x + dx, y - dy, z + a)
+    }
+  }
+  return if flip { (-y, -x) } else { (y, x) }
+}
+
+// The angle of the point (x, y) from the x axis, from -pi to pi, and the
+// point's distance from the origin, both in Q28. The inputs are Q28 too,
+// and the length at most 4: stretched by 1.65 on the way, it must stay
+// below 8 to fit.
+func polar(x: i32, y: i32) -> (angle: i32, length: i32) {
+  tables()
+  angle = 0
+  // Vectoring needs x >= 0: a point on the left starts a half turn round.
+  if x < 0 {
+    angle = if y >= 0 { pi_q } else { -pi_q }
+    (x, y) = (-x, -y)
+  }
+  for i, a in atans {
+    let (dx, dy) = (y >> i, x >> i)
+    if y > 0 {
+      (x, y, angle) = (x + dx, y - dy, angle + a)
+    } else {
+      (x, y, angle) = (x - dx, y + dy, angle - a)
+    }
+  }
+  // Undo the stretch: x * gain, with 28 fraction bits dropped.
+  length = ((x as i64 * gain) >> frac_bits) to i32
+}
+
+func atan2(y: i32, x: i32) -> i32 => polar(x, y).angle
+func hypot(x: i32, y: i32) -> i32 => polar(x, y).length
+
+def tolerance = 0.000001              // what 28 steps of 28-bit numbers keep
+
+func near(q: i32, want: f64) -> bool => abs(real(q) - want) < tolerance
+
+test "the table" {
+  tables()
+  assert near(atans[0], 0.7853981633974483)
+  assert near(atans[1], 0.4636476090008061)       // atan(1/2)
+  assert near(gain, 0.6072529350088813)
+  // Past the first few, atan(2^-i) is 2^-i to within the last bit.
+  assert abs(atans[20] - (1 << (frac_bits - 20))) <= 1
+}
+
+test "sines and cosines of well-known angles" {
+  let (s0, c0) = sin_cos(0)
+  assert near(s0, 0.0) && near(c0, 1.0)
+  let (s30, c30) = sin_cos(fix(3.141592653589793 / 6.0))
+  assert near(s30, 0.5) && near(c30, 0.8660254037844386)
+  let (s90, c90) = sin_cos(half_pi_q)
+  assert near(s90, 1.0) && near(c90, 0.0)
+  let (s1, c1) = sin_cos(fix(1.0))
+  assert near(s1, 0.8414709848078965) && near(c1, 0.5403023058681398)
+}
+
+test "every quadrant" {
+  let (s, c) = sin_cos(fix(2.0 * 3.141592653589793 / 3.0))       // 120 degrees
+  assert near(s, 0.8660254037844386) && near(c, -0.5)
+  let (s2, c2) = sin_cos(fix(-3.0 * 3.141592653589793 / 4.0))    // -135 degrees
+  assert near(s2, -0.7071067811865476) && near(c2, -0.7071067811865476)
+  let (s3, c3) = sin_cos(pi_q)
+  assert near(s3, 0.0) && near(c3, -1.0)
+}
+
+test "the Pythagorean identity across the circle" {
+  let a = -pi_q
+  while a <= pi_q - (1 << 22) {
+    let (s, c) = sin_cos(a)
+    let x = real(s)
+    let y = real(c)
+    assert abs(x * x + y * y - 1.0) < 4.0 * tolerance
+    a += 1 << 22                      // about 0.0156 rad
+  }
+}
+
+test "arctangents" {
+  let o = fix(1.0)
+  assert near(atan2(o, o), 0.7853981633974483)
+  assert near(atan2(o, -o), 2.356194490192345)
+  assert near(atan2(-o, -o), -2.356194490192345)
+  assert near(atan2(0, o), 0.0)
+  assert near(atan2(o, 0), 1.5707963267948966)
+  assert near(atan2(fix(0.5), fix(0.8660254037844386)), 0.5235987755982988)
+}
+
+test "lengths" {
+  assert near(hypot(fix(1.5), fix(-2.0)), 2.5)
+  assert near(hypot(fix(2.4), fix(3.2)), 4.0)       // the longest allowed
+  assert near(hypot(fix(1.0), fix(1.0)), 1.4142135623730951)
+  assert near(hypot(fix(-2.0), 0), 2.0)
+  // sin and cos give back a unit vector, and polar gives back its angle.
+  let (s, c) = sin_cos(fix(2.5))
+  let (angle, length) = polar(c, s)
+  assert near(angle, 2.5) && near(length, 1.0)
+}

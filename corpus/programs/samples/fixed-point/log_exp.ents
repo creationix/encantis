@@ -1,0 +1,148 @@
+// Logarithms and exponentials in Q16.16 (0x10000 is 1.0), a bit at a time,
+// with multiplies and shifts: decibels from an amplitude, an exponential
+// fade, a pitch from a semitone count, on a chip with no float unit.
+//
+// log2 finds its fraction bits by squaring: once x is scaled into [1, 2),
+// x² is at least 2 exactly when the next bit of log2(x) is 1. exp2 builds
+// 2^f from the bits of f, multiplying in 2^(1/2), 2^(1/4), ... for each bit
+// that is set. Every other base is one of these times a constant.
+
+def one = 0x10000
+def fx_max = 0x7fffffff
+
+// 2^(2^-k) for k from 1 to 16, Q2.30: the square roots of 2, over and over
+data roots: *[16]u64 = [
+  1518500250, 1276901417, 1170923762, 1121280436,
+  1097253708, 1085434106, 1079572136, 1076653033,
+  1075196443, 1074468888, 1074105294, 1073923544,
+  1073832680, 1073787251, 1073764537, 1073753181,
+]
+
+// ln 2, log10 2 and log2 e, each times 2^32, rounded
+def ln_2 = 2977044472
+def log10_2 = 1292913986
+def log2_e = 6196328019
+
+// x times c / 2^32, rounded: a Q16.16 by a constant with 32 fraction bits
+func scale(x: i32, c: i64) -> i32 => ((x as i64 * c + 0x80000000) >> 32) to i32
+
+// log2(x) for x above 0, rounded down to the last bit: log2 of the
+// smallest Q16.16 is -16, of the largest just under 15.
+export func log2(x: i32) -> i32 {
+  assert x > 0
+  // The whole part is where the top bit is; below it, x scaled into
+  // [1, 2), with 31 fraction bits
+  let top = 31 - clz(x) as i32
+  let result = (top - 16) << 16
+  let y: u64 = x as u64 << (31 - top)
+  for k in 16 {
+    y = y * y >> 31                        // below 2^64: y is below 2^32
+    if y >= 1:u64 << 32 {
+      y >>= 1
+      result |= 1 << (15 - k)
+    }
+  }
+  return result
+}
+
+// 2^x, rounded to the nearest, pinned at the largest Q16.16 above, and 0
+// where it is below half the last bit.
+export func exp2(x: i32) -> i32 {
+  let whole = x >> 16                      // rounded down, so the fraction is 0 to 1
+  let frac = x & 0xffff
+  return fx_max when whole >= 15
+  // 2^frac, Q2.30, from the fraction's bits, the highest first
+  let y: u64 = 1 << 30
+  for k, r in roots {
+    if (frac >> (15 - k)) & 1 != 0 {
+      y = (y * r + (1 << 29)) >> 30
+    }
+  }
+  // Times 2^whole, in Q16.16: down by 14 - whole bits, rounded
+  let down = 14 - whole
+  return 0 when down > 40
+  return if down == 0 { y to i32 } else { ((y + (1:u64 << (down - 1))) >> down) to i32 }
+}
+
+// The natural logarithm and the base-10 one, for x above 0
+export func ln(x: i32) -> i32 => scale(log2(x), ln_2)
+export func log10(x: i32) -> i32 => scale(log2(x), log10_2)
+
+// e^x: 2 to the x times log2 e
+export func exp(x: i32) -> i32 => exp2(scale(x, log2_e))
+
+// x^p for x above 0: 2^(p log2 x). The product is taken in i64 and pinned,
+// so a power far too big gives the largest value rather than a wrong one.
+export func pow(x: i32, p: i32) -> i32 {
+  let e = (p as i64 * log2(x)) >> 16
+  return exp2(max(min(e, 0x7fffffff), -0x80000000) to i32)
+}
+
+// An amplitude ratio in decibels, 20 log10(x): 2.0 is +6.02 dB
+export func decibels(ratio: i32) -> i32 => 20 * log10(ratio)
+
+test "log2" {
+  assert log2(one) == 0
+  assert log2(2 * one) == one
+  assert log2(one / 2) == -one
+  assert log2(1) == -16 * one
+  assert log2(1024 * one) == 10 * one
+  assert log2(0x7fffffff) == 15 * one - 1
+  // Rounded down: within 1 of the last bit below the true value
+  func near(got: i32, want: i32) -> bool => got == want || got == want - 1
+  assert near(log2(3 * one), 103872)               // 1.5849625
+  assert near(log2(10 * one), 217706)              // 3.3219281
+  assert near(log2(one + one / 2), 38336)          // 0.5849625
+  assert near(log2(one + one / 4), 21098)          // 0.3219281
+  assert log2(one / 8) == -3 * one
+}
+
+test "exp2" {
+  assert exp2(0) == one
+  assert exp2(one) == 2 * one
+  assert exp2(-one) == one / 2
+  assert exp2(14 * one) == 16384 * one
+  assert exp2(15 * one) == fx_max
+  assert exp2(0x7fffffff) == fx_max
+  assert exp2(-16 * one) == 1
+  assert exp2(-17 * one) == 1                      // half the last bit: up
+  assert exp2(-18 * one) == 0
+  assert exp2(-0x80000000) == 0
+  func near(got: i32, want: i32) -> bool => abs(got - want) <= 1
+  assert near(exp2(one / 2), 92682)                // 1.4142136
+  assert near(exp2(one / 12), 69433)               // a semitone: 1.0594631
+  assert near(exp2(-one / 3), 52016)               // 0.7937005
+}
+
+test "exp2 undoes log2" {
+  // Within 2 parts in 65536 of x, all the way up the range
+  let x: i32 = 7
+  while x < 0x40000000 {
+    let back = exp2(log2(x))
+    assert abs(back - x) <= max(x >> 15, 1)
+    x += x / 3 + 1
+  }
+}
+
+test "the other bases" {
+  def e = 178145                                   // 2.7182818
+  assert abs(ln(e) - one) <= 1
+  assert ln(one) == 0
+  assert abs(ln(one / 2) + 45426) <= 1             // -0.6931472
+  assert abs(log10(1000 * one) - 3 * one) <= 1
+  assert abs(log10(one / 4) + 39457) <= 1          // -0.6020600
+  assert abs(exp(one) - e) <= 2
+  assert exp(0) == one
+  assert abs(exp(-one) - 24109) <= 1               // 0.3678794
+}
+
+test "pow and decibels" {
+  assert pow(2 * one, 10 * one) == 1024 * one
+  assert pow(one, 123 * one) == one
+  assert abs(pow(9 * one, one / 2) - 3 * one) <= 2
+  assert abs(pow(8 * one, -one / 3) - one / 2) <= 1
+  assert pow(100 * one, 100 * one) == fx_max
+  assert pow(one / 100, 100 * one) == 0
+  assert abs(decibels(2 * one) - 394566) <= 20     // 6.0206 dB
+  assert abs(decibels(one / 4) + 789132) <= 20     // -12.0412 dB
+}

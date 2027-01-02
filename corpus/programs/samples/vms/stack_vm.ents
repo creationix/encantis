@@ -1,0 +1,368 @@
+// A bytecode virtual machine with an operand stack and a call stack, the
+// shape of the VMs inside most scripting languages. A program is bytes: an
+// opcode, then its operands inline. Values are i32s.
+//
+//   push8 n        n, a signed byte                    -- n
+//   push32 n       n, four bytes little-endian         -- n
+//   add sub mul div mod                           a b -- a op b
+//   neg                                             a -- -a
+//   eq lt                                         a b -- 1 or 0
+//   dup drop swap over                  the usual Forth shuffles
+//   jmp t, jz t    to the address t, two bytes; jz pops and jumps on 0
+//   call t n       to t, taking the top n values as its arguments
+//   ret            back to the caller, with the top value as the result
+//   arg k          pushes the k-th argument of the current call
+//   out            pops a value onto the output
+//   halt           stops: the result is the top of the stack, or 0
+//
+// A call's frame starts where its arguments do, so `arg k` reads them
+// without digging with swap and over, and ret drops the arguments and
+// whatever else the callee left, then pushes its result: n values in, one
+// out.
+//
+// Every failure is a Trap with the pc of the instruction that failed: a bad
+// program never reads outside its code or its stacks.
+
+def op_halt = 0:u8
+def op_push8 = 1:u8
+def op_push32 = 2:u8
+def op_add = 3:u8
+def op_sub = 4:u8
+def op_mul = 5:u8
+def op_div = 6:u8
+def op_mod = 7:u8
+def op_eq = 8:u8
+def op_lt = 9:u8
+def op_neg = 10:u8
+def op_dup = 11:u8
+def op_drop = 12:u8
+def op_swap = 13:u8
+def op_over = 14:u8
+def op_jmp = 15:u8
+def op_jz = 16:u8
+def op_call = 17:u8
+def op_ret = 18:u8
+def op_arg = 19:u8
+def op_out = 20:u8
+
+def stack_depth = 256
+def call_depth = 64
+def out_size = 64
+
+enum Fault {
+  Underflow
+  Overflow
+  DivideByZero
+  BadOpcode            // code[pc] is no opcode
+  Truncated            // an operand runs past the end of the code
+  BadReturn            // ret with no call to return to
+  NoArgument           // arg k outside a call, or past its arguments
+  OutputFull
+  OutOfFuel
+}
+
+enum Outcome {
+  Halted(value: i32)
+  Trap(fault: Fault, pc: u32)
+}
+
+// A call's return address, and the stack depth its arguments start at.
+type Frame = (ret: u32, base: u32, argc: u8)
+
+// The whole machine, in memory. Each depth is a u32#(N + 1): below N after
+// a check of `< N`, so every push and pop is a proven, unchecked store.
+type Machine = (
+  sp: u32#(stack_depth + 1),
+  stack: [stack_depth]i32,
+  fp: u32#(call_depth + 1),
+  frames: [call_depth]Frame,
+  outn: u32#(out_size + 1),
+  output: [out_size]i32
+)
+
+data machine: *mut Machine = mut (0, [0; stack_depth], 0, [Frame(0, 0, 0); call_depth], 0, [0; out_size])
+
+func push(m: *mut Machine, v: i32) -> bool {
+  let i = m.sp
+  return false when i >= stack_depth
+  m.stack[i] = v
+  m.sp = i + 1
+  return true
+}
+
+func pop(m: *mut Machine) -> (value: i32, ok: bool) {
+  let depth = m.sp
+  return (0, false) when depth == 0
+  let i = depth - 1
+  m.sp = i
+  return (m.stack[i], true)
+}
+
+// The values the program has written with out, oldest first.
+export func output() -> []i32 => machine.output[0..machine.outn]
+
+// The byte after an opcode, and whether there is one.
+func byte(code: []u8, at: u32) -> (value: u8, ok: bool) {
+  if let b = code[at] { return (b, true) }
+  return (0, false)
+}
+
+// The two-byte address at code[at], little-endian.
+func address(code: []u8, at: u32) -> (target: u32, ok: bool) {
+  let (lo, ok_lo) = byte(code, at)
+  let (hi, ok_hi) = byte(code, at + 1)
+  return (lo as u32 | hi as u32 << 8, ok_lo && ok_hi)
+}
+
+// The four-byte value at code[at], little-endian.
+func word(code: []u8, at: u32) -> (value: i32, ok: bool) {
+  value = 0
+  ok = false
+  if let bytes = code[at..at + 4] {
+    for i, b in bytes {
+      value |= b as i32 << (i * 8) as i32
+    }
+    ok = true
+  }
+}
+
+// Runs code from address 0 until it halts, traps, or has run `fuel`
+// instructions. What it wrote with out is output() afterwards.
+export func run(code: []u8, fuel: u32) -> Outcome {
+  let m = machine
+  m.sp = 0
+  m.fp = 0
+  m.outn = 0
+  let pc: u32 = 0
+  for _ in fuel {
+    let at = pc
+    func trap(f: Fault) -> Outcome => Trap(f, at)
+
+    let op = code[pc] ?? op_halt   // running off the end is a halt
+    pc += 1
+    if op == op_halt {
+      return Halted(m.pop().value)
+    } elif op == op_push8 {
+      let (n, ok) = byte(code, pc)
+      return trap(Truncated) when !ok
+      pc += 1
+      return trap(Overflow) when !m.push(n as i8)
+    } elif op == op_push32 {
+      let (value:, ok:) = word(code, pc)
+      return trap(Truncated) when !ok
+      pc += 4
+      return trap(Overflow) when !m.push(value)
+    } elif op >= op_add && op <= op_lt {
+      return trap(Underflow) when m.sp < 2
+      let b = m.pop().value
+      let a = m.pop().value
+      let r: i32
+      if op == op_add {
+        r = a + b
+      } elif op == op_sub {
+        r = a - b
+      } elif op == op_mul {
+        r = a * b
+      } elif op == op_div || op == op_mod {
+        return trap(DivideByZero) when b == 0
+        // The one i32 quotient that overflows, MIN / -1, wraps where
+        // wasm's i32.div_s would trap: b == -1 is negation, with no rest
+        if b == -1 {
+          r = if op == op_div { -a } else { 0 }
+        } else {
+          r = if op == op_div { a / b } else { a % b }
+        }
+      } elif op == op_eq {
+        r = if a == b { 1 } else { 0 }
+      } else {
+        r = if a < b { 1 } else { 0 }
+      }
+      m.push(r)
+    } elif op == op_neg {
+      let (a, ok) = m.pop()
+      return trap(Underflow) when !ok
+      m.push(-a)
+    } elif op == op_drop {
+      return trap(Underflow) when !m.pop().ok
+    } elif op >= op_dup && op <= op_over {
+      // Take off what the shuffle reads, then push back what it leaves:
+      // each push after a pop has the room the pop made, but the last
+      // one of dup and over adds a value
+      let deep: u32 = if op == op_dup { 1 } else { 2 }
+      return trap(Underflow) when m.sp < deep
+      let b = m.pop().value
+      if op == op_dup {
+        m.push(b)
+        return trap(Overflow) when !m.push(b)
+      } else {
+        let a = m.pop().value
+        if op == op_swap {
+          m.push(b)
+          m.push(a)
+        } else {
+          m.push(a)
+          m.push(b)
+          return trap(Overflow) when !m.push(a)
+        }
+      }
+    } elif op == op_jmp || op == op_jz {
+      let (target, ok) = address(code, pc)
+      return trap(Truncated) when !ok
+      pc += 2
+      if op == op_jmp {
+        pc = target
+      } else {
+        let (v, popped) = m.pop()
+        return trap(Underflow) when !popped
+        if v == 0 { pc = target }
+      }
+    } elif op == op_call {
+      let (target, ok) = address(code, pc)
+      let (argc, has_argc) = byte(code, pc + 2)
+      return trap(Truncated) when !ok || !has_argc
+      pc += 3
+      let sp = m.sp
+      return trap(Underflow) when sp < argc
+      let f = m.fp
+      return trap(Overflow) when f >= call_depth
+      m.frames[f] = Frame(pc, sp - argc, argc)
+      m.fp = f + 1
+      pc = target
+    } elif op == op_ret {
+      let fp = m.fp
+      return trap(BadReturn) when fp == 0
+      let frame = m.frames[fp - 1]
+      // The result must be the callee's own, above its arguments
+      return trap(Underflow) when m.sp <= frame.base + frame.argc
+      let result = m.pop().value
+      m.fp = fp - 1
+      // The base is below sp, where the call found the arguments
+      m.sp = frame.base as u32#(stack_depth + 1)
+      m.push(result)
+      pc = frame.ret
+    } elif op == op_arg {
+      let (k, ok) = byte(code, pc)
+      return trap(Truncated) when !ok
+      pc += 1
+      let fp = m.fp
+      return trap(NoArgument) when fp == 0
+      let frame = m.frames[fp - 1]
+      return trap(NoArgument) when k >= frame.argc
+      // The arguments were below sp at the call and the callee has not
+      // popped past them, or ret would have trapped: the ?? never gives
+      return trap(Overflow) when !m.push(m.stack[frame.base + k] ?? 0)
+    } elif op == op_out {
+      let (v, ok) = m.pop()
+      return trap(Underflow) when !ok
+      let n = m.outn
+      return trap(OutputFull) when n >= out_size
+      m.output[n] = v
+      m.outn = n + 1
+    } else {
+      return trap(BadOpcode)
+    }
+  }
+  return Trap(OutOfFuel, pc)
+}
+
+// For the tests: the value a run halted with, or a number no test expects.
+func halted(o: Outcome) -> i32 => if let Halted(v) = o { v } else { -999999 }
+
+// Whether a run trapped with fault f at pc.
+func trapped(o: Outcome, f: Fault, pc: u32) -> bool => if let Trap(fault, at) = o { fault == f && at == pc } else { false }
+
+test "arithmetic, in the order the stack gives it" {
+  // (7 - 2) * 6 / 4
+  data code = [op_push8, 7, op_push8, 2, op_sub, op_push8, 6, op_mul, op_push8, 4, op_div, op_halt]
+  assert halted(run(code, 100)) == 7
+  data neg = [op_push8, 0xfd, op_neg, op_push8, 10, op_mod, op_halt]   // -(-3) % 10
+  assert halted(run(neg, 100)) == 3
+  data big = [op_push32, 0x78, 0x56, 0x34, 0x12, op_push8, 0xff, op_mul]
+  assert halted(run(big, 100)) == -0x12345678   // and off the end is a halt
+}
+
+test "the shuffles" {
+  data code = [op_push8, 1, op_push8, 2, op_swap, op_over, op_out, op_out, op_out, op_halt]
+  let o = run(code, 100)
+  assert halted(o) == 0
+  let out = output()
+  assert out.len == 3
+  assert (out[0] ?? 0) == 2 && (out[1] ?? 0) == 1 && (out[2] ?? 0) == 2
+}
+
+test "a loop that counts down, printing each number" {
+  //  0: push8 3
+  //  2: dup, jz 14        stop at zero
+  //  6: dup, out
+  //  8: push8 1, sub
+  // 11: jmp 2
+  // 14: halt             with the 0 that jz left
+  data code = [
+    op_push8, 3,
+    op_dup, op_jz, 14, 0,
+    op_dup, op_out,
+    op_push8, 1, op_sub,
+    op_jmp, 2, 0,
+    op_halt
+  ]
+  assert halted(run(code, 1000)) == 0
+  let out = output()
+  assert out.len == 3
+  assert (out[0] ?? 0) == 3 && (out[2] ?? 0) == 1
+}
+
+test "a recursive call: fib(n) = n < 2 ? n : fib(n - 1) + fib(n - 2)" {
+  //  0: push8 15, call 7 1, halt
+  //  7: arg 0, push8 2, lt, jz 18
+  // 15: arg 0, ret
+  // 18: arg 0, push8 1, sub, call 7 1
+  // 27: arg 0, push8 2, sub, call 7 1
+  // 36: add, ret
+  data code = [
+    op_push8, 15, op_call, 7, 0, 1, op_halt,
+    op_arg, 0, op_push8, 2, op_lt, op_jz, 18, 0,
+    op_arg, 0, op_ret,
+    op_arg, 0, op_push8, 1, op_sub, op_call, 7, 0, 1,
+    op_arg, 0, op_push8, 2, op_sub, op_call, 7, 0, 1,
+    op_add, op_ret
+  ]
+  assert halted(run(code, 100000)) == 610
+}
+
+test "traps say what and where" {
+  data under = [op_push8, 1, op_add]
+  assert trapped(run(under, 10), Underflow, 2)
+  data zero = [op_push8, 1, op_push8, 0, op_div]
+  assert trapped(run(zero, 10), DivideByZero, 4)
+  data bad = [op_push8, 1, 99]
+  assert trapped(run(bad, 10), BadOpcode, 2)
+  data cut = [op_push8, 1, op_push32, 1, 2]
+  assert trapped(run(cut, 10), Truncated, 2)
+  data ret = [op_push8, 1, op_ret]
+  assert trapped(run(ret, 10), BadReturn, 2)
+  data outside = [op_arg, 0]
+  assert trapped(run(outside, 10), NoArgument, 0)
+  // A call of one argument that asks for its second
+  data past = [op_push8, 5, op_call, 6, 0, 1, op_arg, 1]
+  assert trapped(run(past, 10), NoArgument, 6)
+  // A function that returns without a result of its own
+  data bare = [op_push8, 5, op_call, 6, 0, 1, op_ret]
+  assert trapped(run(bare, 10), Underflow, 6)
+  data spin = [op_jmp, 0, 0]
+  assert trapped(run(spin, 50), OutOfFuel, 0)
+}
+
+test "the stacks have limits" {
+  // Pushes forever: overflows the operand stack
+  data flood = [op_push8, 1, op_jmp, 0, 0]
+  assert trapped(run(flood, 10000), Overflow, 0)
+  // Calls itself forever: overflows the call stack first
+  data deep = [op_call, 0, 0, 0]
+  assert trapped(run(deep, 10000), Overflow, 0)
+  data full = [op_push8, 1, op_out, op_jmp, 0, 0]
+  assert trapped(run(full, 10000), OutputFull, 2)
+  assert output().len == out_size
+  // The most negative i32, divided by -1, wraps
+  data edge = [op_push32, 0, 0, 0, 0x80, op_push8, 0xff, op_div]
+  assert halted(run(edge, 10)) == -2147483648
+}

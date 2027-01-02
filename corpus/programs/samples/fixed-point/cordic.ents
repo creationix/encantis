@@ -1,0 +1,167 @@
+// CORDIC: sine, cosine, arctangent and vector length with shifts and adds
+// alone. Each step turns a vector by ±atan(2^-i), which is a shift of each
+// coordinate by i bits; the steps' angles, summed with the right signs,
+// reach any angle to within the last one. Each step also stretches the
+// vector by sqrt(1 + 2^-2i), the same every time, so starting from the
+// product of their inverses, K, gives an answer of length 1.
+//
+// Angles are binary: a u32 where 2^32 is a whole turn, 0x40000000 a right
+// angle. Sines and cosines are Q2.30: 0x40000000 is 1.0.
+
+type Turn = u32
+
+def steps = 30
+def quarter = 0x40000000
+def half = 0x80000000
+
+// atan(2^-i) in turns, times 2^32, rounded, for i from 0
+data atans: *[steps]u32 = [
+  536870912, 316933406, 167458907, 85004756, 42667331, 21354465,
+  10679838, 5340245, 2670163, 1335087, 667544, 333772,
+  166886, 83443, 41722, 20861, 10430, 5215,
+  2608, 1304, 652, 326, 163, 81,
+  41, 20, 10, 5, 3, 1,
+]
+
+// K, the product of 1 / sqrt(1 + 2^-2i) over the steps: 0.60725293, Q2.30
+def gain = 652032874
+
+// The sine and cosine of a, Q2.30. What the last step leaves of the angle,
+// with the rounding of the 30 table entries, is at most about 16 of the
+// 2^32 parts of a turn, which puts each result within 32 of 2^30.
+export func sincos(a: Turn) -> (sin: i32, cos: i32) {
+  // The steps reach only about ±99.9°. An angle in the back half is turned
+  // half a turn to the front, and the answer negated.
+  let z = a as i32
+  let back = z > quarter || z < -quarter
+  if back {
+    z = (a + half) as i32
+  }
+  let x: i32 = gain
+  let y: i32 = 0
+  for i, step in atans {
+    let dx = y >> i
+    let dy = x >> i
+    if z >= 0 {
+      (x, y) = (x - dx, y + dy)
+      z -= step as i32
+    } else {
+      (x, y) = (x + dx, y - dy)
+      z += step as i32
+    }
+  }
+  return if back { (-y, -x) } else { (y, x) }
+}
+
+// The angle of the point (x, y) from the x axis, counterclockwise, and its
+// distance from the origin: atan2 and hypot in one pass. The angle of
+// (0, 0) is 0. The length is within 1 part in 2^28: exact for the lengths
+// of everyday vectors, a few units off near 2^32, where the shifts' bits
+// cut off add up.
+export func to_polar(x: i32, y: i32) -> (length: u32, angle: Turn) {
+  let px: i64 = x
+  let py: i64 = y
+  let m = max(abs(px), abs(py))
+  return (0, 0) when m == 0
+  // Shifted up until the larger part is at least 2^31, so small vectors
+  // keep their bits through the shifts; the stretch of 1.65 leaves the
+  // product with K below 2^63.
+  let up = clz(m as u64) - 32
+  px <<= up
+  py <<= up
+  // Vectors in the left half are turned half a turn first
+  angle = 0
+  if px < 0 {
+    (px, py) = (-px, -py)
+    angle = half
+  }
+  // Turn toward the x axis: y goes to 0, and the turns add up to the angle
+  for i, step in atans {
+    let dx = py >> i
+    let dy = px >> i
+    if py > 0 {
+      (px, py) = (px + dx, py - dy)
+      angle += step
+    } else {
+      (px, py) = (px - dx, py + dy)
+      angle -= step
+    }
+  }
+  // px is the length, stretched: times K, and back down by 30 + up bits
+  let down = 30 + up
+  length = ((px * gain + (1:i64 << (down - 1))) >> down) to u32
+}
+
+// The angle of a whole number of degrees
+func degrees(d: u32) -> Turn => ((d as u64 << 32) / 360) to u32
+
+test "cordic" {
+  def one = 0x40000000
+  // Within the bounds sincos promises: 32 of 2^30 for a sine, 16 of 2^32
+  // for an angle, either way round the turn
+  func near(a: i32, b: i32) -> bool => abs(a - b) <= 32
+  func near_angle(a: Turn, b: Turn) -> bool => a - b + 16 <= 32
+
+  test "the quadrant points" {
+    let (s, c) = sincos(0)
+    assert near(s, 0) && near(c, one)
+    let q = sincos(quarter)
+    assert near(q.sin, one) && near(q.cos, 0)
+    let h = sincos(half)
+    assert near(h.sin, 0) && near(h.cos, -one)
+    let t = sincos(3 * quarter)
+    assert near(t.sin, -one) && near(t.cos, 0)
+  }
+
+  test "known angles" {
+    let e = sincos(degrees(45))
+    assert near(e.sin, 759250125) && near(e.cos, 759250125)     // 0.70710678
+    let t = sincos(degrees(30))
+    assert near(t.sin, 536870912)                               // 0.5
+    assert near(t.cos, 929887697)                               // 0.86602540
+    let b = sincos(degrees(210))
+    assert near(b.sin, -536870912) && near(b.cos, -929887697)
+    let n = sincos(0 - degrees(60))
+    assert near(n.sin, -929887697) && near(n.cos, 536870912)
+  }
+
+  test "sin² + cos² is 1 all the way round" {
+    let a: Turn = 0
+    for _ in 4096 {
+      let (s, c) = sincos(a)
+      let sum = s as i64 * s + c as i64 * c
+      assert abs(sum - (1:i64 << 60)) < 1:i64 << 37     // 1 part in 2^23
+      a += 1048573                                      // a prime step: every part of the turn
+    }
+  }
+
+  test "to_polar" {
+    let p = to_polar(3, 4)
+    assert p.length == 5
+    assert near_angle(p.angle, 633866811)              // 53.130102°
+    let z = to_polar(0, 0)
+    assert z.length == 0 && z.angle == 0
+    assert near_angle(to_polar(1, 0).angle, 0)
+    assert near_angle(to_polar(-7, 0).angle, half) && to_polar(-7, 0).length == 7
+    assert near_angle(to_polar(0, 9).angle, quarter)
+    assert near_angle(to_polar(0, -9).angle, 3 * quarter)
+    assert near_angle(to_polar(1000, 1000).angle, degrees(45))
+    assert to_polar(1000, 1000).length == 1414
+    assert to_polar(300000000, -400000000).length == 500000000
+    assert to_polar(0x7fffffff, 0).length == 0x7fffffff
+    // √2 · 2^31 is 3037000499.98: within 1 part in 2^28
+    let far = to_polar(-0x80000000, -0x80000000).length
+    assert far - 3037000500 + 12 <= 24
+  }
+
+  test "to_polar undoes sincos" {
+    let a: Turn = 12345
+    for _ in 1000 {
+      let (s, c) = sincos(a)
+      let (length:, angle:) = to_polar(c, s)
+      assert near(length as i32, one)
+      assert near_angle(angle, a)
+      a += 4294967 * 3
+    }
+  }
+}

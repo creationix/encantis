@@ -1,0 +1,174 @@
+// A compacting heap. Blocks are bumped from the bottom of a buffer and freed
+// one by one; when a request doesn't fit above the top but would fit in all
+// the free space, the live blocks slide down over the holes, in address
+// order, and the request is made again. Nothing outside the heap holds an
+// address: callers hold handles, and the handle table is the one place that
+// knows where each block is now, so moving a block is a copy and one store.
+//
+// A Handle is a brand of u32#64: it indexes the table of 64 entries with no
+// check, and nothing else does.
+
+type Handle = brand u32#64
+type Entry = (offset: u32, size: u32, live: bool)
+
+data heap = mut [0:u8; 4096]
+data entries: *mut [Handle]Entry = mut [Entry(0, 0, false); 64]
+global top: u32 = 0
+global live_bytes: u32 = 0
+
+// A free entry, and whether there was one.
+func free_entry() -> (h: Handle, found: bool) {
+  for i, &e in entries {
+    return (i, true) when !e.live
+  }
+  return (0, false)
+}
+
+// Where a block comes in address order: by offset, and by handle among the
+// empty blocks that share one.
+func order_key(offset: u32, h: Handle) -> u64 => (offset as u64) << 6 | (h as u32)
+
+def none_left = 0xFFFFFFFFFFFFFFFF:u64
+
+// Slides every live block down to the bottom, keeping their order, so the
+// free space is one run above top. A block only moves down, so its key only
+// falls, and the blocks still to move are those with a key above the last.
+func compact() {
+  let dst: u32 = 0
+  let floor: u64 = 0
+  loop {
+    let lowest = none_left
+    let which: Handle = 0
+    for h, &e in entries {
+      let k = order_key(e.offset, h)
+      if e.live && k >= floor && k < lowest {
+        lowest = k
+        which = h
+      }
+    }
+    break when lowest == none_left
+    floor = lowest + 1
+    let e = &entries[which]
+    heap[dst..dst + e.size] = heap[e.offset..e.offset + e.size]
+    e.offset = dst
+    dst += e.size
+  }
+  top = dst
+}
+
+// A block of n bytes, compacting first when that makes room. ok is false
+// when even the free space all together is too small, or the table is full.
+func alloc(n: u32) -> (h: Handle, ok: bool) {
+  (h, ok) = free_entry()
+  return when !ok
+  if n > heap.len - top {
+    ok = n <= heap.len - live_bytes
+    return when !ok
+    compact()
+  }
+  entries[h] = Entry(top, n, true)
+  top += n
+  live_bytes += n
+}
+
+func free(h: Handle) {
+  let e = &entries[h]
+  assert e.live
+  e.live = false
+  live_bytes -= e.size
+  // A block freed at the top gives its bytes back at once
+  if e.offset + e.size == top { top = e.offset }
+}
+
+// The bytes of a block, where they are now: valid until the next alloc,
+// which may move them.
+func bytes(h: Handle) -> []mut u8 {
+  let e = entries[h]
+  assert e.live
+  return heap[e.offset..e.offset + e.size] ?? heap[..0]
+}
+
+func reset() {
+  for &e in entries { e.live = false }
+  top = 0
+  live_bytes = 0
+}
+
+func fill(h: Handle, b: u8) {
+  let s = bytes(h)
+  s[..] = b
+}
+
+func filled_with(s: []u8, b: u8) -> bool {
+  for x in s { return false when x != b }
+  return true
+}
+
+test "blocks bump up from the bottom" {
+  reset()
+  let (a, ok_a) = alloc(100)
+  let (b, ok_b) = alloc(50)
+  assert ok_a && ok_b && a != b
+  assert entries[b].offset == 100 && top == 150
+  free(b)
+  assert top == 100                        // b was at the top
+  free(a)
+  assert top == 0 && live_bytes == 0
+}
+
+test "a request too large for the top compacts the holes away" {
+  reset()
+  let (a, _) = alloc(1000)
+  let (b, _) = alloc(1000)
+  let (c, _) = alloc(1000)
+  let (d, _) = alloc(1000)
+  fill(b, 0xBB)
+  fill(d, 0xDD)
+  free(a)
+  free(c)
+  assert top == 4000 && live_bytes == 2000
+  let (e, ok) = alloc(2000)                // 96 bytes above top, 2096 free in all
+  assert ok
+  // b and d moved down, in order, and kept their bytes
+  assert entries[b].offset == 0 && entries[d].offset == 1000
+  assert filled_with(bytes(b), 0xBB) && filled_with(bytes(d), 0xDD)
+  assert entries[e].offset == 2000 && top == 4000
+}
+
+test "a request larger than all the free space fails and moves nothing" {
+  reset()
+  let (a, _) = alloc(2000)
+  let (b, _) = alloc(2000)
+  free(a)
+  let (_, ok) = alloc(2097)
+  assert !ok
+  assert entries[b].offset == 2000         // not compacted for nothing
+  let (_, fits) = alloc(2096)
+  assert fits && entries[b].offset == 0
+}
+
+test "the table holds 64 blocks" {
+  reset()
+  for _ in 64 {
+    let (_, ok) = alloc(1)
+    assert ok
+  }
+  let (_, ok) = alloc(1)
+  assert !ok
+  free(17)
+  let (h, again) = alloc(8)
+  assert again && h == 17
+}
+
+test "empty blocks move too, and keep their order" {
+  reset()
+  let (a, _) = alloc(10)
+  let (z, _) = alloc(0)
+  let (b, _) = alloc(10)
+  fill(b, 7)
+  free(a)
+  let (_, ok) = alloc(heap.len - 10)       // 10 more than lies above top
+  assert ok
+  assert entries[z].offset == 0 && entries[b].offset == 0
+  assert filled_with(bytes(b), 7) && bytes(z).len == 0
+}

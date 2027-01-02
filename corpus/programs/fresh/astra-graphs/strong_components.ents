@@ -1,0 +1,74 @@
+// Tarjan's algorithm for grouping mutually recursive functions. A row
+// lists the callees of one function. The component numbers come out in
+// dependency order, so every external callee has a lower number.
+type Mark = (order: u32, low: u32, active: bool, component: u32)
+
+export func partition(comptime n: u32, calls: *[n][]u32#n, marks: *mut [n]Mark, stack: *mut [n]u32#n) -> (count: u32) {
+  marks[..] = Mark(0, 0, false, 0)
+  count = 0
+  let clock: u32 = 0
+  let top: u32#(n + 1) = 0
+
+  func visit(v: u32#n) {
+    clock += 1
+    let here = &marks[v]
+    here.* = Mark(clock, clock, true, 0)
+    assert top < n
+    stack[top] = v
+    top += 1
+
+    for w in calls[v] {
+      let there = &marks[w]
+      if there.order == 0 {
+        visit(w)
+        here.low = min(here.low, there.low)
+      } elif there.active {
+        // A call into an already completed component cannot lead back.
+        here.low = min(here.low, there.order)
+      }
+    }
+
+    return when here.low != here.order
+    // Everything through v is still waiting for this same root.
+    loop {
+      assert top > 0
+      let i = top - 1
+      top = i
+      let w = stack[i]
+      marks[w].active = false
+      marks[w].component = count
+      break when w == v
+    }
+    count += 1
+  }
+
+  for v in n {
+    if marks[v].order == 0 { visit(v) }
+  }
+}
+
+test "a pair of cycles, a caller, a self-call and an isolated function" {
+  data calls: *[7][]u32#7 = [&[1], &[0, 2], &[3], &[2], &[0, 3], &[5], &[]]
+  data marks = mut [Mark(0, 0, false, 0); 7]
+  data stack: *mut [7]u32#7 = mut [0; 7]
+  assert partition(calls, marks, stack) == 5
+  assert marks[0].component == marks[1].component
+  assert marks[2].component == marks[3].component
+  assert marks[2].component < marks[0].component
+  assert marks[0].component < marks[4].component
+  assert marks[5].component != marks[6].component
+  for m in marks { assert !m.active }
+}
+
+test "a cross edge to a sibling still on the stack" {
+  data calls: *[3][]u32#3 = [&[1, 2], &[0], &[1]]
+  data marks = mut [Mark(0, 0, false, 0); 3]
+  data stack: *mut [3]u32#3 = mut [0; 3]
+  assert partition(calls, marks, stack) == 1
+  for m in marks { assert m.component == 0 }
+
+  data dag: *[3][]u32#3 = [&[1, 2], &[], &[1]]
+  assert partition(dag, marks, stack) == 3
+  assert marks[1].component < marks[2].component
+  assert marks[2].component < marks[0].component
+}

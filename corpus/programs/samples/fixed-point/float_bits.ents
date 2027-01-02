@@ -1,0 +1,143 @@
+// f32 to Q16.16 and back, from the float's bits: the conversion a chip
+// with no float unit does on numbers that arrive as IEEE bytes, from a
+// file, a sensor, or the network. Both round to the nearest, a half to the
+// even one, as IEEE does; the tests hold them to the float unit's own
+// answers, bit for bit.
+//
+// An f32 is a sign, 8 bits of exponent e and 23 of fraction m: for e from 1
+// to 254 it is (2^23 + m) * 2^(e - 150). In Q16.16 units, 2^-16, that is
+// (2^23 + m) * 2^(e - 134), a shift of the 24-bit significand.
+
+def fx_max = 0x7fffffff
+def fx_min = -0x80000000
+
+// x shifted right by n, 1 to 63, rounded to the nearest, a half to the even
+func shr_even(x: u64, n: u32) -> u64 {
+  let kept = x >> n
+  let rest = x & ((1:u64 << n) - 1)
+  let half: u64 = 1:u64 << (n - 1)
+  let up = rest > half || rest == half && (kept & 1) != 0
+  return if up { kept + 1 } else { kept }
+}
+
+// The nearest Q16.16 to x. Past the ends it is pinned, and NaN is 0, as
+// `within` does.
+export func from_f32(x: f32) -> i32 {
+  let bits = x asbits u32
+  let negative = bits >> 31 != 0
+  let e = (bits >> 23) & 0xff
+  let m = bits & 0x7fffff
+  if e == 0xff {
+    return 0 when m != 0                       // NaN
+    return if negative { fx_min } else { fx_max }
+  }
+  // With e below 110, subnormals too, x is below 2^-17, half of the last
+  // bit, and rounds to 0. At 110 it is at least that half: 2^-17 itself is
+  // a tie, which goes to the even 0, and anything more rounds up.
+  return 0 when e < 110
+  let significand: u64 = m | 0x800000
+  // Shifted left 8 or more, the significand passes 2^31
+  let magnitude: u64 = if e >= 134 {
+    if e >= 142 { 1:u64 << 32 } else { significand << (e - 134) }
+  } else {
+    shr_even(significand, 134 - e)
+  }
+  if negative {
+    return fx_min when magnitude >= 0x80000000
+    return -(magnitude to i32)
+  }
+  return min(magnitude, fx_max) to i32
+}
+
+// The nearest f32 to q. A Q16.16 has up to 31 significant bits and an f32
+// 24, so a large one rounds; rounding up can carry into a new top bit, one
+// more power of 2.
+export func to_f32(q: i32) -> f32 {
+  return 0.0 when q == 0
+  let sign: u32 = if q < 0 { 0x80000000 } else { 0 }
+  let magnitude: u64 = abs(q as i64) as u64
+  let top = 63 - clz(magnitude) as u32          // its highest set bit
+  let significand = magnitude
+  let e = top
+  if top > 23 {
+    significand = shr_even(magnitude, top - 23)
+    if significand == 1 << 24 {
+      significand >>= 1
+      e += 1
+    }
+  } else {
+    significand <<= 23 - top
+  }
+  // The top bit is bit e of the raw number, so the value is 2^(e - 16):
+  // a biased exponent of e - 16 + 127
+  let bits = sign | (e + 111) << 23 | (significand to u32 & 0x7fffff)
+  return bits asbits f32
+}
+
+test "exact values both ways" {
+  assert from_f32(1.5) == 0x18000
+  assert from_f32(-1.5) == -0x18000
+  assert from_f32(0.0) == 0
+  assert from_f32(-0.0) == 0
+  assert from_f32(32767.0) == 0x7fff0000
+  assert from_f32(-32768.0) == fx_min
+  assert to_f32(0x18000) == 1.5
+  assert to_f32(-0x18000) == -1.5
+  assert to_f32(1) == 1.0 / 65536.0
+  assert to_f32(fx_min) == -32768.0
+}
+
+test "rounding, pinning and NaN" {
+  let tiny: f32 = 1.0 / 65536.0
+  assert from_f32(tiny * 0.5) == 0               // a half: to the even 0
+  assert from_f32(tiny * 1.5) == 2               // a half: to the even 2
+  assert from_f32(tiny * 2.5) == 2
+  assert from_f32(tiny * 0.50001) == 1
+  assert from_f32(-tiny * 1.5) == -2
+  assert from_f32(40000.0) == fx_max
+  assert from_f32(-40000.0) == fx_min
+  func float (bits: u32) -> f32 => bits asbits f32
+  assert from_f32(float (0x7f800000)) == fx_max      // +infinity
+  assert from_f32(float (0xff800000)) == fx_min      // -infinity
+  assert from_f32(float (0x7fc00000)) == 0           // NaN
+  assert from_f32(float (0xffffffff)) == 0           // NaN, sign set
+  assert from_f32(float (0x00000001)) == 0           // the smallest subnormal
+  // 2^31 - 1 has 31 bits: the nearest f32 is 2^31, 32768.0
+  assert to_f32(fx_max) == 32768.0
+  // 0x1000001 is 2^24 + 1, halfway between two f32s: to the even one
+  assert to_f32(0x1000001) == 256.0
+  assert to_f32(0x1000003) == 256.0 + 4.0 / 65536.0
+}
+
+test "the same as the float unit, across the bit patterns" {
+  // The reference: widen to f64, which holds every f32 and every product
+  // by 2^16 exactly, and round there
+  func reference(x: f32) -> i32 => nearest(x * 65536.0) within i32
+  let bits: u32 = 0
+  for _ in 200000 {
+    let x = bits asbits f32
+    assert from_f32(x) == reference(x)
+    bits += 21473                                // every exponent, both signs
+  }
+}
+
+test "to_f32 is the float unit's conversion" {
+  // i32 to f32 rounds to the nearest, a half to even; / 2^16 is exact
+  let q: i32 = fx_min
+  for _ in 200000 {
+    assert to_f32(q) == q to f32 / 65536.0
+    q += 21473
+  }
+  for k in 70000 {
+    let small = k as i32 - 35000
+    assert to_f32(small) == small to f32 / 65536.0
+  }
+}
+
+test "a round trip through f32 keeps what fits in 24 bits" {
+  let q: i32 = -0x800000
+  while q < 0x800000 {
+    assert from_f32(to_f32(q)) == q
+    q += 97
+  }
+}

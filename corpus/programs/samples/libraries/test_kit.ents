@@ -1,0 +1,341 @@
+// Helpers for tests that say more than assert does. An assert stops the test
+// at the first failure and shows its line; the checks here go on, write what
+// was wrong into a report, and count, so one test can show every value that
+// is off, and then end with a single assert on the kit:
+//
+//   data out = mut [0:u8; 512]
+//   data kit: *mut Kit = mut (out, 0, 0, 0)
+//   kit.expect_u64("count", count, 3)
+//   kit.expect_bytes("name", name, "demo")
+//   assert kit.passed()          // kit.report() says what failed
+//
+// There is also a property check: a function of a u32 tried on edge cases and
+// on numbers from a seeded generator, so a failure happens again on every run,
+// with the failing input made as small as it will go before it is reported.
+
+export type Kit = (out: []mut u8, used: u32, checks: u32, failures: u32)
+
+// Writing the report. What does not fit is left out: a report is for
+// reading, and the counts stay right whatever it holds.
+
+func put(k: *mut Kit, s: []u8) {
+  let n = min(s.len, k.out.len - k.used)
+  if let dst = k.out[k.used..k.used + n] {
+    dst[..] = s[..n] ?? ""
+    k.used += n
+  }
+}
+
+func put_byte(k: *mut Kit, c: u8) {
+  if let p = &k.out[k.used] {
+    p.* = c
+    k.used += 1
+  }
+}
+
+func put_u64(k: *mut Kit, n: u64) {
+  let scale: u64 = 1
+  while n / scale >= 10 { scale *= 10 }
+  while scale > 0 {
+    k.put_byte('0' + (n / scale % 10) to u8)
+    scale /= 10
+  }
+}
+
+func put_i64(k: *mut Kit, n: i64) {
+  if n < 0 { k.put("-") }
+  k.put_u64(if n < 0 { 0 - n as u64 } else { n as u64 })
+}
+
+// Counts a check, and when it failed, starts its line in the report with
+// what it was about. The caller writes the rest of the line.
+func failed(k: *mut Kit, ok: bool, what: []u8) -> bool {
+  k.checks += 1
+  return false when ok
+  k.failures += 1
+  k.put(what)
+  k.put(": ")
+  return true
+}
+
+export func expect(k: *mut Kit, what: []u8, ok: bool) {
+  if k.failed(ok, what) { k.put("was false\n") }
+}
+
+export func expect_u64(k: *mut Kit, what: []u8, got: u64, want: u64) {
+  if k.failed(got == want, what) {
+    k.put("got ")
+    k.put_u64(got)
+    k.put(", want ")
+    k.put_u64(want)
+    k.put("\n")
+  }
+}
+
+export func expect_i64(k: *mut Kit, what: []u8, got: i64, want: i64) {
+  if k.failed(got == want, what) {
+    k.put("got ")
+    k.put_i64(got)
+    k.put(", want ")
+    k.put_i64(want)
+    k.put("\n")
+  }
+}
+
+// Where a and b first differ: an index both have, or the length of the
+// shorter when one is a prefix of the other. Equal slices give their length.
+export func first_difference(a: []u8, b: []u8) -> u32 {
+  for i, c in a {
+    if let d = b[i] {
+      return i when c != d
+    } else {
+      return i
+    }
+  }
+  return a.len
+}
+
+export func expect_bytes(k: *mut Kit, what: []u8, got: []u8, want: []u8) {
+  let at = first_difference(got, want)
+  if k.failed(at == got.len && got.len == want.len, what) {
+    k.put("differs at ")
+    k.put_u64(at)
+    k.put(", got \"")
+    k.put(got)
+    k.put("\", want \"")
+    k.put(want)
+    k.put("\"\n")
+  }
+}
+
+// Whether got is within tolerance of want. NaN is within nothing.
+export func expect_near(k: *mut Kit, what: []u8, got: f64, want: f64, tolerance: f64) {
+  if k.failed(abs(got - want) <= tolerance, what) { k.put("not within tolerance\n") }
+}
+
+// That xs is in order by <=, for any type that has one.
+export func expect_sorted(comptime T: ord, k: *mut Kit, what: []u8, xs: []T) {
+  let bad = xs.len
+  for i, x in xs {
+    if let next = xs[i + 1] {
+      if next < x {
+        bad = i + 1
+        break
+      }
+    }
+  }
+  if k.failed(bad == xs.len, what) {
+    k.put("out of order at ")
+    k.put_u64(bad)
+    k.put("\n")
+  }
+}
+
+// That every element of xs passes the test `good`.
+export func expect_all(comptime T: type, k: *mut Kit, what: []u8, xs: []T, comptime good: (T) -> bool) {
+  let bad = xs.len
+  for i, x in xs {
+    if !good(x) {
+      bad = i
+      break
+    }
+  }
+  if k.failed(bad == xs.len, what) {
+    k.put("fails at ")
+    k.put_u64(bad)
+    k.put("\n")
+  }
+}
+
+// xorshift64*: a small generator whose sequence is fixed by its seed. The
+// state must not be 0, which maps to itself.
+func scramble(state: u64) -> u64 {
+  state ^= state >> 12
+  state ^= state << 25
+  state ^= state >> 27
+  return state
+}
+
+func random_u32(state: u64) -> u32 => (state * 0x2545F4914F6CDD1D >> 32) to u32
+
+data edges = [0:u32, 1, 2, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFE, 0xFFFFFFFF]
+
+// The smallest input, going down from a failing one by halving and by
+// stepping, that still fails.
+func shrink(bad: u32, comptime holds: (u32) -> bool) -> u32 {
+  loop {
+    if bad > 0 && !holds(bad / 2) {
+      bad /= 2
+    } elif bad > 0 && !holds(bad - 1) {
+      bad -= 1
+    } else {
+      return bad
+    }
+  }
+}
+
+// Tries holds on the edge cases, then on `runs` numbers from the seed, and
+// reports the smallest failing input it finds. Returns whether all passed.
+export func check_property(k: *mut Kit, what: []u8, seed: u64, runs: u32, comptime holds: (u32) -> bool) -> bool {
+  let state = max(seed, 1)
+  let bad: u32 = 0
+  let found = false
+  do search {
+    for x in edges {
+      if !holds(x) {
+        (bad, found) = (x, true)
+        break search
+      }
+    }
+    for _ in runs {
+      state = scramble(state)
+      let x = random_u32(state)
+      if !holds(x) {
+        (bad, found) = (x, true)
+        break search
+      }
+    }
+  }
+  if k.failed(!found, what) {
+    k.put("fails for ")
+    k.put_u64(shrink(bad, holds))
+    k.put("\n")
+  }
+  return !found
+}
+
+export func passed(k: *Kit) -> bool => k.failures == 0
+
+export func report(k: *Kit) -> []u8 => k.out[..k.used] ?? ""
+
+export func reset_kit(k: *mut Kit) {
+  k.used = 0
+  k.checks = 0
+  k.failures = 0
+}
+
+// The kit's own tests: each makes checks pass or fail on purpose, then reads
+// the report. A kit that always said "passed" would fail them.
+
+func same(a: []u8, b: []u8) -> bool => a.len == b.len && first_difference(a, b) == a.len
+
+func is_even(x: u32) -> bool => x % 2 == 0
+func small(x: u32) -> bool => x < 1000
+func square_fits(x: u32) -> bool => x as u64 * x <= 0xFFFFFFFF
+func double_halves(x: u32) -> bool => (x * 2) / 2 == x
+func commutes(x: u32) -> bool => x + 7 == 7 + x
+
+test "the kit" {
+  data out = mut [0:u8; 256]
+  data kit: *mut Kit = mut (out, 0, 0, 0)
+
+  test "checks that pass leave nothing to report" {
+    kit.reset_kit()
+    kit.expect("true", true)
+    kit.expect_u64("u", 3, 3)
+    kit.expect_i64("i", -3, -3)
+    kit.expect_bytes("b", "abc", "abc")
+    kit.expect_near("f", 0.1 + 0.2, 0.3, 0.000001)
+    assert kit.passed()
+    assert kit.checks == 5
+    assert kit.report().len == 0
+  }
+
+  test "each failure is a line, and checking goes on after one" {
+    kit.reset_kit()
+    kit.expect_u64("count", 2, 3)
+    kit.expect_i64("delta", -5, 5)
+    kit.expect("ready", false)
+    kit.expect_u64("fine", 1, 1)
+    assert !kit.passed()
+    assert kit.checks == 4 && kit.failures == 3
+    assert same(kit.report(), "count: got 2, want 3\ndelta: got -5, want 5\nready: was false\n")
+  }
+
+  test "bytes say where they differ" {
+    kit.reset_kit()
+    kit.expect_bytes("name", "demo", "dome")
+    kit.expect_bytes("short", "ab", "abc")
+    assert same(kit.report(), "name: differs at 1, got \"demo\", want \"dome\"\nshort: differs at 2, got \"ab\", want \"abc\"\n")
+  }
+
+  test "the largest numbers are written whole" {
+    kit.reset_kit()
+    kit.expect_u64("max", 0xFFFFFFFFFFFFFFFF, 0)
+    kit.expect_i64("min", -9223372036854775807 - 1, 0)
+    assert same(kit.report(), "max: got 18446744073709551615, want 0\nmin: got -9223372036854775808, want 0\n")
+  }
+
+  test "near, and NaN near nothing" {
+    kit.reset_kit()
+    kit.expect_near("close", 1.0, 1.05, 0.1)
+    kit.expect_near("far", 1.0, 2.0, 0.5)
+    let zero = 0.0
+    kit.expect_near("nan", zero / zero, 0.0, 1.0)
+    assert kit.failures == 2
+    assert same(kit.report(), "far: not within tolerance\nnan: not within tolerance\n")
+  }
+
+  test "sorted, for any ordered type" {
+    kit.reset_kit()
+    kit.expect_sorted("u32s", &[1:u32, 2, 2, 9])
+    kit.expect_sorted("empty", &[]:[]i64)
+    kit.expect_sorted("floats", &[0.5:f64, -1.0])
+    kit.expect_sorted("i8s", &[-3:i8, -2, 5, 4])
+    assert kit.failures == 2
+    assert same(kit.report(), "floats: out of order at 1\ni8s: out of order at 3\n")
+  }
+
+  test "all, with the test given at compile time" {
+    kit.reset_kit()
+    kit.expect_all("evens", &[0:u32, 2, 40], is_even)
+    kit.expect_all("odd one", &[2:u32, 4, 5, 6], is_even)
+    assert same(kit.report(), "odd one: fails at 2\n")
+  }
+
+  test "a report too long for its buffer is cut, and the counts are still right" {
+    kit.reset_kit()
+    for i in 40 {
+      kit.expect_u64("overflowing", i, 1000)
+    }
+    assert kit.failures == 40
+    assert kit.report().len == 256
+  }
+}
+
+test "properties" {
+  data out = mut [0:u8; 256]
+  data kit: *mut Kit = mut (out, 0, 0, 0)
+
+  test "one that holds" {
+    kit.reset_kit()
+    assert kit.check_property("commutes", 42, 200, commutes)
+    assert kit.passed()
+  }
+
+  test "a failing input is made as small as it goes" {
+    kit.reset_kit()
+    // Every number from 1000 on fails, and 1000 is the smallest.
+    assert !kit.check_property("small", 7, 100, small)
+    assert same(kit.report(), "small: fails for 1000\n")
+  }
+
+  test "the edges are tried first" {
+    kit.reset_kit()
+    // x * 2 wraps from 0x80000000 on: the edge case finds it at once, and
+    // shrinking gets down to where it starts.
+    assert !kit.check_property("double", 1, 0, double_halves)
+    assert same(kit.report(), "double: fails for 2147483648\n")
+    kit.reset_kit()
+    assert !kit.check_property("square", 1, 0, square_fits)
+    assert same(kit.report(), "square: fails for 65536\n")
+  }
+
+  test "the same seed finds the same numbers" {
+    let a = scramble(scramble(99))
+    let b = scramble(scramble(99))
+    assert a == b && a != scramble(99)
+    assert random_u32(a) == random_u32(b)
+    assert scramble(1) != 1
+  }
+}

@@ -1,0 +1,116 @@
+// A Bloom filter: a set that answers "certainly not" or "probably", in 4096
+// bits whatever the keys are. A program asks it before doing a dear lookup,
+// and skips the lookup for most keys that aren't there.
+//
+// Each key sets `probes` bits, at h1 + i * h2 for i below probes (double
+// hashing, Kirsch and Mitzenmacher): two hashes stand in for k. A key is
+// probably in the set when all its bits are set. With 4096 bits, 4 probes
+// and 400 keys, about a third of the bits are set, and so about 1 in 90
+// absent keys is reported present: (1/3) to the 4th power.
+//
+// Nothing can be removed: a bit may be shared by several keys.
+
+def bits = 4096
+def probes = 4
+
+data filter = mut [0:u32; bits / 32]
+global added: u32 = 0
+
+// Two 32-bit hashes of a key: FNV-1a, and the same bytes mixed by a
+// multiply and xor-shift. h2 is odd, so the probes of a key are all apart.
+func hashes(key: []u8) -> (h1: u32, h2: u32) {
+  h1 = 0x811c9dc5
+  h2 = 0x9747b28c
+  for c in key {
+    h1 = (h1 ^ c) * 0x01000193
+    h2 = (h2 + c) * 0x5bd1e995
+    h2 ^= h2 >> 15
+  }
+  h2 |= 1
+}
+
+func probe(h1: u32, h2: u32, i: u32) -> u32#bits => (h1 + i * h2) & (bits - 1)
+
+export func add(key: []u8) {
+  let (h1, h2) = hashes(key)
+  for i in probes {
+    let b = probe(h1, h2, i)
+    filter[b >> 5] |= 1:u32 << (b & 31)
+  }
+  added += 1
+}
+
+// False when key was certainly never added; true when it probably was.
+export func maybe_has(key: []u8) -> bool {
+  let (h1, h2) = hashes(key)
+  for i in probes {
+    let b = probe(h1, h2, i)
+    return false when (filter[b >> 5] >> (b & 31)) & 1 == 0
+  }
+  return true
+}
+
+// The share of the bits that are set, in thousandths: how full it is. Past
+// about half, false positives climb fast.
+export func fill_per_mille() -> u32 {
+  let ones: u32 = 0
+  for w in filter { ones += popcnt(w) }
+  return ones * 1000 / bits
+}
+
+export func clear() {
+  filter[..] = 0
+  added = 0
+}
+
+// The decimal digits of n, into the end of buf: keys to test with. A u32
+// has at most 10.
+func digits(n: u32, buf: *mut [10]u8) -> []u8 {
+  let at: u32#10 = 9
+  loop {
+    buf[at] = '0' + (n % 10) as u8
+    n /= 10
+    break when n == 0 || at == 0
+    at -= 1
+  }
+  return buf[at..]
+}
+
+test "what was added is always found" {
+  clear()
+  data buf = mut [0:u8; 10]
+  for n in 400 { add(digits(n, buf)) }
+  for n in 400 { assert maybe_has(digits(n, buf)) }
+  assert added == 400
+}
+
+test "an empty filter has nothing" {
+  clear()
+  assert !maybe_has("")
+  assert !maybe_has("anything")
+  assert fill_per_mille() == 0
+  add("")
+  assert maybe_has("")
+}
+
+test "few keys that were never added are reported" {
+  clear()
+  data buf = mut [0:u8; 10]
+  for n in 400 { add(digits(n, buf)) }
+  let false_positives: u32 = 0
+  for n in 10000 {
+    if maybe_has(digits(1000 + n, buf)) { false_positives += 1 }
+  }
+  // About 110 expected; far more would mean the probes cluster.
+  assert false_positives < 300
+  assert fill_per_mille() > 250 && fill_per_mille() < 400
+}
+
+test "keys are written as their digits" {
+  data buf = mut [0:u8; 10]
+  let k = digits(1907, buf)
+  assert k.len == 4 && (k[0] ?? 0) == '1' && (k[3] ?? 0) == '7'
+  assert digits(0, buf).len == 1
+  let big = digits(4294967295, buf)
+  assert big.len == 10 && (big[0] ?? 0) == '4'
+}

@@ -1,0 +1,126 @@
+// Lottery scheduling: each client holds tickets, and each quantum goes to
+// the holder of a ticket drawn at random, so on average a client's share of
+// the CPU is its share of the tickets. Changing a client's tickets, and
+// finding who holds ticket k, take O(log n) through a Fenwick tree of the
+// ticket counts, where a list would take O(n) to add them up.
+//
+// The tree is 1-based: node i holds the tickets of the clients from
+// i - lowbit(i) + 1 to i. It has n + 1 nodes, and every index into it is
+// compared with n first, so none is checked at run time.
+
+func Lottery(comptime n: u32) -> type => (total: u32, tickets: *mut [n]u32, tree: *mut [n + 1]u32)
+
+func lowbit(i: u32) -> u32 => i & (0 - i)
+
+// Gives client c `count` tickets.
+func set_tickets(comptime n: u32, l: *mut Lottery(n), c: u32#n, count: u32) {
+  let old = l.tickets[c]
+  l.tickets[c] = count
+  l.total = l.total - old + count
+  let i = c + 1
+  while i <= n {
+    l.tree[i] = l.tree[i] - old + count
+    i += lowbit(i)
+  }
+}
+
+// The client holding ticket k, counting from 0: the first client whose
+// running total of tickets passes k. Walks down the tree from its largest
+// power of two, as a binary search over the running totals. k must be below
+// the total.
+func holder(comptime n: u32, l: *Lottery(n), k: u32) -> u32#n {
+  assert k < l.total
+  let pos: u32 = 0
+  let step = 1:u32 << (31 - clz(n))
+  while step > 0 {
+    let next = pos + step
+    if next <= n && l.tree[next] <= k {
+      pos = next
+      k -= l.tree[next]
+    }
+    step >>= 1
+  }
+  // k is below the total, so pos stops before the last client.
+  return pos as u32#n
+}
+
+// xorshift32: a small, fast generator, enough to draw tickets with.
+global rng: u32 = 2463534242
+
+func random() -> u32 {
+  rng ^= rng << 13
+  rng ^= rng >> 17
+  rng ^= rng << 5
+  return rng
+}
+
+// Draws the client that runs the next quantum. Traps when no one holds a
+// ticket.
+func draw(comptime n: u32, l: *Lottery(n)) -> u32#n => l.holder(random() % l.total)
+
+test "ticket k belongs to the client whose range holds it" {
+  data tickets = mut [0:u32; 4]
+  data tree = mut [0:u32; 5]
+  data l: *mut Lottery(4) = mut (0, tickets, tree)
+  l.set_tickets(0, 3)
+  l.set_tickets(2, 5)
+  l.set_tickets(3, 2)
+  assert l.total == 10
+  for k in 3 {
+    assert l.holder(k) == 0
+  }
+  for k in 5 {
+    assert l.holder(3 + k) == 2                // client 1 has none: skipped
+  }
+  assert l.holder(8) == 3 && l.holder(9) == 3
+}
+
+test "changing tickets moves the ranges" {
+  data tickets = mut [0:u32; 5]
+  data tree = mut [0:u32; 6]
+  data l: *mut Lottery(5) = mut (0, tickets, tree)
+  for c in 5 {
+    l.set_tickets(c, 1)
+  }
+  for k in 5 {
+    assert l.holder(k) == k
+  }
+  l.set_tickets(1, 0)
+  l.set_tickets(4, 3)
+  assert l.total == 6
+  assert l.holder(0) == 0 && l.holder(1) == 2 && l.holder(2) == 3
+  assert l.holder(3) == 4 && l.holder(5) == 4
+}
+
+test "over many draws, shares follow tickets" {
+  data tickets = mut [0:u32; 3]
+  data tree = mut [0:u32; 4]
+  data l: *mut Lottery(3) = mut (0, tickets, tree)
+  l.set_tickets(0, 50)
+  l.set_tickets(1, 30)
+  l.set_tickets(2, 20)
+  data wins = mut [0:u32; 3]
+  for _ in 100000 {
+    wins[l.draw()] += 1
+  }
+  // Within 2% of 50%, 30% and 20%.
+  assert wins[0] > 48000 && wins[0] < 52000
+  assert wins[1] > 28000 && wins[1] < 32000
+  assert wins[2] > 18000 && wins[2] < 22000
+}
+
+test "a client with no tickets never wins" {
+  data tickets = mut [0:u32; 8]
+  data tree = mut [0:u32; 9]
+  data l: *mut Lottery(8) = mut (0, tickets, tree)
+  l.set_tickets(7, 1)
+  l.set_tickets(0, 1)
+  for _ in 1000 {
+    let c = l.draw()
+    assert c == 0 || c == 7
+  }
+  l.set_tickets(0, 0)
+  for _ in 100 {
+    assert l.draw() == 7
+  }
+}

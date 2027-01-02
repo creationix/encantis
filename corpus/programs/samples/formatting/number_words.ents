@@ -1,0 +1,234 @@
+// Numbers in English words, as a cheque or a screen reader wants them:
+//
+//   cardinal  1234  one thousand two hundred thirty-four
+//   ordinal   1234  one thousand two hundred thirty-fourth
+//   suffix    1234  1234th, and 1st, 2nd, 3rd, 11th, 12th, 13th, 21st...
+//
+// A number is said in groups of three digits, each followed by the name of
+// its power of a thousand, from the largest down; a group of zeros is left
+// out. American usage: no "and" after the hundreds, and short-scale names.
+
+data ones = [
+  "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+  "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
+  "seventeen", "eighteen", "nineteen",
+]
+
+data tens = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+
+// A u64 reaches 18 quintillion: seven groups of three digits.
+data scales = ["", " thousand", " million", " billion", " trillion", " quadrillion", " quintillion"]
+def groups = 7
+
+// A writer over a caller's buffer. What doesn't fit is counted but not
+// written, so len is always what the whole text needed.
+type Out = (buf: []mut u8, len: u32)
+
+func put_all(o: *mut Out, s: []u8) {
+  for b in s {
+    if let slot = &o.buf[o.len] { slot.* = b }
+    o.len += 1
+  }
+}
+
+func text(o: *Out) -> ?[]u8 => o.buf[..o.len]
+
+// One group, 1 to 999, in words.
+func say_group(o: *mut Out, n: u32#1000) {
+  let hundreds = n / 100
+  let rest = n % 100
+  if hundreds > 0 {
+    o.put_all(ones[hundreds])
+    o.put_all(" hundred")
+    if rest > 0 { o.put_all(" ") }
+  }
+  if rest >= 20 {
+    o.put_all(tens[rest / 10])
+    if rest % 10 > 0 {
+      o.put_all("-")
+      o.put_all(ones[rest % 10])
+    }
+  } elif rest > 0 {
+    o.put_all(ones[rest])
+  }
+}
+
+// n in words.
+export func cardinal(o: *mut Out, n: u64) {
+  if n == 0 {
+    o.put_all("zero")
+    return
+  }
+  // The groups from the most significant, a quintillion, down.
+  let unit: u64 = 1000000000000000000
+  let first = true
+  for j in groups {
+    let group = ((n / unit) % 1000) to u32#1000
+    if group != 0 {
+      if !first { o.put_all(" ") }
+      o.say_group(group)
+      o.put_all(scales[groups - 1 - j])
+      first = false
+    }
+    unit /= 1000
+  }
+}
+
+// The ordinals of the words above, for the last word of an ordinal.
+data ones_ordinal = [
+  "zeroth", "first", "second", "third", "fourth", "fifth", "sixth", "seventh",
+  "eighth", "ninth", "tenth", "eleventh", "twelfth", "thirteenth", "fourteenth",
+  "fifteenth", "sixteenth", "seventeenth", "eighteenth", "nineteenth",
+]
+
+data tens_ordinal = ["", "", "twentieth", "thirtieth", "fortieth", "fiftieth", "sixtieth", "seventieth", "eightieth", "ninetieth"]
+
+// n in words, as an ordinal. Only the last word changes, and the last two
+// digits say which word that is, so the cardinal is written and that word
+// taken back off and replaced. That works from the count alone, also where
+// the words didn't fit the buffer.
+export func ordinal(o: *mut Out, n: u64) {
+  o.cardinal(n)
+  let r = (n % 100) to u32#100
+  if r == 0 && n != 0 {
+    // hundred, thousand, million...: each just takes -th.
+    o.put_all("th")
+  } elif r < 20 {
+    o.len -= ones[r].len
+    o.put_all(ones_ordinal[r])
+  } elif r % 10 == 0 {
+    o.len -= tens[r / 10].len
+    o.put_all(tens_ordinal[r / 10])
+  } else {
+    o.len -= ones[r % 10].len
+    o.put_all(ones_ordinal[r % 10])
+  }
+}
+
+// Room for the 20 digits of the largest u64.
+data digits = mut [0:u8; 20]
+
+// n in digits with its English suffix: 1st, 2nd, 3rd, but 11th, 12th, 13th.
+export func with_suffix(o: *mut Out, n: u64) {
+  let i: u32#21 = 20
+  let v = n
+  while i > 0 {
+    let at = i - 1
+    digits[at] = '0' + (v % 10) as u8
+    i = at
+    v /= 10
+    break when v == 0
+  }
+  o.put_all(digits[i..])
+  let last_two = n % 100
+  let teen = last_two >= 11 && last_two <= 13
+  let last = n % 10
+  o.put_all(if teen { "th" } elif last == 1 { "st" } elif last == 2 { "nd" } elif last == 3 { "rd" } else { "th" })
+}
+
+test "number words" {
+  data space = mut [0:u8; 256]
+  data out = mut Out(space, 0)
+
+  func same(a: ?[]u8, b: []u8) -> bool {
+    let s = a ?? "<too long>"
+    return false when s.len != b.len
+    for i, c in s {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  func words(n: u64) -> ?[]u8 {
+    out.len = 0
+    out.cardinal(n)
+    return out.text()
+  }
+
+  func nth(n: u64) -> ?[]u8 {
+    out.len = 0
+    out.ordinal(n)
+    return out.text()
+  }
+
+  func suffixed(n: u64) -> ?[]u8 {
+    out.len = 0
+    out.with_suffix(n)
+    return out.text()
+  }
+
+  test "small numbers" {
+    assert same(words(0), "zero")
+    assert same(words(7), "seven")
+    assert same(words(13), "thirteen")
+    assert same(words(20), "twenty")
+    assert same(words(42), "forty-two")
+    assert same(words(99), "ninety-nine")
+  }
+
+  test "hundreds and groups" {
+    assert same(words(100), "one hundred")
+    assert same(words(101), "one hundred one")
+    assert same(words(999), "nine hundred ninety-nine")
+    assert same(words(1000), "one thousand")
+    assert same(words(1234), "one thousand two hundred thirty-four")
+    assert same(words(1000001), "one million one")
+    assert same(words(2000300000), "two billion three hundred thousand")
+    assert same(words(5000000000000000000), "five quintillion")
+  }
+
+  test "the largest u64" {
+    assert same(words(18446744073709551615), "eighteen quintillion four hundred forty-six quadrillion seven hundred forty-four trillion seventy-three billion seven hundred nine million five hundred fifty-one thousand six hundred fifteen")
+  }
+
+  test "ordinals" {
+    assert same(nth(0), "zeroth")
+    assert same(nth(1), "first")
+    assert same(nth(2), "second")
+    assert same(nth(3), "third")
+    assert same(nth(4), "fourth")
+    assert same(nth(5), "fifth")
+    assert same(nth(8), "eighth")
+    assert same(nth(9), "ninth")
+    assert same(nth(11), "eleventh")
+    assert same(nth(12), "twelfth")
+    assert same(nth(20), "twentieth")
+    assert same(nth(21), "twenty-first")
+    assert same(nth(99), "ninety-ninth")
+    assert same(nth(100), "one hundredth")
+    assert same(nth(1000000), "one millionth")
+    assert same(nth(1234), "one thousand two hundred thirty-fourth")
+  }
+
+  test "suffixes" {
+    assert same(suffixed(0), "0th")
+    assert same(suffixed(1), "1st")
+    assert same(suffixed(2), "2nd")
+    assert same(suffixed(3), "3rd")
+    assert same(suffixed(4), "4th")
+    assert same(suffixed(11), "11th")
+    assert same(suffixed(12), "12th")
+    assert same(suffixed(13), "13th")
+    assert same(suffixed(21), "21st")
+    assert same(suffixed(111), "111th")
+    assert same(suffixed(112), "112th")
+    assert same(suffixed(1002), "1002nd")
+  }
+
+  test "a buffer too short still counts" {
+    data small = mut [0:u8; 4]
+    data tight = mut Out(small, 0)
+    tight.cardinal(1000)
+    assert tight.len == 12
+    assert tight.text() == none
+    tight.len = 0
+    tight.ordinal(21)
+    assert tight.len == 12
+  }
+
+  test "ordinals of larger numbers" {
+    assert same(nth(101), "one hundred first")
+    assert same(nth(1000021), "one million twenty-first")
+    assert same(nth(1000000000000), "one trillionth")
+  }
+}

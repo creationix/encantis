@@ -1,0 +1,201 @@
+// Environment variables, as a WASI program is given them ("KEY=VALUE" each),
+// and the shell's way of putting them into text:
+//
+//   $HOME/.config       the value of HOME
+//   ${USER}s            braces end a name where text goes on
+//   ${EDITOR:-vi}       a default, for a variable unset or empty
+//   $$                  a dollar sign
+//
+// A program reads its settings with them from templates: a path in a config
+// file, a message with the user's name in it. expand writes into a buffer the
+// caller owns and says what went wrong when it cannot finish.
+
+export enum Expanded {
+  Done([]u8)
+  Unset(name: []u8)   // a variable with no value and no default, when strict
+  Unclosed(at: u32)   // a ${ with no }, by the index of its $
+  TooLong             // the result does not fit the buffer
+}
+
+func is_name_start(c: u8) -> bool => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_'
+
+func is_name_byte(c: u8) -> bool => is_name_start(c) || c >= '0' && c <= '9'
+
+// Whether entry is "name=...", and then what follows the '='.
+func value_of(entry: []u8, name: []u8) -> ?[]u8 {
+  let eq = entry[name.len] ?? 0
+  return none when eq != '='
+  for i, c in name {
+    return none when c != (entry[i] ?? 0)
+  }
+  return entry[name.len + 1..]
+}
+
+// The value of name, from the first entry that has it, as getenv finds it.
+export func env_get(env: [][]u8, name: []u8) -> ?[]u8 {
+  for entry in env {
+    if let value = value_of(entry, name) { return value }
+  }
+  return none
+}
+
+// How long a name at the start of s is: 0 when s does not start with one.
+func name_length(s: []u8) -> u32 {
+  return 0 when !is_name_start(s[0] ?? 0)
+  for i, c in s {
+    return i when !is_name_byte(c)
+  }
+  return s.len
+}
+
+// The template with each variable's value put in its place, in out. An unset
+// variable with no default is empty, or, when strict, the reason expansion
+// stops.
+export func expand(template: []u8, env: [][]u8, out: []mut u8, strict: bool) -> Expanded {
+  let used: u32 = 0
+  let i: u32 = 0
+  // The text to copy next: a run of plain text, or a value.
+  let piece: []u8 = ""
+  while i < template.len {
+    let c = template[i] ?? 0
+    let after = template[i + 1..] ?? ""
+    let next = after[0] ?? 0
+    if c != '$' {
+      // Plain text runs to the next $.
+      let end = i
+      while end < template.len && (template[end] ?? 0) != '$' { end += 1 }
+      piece = template[i..end] ?? ""
+      i = end
+    } elif next == '$' {
+      piece = "$"
+      i += 2
+    } elif next == '{' {
+      let body = after[1..] ?? ""
+      let len = name_length(body)
+      let name = body[..len] ?? ""
+      let close = len
+      let fallback: ?[]u8 = none
+      if (body[len] ?? 0) == ':' && (body[len + 1] ?? 0) == '-' {
+        // The default runs to the }; it is plain text, not expanded.
+        close = len + 2
+        while close < body.len && (body[close] ?? 0) != '}' { close += 1 }
+        fallback = body[len + 2..close]
+      }
+      return Unclosed(i) when len == 0 || (body[close] ?? 0) != '}'
+      let value = env_get(env, name) ?? ""
+      if value.len == 0 {
+        if let d = fallback {
+          value = d
+        } elif strict {
+          return Unset(name)
+        }
+      }
+      piece = value
+      i += 2 + close + 1
+    } else {
+      let len = name_length(after)
+      if len == 0 {
+        // A $ that starts no name is itself.
+        piece = "$"
+        i += 1
+      } else {
+        let name = after[..len] ?? ""
+        let value = env_get(env, name)
+        return Unset(name) when value == none && strict
+        piece = value ?? ""
+        i += 1 + len
+      }
+    }
+    if let dst = out[used..used + piece.len] {
+      dst[..] = piece
+      used += piece.len
+    } else {
+      return TooLong
+    }
+  }
+  return Done(out[..used] ?? [])
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+data env = ["HOME=/home/ada", "USER=ada", "EMPTY=", "PATH=/bin:/usr/bin", "USER=shadowed", "X1=one"]
+
+test "env_get" {
+  assert same(env_get(env, "HOME") ?? "", "/home/ada")
+  assert same(env_get(env, "USER") ?? "", "ada")
+  assert same(env_get(env, "PATH") ?? "", "/bin:/usr/bin")
+  assert env_get(env, "EMPTY") != none
+  assert (env_get(env, "EMPTY") ?? "x").len == 0
+  assert env_get(env, "HOM") == none
+  assert env_get(env, "HOMEX") == none
+  assert env_get(env, "") == none
+  assert env_get(&[], "HOME") == none
+}
+
+test "expanding" {
+  data out = mut [0:u8; 64]
+
+  func show(template: []u8) -> []u8 {
+    if let Done(text) = expand(template, env, out, false) { return text }
+    return "(failed)"
+  }
+
+  test "plain text is copied as it is" {
+    assert same(show("no variables here"), "no variables here")
+    assert same(show(""), "")
+  }
+
+  test "names, with and without braces" {
+    assert same(show("$HOME/.config"), "/home/ada/.config")
+    assert same(show("${USER}s files"), "adas files")
+    assert same(show("$USER$USER"), "adaada")
+    assert same(show("[$X1]"), "[one]")
+  }
+
+  test "a name ends at the first byte that cannot be in one" {
+    assert same(show("$USER-name"), "ada-name")
+    assert same(show("$USERS"), "")
+  }
+
+  test "defaults, for unset and for empty" {
+    assert same(show("${EDITOR:-vi}"), "vi")
+    assert same(show("${EMPTY:-was empty}"), "was empty")
+    assert same(show("${USER:-nobody}"), "ada")
+    assert same(show("${EDITOR:-}x"), "x")
+    assert same(show("${EDITOR:-$HOME}"), "$HOME")
+  }
+
+  test "dollar signs that start no variable" {
+    assert same(show("$$5"), "$5")
+    assert same(show("cost: $5"), "cost: $5")
+    assert same(show("end$"), "end$")
+  }
+
+  test "unset, quietly or strictly" {
+    assert same(show("[$NOPE]"), "[]")
+    assert if let Unset(name) = expand("a $NOPE b", env, out, true) { same(name, "NOPE") } else { false }
+    assert if let Unset(name) = expand("${GONE}", env, out, true) { same(name, "GONE") } else { false }
+    assert if let Unset(name) = expand("${EMPTY}", env, out, true) { same(name, "EMPTY") } else { false }
+    // An empty variable is set, so $EMPTY is empty even when strict.
+    assert if let Done(text) = expand("[$EMPTY]", env, out, true) { same(text, "[]") } else { false }
+  }
+
+  test "a brace left open" {
+    assert if let Unclosed(at) = expand("ab${HOME", env, out, false) { at == 2 } else { false }
+    assert if let Unclosed(at) = expand("${}", env, out, false) { at == 0 } else { false }
+    assert if let Unclosed(at) = expand("${X:-never closed", env, out, false) { at == 0 } else { false }
+    assert if let Unclosed(_) = expand("${1X}", env, out, false) { true } else { false }
+  }
+
+  test "a result too long for the buffer" {
+    data small = mut [0:u8; 8]
+    assert if let TooLong = expand("$HOME!", env, small, false) { true } else { false }
+    assert if let Done(text) = expand("$USER!", env, small, false) { same(text, "ada!") } else { false }
+  }
+}

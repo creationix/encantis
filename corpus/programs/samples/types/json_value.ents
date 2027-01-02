@@ -1,0 +1,236 @@
+// A JSON document as a tree of values. An array holds its elements and an
+// object its members as slices, so a document is laid out in `data` when
+// the program is compiled, or built in memory at run time, and the same
+// functions walk both. Writing one out goes into a buffer the caller gives;
+// where it doesn't fit, the result is none rather than a cut-off document.
+
+enum Value {
+  Null
+  Bool(bool)
+  Int(i64)
+  Str([]u8)
+  Array([]Value)
+  Object([]Member)
+}
+
+type Member = (key: []u8, value: Value)
+
+func same_bytes(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, x in a {
+    return false when x != (b[i] ?? 0)
+  }
+  return true
+}
+
+// Whether two values are the same document: objects must have the same
+// members in the same order.
+func equal(a: Value, b: Value) -> bool {
+  if let Null = a {
+    return if let Null = b { true } else { false }
+  } elif let Bool(x) = a {
+    return if let Bool(y) = b { x == y } else { false }
+  } elif let Int(x) = a {
+    return if let Int(y) = b { x == y } else { false }
+  } elif let Str(x) = a {
+    return if let Str(y) = b { same_bytes(x, y) } else { false }
+  } elif let Array(xs) = a {
+    if let Array(ys) = b {
+      return false when xs.len != ys.len
+      for i, x in xs {
+        if let y = ys[i] {
+          return false when !equal(x, y)
+        }
+      }
+      return true
+    }
+    return false
+  } elif let Object(xs) = a {
+    if let Object(ys) = b {
+      return false when xs.len != ys.len
+      for i, x in xs {
+        if let y = ys[i] {
+          return false when !same_bytes(x.key, y.key) || !equal(x.value, y.value)
+        }
+      }
+      return true
+    }
+    return false
+  }
+}
+
+// The member of an object with the key, or none, also for a value that is
+// no object.
+func field(v: Value, key: []u8) -> ?*Member {
+  if let Object(ms) = v {
+    for &m in ms {
+      return m when same_bytes(m.key, key)
+    }
+  }
+  return none
+}
+
+// The element of an array at i, or none.
+func item(v: Value, i: u32) -> ?*Value {
+  if let Array(xs) = v { return &xs[i] }
+  return none
+}
+
+// The deepest nesting: 0 for a scalar, 1 for an array of scalars.
+func depth(v: Value) -> (d: u32) {
+  d = 0
+  if let Array(xs) = v {
+    for x in xs { d = max(d, depth(x) + 1) }
+    d = max(d, 1)
+  } elif let Object(ms) = v {
+    for m in ms { d = max(d, depth(m.value) + 1) }
+    d = max(d, 1)
+  }
+}
+
+// Writes into a buffer the caller gives. `full` is set by the first write
+// that does not fit, and every write after it does nothing.
+type Out = (buf: []mut u8, len: u32, full: bool)
+
+func put(o: *mut Out, s: []u8) {
+  return when o.full
+  if let room = o.buf[o.len..] {
+    if let dst = room[..s.len] {
+      dst[..] = s
+      o.len += s.len
+      return
+    }
+  }
+  o.full = true
+}
+
+func put_byte(o: *mut Out, b: u8) {
+  return when o.full
+  if let p = &o.buf[o.len] {
+    p.* = b
+    o.len += 1
+  } else {
+    o.full = true
+  }
+}
+
+// The digits of u, the most significant first. `u % 10` is a u64#10, so
+// '0' + u % 10 is at most '9' and fits the u8 with no cast.
+func put_digits(o: *mut Out, u: u64) {
+  if u >= 10 { o.put_digits(u / 10) }
+  o.put_byte('0' + u % 10)
+}
+
+func put_int(o: *mut Out, n: i64) {
+  if n < 0 {
+    o.put_byte('-')
+    o.put_digits((0 - n) as u64)            // also right for the least i64
+  } else {
+    o.put_digits(n as u64)
+  }
+}
+
+// Strings are written as they are: this writer escapes only '"' and '\'.
+func put_str(o: *mut Out, s: []u8) {
+  o.put_byte('"')
+  for c in s {
+    if c == '"' || c == '\\' { o.put_byte('\\') }
+    o.put_byte(c)
+  }
+  o.put_byte('"')
+}
+
+func write(o: *mut Out, v: Value) {
+  if let Null = v {
+    o.put("null")
+  } elif let Bool(b) = v {
+    o.put(if b { "true" } else { "false" })
+  } elif let Int(n) = v {
+    o.put_int(n)
+  } elif let Str(s) = v {
+    o.put_str(s)
+  } elif let Array(xs) = v {
+    o.put_byte('[')
+    for i, x in xs {
+      if i > 0 { o.put_byte(',') }
+      o.write(x)
+    }
+    o.put_byte(']')
+  } elif let Object(ms) = v {
+    o.put_byte('{')
+    for i, m in ms {
+      if i > 0 { o.put_byte(',') }
+      o.put_str(m.key)
+      o.put_byte(':')
+      o.write(m.value)
+    }
+    o.put_byte('}')
+  }
+}
+
+// The document as text in buf, or none where buf is too small for it.
+data out = mut Out("", 0, false)
+
+func to_text(v: Value, buf: []mut u8) -> ?[]u8 {
+  out.* = Out(buf, 0, false)
+  out.write(v)
+  return none when out.full
+  return buf[..out.len]
+}
+
+data tags = [Str("a"), Str("b\"c")]
+data inner = [Member("on", Bool(true)), Member("n", Null)]
+data members = [
+  Member("id", Int(-42)),
+  Member("tags", Array(tags)),
+  Member("opts", Object(inner)),
+  Member("empty", Array(&[])),
+]
+data doc = [Object(members)]
+
+data text = mut [0:u8; 128]
+
+test "a document laid out as data, written out" {
+  let s = to_text(doc[0], text) ?? "too small"
+  assert same_bytes(s, "{\"id\":-42,\"tags\":[\"a\",\"b\\\"c\"],\"opts\":{\"on\":true,\"n\":null},\"empty\":[]}")
+  assert to_text(Int(0), text) != none
+  assert same_bytes(to_text(Int(-9223372036854775807 - 1), text) ?? "", "-9223372036854775808")
+}
+
+test "a buffer too small gives none" {
+  assert to_text(doc[0], text[..20]) == none
+  assert to_text(Str("abc"), text[..4]) == none
+  assert same_bytes(to_text(Str("abc"), text[..5]) ?? "", "\"abc\"")
+  assert to_text(Null, text[..0]) == none
+}
+
+test "fields, items and depth" {
+  let d = doc[0]
+  if let id = d.field("id") {
+    assert if let Int(n) = id.value { n == -42 } else { false }
+  } else { assert false }
+  assert d.field("nope") == none
+  assert Int(3).field("id") == none
+  if let t = d.field("tags") {
+    if let second = t.value.item(1) {
+      assert if let Str(s) = second.* { s.len == 3 } else { false }
+    } else { assert false }
+    assert t.value.item(2) == none
+  } else { assert false }
+  assert depth(d) == 2
+  assert depth(Null) == 0
+  assert depth(Array(&[])) == 1
+}
+
+test "equality is deep" {
+  data copy_tags = [Str("a"), Str("b\"c")]
+  data other_tags = [Str("a"), Str("b")]
+  assert equal(Array(tags), Array(copy_tags))
+  assert !equal(Array(tags), Array(other_tags))
+  assert !equal(Array(tags), Array(tags[..1]))
+  assert equal(doc[0], doc[0])
+  assert !equal(Int(1), Bool(true))
+  assert !equal(Null, Array(&[]))
+  assert equal(Object(inner), Object(inner))
+  assert !equal(Object(inner), Object(members))
+}

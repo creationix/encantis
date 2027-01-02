@@ -1,0 +1,207 @@
+// Singly linked lists of i32 kept in ascending order, with nodes from a
+// shared pool and a free list: insert in order, remove a value, and merge
+// two lists into one by relinking their nodes, with no copying.
+//
+// A list is the ?*mut Node of its first node, none when empty. Insert and
+// remove walk with a pointer to the link they may change, the list's head
+// or a node's next, so the first node is no special case.
+
+type Node = (value: i32, next: ?*mut Node)
+type List = (head: ?*mut Node)
+
+def pool_size = 64
+
+data pool = mut [Node(0, none); pool_size]
+global unused: u32 = 0               // nodes of pool never handed out
+global free_nodes: ?*mut Node = none // nodes given back
+
+func take(value: i32) -> ?*mut Node {
+  if let node = free_nodes {
+    free_nodes = node.next
+    node.* = Node(value, none)
+    return node
+  }
+  let fresh = &pool[unused]
+  if let node = fresh {
+    unused += 1
+    node.* = Node(value, none)
+  }
+  return fresh
+}
+
+func give_back(node: *mut Node) {
+  node.next = free_nodes
+  free_nodes = node
+}
+
+// Adds value after any equal ones. False when the pool is empty.
+export func insert(list: *mut List, value: i32) -> bool {
+  let node = take(value)
+  return false when node == none
+  let link: *mut ?*mut Node = &list.head
+  while let next = link.* {
+    break when next.value > value
+    link = &next.next
+  }
+  node.next = link.*
+  link.* = node
+  return true
+}
+
+// Removes the first node holding value. False where there is none.
+export func remove(list: *mut List, value: i32) -> bool {
+  let link: *mut ?*mut Node = &list.head
+  while let node = link.* {
+    return false when node.value > value       // sorted: it can't be further on
+    if node.value == value {
+      link.* = node.next
+      give_back(node)
+      return true
+    }
+    link = &node.next
+  }
+  return false
+}
+
+export func contains(list: *List, value: i32) -> bool {
+  let at = list.head
+  while let node = at {
+    return node.value == value when node.value >= value
+    at = node.next
+  }
+  return false
+}
+
+// Moves every node of b into a, in order; b is left empty.
+export func merge(a: *mut List, b: *mut List) {
+  let x = a.head
+  let y = b.head
+  b.head = none
+  let link: *mut ?*mut Node = &a.head
+  loop {
+    if let nx = x {
+      if let ny = y {
+        if ny.value < nx.value {
+          link.* = ny
+          link = &ny.next
+          y = ny.next
+        } else {
+          link.* = nx
+          link = &nx.next
+          x = nx.next
+        }
+        continue
+      }
+    }
+    // One list is done: the rest of the other follows as it is.
+    link.* = if x == none { y } else { x }
+    return
+  }
+}
+
+export func length(list: *List) -> (n: u32) {
+  n = 0
+  let at = list.head
+  while let node = at {
+    n += 1
+    at = node.next
+  }
+}
+
+// Gives every node of the list back to the pool.
+export func clear(list: *mut List) {
+  while let node = list.head {
+    list.head = node.next
+    give_back(node)
+  }
+}
+
+// The values in order, into out; how many there are.
+func values(list: *List, out: []mut i32) -> (n: u32) {
+  n = 0
+  let at = list.head
+  while let node = at {
+    if let slot = &out[n] { slot.* = node.value }
+    n += 1
+    at = node.next
+  }
+}
+
+func is_sorted(list: *List) -> bool {
+  let at = list.head
+  while let node = at {
+    if let next = node.next { return false when next.value < node.value }
+    at = node.next
+  }
+  return true
+}
+
+test "inserts keep the order" {
+  data list: *mut List = mut (head: none)
+  for v in &[5, -2, 9, 0, 5, 3] { assert list.insert(v) }
+  data out = mut [0:i32; 8]
+  assert list.values(out) == 6
+  assert out[0] == -2 && out[1] == 0 && out[2] == 3
+  assert out[3] == 5 && out[4] == 5 && out[5] == 9
+  assert list.contains(3) && !list.contains(4) && !list.contains(100)
+  list.clear()
+  assert list.length() == 0
+}
+
+test "removing a value, at the head, in the middle and at the end" {
+  data list: *mut List = mut (head: none)
+  for v in &[1, 2, 3, 4] { list.insert(v) }
+  assert list.remove(1)
+  assert list.remove(3)
+  assert list.remove(4)
+  assert !list.remove(4)
+  assert !list.remove(0)
+  assert list.length() == 1 && list.contains(2)
+  assert list.remove(2)
+  assert list.head == none
+  assert !list.remove(2)
+}
+
+test "merging two lists" {
+  data a: *mut List = mut (head: none)
+  data b: *mut List = mut (head: none)
+  for v in &[1, 4, 4, 10] { a.insert(v) }
+  for v in &[-3, 4, 7, 20, 21] { b.insert(v) }
+  a.merge(b)
+  assert b.head == none
+  assert a.length() == 9
+  assert a.is_sorted()
+  data out = mut [0:i32; 9]
+  a.values(out)
+  assert out[0] == -3 && out[8] == 21
+  b.merge(a)                         // into an empty list
+  assert b.length() == 9 && a.length() == 0
+  a.merge(a)                         // merging an empty list with itself
+  assert a.head == none
+  b.clear()
+}
+
+test "nodes given back are used again" {
+  data list: *mut List = mut (head: none)
+  let before = unused
+  for _ in 100 {
+    for v in 10 { assert list.insert((v * 7 % 10) as i32) }
+    assert list.is_sorted()
+    list.clear()
+  }
+  assert unused - before <= 10
+}
+
+test "an empty pool refuses an insert" {
+  data list: *mut List = mut (head: none)
+  let inserted: u32 = 0
+  for v in pool_size + 1 {
+    if list.insert(v as i32) { inserted += 1 }
+  }
+  assert inserted <= pool_size
+  assert list.length() == inserted
+  assert !list.insert(0)
+  list.clear()
+  assert list.insert(0)
+  list.clear()
+}

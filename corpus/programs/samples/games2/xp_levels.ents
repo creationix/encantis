@@ -1,0 +1,120 @@
+// Experience and levels: the level a total of experience points reaches,
+// how far through it the player is (for the bar under the portrait), and
+// what a kill is worth given the levels of killer and victim.
+//
+// The curve is a table, not a formula worked out at each call: designers
+// tune it by hand, and a table is what they edit. thresholds[k] is the
+// total experience that reaches level k + 1, so level 1 starts at 0, and
+// looking up a level is a binary search.
+
+def max_level = 20
+
+data thresholds: *[max_level]u32 = [
+  0, 100, 250, 450, 700, 1000, 1400, 1900, 2500, 3200,
+  4000, 5000, 6200, 7600, 9200, 11000, 13000, 15500, 18500, 22000,
+]
+
+// The last k whose threshold is at or below xp: the level, less one.
+func rung(xp: u32) -> (lo: u32#max_level) {
+  // Invariant: thresholds[lo] <= xp, and every threshold from hi on is
+  // above it.
+  lo = 0
+  let hi: u32#(max_level + 1) = max_level
+  while hi - lo > 1 {
+    let mid = lo + (hi - lo) / 2
+    // mid is always below hi; the comparison is what proves the index.
+    if mid < max_level {
+      if thresholds[mid] <= xp { lo = mid } else { hi = mid }
+    }
+  }
+}
+
+// The level of `xp` total experience, from 1. At most max_level, however
+// much more is earned.
+export func level(xp: u32) -> u32 => rung(xp) + 1
+
+// How far through its level xp is, in percent: 0 at the start of a level,
+// and 100 at the top level, where the bar stays full.
+export func progress(xp: u32) -> u32 {
+  let k = rung(xp)
+  return 100 when k >= max_level - 1
+  let start = thresholds[k]
+  let next = thresholds[k + 1]
+  return (xp - start) * 100 / (next - start)
+}
+
+// What killing a foe of level `foe` is worth to a player of level `me`:
+// the base, times one quarter more for each level the foe is above, or one
+// quarter less for each it is below, down to nothing at four below. Grinding
+// weak monsters stops paying.
+export func reward(base: u32, me: u32, foe: u32) -> u32 {
+  if foe >= me {
+    let up = min(foe - me, 8)        // capped: a lucky kill isn't a jackpot
+    return base * (4 + up) / 4
+  }
+  let down = me - foe
+  return 0 when down >= 4
+  return base * (4 - down) / 4
+}
+
+// Adds a kill's experience, and gives how many levels it gained: a big kill
+// can gain several at once, and the game shows each.
+export func gain(xp: *mut u32, amount: u32) -> u32 {
+  let before = level(xp.*)
+  // Saturates rather than wrapping back to level 1.
+  xp.* = if amount > 0xffffffff - xp.* { 0xffffffff } else { xp.* + amount }
+  return level(xp.*) - before
+}
+
+test "the curve is increasing" {
+  for k in max_level - 1 {
+    assert thresholds[k] < thresholds[k + 1]
+  }
+}
+
+test "levels at and around each threshold" {
+  assert level(0) == 1
+  assert level(99) == 1
+  assert level(100) == 2
+  assert level(101) == 2
+  assert level(249) == 2
+  assert level(250) == 3
+  assert level(21999) == 19
+  assert level(22000) == 20
+  assert level(0xffffffff) == 20
+  for k, t in thresholds {
+    assert level(t) == k + 1
+    if t > 0 { assert level(t - 1) == k }
+  }
+}
+
+test "progress through a level" {
+  assert progress(0) == 0
+  assert progress(50) == 50
+  assert progress(100) == 0
+  assert progress(175) == 50
+  assert progress(249) == 99
+  assert progress(22000) == 100
+  assert progress(1000000) == 100
+}
+
+test "rewards scale with the gap" {
+  assert reward(40, 5, 5) == 40
+  assert reward(40, 5, 6) == 50
+  assert reward(40, 5, 9) == 80
+  assert reward(40, 1, 20) == 120    // the gap is capped at 8
+  assert reward(40, 5, 4) == 30
+  assert reward(40, 5, 2) == 10
+  assert reward(40, 5, 1) == 0
+  assert reward(40, 20, 1) == 0
+}
+
+test "gaining several levels at once" {
+  data total = mut [90:u32]
+  assert gain(&total[0], 5) == 0
+  assert gain(&total[0], 700) == 4        // 795: from 1 to 5
+  assert total[0] == 795
+  assert gain(&total[0], 0xffffffff) == 15
+  assert total[0] == 0xffffffff
+  assert gain(&total[0], 1) == 0
+}

@@ -1,0 +1,144 @@
+// Loot tables: what a chest or a fallen monster drops, drawn by weight,
+// with a pity timer so a player is never unlucky forever.
+//
+// A table is a slice of entries, each an item, a weight and a rarity. A
+// draw picks an entry with probability weight / total. The pity timer
+// counts draws since the last rare or better; when it reaches the table's
+// limit, the next draw is taken from the rare entries alone. Players see
+// "guaranteed within 40 chests", and the odds of everything else stay as
+// written.
+//
+// The random numbers come from SplitMix64, a 64-bit state stepped by a
+// constant: good enough for loot, and its whole state fits in a save.
+
+enum Rarity { Common, Rare, Epic }
+
+type Entry = (item: []u8, weight: u32, rarity: Rarity)
+
+data goblin: []Entry = [
+  Entry("nothing", 50, Common),
+  Entry("copper", 30, Common),
+  Entry("dagger", 14, Common),
+  Entry("ring", 5, Rare),
+  Entry("crown", 1, Epic),
+]
+
+global state: u64 = 0
+
+export func seed(s: u64) {
+  state = s
+}
+
+func next() -> u64 {
+  state += 0x9e3779b97f4a7c15
+  let z = state
+  z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+  z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+  return z ^ (z >> 31)
+}
+
+// A number below n, by Lemire's multiply-and-shift: the top 32 bits of a
+// 32-by-32 product. The bias is at most n / 2^32, far below what a
+// player could notice.
+func below(n: u32) -> u32 => ((next() >> 32) * n >> 32) to u32
+
+func is_rare(r: Rarity) -> bool => r != Common
+
+// The sum of the weights of the entries that `want` accepts.
+func total(comptime want: (Rarity) -> bool, table: []Entry) -> (sum: u32) {
+  sum = 0
+  for &e in table {
+    if want(e.rarity) { sum += e.weight }
+  }
+}
+
+func any(r: Rarity) -> bool => true
+
+// Picks an entry among those `want` accepts, by weight. Gives its index
+// and its rarity.
+func pick(comptime want: (Rarity) -> bool, table: []Entry) -> (index: u32, rarity: Rarity) {
+  let n = total(want, table)
+  assert n > 0
+  let r = below(n)
+  for i, &e in table {
+    continue when !want(e.rarity)
+    return (i, e.rarity) when r < e.weight
+    r -= e.weight
+  }
+  assert false          // r was below the total: some entry took it
+}
+
+// The draws since the last rare drop, and after how many a rare is sure.
+type Pity = (since: u32, limit: u32)
+
+// One drop from table: the entry's index.
+export func drop(table: []Entry, pity: *mut Pity) -> u32 {
+  let forced = pity.since + 1 >= pity.limit && total(is_rare, table) > 0
+  let (i, rarity) = if forced { pick(is_rare, table) } else { pick(any, table) }
+  pity.since = if is_rare(rarity) { 0 } else { pity.since + 1 }
+  return i
+}
+
+test "the odds follow the weights" {
+  seed(1)
+  data counts = mut [0:u32; 5]
+  for _ in 100000 {
+    if let c = &counts[pick(any, goblin).index] { c.* += 1 }
+  }
+  // 50%, 30%, 14%, 5% and 1%, within a few tenths of a percent.
+  assert counts[0] > 49000 && counts[0] < 51000
+  assert counts[1] > 29000 && counts[1] < 31000
+  assert counts[2] > 13300 && counts[2] < 14700
+  assert counts[3] > 4600 && counts[3] < 5400
+  assert counts[4] > 800 && counts[4] < 1200
+}
+
+test "the pity timer guarantees a rare" {
+  seed(7)
+  data pity: *mut Pity = mut (0, 10)
+  let longest: u32 = 0
+  for _ in 20000 {
+    let before = pity.since
+    let i = drop(goblin, pity)
+    longest = max(longest, pity.since)
+    if before + 1 >= 10 {
+      // a forced draw: only the ring or the crown
+      assert i == 3 || i == 4
+    }
+  }
+  assert longest <= 9
+}
+
+test "a table with no rare entries still drops" {
+  data plain: []Entry = [Entry("stick", 1, Common), Entry("stone", 1, Common)]
+  data pity: *mut Pity = mut (0, 1)
+  for _ in 100 {
+    assert drop(plain, pity) < 2
+  }
+  assert pity.since == 100
+}
+
+test "a single entry is always drawn" {
+  data only: []Entry = [Entry("key", 1, Epic)]
+  seed(3)
+  for _ in 10 {
+    let (i, rarity) = pick(any, only)
+    assert i == 0 && rarity == Epic
+  }
+}
+
+test "the same seed gives the same drops" {
+  data pity: *mut Pity = mut (0, 40)
+  seed(42)
+  let a = drop(goblin, pity) * 1000 + drop(goblin, pity) * 100 + drop(goblin, pity)
+  pity.since = 0
+  seed(42)
+  let b = drop(goblin, pity) * 1000 + drop(goblin, pity) * 100 + drop(goblin, pity)
+  assert a == b
+}
+
+test "weights and rarities" {
+  assert total(any, goblin) == 100
+  assert total(is_rare, goblin) == 6
+  assert below(1) == 0
+}

@@ -1,0 +1,159 @@
+// An arithmetic expression tree and its evaluator. Nodes point at their
+// children, so a tree is built anywhere in memory and walked by recursion.
+// Evaluation can fail, so it gives an Outcome rather than a bare number: a
+// division by zero or an overflow is a value the caller takes apart, never a
+// trap.
+
+// Unit variants only, so two of them compare with ==.
+enum Op { Plus, Minus, Times, Over }
+
+enum Expr {
+  Num(i32)
+  Var(slot: u8)
+  Neg(*Expr)
+  Bin(op: Op, left: *Expr, right: *Expr)
+}
+
+enum Outcome {
+  Value(i32)
+  DivByZero
+  Overflow
+  Unbound(slot: u8)
+}
+
+// The variables an expression may read: a slot is bound when its bit in
+// `bound` is set.
+type Env = (vals: *[8]i32, bound: u8)
+
+def min_i32 = -2147483648
+def max_i32 = 2147483647
+
+func lookup(env: Env, slot: u8) -> Outcome {
+  return Unbound(slot) when slot >= 8 || (env.bound >> slot) & 1 == 0
+  return Value(env.vals[slot])          // slot is below 8 here
+}
+
+// A result computed in 64 bits, kept only where it fits an i32.
+func fit(wide: i64) -> Outcome {
+  return Overflow when wide < min_i32 || wide > max_i32
+  return Value(wide to i32)
+}
+
+func apply(op: Op, x: i32, y: i32) -> Outcome {
+  if let Plus = op {
+    return fit(x as i64 + y)
+  } elif let Minus = op {
+    return fit(x as i64 - y)
+  } elif let Times = op {
+    return fit(x as i64 * y)
+  } elif let Over = op {
+    return DivByZero when y == 0
+    return fit(x as i64 / y)            // only min_i32 / -1 leaves the range
+  }
+}
+
+func eval(e: *Expr, env: Env) -> Outcome {
+  let node = e.*
+  if let Num(n) = node {
+    return Value(n)
+  } elif let Var(slot) = node {
+    return lookup(env, slot)
+  } elif let Neg(inner) = node {
+    let r = eval(inner, env)
+    if let Value(v) = r { return fit(-(v as i64)) }
+    return r
+  } elif let Bin(op, left, right) = node {
+    // The left side first: its failure is the one passed on.
+    let a = eval(left, env)
+    let x: i32
+    if let Value(v) = a { x = v } else { return a }
+    let b = eval(right, env)
+    let y: i32
+    if let Value(v) = b { y = v } else { return b }
+    return apply(op, x, y)
+  }
+}
+
+// The number of nodes in the tree.
+func size(e: *Expr) -> u32 {
+  let node = e.*
+  if let Neg(inner) = node { return 1 + size(inner) }
+  elif let Bin(left:, right:) = node { return 1 + size(left) + size(right) }
+  return 1
+}
+
+// The number of divisions, which are the nodes that can fail on their own.
+func divisions(e: *Expr) -> u32 {
+  let node = e.*
+  if let Neg(inner) = node { return divisions(inner) }
+  elif let Bin(op, left, right) = node {
+    let here: u32 = if op == Over { 1 } else { 0 }
+    return here + divisions(left) + divisions(right)
+  }
+  return 0
+}
+
+// Whether an outcome is the value v.
+func is(o: Outcome, v: i32) -> bool => if let Value(x) = o { x == v } else { false }
+
+// Nodes live in a pool: an enum value is put in memory by storing it in a
+// slot, and the slot's address is the node. A tree is built leaves first.
+data pool = mut [Num(0); 64]
+global used: u32 = 0
+
+func node(e: Expr) -> *Expr {
+  let i = used
+  assert i < pool.len
+  pool[i] = e
+  used = i + 1
+  return &pool[i]
+}
+
+data vals = [10:i32, -3, 0, 7, 0, 0, 0, 0]
+def x_y_z = 0b0111
+
+test "numbers, variables and operators" {
+  let env = Env(vals, x_y_z)
+  let two = node(Num(2))
+  let x = node(Var(0))
+  let y = node(Var(1))
+  let sum = node(Bin(Plus, x, y))           // 10 + -3
+  let prod = node(Bin(Times, sum, two))     // 7 * 2
+  let neg = node(Neg(prod))
+  assert is(eval(two, env), 2)
+  assert is(eval(sum, env), 7)
+  assert is(eval(prod, env), 14)
+  assert is(eval(neg, env), -14)
+  assert is(eval(node(Bin(Minus, y, x)), env), -13)
+  assert is(eval(node(Bin(Over, node(Num(-7)), two)), env), -3)   // toward zero
+  assert size(neg) == 6
+  assert size(two) == 1
+  assert divisions(neg) == 0
+}
+
+test "failures are values, and the first one wins" {
+  let env = Env(vals, x_y_z)
+  let z = node(Var(2))                      // bound, and 0
+  let w = node(Var(3))                      // 7 in vals, but not bound
+  let far = node(Var(200))
+  let ten = node(Num(10))
+  let by_zero = node(Bin(Over, ten, z))
+  assert if let DivByZero = eval(by_zero, env) { true } else { false }
+  assert if let Unbound(slot) = eval(node(Bin(Plus, w, ten)), env) { slot == 3 } else { false }
+  assert if let Unbound(slot) = eval(far, env) { slot == 200 } else { false }
+  let both = node(Bin(Times, by_zero, w))
+  assert if let DivByZero = eval(both, env) { true } else { false }
+  assert divisions(node(Bin(Over, both, both))) == 3
+}
+
+test "results that leave the i32 range overflow" {
+  let env = Env(vals, 0)
+  let big = node(Num(max_i32))
+  let least = node(Num(min_i32))
+  assert if let Overflow = eval(node(Bin(Plus, big, node(Num(1)))), env) { true } else { false }
+  assert if let Overflow = eval(node(Neg(least)), env) { true } else { false }
+  assert if let Overflow = eval(node(Bin(Over, least, node(Num(-1)))), env) { true } else { false }
+  assert if let Overflow = eval(node(Bin(Times, big, big)), env) { true } else { false }
+  assert is(eval(node(Bin(Minus, least, node(Num(-1)))), env), -2147483647)
+  assert is(eval(node(Neg(big)), env), -2147483647)
+}

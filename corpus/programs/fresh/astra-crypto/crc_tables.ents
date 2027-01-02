@@ -1,0 +1,70 @@
+// Build a byte table once for each reflected CRC. The width belongs to the
+// table, and the polynomial is written least significant bit first.
+
+export memory
+
+// A generic integer might be a byte. Give each width its own operation
+// for dropping the consumed octet and keep it with the table's type.
+inline func high16(r: u16) -> u16 => r >> 8
+inline func high32(r: u32) -> u32 => r >> 8
+
+func Crc(comptime T: int, comptime high: (T) -> T) -> type => (table: *[256]T, initial: T, final_xor: T)
+
+func prepare(comptime T: int, comptime high: (T) -> T, table: *mut [256]T, poly: T, start: T, mask: T) -> Crc(T, high) {
+  for i in 256 {
+    let r = i to T
+    for _ in 8 {
+      if (r & 1) != 0 {
+        r = (r >> 1) ^ poly
+      } else {
+        r = r >> 1
+      }
+    }
+    table[i] = r
+  }
+  return Crc(T, high)(table, start, mask)
+}
+
+func update(comptime T: int, comptime high: (T) -> T, crc: Crc(T, high), r: T, bytes: []u8) -> T {
+  for b in bytes {
+    r = crc.table[(r to u8) ^ b] ^ high(r)
+  }
+  return r
+}
+
+func digest(comptime T: int, comptime high: (T) -> T, crc: Crc(T, high), bytes: []u8) -> T =>
+  crc.update(crc.initial, bytes) ^ crc.final_xor
+
+data castagnoli = mut [0:u32; 256]
+
+// One table per module instance. A second message reuses the first table.
+global ready: bool = false
+export func crc32c(bytes: []u8) -> u32 {
+  if !ready {
+    prepare(u32, high32, castagnoli, 0x82f63b78, 0xffffffff, 0xffffffff)
+    ready = true
+  }
+  return Crc(u32, high32)(castagnoli, 0xffffffff, 0xffffffff).digest(bytes)
+}
+
+test "CRC RevEng catalogue check values for 123456789" {
+  data arc = mut [0:u16; 256]
+  data ieee = mut [0:u32; 256]
+  data digits = "123456789"
+  let a = prepare(u16, high16, arc, 0xa001, 0, 0)
+  let b = prepare(u32, high32, ieee, 0xedb88320, 0xffffffff, 0xffffffff)
+  assert a.digest(digits) == 0xbb3d
+  assert b.digest(digits) == 0xcbf43926
+  assert crc32c(digits) == 0xe3069283
+  assert a.digest("") == 0 && b.digest("") == 0 && crc32c("") == 0
+}
+
+test "raw residue after appending the check value in wire order" {
+  data arc = mut [0:u16; 256]
+  let a = prepare(u16, high16, arc, 0xa001, 0, 0)
+  let b = prepare(u32, high32, castagnoli, 0x82f63b78, 0xffffffff, 0xffffffff)
+  assert a.update(a.digest("123456789"), x"3d bb") == 0
+  let first = b.update(b.initial, "1234")
+  let last = b.update(first, "56789")
+  assert b.update(last, x"83 92 06 e3") == 0xb798b438
+}

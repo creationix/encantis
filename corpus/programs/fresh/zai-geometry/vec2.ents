@@ -1,0 +1,171 @@
+// Integer vectors, written once for every integer width: every function is
+// generic over `comptime T: int`, and the type of one argument picks the
+// copy. The same lines give an i32 for lattice points, an i64 for coordinates
+// whose products would not fit in 32 bits, and a u8 for a cell of a small
+// grid, where an add wraps at 256 and the grid is a torus for free.
+//
+//   let p = Vec2(i32)(3, 4)
+//   p.dot(Vec2(i32)(1, 0))                    // 3
+//   p.left().scale(2)                         // (-8, 6): chained
+//   let (lo, hi) = shape.bounds()             // shape: *[4]Vec2(i32), its length in its type
+//
+// The measures are whole numbers: the squared distance, the Manhattan and
+// the chessboard distances, and twice an area. No square root, as none is
+// whole. The sums are in T, so a dot product of i32 points a million apart
+// wraps: widen the points to Vec2(i64) first. And a constant in a generic of
+// the int class must fit the narrowest type, so none above 127 appears here.
+
+func Vec2(comptime T: int) -> type => (x: T, y: T)
+
+func add(comptime T: int, a: Vec2(T), b: Vec2(T)) -> Vec2(T) => Vec2(T)(a.x + b.x, a.y + b.y)
+
+func sub(comptime T: int, a: Vec2(T), b: Vec2(T)) -> Vec2(T) => Vec2(T)(a.x - b.x, a.y - b.y)
+
+func scale(comptime T: int, a: Vec2(T), k: T) -> Vec2(T) => Vec2(T)(a.x * k, a.y * k)
+
+func neg(comptime T: int, a: Vec2(T)) -> Vec2(T) => Vec2(T)(-a.x, -a.y)
+
+func dot(comptime T: int, a: Vec2(T), b: Vec2(T)) -> T => a.x * b.x + a.y * b.y
+
+// Twice the signed area of the triangle o-a-b: positive when o, a, b turn left.
+func cross(comptime T: int, o: Vec2(T), a: Vec2(T), b: Vec2(T)) -> T =>
+  (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+
+// The square of the distance between a and b.
+func dist2(comptime T: int, a: Vec2(T), b: Vec2(T)) -> T => a.sub(b).dot(a.sub(b))
+
+// The distance along the grid's lines: the steps of a taxi.
+func manhattan(comptime T: int, a: Vec2(T), b: Vec2(T)) -> T => abs(a.x - b.x) + abs(a.y - b.y)
+
+// The distance a king takes on a chessboard: the larger of the two steps.
+func chebyshev(comptime T: int, a: Vec2(T), b: Vec2(T)) -> T => max(abs(a.x - b.x), abs(a.y - b.y))
+
+// A quarter turn each way.
+func left(comptime T: int, a: Vec2(T)) -> Vec2(T) => Vec2(T)(-a.y, a.x)
+
+func right(comptime T: int, a: Vec2(T)) -> Vec2(T) => Vec2(T)(a.y, -a.x)
+
+// Reading order: by x, then by y.
+func before(comptime T: int, a: Vec2(T), b: Vec2(T)) -> bool => a.x < b.x || (a.x == b.x && a.y < b.y)
+
+func same(comptime T: int, a: Vec2(T), b: Vec2(T)) -> bool => a.x == b.x && a.y == b.y
+
+// a reduced modulo m in each part, for a positive m: a cell of an m by m tile.
+func mod(comptime T: int, a: Vec2(T), m: T) -> Vec2(T) => Vec2(T)(a.x % m, a.y % m)
+
+// Whether p lies in the box from lo to hi, ends included.
+func in_box(comptime T: int, p: Vec2(T), lo: Vec2(T), hi: Vec2(T)) -> bool =>
+  lo.x <= p.x && p.x <= hi.x && lo.y <= p.y && p.y <= hi.y
+
+// The sum of n vectors. Traps for none.
+func total(comptime T: int, comptime n: u32, vs: *[n]Vec2(T)) -> Vec2(T) {
+  assert n > 0
+  let sum = vs[0]
+  for i, v in vs {
+    continue when i == 0
+    sum = sum.add(v)
+  }
+  return sum
+}
+
+// The box round n points: its lower and upper corners. Traps for none.
+func bounds(comptime T: int, comptime n: u32, vs: *[n]Vec2(T)) -> (lo: Vec2(T), hi: Vec2(T)) {
+  assert n > 0
+  lo = vs[0]
+  hi = lo
+  for p in vs {
+    lo = Vec2(T)(min(lo.x, p.x), min(lo.y, p.y))
+    hi = Vec2(T)(max(hi.x, p.x), max(hi.y, p.y))
+  }
+}
+
+// Twice the signed area of a polygon of n corners: positive when they run
+// counterclockwise. Each corner is taken with the next, the last with the
+// first, by a remainder of n, which i's own range proves.
+func area2(comptime T: int, comptime n: u32, poly: *[n]Vec2(T)) -> (twice: T) {
+  twice = 0
+  for i in n {
+    twice += poly[i].x * poly[(i + 1) % n].y
+    twice -= poly[(i + 1) % n].x * poly[i].y
+  }
+}
+
+// The same point in another width: widening when U holds more, for a product
+// of T's that would wrap; narrowing keeps the low bits.
+func widen(comptime T: int, comptime U: int, a: Vec2(T)) -> Vec2(U) => Vec2(U)(a.x to U, a.y to U)
+
+data square = [Vec2(i64)(0, 0), Vec2(i64)(4, 0), Vec2(i64)(4, 4), Vec2(i64)(0, 4)]
+data tri = [Vec2(i32)(0, 0), Vec2(i32)(4, 0), Vec2(i32)(0, 3)]
+
+test "the measures of i32 points" {
+  let p = Vec2(i32)(3, 4)
+  let q = Vec2(i32)(6, 8)
+  assert p.dot(Vec2(i32)(1, 0)) == 3
+  assert p.dot(p) == 25
+  assert p.dist2(q) == 25
+  assert p.manhattan(q) == 7
+  assert p.chebyshev(q) == 4
+  assert p.add(q).same(Vec2(i32)(9, 12))
+  assert q.sub(p).same(p)
+  assert p.scale(3).same(Vec2(i32)(9, 12))
+  assert p.neg().same(Vec2(i32)(-3, -4))
+  assert p.left().same(Vec2(i32)(-4, 3))
+  assert p.right().same(Vec2(i32)(4, -3))
+  assert p.left().left().same(p.neg())
+  assert p.left().scale(2).same(Vec2(i32)(-8, 6))
+  let o = Vec2(i32)(0, 0)
+  assert o.cross(Vec2(i32)(2, 0), Vec2(i32)(1, 1)) == 2
+  assert o.cross(Vec2(i32)(1, 1), Vec2(i32)(2, 0)) == -2
+  assert o.cross(Vec2(i32)(2, 2), Vec2(i32)(1, 1)) == 0
+  assert Vec2(i32)(1, 5).before(Vec2(i32)(2, 0))
+  assert Vec2(i32)(1, 5).before(Vec2(i32)(1, 6))
+  assert !Vec2(i32)(1, 5).before(Vec2(i32)(1, 5))
+  assert p.in_box(Vec2(i32)(0, 0), Vec2(i32)(3, 9))
+  assert !p.in_box(Vec2(i32)(4, 0), Vec2(i32)(9, 9))
+}
+
+test "i64 holds the products of points a billion apart" {
+  let far = Vec2(i64)(1000000000, 1000000000)
+  let nil = Vec2(i64)(0, 0)
+  assert far.dot(far) == 2000000000000000000:i64
+  assert far.dist2(nil) == 2000000000000000000:i64
+  assert far.manhattan(nil) == 2000000000
+  assert far.chebyshev(nil) == 1000000000
+  assert nil.cross(far, Vec2(i64)(-1000000000, 1000000000)) == 2000000000000000000:i64
+  // Points a million apart as i32, widened: the products are then made in i64.
+  let big = widen(i32, i64, Vec2(i32)(1000000, -1000000))
+  assert big.same(Vec2(i64)(1000000, -1000000))
+  assert big.dot(big) == 2000000000000:i64
+  // Narrowing keeps the low bits: 2^32 + 5 is 5.
+  assert widen(i64, i32, Vec2(i64)(4294967301, -1)).same(Vec2(i32)(5, -1))
+}
+
+test "u8 cells add modulo 256, and reduce to a tile" {
+  let edge = Vec2(u8)(250, 255)
+  assert edge.add(Vec2(u8)(10, 1)).same(Vec2(u8)(4, 0))        // round the torus
+  assert edge.sub(Vec2(u8)(1, 0)).same(Vec2(u8)(249, 255))
+  assert Vec2(u8)(0, 0).sub(Vec2(u8)(0, 1)).same(Vec2(u8)(0, 255))
+  assert Vec2(u8)(201, 77).mod(16).same(Vec2(u8)(9, 13))
+  assert Vec2(u8)(201, 77).mod(16).in_box(Vec2(u8)(0, 0), Vec2(u8)(15, 15))
+  assert Vec2(u8)(3, 4).left().same(Vec2(u8)(252, 3))          // -4 is 252
+  // An i16 in between, and a u16: the same lines again, wrapping at 16 bits.
+  assert Vec2(i16)(-300, 300).scale(110).same(Vec2(i16)(32536, -32536))
+  assert Vec2(u16)(65000, 1).add(Vec2(u16)(1000, 0)).same(Vec2(u16)(464, 1))
+}
+
+test "a polygon's area and bounds, and a sum, from the length in the type" {
+  assert tri.area2() == 12
+  assert square.area2() == 32
+  assert square.total().same(Vec2(i64)(8, 8))
+  let (lo, hi) = tri.bounds()
+  assert lo.same(Vec2(i32)(0, 0)) && hi.same(Vec2(i32)(4, 3))
+  data back = [Vec2(i32)(0, 0), Vec2(i32)(0, 3), Vec2(i32)(4, 0)]
+  assert back.area2() == -12
+  data tiny = [Vec2(i8)(1, 1), Vec2(i8)(3, 1), Vec2(i8)(1, 4)]
+  assert tiny.area2() == 6
+  // A single point: no area, and a box of itself.
+  data dot = [Vec2(i32)(5, 7)]
+  assert dot.area2() == 0
+  assert dot.total().same(Vec2(i32)(5, 7))
+  assert dot.bounds().lo.same(Vec2(i32)(5, 7)) && dot.bounds().hi.same(Vec2(i32)(5, 7))
+}

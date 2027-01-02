@@ -60,7 +60,8 @@ fn position(text: &str, offset: usize) -> Value {
 
 /// `spec --lsp-cases [--seed S] [--edits N]`: every program as a document
 /// that is opened and then edited N times (3), as JSON lines for
-/// `lsp-oracle.ts`.
+/// `lsp-oracle.ts`. Not the programs of `corpus/programs`: there are more of
+/// them than of all the others, and the released server takes minutes.
 pub fn cases(args: &[String]) {
     let number = |flag: &str, default: u64| {
         let at = args.iter().position(|arg| arg == flag);
@@ -68,7 +69,8 @@ pub fn cases(args: &[String]) {
     };
     let (seed, edits) = (number("--seed", 1), number("--edits", 3));
     let root = repo_root();
-    for (i, program) in programs(&root).into_iter().enumerate() {
+    let held = programs(&root).into_iter().filter(|program| !program.id.starts_with("corpus/programs/"));
+    for (i, program) in held.enumerate() {
         let mut rng = Rng::of(seed, i as u64);
         let mut text = program.source.clone();
         let mut before = text.clone();

@@ -1,0 +1,147 @@
+// Rank and select on a bit vector: the two queries succinct data structures
+// (wavelet trees, FM-indexes, compact tries) are built from.
+//
+//   rank(i)    how many 1s are before bit i
+//   select(k)  where the 1 with k 1s before it is
+//
+// Both are answered from the words and a directory of one count per word,
+// the 1s in the words before it. Rank is then one load from each and a
+// popcnt; select a binary search of the directory and a search in one word.
+// (A real index keeps a count per 512 bits and a small one per word, to take
+// less room; the queries keep the same shape.)
+//
+// The number of words is a compile-time parameter, so every index of the
+// words and of the directory is proven in range and checks nothing.
+
+func RankSelect(comptime n: u32) -> type => (words: *[n]u64, ranks: *mut [n]u32, ones: u32)
+
+// Fills the directory for words, and gives the index over them.
+func index(comptime n: u32, words: *[n]u64, ranks: *mut [n]u32) -> RankSelect(n) {
+  let ones: u32 = 0
+  for i, w in words {
+    ranks[i] = ones
+    ones += popcnt(w)
+  }
+  return RankSelect(n)(words, ranks, ones)
+}
+
+// The low `k` bits of x, for k below 64.
+inline func below(x: u64, k: u32) -> u64 => x & ((1:u64 << k) - 1)
+
+// The number of 1s before bit i.
+func rank(comptime n: u32, rs: RankSelect(n), i: u32#(n * 64)) -> u32 {
+  let w = i / 64
+  return rs.ranks[w] + popcnt(below(rs.words[w], i % 64))
+}
+
+// The number of 0s before bit i.
+func rank0(comptime n: u32, rs: RankSelect(n), i: u32#(n * 64)) -> u32 => i - rs.rank(i)
+
+// The position of the set bit of x that has k set bits below it. x has more
+// than k set bits.
+func select_in_word(x: u64, k: u32) -> u32 {
+  for _ in k {
+    x &= x - 1
+  }
+  return ctz(x)
+}
+
+// The position of the 1 that has k 1s before it, or n * 64 when there are k
+// or fewer 1s in all.
+func select(comptime n: u32, rs: RankSelect(n), k: u32) -> u32 {
+  return n * 64 when k >= rs.ones
+  // The last word with at most k 1s before it holds the answer. The search
+  // takes steps of halving powers of two, from the largest below n.
+  let at: u32#n = 0
+  let step = 1:u32 << (31 - clz(n))
+  while step != 0 {
+    let next = at + step
+    if next < n && rs.ranks[next] <= k {
+      at = next
+    }
+    step >>= 1
+  }
+  return at * 64 + select_in_word(rs.words[at], k - rs.ranks[at])
+}
+
+// The bit at i.
+func bit(comptime n: u32, rs: RankSelect(n), i: u32#(n * 64)) -> bool => (rs.words[i / 64] >> (i % 64)) & 1 == 1
+
+test "rank and select" {
+  // Bits 0, 3, 63, then 64, 65, then every other bit of the third word, and
+  // the top bit of the last.
+  data words = [0x8000000000000009:u64, 0x3, 0x5555555555555555, 0, 0x8000000000000000]
+  data ranks = mut [0:u32; 5]
+  func sample() -> RankSelect(5) => index(words, ranks)
+
+  test "the directory" {
+    let rs = sample()
+    assert rs.ones == 3 + 2 + 32 + 0 + 1
+    assert ranks[0] == 0 && ranks[1] == 3 && ranks[2] == 5
+    assert ranks[3] == 37 && ranks[4] == 37
+  }
+
+  test "rank counts the 1s before a bit" {
+    let rs = sample()
+    assert rs.rank(0) == 0
+    assert rs.rank(1) == 1
+    assert rs.rank(4) == 2
+    assert rs.rank(63) == 2
+    assert rs.rank(64) == 3
+    assert rs.rank(66) == 5
+    assert rs.rank(128) == 5
+    assert rs.rank(129) == 6
+    assert rs.rank(130) == 6
+    assert rs.rank(192) == 37
+    assert rs.rank(319) == 37
+    assert rs.rank0(64) == 61
+  }
+
+  test "select finds the k-th 1" {
+    let rs = sample()
+    assert rs.select(0) == 0
+    assert rs.select(1) == 3
+    assert rs.select(2) == 63
+    assert rs.select(3) == 64
+    assert rs.select(4) == 65
+    assert rs.select(5) == 128
+    assert rs.select(6) == 130
+    assert rs.select(36) == 190
+    assert rs.select(37) == 319
+    assert rs.select(38) == 320
+    assert rs.select(1000) == 320
+  }
+
+  test "select inverts rank at every 1" {
+    let rs = sample()
+    for i in 320 {
+      if rs.bit(i) {
+        assert rs.select(rs.rank(i)) == i
+      }
+    }
+    for k in rs.ones {
+      let at = rs.select(k)
+      assert at < 320
+      assert rs.rank(at) == k
+    }
+  }
+
+  test "a single word" {
+    data one = [0xf0:u64]
+    data dir = mut [0:u32]
+    let small = index(one, dir)
+    assert small.ones == 4
+    assert small.select(0) == 4 && small.select(3) == 7 && small.select(4) == 64
+    assert small.rank(63) == 4
+  }
+
+  test "no 1s at all" {
+    data zero = [0:u64, 0, 0]
+    data dir = mut [0:u32; 3]
+    let empty = index(zero, dir)
+    assert empty.ones == 0
+    assert empty.select(0) == 192
+    assert empty.rank(191) == 0
+    assert empty.rank0(191) == 191
+  }
+}

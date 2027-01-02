@@ -1,0 +1,78 @@
+// Rob Pike's little regular expression matcher, from The Practice of
+// Programming: c, ., ^, $ and * in about thirty lines. It backtracks, so a
+// pattern like a*a*a*b can take exponential time, but for the short patterns
+// of a grep or a test filter it is hard to beat for size.
+//
+//   c   the byte c        .   any byte        *   the one before, 0 or more
+//   ^   at the start      $   at the end
+
+// Whether re matches anywhere in text.
+export func matches(re: []u8, text: []u8) -> bool {
+  if let c = re[0] {
+    return match_here(re[1..] ?? "", text) when c == '^'
+  }
+  let t = text
+  loop {
+    return true when match_here(re, t)
+    return false when t.len == 0
+    t = t[1..] ?? ""
+  }
+}
+
+// Whether re matches at the start of text.
+func match_here(re: []u8, text: []u8) -> bool {
+  let c = if let first = re[0] { first } else { return true }
+  if (re[1] ?? 0) == '*' {
+    return match_star(c, re[2..] ?? "", text)
+  }
+  return text.len == 0 when c == '$' && re.len == 1
+  if let t = text[0] {
+    return match_here(re[1..] ?? "", text[1..] ?? "") when c == '.' || c == t
+  }
+  return false
+}
+
+// Whether c* then re matches at the start of text: the star takes as few
+// bytes as it can, and one more each time the rest fails.
+func match_star(c: u8, re: []u8, text: []u8) -> bool {
+  let t = text
+  loop {
+    return true when match_here(re, t)
+    let b = if let b = t[0] { b } else { return false }
+    return false when c != '.' && b != c
+    t = t[1..] ?? ""
+  }
+}
+
+test "literals and dots" {
+  assert matches("abc", "xxabcxx")
+  assert !matches("abd", "xxabcxx")
+  assert matches("a.c", "abc")
+  assert matches("a.c", "a-c")
+  assert !matches("a.c", "ac")
+  assert matches("", "anything")
+  assert matches("", "")
+}
+
+test "anchors" {
+  assert matches("^abc", "abcdef")
+  assert !matches("^abc", "xabc")
+  assert matches("def$", "abcdef")
+  assert !matches("def$", "defx")
+  assert matches("^$", "")
+  assert !matches("^$", "a")
+  assert matches("^a.c$", "abc")
+  assert matches("a$b", "xa$b")            // a $ before the end is a byte
+}
+
+test "stars" {
+  assert matches("ab*c", "ac")
+  assert matches("ab*c", "abbbbc")
+  assert !matches("ab*c", "abxc")
+  assert matches("^a.*z$", "abcz")
+  assert matches("^a.*z$", "az")
+  assert !matches("^a.*z$", "abcza")
+  assert matches("x*", "")
+  assert matches("^.*$", "whatever")
+  assert matches("a*a*b", "aaab")
+}

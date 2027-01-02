@@ -1,0 +1,213 @@
+// A reference-counted heap: each object counts the references to it, and
+// is freed the moment its count falls to zero, with no pause to trace
+// anything. Freeing an object drops the references it held, which may free
+// those objects in turn: a long chain is freed with a worklist, not by
+// recursion, so it can't overflow wasm's call stack.
+//
+// The price is cycles: objects that refer to each other keep each other's
+// counts above zero after the program lets go of them, and are never freed.
+// One test shows it; the tracing collectors beside this file don't leak so.
+//
+// An object has two slots, each none or a reference to another object.
+// Handles are indexes into the table; 0 is none, so object 1 is the first.
+
+def objects = 128
+
+// An object's handle: 0 for none, else 1 + its slot in the table
+type Handle = u32#(objects + 1)
+
+type Obj = (count: u32, payload: i32, left: Handle, right: Handle)
+
+data heap = mut [Obj(0, 0, 0, 0); objects]
+// The free objects, as a stack of their handles
+data free_list: *mut [objects]Handle = mut [0; objects]
+global nfree: u32#(objects + 1) = 0
+global freed_total: u32 = 0
+
+// The object a handle refers to; none for the handle 0.
+func obj(h: Handle) -> ?*mut Obj {
+  return none when h == 0
+  return &heap[h - 1]
+}
+
+// Empties the heap: every object free.
+export func init() {
+  for i in objects {
+    heap[i] = Obj(0, 0, 0, 0)
+    // Pushed so that the lowest handle is taken first
+    free_list[i] = objects - i
+  }
+  nfree = objects
+  freed_total = 0
+}
+
+// A new object holding payload, with a count of 1: the caller's reference.
+// 0 when the heap is full.
+export func make(payload: i32) -> Handle {
+  let n = nfree
+  return 0 when n == 0
+  let top = n - 1
+  nfree = top
+  let h = free_list[top]
+  if let o = obj(h) { o.* = Obj(1, payload, 0, 0) }
+  return h
+}
+
+// Adds a reference to h.
+export func retain(h: Handle) {
+  if let o = obj(h) { o.count += 1 }
+}
+
+// Drops a reference to h, freeing it and whatever that leaves unreferenced.
+export func release(h: Handle) {
+  // The worklist is the free list itself: a freed object's handle is
+  // pushed there, and its slots are released from there in turn
+  let start = nfree
+  drop(h)
+  let i = start
+  while i < nfree {
+    let done = free_list[i] ?? 0
+    i += 1
+    if let o = obj(done) {
+      let (l, r) = (o.left, o.right)
+      o.* = Obj(0, 0, 0, 0)
+      drop(l)
+      drop(r)
+    }
+  }
+}
+
+// Takes one from h's count, and puts h on the free list at zero.
+func drop(h: Handle) {
+  if let o = obj(h) {
+    assert o.count > 0
+    o.count -= 1
+    if o.count == 0 {
+      let n = nfree
+      // Every object on the free list is a different one of `objects`
+      if n < objects {
+        free_list[n] = h
+        nfree = n + 1
+        freed_total += 1
+      }
+    }
+  }
+}
+
+// Stores `child` in a slot of `parent`, retaining it, and releases what was
+// there. Retaining first makes storing what is already there safe.
+export func set_left(parent: Handle, child: Handle) {
+  if let p = obj(parent) {
+    retain(child)
+    let old = p.left
+    p.left = child
+    release(old)
+  }
+}
+
+export func set_right(parent: Handle, child: Handle) {
+  if let p = obj(parent) {
+    retain(child)
+    let old = p.right
+    p.right = child
+    release(old)
+  }
+}
+
+export func count(h: Handle) -> u32 => if let o = obj(h) { o.count } else { 0 }
+export func live() -> u32 => objects - nfree
+
+test "an object is freed when its last reference goes" {
+  init()
+  let a = make(7)
+  assert a == 1 && live() == 1 && count(a) == 1
+  retain(a)
+  release(a)
+  assert live() == 1
+  release(a)
+  assert live() == 0
+  // The freed object is the next one made
+  assert make(8) == a
+}
+
+test "freeing a parent frees the children only it held" {
+  init()
+  let parent = make(1)
+  let kept = make(2)
+  let owned = make(3)
+  set_left(parent, kept)
+  set_right(parent, owned)
+  release(owned)              // now only the parent holds it
+  assert count(kept) == 2 && count(owned) == 1
+  release(parent)
+  assert live() == 1
+  assert count(kept) == 1 && count(owned) == 0
+  release(kept)
+  assert live() == 0
+}
+
+test "a long chain is freed without recursion" {
+  init()
+  let head = make(0)
+  let at: Handle = head
+  for i in objects - 1 {
+    let next = make(i as i32 + 1)
+    assert next != 0
+    set_left(at, next)
+    release(next)             // the chain holds it now
+    at = next
+  }
+  assert live() == objects
+  assert make(0) == 0         // full
+  release(head)
+  assert live() == 0
+  assert freed_total == objects
+}
+
+test "a shared child is freed once, when its last parent goes" {
+  init()
+  let child = make(9)
+  let a = make(1)
+  let b = make(2)
+  set_left(a, child)
+  set_right(b, child)
+  release(child)
+  assert count(child) == 2
+  release(a)
+  assert count(child) == 1 && live() == 2
+  release(b)
+  assert live() == 0
+}
+
+test "replacing a slot releases the old value; storing it again is safe" {
+  init()
+  let p = make(0)
+  let x = make(1)
+  let y = make(2)
+  set_left(p, x)
+  release(x)
+  set_left(p, x)              // the same again: retained before released
+  assert count(x) == 1
+  set_left(p, y)
+  assert count(x) == 0 && live() == 2
+  set_left(p, 0)
+  assert count(y) == 1
+}
+
+test "a cycle keeps itself alive: reference counting leaks it" {
+  init()
+  let a = make(1)
+  let b = make(2)
+  set_left(a, b)
+  set_left(b, a)
+  release(a)
+  release(b)
+  // Nothing outside refers to them, but each counts the other
+  assert live() == 2
+  assert count(a) == 1 && count(b) == 1
+  // Breaking the cycle by hand frees both
+  retain(a)
+  set_left(a, 0)
+  release(a)
+  assert live() == 0
+}

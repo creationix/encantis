@@ -1,0 +1,132 @@
+// Conway's Game of Life on a torus: the top edge wraps to the bottom and the
+// left to the right, so a glider that leaves one side comes back on the other.
+//
+// A board is h rows of w cells, a byte each, 1 alive and 0 dead. The size is
+// a comptime parameter, so every neighbour index is a remainder by a constant
+// and needs no bounds check. A generation is computed from one board into
+// another: a cell must see its neighbours as they were, not half updated.
+
+// How many of the eight cells around (x, y) are alive.
+func neighbours(comptime w: u32, comptime h: u32, b: *[h][w]u8, x: u32#w, y: u32#h) -> (n: u32) {
+  // Adding w - 1 is stepping back one, without going below zero.
+  let up = (y + h - 1) % h
+  let down = (y + 1) % h
+  let left = (x + w - 1) % w
+  let right = (x + 1) % w
+  n = b[up][left] + b[up][x] + b[up][right]
+    + b[y][left] + b[y][right]
+    + b[down][left] + b[down][x] + b[down][right]
+}
+
+// The rule, B3/S23: a dead cell with three neighbours is born, and a live one
+// with two or three lives on.
+func next_state(alive: bool, n: u32) -> bool => n == 3 || (alive && n == 2)
+
+// Writes the generation after `src` into `dst`, and gives how many are alive.
+func step(comptime w: u32, comptime h: u32, src: *[h][w]u8, dst: *mut [h][w]u8) -> (alive: u32) {
+  alive = 0
+  for y in h {
+    for x in w {
+      let live = next_state(src[y][x] == 1, neighbours(src, x, y))
+      dst[y][x] = if live { 1 } else { 0 }
+      if live { alive += 1 }
+    }
+  }
+}
+
+func population(comptime w: u32, comptime h: u32, b: *[h][w]u8) -> (n: u32) {
+  n = 0
+  for &row in b {
+    for c in row { n += c }
+  }
+}
+
+// Places a pattern given as rows of text, '#' alive and anything else dead,
+// with its top left corner at (x, y). Cells past an edge wrap around.
+func place(comptime w: u32, comptime h: u32, b: *mut [h][w]u8, x: u32, y: u32, rows: [][]u8) {
+  for dy, row in rows {
+    for dx, c in row {
+      b[(y + dy) % h][(x + dx) % w] = if c == '#' { 1 } else { 0 }
+    }
+  }
+}
+
+func same(comptime w: u32, comptime h: u32, a: *[h][w]u8, b: *[h][w]u8) -> bool {
+  for y in h {
+    for x in w {
+      return false when a[y][x] != b[y][x]
+    }
+  }
+  return true
+}
+
+test "life" {
+  data a = mut [[0:u8; 8]; 8]
+  data b = mut [[0:u8; 8]; 8]
+
+  func clear() {
+    a[..] = [0; 8]
+    b[..] = [0; 8]
+  }
+
+  test "a lone cell dies and an empty board stays empty" {
+    clear()
+    a[3][3] = 1
+    assert step(a, b) == 0
+    assert step(b, a) == 0
+  }
+
+  test "a block is still life" {
+    clear()
+    place(a, 2, 2, &["##", "##"])
+    assert step(a, b) == 4
+    assert same(a, b)
+  }
+
+  test "a blinker turns and turns back" {
+    clear()
+    place(a, 2, 3, &["###"])
+    step(a, b)
+    assert b[2][3] == 1 && b[3][3] == 1 && b[4][3] == 1
+    assert b[3][2] == 0 && b[3][4] == 0
+    step(b, a)
+    assert a[3][2] == 1 && a[3][3] == 1 && a[3][4] == 1
+    assert population(a) == 3
+  }
+
+  test "a glider crosses the edge and comes back as it was" {
+    clear()
+    place(a, 1, 1, &[".#.", "..#", "###"])
+    data start = mut [[0:u8; 8]; 8]
+    start[..] = a.*
+    // A glider moves one cell diagonally every four generations, so after
+    // 32 it has crossed the 8 by 8 board once and is back where it started.
+    for _ in 16 {
+      assert step(a, b) == 5
+      assert step(b, a) == 5
+    }
+    assert same(a, start)
+  }
+
+  test "neighbours wrap at the corners" {
+    clear()
+    a[0][0] = 1
+    a[7][7] = 1
+    a[0][7] = 1
+    assert neighbours(a, 0, 7) == 3
+    assert neighbours(a, 7, 0) == 2
+    // So the three corners and a fourth form a block across the edges.
+    a[7][0] = 1
+    assert step(a, b) == 4
+    assert same(a, b)
+  }
+}
+
+test "a board need not be square" {
+  data wide = mut [[0:u8; 12]; 5]
+  data next = mut [[0:u8; 12]; 5]
+  place(wide, 10, 2, &["###"])           // wraps from column 10 to column 0
+  assert wide[2][11] == 1 && wide[2][0] == 1
+  assert step(wide, next) == 3
+  assert next[1][11] == 1 && next[2][11] == 1 && next[3][11] == 1
+}

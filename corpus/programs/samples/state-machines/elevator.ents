@@ -1,0 +1,186 @@
+// The controller of one lift in a building of eight floors, run by a clock
+// tick. It serves calls the way lifts do, by the elevator algorithm: keep
+// going the way you are going while anyone ahead is waiting, stopping at
+// each floor called on the way, and only then turn round. Nobody waits
+// while the car goes back and forth past them.
+//
+// The calls are one bit per floor. The car is an enum whose every variant
+// knows its floor as a u32#floors, so a floor is always a valid bit and
+// moving a floor up or down is checked against the building's ends where
+// it happens, not later.
+
+def floors = 8
+def travel = 3        // ticks to go from one floor to the next
+def doors = 5         // ticks the doors stay open
+
+enum Car {
+  Idle(at: u32#floors)
+  Moving(from: u32#floors, left: u32)
+  Open(at: u32#floors, left: u32)
+}
+
+type Lift = (car: Car, up: bool, calls: u32)
+
+data lift: *mut Lift = mut (Idle(0), true, 0)
+
+func bit(f: u32#floors) -> u32 => 1:u32 << f
+
+// Whether a floor beyond `at`, going up or down, has called.
+func ahead(calls: u32, at: u32#floors, up: bool) -> bool {
+  if up {
+    // the floors above at are the bits above its bit
+    return calls >> at >> 1 != 0
+  }
+  return calls & (bit(at) - 1) != 0
+}
+
+// Where the car is, whatever it is doing. A moving car is at the floor it
+// left until it reaches the next.
+export func position() -> u32#floors {
+  let car = lift.car
+  if let Idle(at) = car {
+    return at
+  } elif let Moving(from:) = car {
+    return from
+  } elif let Open(at:) = car {
+    return at
+  }
+}
+
+// Someone pressed the button for floor f, in the car or on the landing.
+export func call(f: u32#floors) {
+  lift.calls |= bit(f)
+}
+
+// The floor one step on from `at`, in the way the lift is heading. The
+// lift never heads past an end: it only heads where a call is ahead.
+func step_from(at: u32#floors) -> u32#floors {
+  if lift.up {
+    let next = at + 1
+    assert next < floors
+    return next
+  }
+  assert at > 0
+  return at - 1
+}
+
+// The car stops at f: the call there is answered and the doors open.
+func stop(f: u32#floors) {
+  lift.calls &= ~bit(f)
+  lift.car = Open(f, doors)
+}
+
+// An idle car picks what to do: open for a call where it is, or head for
+// the nearest call ahead, turning round if there is none ahead.
+func decide(at: u32#floors) {
+  let calls = lift.calls
+  return when calls == 0
+  return stop(at) when calls & bit(at) != 0
+  if !ahead(calls, at, lift.up) { lift.up = !lift.up }
+  lift.car = Moving(at, travel)
+}
+
+// One tick of the clock.
+export func tick() {
+  let car = lift.car
+  if let Idle(at) = car {
+    decide(at)
+  } elif let Moving(from:, left:) = car {
+    if left > 1 {
+      lift.car = Moving(from, left - 1)
+      return
+    }
+    let f = step_from(from)
+    if lift.calls & bit(f) != 0 {
+      stop(f)
+    } elif ahead(lift.calls, f, lift.up) {
+      lift.car = Moving(f, travel)
+    } else {
+      lift.car = Idle(f)
+    }
+  } elif let Open(at:, left:) = car {
+    lift.car = if left > 1 { Open(at, left - 1) } else { Idle(at) }
+  }
+}
+
+// Ticks until the car next opens its doors, at most `limit` ticks: the
+// floor it opened at, and the ticks it took.
+func run_to_stop(limit: u32) -> (at: u32, took: u32) {
+  for i in limit {
+    tick()
+    if let Open(at: f, left:) = lift.car {
+      if left == doors { return (f, i + 1) }
+    }
+  }
+  return (floors, limit)
+}
+
+// Ticks until the doors close again.
+func let_doors_close() {
+  for _ in doors { tick() }
+}
+
+test "the elevator" {
+  test "a call from idle goes straight there" {
+    call(3)
+    let (at:, took:) = run_to_stop(100)
+    assert at == 3
+    // one tick to decide, then three floors of travel
+    assert took == 1 + 3 * travel
+    assert lift.calls == 0
+    let_doors_close()
+    assert if let Idle(f) = lift.car { f == 3 } else { false }
+  }
+
+  test "calls on the way are answered on the way" {
+    call(7)
+    tick()
+    call(5)    // ahead of the car, going up
+    call(1)    // behind it
+    assert run_to_stop(100).at == 5
+    let_doors_close()
+    assert run_to_stop(100).at == 7
+    let_doors_close()
+    // only now does it turn round for the call behind
+    assert run_to_stop(100).at == 1
+    assert !lift.up
+    let_doors_close()
+  }
+
+  test "a call where the car stands opens the doors" {
+    call(1)
+    let (at:, took:) = run_to_stop(10)
+    assert at == 1 && took == 1
+    let_doors_close()
+  }
+
+  test "a call for the floor it just passed waits for the way back" {
+    call(6)
+    tick()
+    for _ in travel + 1 { tick() }
+    assert position() == 2
+    call(2)
+    call(0)
+    assert run_to_stop(100).at == 6
+    let_doors_close()
+    assert run_to_stop(100).at == 2
+    let_doors_close()
+    assert run_to_stop(100).at == 0
+    let_doors_close()
+  }
+
+  test "with nothing to do it stays idle" {
+    for _ in 50 { tick() }
+    assert if let Idle(f) = lift.car { f == 0 } else { false }
+    assert run_to_stop(10).took == 10
+  }
+
+  test "the ends of the building" {
+    call(floors - 1)
+    assert run_to_stop(100).at == floors - 1
+    let_doors_close()
+    call(0)
+    assert run_to_stop(100).at == 0
+    let_doors_close()
+  }
+}

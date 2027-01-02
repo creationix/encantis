@@ -1,0 +1,72 @@
+// Leap years and the lengths of months and years, in the proleptic Gregorian
+// calendar and in the Julian calendar it replaced.
+//
+// The Julian rule is "every fourth year". The Gregorian reform of 1582 drops
+// three leap days every 400 years: a century year is leap only when it
+// divides by 400, so 1900 was not a leap year and 2000 was. Years are
+// astronomical: year 0 is 1 BC, and it is a leap year in both calendars.
+
+// The days of each month of a common year, January first
+data month_days = [31:u8, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+// Whether n divides by d, for a negative n too: the sign of a remainder
+// follows the dividend, and zero has none.
+func divides(n: i32, d: i32) -> bool => n % d == 0
+
+export func is_leap(year: i32) -> bool => divides(year, 4) && (!divides(year, 100) || divides(year, 400))
+
+export func is_julian_leap(year: i32) -> bool => divides(year, 4)
+
+export func days_in_year(year: i32) -> u32 => if is_leap(year) { 366 } else { 365 }
+
+// The days of a month from 1 to 12 of a year, or 0 for a month that isn't one
+export func days_in_month(year: i32, month: u32) -> u32 {
+  return 0 when month < 1 || month > 12
+  return 29 when month == 2 && is_leap(year)
+  return month_days[month - 1]
+}
+
+// The leap years from 1 AD up to and including year: every fourth, less the
+// centuries, plus every fourth century
+export func leaps_through(year: u32) -> u32 => year / 4 - year / 100 + year / 400
+
+test "the century rule" {
+  assert is_leap(2024)
+  assert !is_leap(2023)
+  assert !is_leap(1900) && !is_leap(2100)
+  assert is_leap(2000) && is_leap(1600)
+  assert is_leap(0)
+  assert is_leap(-4) && !is_leap(-1) && !is_leap(-100) && is_leap(-400)
+}
+
+test "the Julian calendar has no century rule" {
+  assert is_julian_leap(1900)
+  assert is_julian_leap(1500) && !is_leap(1500)
+  assert is_julian_leap(-8) && !is_julian_leap(-7)
+}
+
+test "months and years" {
+  assert days_in_month(2024, 2) == 29
+  assert days_in_month(2023, 2) == 28
+  assert days_in_month(1900, 2) == 28
+  assert days_in_month(2026, 1) == 31 && days_in_month(2026, 12) == 31
+  assert days_in_month(2026, 4) == 30 && days_in_month(2026, 9) == 30
+  assert days_in_month(2026, 0) == 0 && days_in_month(2026, 13) == 0
+  assert days_in_year(2000) == 366 && days_in_year(2100) == 365
+}
+
+test "the months of a year add up to it" {
+  for k in 401 {
+    let year = 1800 + k as i32
+    let total: u32 = 0
+    for m in 12 { total += days_in_month(year, m + 1) }
+    assert total == days_in_year(year)
+  }
+}
+
+test "97 leap years in every 400" {
+  assert leaps_through(400) == 97
+  assert leaps_through(2000) - leaps_through(1600) == 97
+  assert leaps_through(2026) - leaps_through(2025) == 0
+  assert leaps_through(2028) - leaps_through(2027) == 1
+}

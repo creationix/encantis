@@ -1,0 +1,190 @@
+// A cubic Bezier curve with integer control points, evaluated exactly. The
+// curve is a weighted average of its four control points, and at a fraction
+// k / n of the way along it the weights are whole numbers over n cubed, so
+// the point is a fraction: exact, where the usual form in floats rounds.
+//
+//   data curve = [Point(0, 0), Point(0, 12), Point(12, 12), Point(12, 0)]
+//   curve.at(1, 2)                     // the point halfway: ((6, 1), (9, 1))
+//   curve.tangent(1, 2)                // the direction of travel there, a whole vector
+//   let n = curve.flatten(8, room)     // nine lattice points along it
+//
+// The weights are the Bernstein polynomials, computed here as powers of
+// n - k and k. The tangent is the derivative with its factor of 3 / n squared
+// left out, which scales it but turns it not at all. A flattened curve holds
+// the points at 0, 1 / steps, ... 1, each rounded to the nearest lattice
+// point: the ends are exact, as their weights are 1 and 0.
+
+type Point = (x: i32, y: i32)
+
+// A fraction in lowest terms, its denominator above 0.
+type Part = (num: i64, den: i64)
+
+func gcd(a: u64, b: u64) -> u64 {
+  while b != 0 {
+    (a, b) = (b, a % b)
+  }
+  return a
+}
+
+func frac(num: i64, den: i64) -> Part {
+  assert den != 0
+  let n = if den < 0 { -num } else { num }
+  let d = if den < 0 { -den } else { den }
+  let g = gcd(abs(n) as u64, d as u64)
+  return Part(n / g as i64, d / g as i64)
+}
+
+func same_part(a: Part, b: Part) -> bool => a.num == b.num && a.den == b.den
+
+// The weights of the four control points at k / n of the way: (n - k)^3,
+// 3 (n - k)^2 k, 3 (n - k) k^2 and k^3, and their total, n^3.
+func weights(k: u32, n: u32) -> (w0: i64, w1: i64, w2: i64, w3: i64, total: i64) {
+  assert n > 0 && k <= n
+  let a = (n - k) as i64
+  let b = k as i64
+  w0 = a * a * a
+  w1 = 3 * a * a * b
+  w2 = 3 * a * b * b
+  w3 = b * b * b
+  total = (n as i64) * (n as i64) * (n as i64)
+}
+
+// The point of the curve at k / n of the way along it, as fractions. Traps
+// for an n of 0 or a k past n.
+func at(curve: *[4]Point, k: u32, n: u32) -> (x: Part, y: Part) {
+  let (w0, w1, w2, w3, total) = weights(k, n)
+  let wx = w0 * (curve[0].x as i64) + w1 * (curve[1].x as i64) + w2 * (curve[2].x as i64) + w3 * (curve[3].x as i64)
+  let wy = w0 * (curve[0].y as i64) + w1 * (curve[1].y as i64) + w2 * (curve[2].y as i64) + w3 * (curve[3].y as i64)
+  return (frac(wx, total), frac(wy, total))
+}
+
+// The direction of travel at k / n, as a whole vector: the derivative with
+// its factor of 3 / n^2 left out, which scales it but turns it not at all.
+func tangent(curve: *[4]Point, k: u32, n: u32) -> Point {
+  assert n > 0 && k <= n
+  let a = (n - k) as i64
+  let b = k as i64
+  // The legs of the control polygon, each from one control point to the next.
+  let d1 = Point(curve[1].x - curve[0].x, curve[1].y - curve[0].y)
+  let d2 = Point(curve[2].x - curve[1].x, curve[2].y - curve[1].y)
+  let d3 = Point(curve[3].x - curve[2].x, curve[3].y - curve[2].y)
+  let x = a * a * (d1.x as i64) + 2 * a * b * (d2.x as i64) + b * b * (d3.x as i64)
+  let y = a * a * (d1.y as i64) + 2 * a * b * (d2.y as i64) + b * b * (d3.y as i64)
+  return Point(x to i32, y to i32)
+}
+
+// a divided by b, rounded down, for a b above 0.
+func below(a: i64, b: i64) -> i64 {
+  let q = a / b
+  return if q < 0 && q * b != a { q - 1 } else { q }
+}
+
+// The lattice coordinate nearest to a fraction: halves go up.
+func lattice(p: Part) -> i32 => below(2 * p.num + p.den, 2 * p.den) to i32
+
+// The lattice points along the curve at every k / steps, ends included and
+// exact, copied into out: steps + 1 of them, in as many of its slots. Traps
+// when out has fewer.
+func flatten(comptime cap: u32, curve: *[4]Point, steps: u32, out: *mut [cap]Point) -> u32#(cap + 1) {
+  assert steps < cap
+  for k in steps + 1 {
+    let (x, y) = curve.at(k, steps)
+    out.ptr[k] = Point(x.lattice(), y.lattice())
+  }
+  return (steps + 1) as u32#(cap + 1)
+}
+
+// The length of the curve, measured along the chords between the flattened
+// points, which are written into out on the way: the one number here that is
+// not whole, and an underestimate, as chords are.
+func length(comptime cap: u32, curve: *[4]Point, steps: u32, out: *mut [cap]Point) -> (total: f64) {
+  total = 0.0
+  let n = flatten(cap, curve, steps, out)
+  for i in n {
+    break when i + 1 == n
+    let dx = (out.ptr[i + 1].x - out.ptr[i].x) to f64
+    let dy = (out.ptr[i + 1].y - out.ptr[i].y) to f64
+    total += (dx * dx + dy * dy).sqrt()
+  }
+}
+
+data arch = [Point(0, 0), Point(0, 12), Point(12, 12), Point(12, 0)]
+data straight = [Point(0, 0), Point(2, 1), Point(4, 2), Point(6, 3)]
+data room = mut [Point(0, 0); 17]
+
+test "the ends are the ends, and the weights are the Bernstein polynomials" {
+  assert arch.at(0, 1).x.same_part(Part(0, 1)) && arch.at(0, 1).y.same_part(Part(0, 1))
+  assert arch.at(1, 1).x.same_part(Part(12, 1)) && arch.at(1, 1).y.same_part(Part(0, 1))
+  // Halfway: the top of the arch, where the tangent is level.
+  let (x, y) = arch.at(1, 2)
+  assert x.same_part(Part(6, 1)) && y.same_part(Part(9, 1))
+  let (qx, qy) = arch.at(1, 4)
+  assert qx.same_part(Part(15, 8)) && qy.same_part(Part(27, 4))
+  let (w0, w1, w2, w3, total) = weights(1, 4)
+  assert w0 == 27 && w1 == 27 && w2 == 9 && w3 == 1 && total == 64
+  let (v0, v1, v2, v3, vtotal) = weights(3, 7)
+  assert v0 == 64 && v1 == 144 && v2 == 108 && v3 == 27 && vtotal == 343
+  // A quarter of the way, by the weights themselves: 15 / 8 and 27 / 4 again.
+  let by_weights = (w0 * 0 + w1 * 0 + w2 * 12 + w3 * 12) to f64 / (total to f64)
+  assert by_weights == 1.875
+}
+
+test "the tangent follows the control polygon's legs" {
+  let mid = arch.tangent(1, 2)
+  assert mid.x == 24 && mid.y == 0                     // level at the top
+  let start = arch.tangent(0, 1)
+  assert start.x == 0 && start.y == 12                 // up the first leg
+  let end = arch.tangent(1, 1)
+  assert end.x == 0 && end.y == -12                    // down the last leg
+  // The straight curve: control points in a line, evenly spaced, is its segment,
+  // and its tangent is the same leg everywhere, scaled by n squared.
+  let (hx, hy) = straight.at(1, 2)
+  assert hx.same_part(Part(3, 1)) && hy.same_part(Part(3, 2))
+  let (qx, qy) = straight.at(1, 4)
+  assert qx.same_part(Part(3, 2)) && qy.same_part(Part(3, 4))
+  let (tx, ty) = straight.at(3, 4)
+  assert tx.same_part(Part(9, 2)) && ty.same_part(Part(9, 4))
+  for k in 5 {
+    let d = straight.tangent(k, 4)
+    assert d.x == 32 && d.y == 16
+  }
+  let leg = straight.tangent(0, 1)
+  assert leg.x == 2 && leg.y == 1
+}
+
+test "a curve flattened to lattice points, and measured along them" {
+  let n = arch.flatten(8, room)
+  assert n == 9
+  assert room[0].x == 0 && room[0].y == 0 && room[8].x == 12 && room[8].y == 0
+  assert room[1].x == 1 && room[1].y == 4
+  assert room[2].x == 2 && room[2].y == 7
+  assert room[3].x == 4 && room[3].y == 8
+  assert room[4].x == 6 && room[4].y == 9
+  assert room[6].x == 10 && room[6].y == 7
+  assert room[7].x == 11 && room[7].y == 4
+  // Symmetric about the top.
+  for i in 4 {
+    assert room[i].x + room[8 - i].x == 12 && room[i].y == room[8 - i].y
+  }
+  let chords = arch.length(8, room)
+  assert chords > 23.0 && chords < 24.0
+  // The straight curve flattens onto its own line, y = x / 2: x lands on
+  // every whole number, and y on the nearest, halves going up.
+  let m = straight.flatten(6, room)
+  assert m == 7
+  for i in m {
+    let p = room.ptr[i]
+    assert p.x == i as i32
+    assert 2 * p.y - p.x == 0 || 2 * p.y - p.x == 1
+  }
+  assert room.ptr[1].y == 1 && room.ptr[2].y == 1 && room.ptr[3].y == 2 && room.ptr[5].y == 3
+}
+
+test "rounding a fraction to the lattice, with halves going up" {
+  assert lattice(Part(15, 8)) == 2 && lattice(Part(-15, 8)) == -2
+  assert lattice(Part(1, 2)) == 1 && lattice(Part(-1, 2)) == 0
+  assert lattice(Part(3, 2)) == 2 && lattice(Part(-3, 2)) == -1
+  assert lattice(Part(7, 3)) == 2 && lattice(Part(-7, 3)) == -2
+  assert lattice(Part(6, 3)) == 2 && lattice(Part(0, 7)) == 0
+  assert below(-7, 2) == -4 && below(7, 2) == 3 && below(-6, 2) == -3 && below(0, 5) == 0
+}

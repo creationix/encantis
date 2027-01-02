@@ -1,0 +1,179 @@
+// Weighted choice in constant time: Walker's alias method, built by Vose's
+// algorithm, in exact integer arithmetic.
+//
+// Picture n columns, each as tall as the mean weight. Each column holds part
+// of one outcome's weight and, above it, part of at most one other's, its
+// alias. To choose, pick a column uniformly, then a height uniformly: below
+// the column's split it is the column's own outcome, above it the alias.
+// Building takes O(n), and every choice after that takes two draws and no
+// search, however many outcomes there are.
+//
+// The heights are kept scaled by n, so a column is `total` tall and each
+// split is an integer: the probabilities come out exactly weight / total,
+// with none of the rounding a float table has.
+
+// A table for n outcomes. `split[i]` is where column i turns into
+// `alias[i]`, out of `total`. `work` is room for Vose's two worklists while
+// building.
+func Alias(comptime n: u32) -> type => (total: u32, split: [n]u64, alias: [n]u32#n, work: [n]u32#n)
+
+// An xorshift32 stream, for choosing.
+type Rng = (state: u32)
+
+func next(g: *mut Rng) -> u32 {
+  let x = g.state
+  x ^= x << 13
+  x ^= x >> 17
+  x ^= x << 5
+  g.state = x
+  return x
+}
+
+// A number below bound, unbiased (Lemire's method). bound is at least 1.
+func below(g: *mut Rng, bound: u32) -> u32 {
+  let m = g.next() as u64 * bound
+  if (m to u32) < bound {
+    let threshold = (0 - bound) % bound
+    while (m to u32) < threshold {
+      m = g.next() as u64 * bound
+    }
+  }
+  return (m >> 32) to u32
+}
+
+// Builds t from weights. Returns false, leaving t unusable, when the weights
+// are all 0 or their sum does not fit a u32.
+func build(comptime n: u32, t: *mut Alias(n), weights: *[n]u32) -> bool {
+  let total: u64 = 0
+  for w in weights {
+    total += w
+  }
+  return false when total == 0 || total > 0xffffffff
+  t.total = total to u32
+
+  // Each column scaled by n, against a height of total. The worklists share
+  // one array: the short columns from the bottom, the tall ones from the top.
+  let short: u32 = 0
+  let tall: u32 = 0
+  for i, w in weights {
+    t.split[i] = w as u64 * n
+    t.alias[i] = i
+    if t.split[i] < total {
+      if let slot = &t.work[short] { slot.* = i }
+      short += 1
+    } else {
+      tall += 1
+      if let slot = &t.work[n - tall] { slot.* = i }
+    }
+  }
+
+  // A short column is topped up from a tall one, which is then shorter by as
+  // much, and goes on the list its new height belongs to.
+  while short > 0 && tall > 0 {
+    short -= 1
+    let s = t.work[short] ?? 0
+    let l = t.work[n - tall] ?? 0
+    tall -= 1
+    t.alias[s] = l
+    t.split[l] = t.split[l] + t.split[s] - total
+    if t.split[l] < total {
+      if let slot = &t.work[short] { slot.* = l }
+      short += 1
+    } else {
+      tall += 1
+      if let slot = &t.work[n - tall] { slot.* = l }
+    }
+  }
+
+  // The arithmetic is exact, so the short list runs out only when every
+  // column left on the tall one is exactly full: it keeps its own column.
+  assert short == 0
+  return true
+}
+
+// One outcome, with the probability of its weight.
+func choose(comptime n: u32, t: *Alias(n), g: *mut Rng) -> u32#n {
+  let column = g.below(n) % n
+  let height = g.below(t.total) as u64
+  return if height < t.split[column] { column } else { t.alias[column] }
+}
+
+test "alias tables" {
+  data g = mut Rng(2463534242)
+  data t: *mut Alias(4) = mut (0, [0; 4], [0; 4], [0; 4])
+
+  // How many of draws choices land on each outcome.
+  data counts = mut [0:u32; 4]
+  func tally(draws: u32) {
+    counts[..] = 0
+    for _ in draws {
+      counts[t.choose(g)] += 1
+    }
+  }
+
+  test "the columns hold exactly each outcome's weight" {
+    data weights = [1:u32, 2, 3, 4]
+    assert t.build(weights)
+    assert t.total == 10
+    // Outcome k's share is its own split plus the rest of every column
+    // that aliases to it, and the shares over n columns are 10 each.
+    data share = mut [0:u64; 4]
+    share[..] = 0
+    for i in 4 {
+      share[i] += t.split[i]
+      share[t.alias[i]] += t.total - t.split[i]
+    }
+    for i, w in weights {
+      assert share[i] == w as u64 * 4
+    }
+  }
+
+  test "choices follow the weights" {
+    data weights = [1:u32, 2, 3, 4]
+    assert t.build(weights)
+    tally(100000)
+    // Expected 10000, 20000, 30000, 40000, each within about 1.5%.
+    assert counts[0] > 9500 && counts[0] < 10500
+    assert counts[1] > 19400 && counts[1] < 20600
+    assert counts[2] > 29300 && counts[2] < 30700
+    assert counts[3] > 39200 && counts[3] < 40800
+  }
+
+  test "an outcome of weight 0 is never chosen" {
+    data weights = [0:u32, 5, 0, 5]
+    assert t.build(weights)
+    tally(10000)
+    assert counts[0] == 0 && counts[2] == 0
+    assert counts[1] > 4700 && counts[3] > 4700
+  }
+
+  test "one outcome with all the weight is always chosen" {
+    data weights = [0:u32, 0, 7, 0]
+    assert t.build(weights)
+    tally(1000)
+    assert counts[2] == 1000
+  }
+
+  test "equal weights make every column its own" {
+    data weights = [3:u32, 3, 3, 3]
+    assert t.build(weights)
+    for i in 4 {
+      assert t.split[i] == t.total
+    }
+  }
+
+  test "no weight, or too much, builds nothing" {
+    data none_at_all = [0:u32, 0, 0, 0]
+    data too_much = [0xffffffff:u32, 1, 0, 0]
+    assert !t.build(none_at_all)
+    assert !t.build(too_much)
+  }
+
+  test "a table of one" {
+    data one: *mut Alias(1) = mut (0, [0], [0], [0])
+    assert one.build(&[9])
+    for _ in 10 {
+      assert one.choose(g) == 0
+    }
+  }
+}

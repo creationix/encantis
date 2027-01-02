@@ -1,0 +1,137 @@
+// A binary heap of at most n elements, ordered by a function given when the
+// type is written: Heap(8, Job, sooner) keeps the soonest job on top. The
+// order is part of the type, so a heap made with one order is never used
+// with another, and each call of `before` is a direct call.
+//
+// The length is a u32#(n + 1) and every position a u32#n, so each slot the
+// heap reads or writes is proven in range: no index in this file is checked
+// at run time.
+
+func Heap(comptime n: u32, comptime T: type, comptime before: (T, T) -> bool) -> type =>
+  (len: u32#(n + 1), slots: *mut [n]T)
+
+// Adds x. False, with nothing changed, when the heap is full.
+func push(comptime n: u32, comptime T: type, comptime before: (T, T) -> bool, h: *mut Heap(n, T, before), x: T) -> bool {
+  let len = h.len
+  return false when len >= n
+  h.len = len + 1
+  // Move the hole at the end up while x belongs above its parent.
+  let i: u32#n = len
+  while i > 0 {
+    let parent = (i - 1) / 2
+    let p = h.slots[parent]
+    break when !before(x, p)
+    h.slots[i] = p
+    i = parent
+  }
+  h.slots[i] = x
+  return true
+}
+
+// The element on top, or none when the heap is empty.
+func peek(comptime n: u32, comptime T: type, comptime before: (T, T) -> bool, h: *Heap(n, T, before)) -> ?*T {
+  return none when h.len == 0
+  return &h.slots[0]
+}
+
+// Takes the top element off. Traps when there is none: check `len`, or
+// `peek`, first.
+func pop(comptime n: u32, comptime T: type, comptime before: (T, T) -> bool, h: *mut Heap(n, T, before)) -> (top: T) {
+  let len = h.len
+  assert len > 0
+  top = h.slots[0]
+  let last = len - 1
+  h.len = last
+  let x = h.slots[last]
+  // Move the hole at the root down while a child belongs above x.
+  let i: u32#n = 0
+  loop {
+    let child = 2 * i + 1
+    break when child >= last
+    let pick: u32#n = child
+    let right = child + 1
+    if right < last && before(h.slots[right], h.slots[child]) { pick = right }
+    break when !before(h.slots[pick], x)
+    h.slots[i] = h.slots[pick]
+    i = pick
+  }
+  h.slots[i] = x
+}
+
+func less(a: u32, b: u32) -> bool => a < b
+func greater(a: i64, b: i64) -> bool => a > b
+
+// A job runs at its time; among jobs of one time, the higher priority first.
+type Job = (at: u32, priority: u8, id: u16)
+
+func sooner(a: Job, b: Job) -> bool => a.at < b.at || (a.at == b.at && a.priority > b.priority)
+
+// Sorts up to 32 numbers: push them all, pop them back in order.
+data sort_slots = mut [0:u32; 32]
+data sorter: *mut Heap(32, u32, less) = mut (0, sort_slots)
+
+func heap_sort(xs: []mut u32) {
+  assert xs.len <= 32
+  for x in xs { sorter.push(x) }
+  for i in xs.len { xs[i] = sorter.pop() }
+}
+
+data job_slots = mut [Job(0, 0, 0); 4]
+data jobs: *mut Heap(4, Job, sooner) = mut (0, job_slots)
+
+test "jobs come out soonest first, ties by priority" {
+  assert jobs.peek() == none
+  assert jobs.push(Job(30, 1, 1))
+  assert jobs.push(Job(10, 1, 2))
+  assert jobs.push(Job(10, 9, 3))
+  assert jobs.push(Job(20, 5, 4))
+  assert !jobs.push(Job(0, 0, 5))           // full: nothing changes
+  assert jobs.len == 4
+  if let top = jobs.peek() { assert top.id == 3 } else { assert false }
+  assert jobs.pop().id == 3
+  assert jobs.pop().id == 2
+  assert jobs.push(Job(15, 0, 6))           // room again
+  assert jobs.pop().id == 6
+  assert jobs.pop().id == 4
+  assert jobs.pop().id == 1
+  assert jobs.len == 0 && jobs.peek() == none
+}
+
+test "a heap sort, with duplicates and the edges of u32" {
+  data xs = mut [5:u32, 4294967295, 0, 7, 5, 1, 0, 3]
+  heap_sort(xs)
+  for i in 7 {
+    assert xs[i] <= xs[i + 1]
+  }
+  assert xs[0] == 0 && xs[1] == 0 && xs[7] == 4294967295
+  assert sorter.len == 0
+  data one = mut [9:u32]
+  heap_sort(one)
+  assert one[0] == 9
+  heap_sort(&[])
+}
+
+test "the order is the type's: a max-heap of i64" {
+  data slots = mut [0:i64; 6]
+  data h: *mut Heap(6, i64, greater) = mut (0, slots)
+  for k in 6 {
+    assert h.push(k as i64 * 37 % 11 - 5)   // -5, -1, 3, -4, 0, 4
+  }
+  let prev = h.pop()
+  while h.len > 0 {
+    let next = h.pop()
+    assert next <= prev
+    prev = next
+  }
+  assert prev == -5
+}
+
+test "a heap of one" {
+  data slot = mut [0:u32]
+  data h: *mut Heap(1, u32, less) = mut (0, slot)
+  assert h.push(3)
+  assert !h.push(1)
+  assert h.pop() == 3
+  assert h.push(1)
+  assert h.pop() == 1
+}

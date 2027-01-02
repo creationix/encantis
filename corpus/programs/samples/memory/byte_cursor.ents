@@ -1,0 +1,205 @@
+// Writing and reading records as bytes: a cursor over a buffer that puts and
+// takes little-endian integers, LEB128 varints and length-prefixed strings.
+//
+// A cursor's failure is sticky, as in Go's bufio: once a write doesn't fit or
+// a read runs past the end, `ok` stays false and every later call does
+// nothing. So a whole record is written or read with no check after each
+// field, and one check at the end says whether all of it was.
+//
+// Each fixed-width access checks the room once, then goes through a
+// many-pointer view at the cursor, which needs no alignment: one load or
+// store of the whole number.
+
+type Cursor = (buf: []mut u8, pos: u32, ok: bool)
+
+func cursor(buf: []mut u8) -> Cursor => Cursor(buf, 0, true)
+
+// The address of n bytes at the cursor, which moves past them; none, and the
+// cursor failed, when they're not all there.
+func claim(c: *mut Cursor, n: u32) -> ?[*]mut u8 {
+  if !c.ok || n > c.buf.len - c.pos {
+    c.ok = false
+    return none
+  }
+  let at = c.buf.ptr + c.pos
+  c.pos += n
+  return at
+}
+
+func put_u8(c: *mut Cursor, v: u8) {
+  if let p = c.claim(1) { p[0] = v }
+}
+
+func put_u16(c: *mut Cursor, v: u16) {
+  if let p = c.claim(2) { p.u16[0] = v }
+}
+
+func put_u32(c: *mut Cursor, v: u32) {
+  if let p = c.claim(4) { p.u32[0] = v }
+}
+
+func put_f32(c: *mut Cursor, v: f32) {
+  if let p = c.claim(4) { p.f32[0] = v }
+}
+
+// v in 7-bit groups, low first, the top bit of each byte set where more follow.
+func put_varint(c: *mut Cursor, v: u64) {
+  loop {
+    let low = (v & 0x7F) to u8
+    v >>= 7
+    if v == 0 {
+      c.put_u8(low)
+      return
+    }
+    c.put_u8(low | 0x80)
+  }
+}
+
+// A length, as a varint, then the bytes.
+func put_bytes(c: *mut Cursor, s: []u8) {
+  c.put_varint(s.len)
+  if let p = c.claim(s.len) { p[..s.len] = s }
+}
+
+func take_u8(c: *mut Cursor) -> u8 => if let p = c.claim(1) { p[0] } else { 0 }
+
+func take_u16(c: *mut Cursor) -> u16 => if let p = c.claim(2) { p.u16[0] } else { 0 }
+
+func take_u32(c: *mut Cursor) -> u32 => if let p = c.claim(4) { p.u32[0] } else { 0 }
+
+func take_f32(c: *mut Cursor) -> f32 => if let p = c.claim(4) { p.f32[0] } else { 0.0 }
+
+// A varint of at most 10 bytes; one longer, or with bits past 64, fails.
+func take_varint(c: *mut Cursor) -> (v: u64) {
+  v = 0
+  for i in 10 {
+    let b = c.take_u8()
+    let shift = i * 7
+    if shift == 63 && b > 1 { c.ok = false }
+    v |= (b & 0x7F) as u64 << shift
+    return when b & 0x80 == 0 || !c.ok
+  }
+  c.ok = false
+}
+
+// Bytes a put_bytes wrote, as a slice of the buffer: no copy.
+func take_bytes(c: *mut Cursor) -> []u8 {
+  let n = c.take_varint()
+  if n <= 0xFFFFFFFF {
+    let len = n to u32
+    if let p = c.claim(len) { return p[..len] }
+  }
+  c.ok = false
+  return ""
+}
+
+// A record, written field by field.
+type Player = (id: u32, name: []u8, level: u16, x: f32, y: f32, score: u64)
+
+func write_player(c: *mut Cursor, p: Player) {
+  c.put_u32(p.id)
+  c.put_bytes(p.name)
+  c.put_u16(p.level)
+  c.put_f32(p.x)
+  c.put_f32(p.y)
+  c.put_varint(p.score)
+}
+
+// The player, and whether all of it was there. Its name is a slice of c's
+// buffer.
+func read_player(c: *mut Cursor) -> (p: Player, ok: bool) {
+  p = Player(c.take_u32(), c.take_bytes(), c.take_u16(), c.take_f32(), c.take_f32(), c.take_varint())
+  ok = c.ok
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, x in a {
+    return false when x != (b[i] ?? 0)
+  }
+  return true
+}
+
+// The cursors of the tests live in memory, where the functions that move
+// them reach them through a pointer.
+data wire = mut [0:u8; 64]
+data out = mut Cursor(wire, 0, true)
+data input = mut Cursor(wire, 0, true)
+
+test "integers are little-endian, at any alignment" {
+  out.* = cursor(wire)
+  out.put_u8(0xAB)
+  out.put_u32(0x11223344)
+  out.put_u16(0xBEEF)
+  assert out.ok && out.pos == 7
+  assert wire[1] == 0x44 && wire[4] == 0x11 && wire[5] == 0xEF
+  input.* = cursor(wire)
+  assert input.take_u8() == 0xAB
+  assert input.take_u32() == 0x11223344
+  assert input.take_u16() == 0xBEEF
+}
+
+test "varints take one byte per seven bits" {
+  out.* = cursor(wire)
+  out.put_varint(0)
+  out.put_varint(127)
+  out.put_varint(128)
+  out.put_varint(300)
+  out.put_varint(0xFFFFFFFFFFFFFFFF)
+  assert out.ok && out.pos == 1 + 1 + 2 + 2 + 10
+  assert wire[2] == 0x80 && wire[3] == 0x01
+  assert wire[4] == 0xAC && wire[5] == 0x02          // 300
+  input.* = cursor(wire)
+  assert input.take_varint() == 0
+  assert input.take_varint() == 127
+  assert input.take_varint() == 128
+  assert input.take_varint() == 300
+  assert input.take_varint() == 0xFFFFFFFFFFFFFFFF
+  assert input.ok
+}
+
+test "a record goes out and comes back" {
+  out.* = cursor(wire)
+  out.write_player(Player(7, "ada", 12, 1.5, -2.25, 1000000))
+  assert out.ok
+  assert out.pos == 4 + 1 + 3 + 2 + 4 + 4 + 3
+  input.* = cursor(wire[..out.pos] ?? wire)
+  let (p, ok) = input.read_player()
+  assert ok && input.pos == out.pos
+  assert p.id == 7 && same(p.name, "ada") && p.level == 12
+  assert p.x == 1.5 && p.y == -2.25 && p.score == 1000000
+  assert p.name.ptr as u32 == (wire as u32) + 5      // read in place
+}
+
+test "a write that doesn't fit fails, and so does everything after it" {
+  data small = mut [0:u8; 6]
+  out.* = cursor(small)
+  out.put_u32(1)
+  out.put_u32(2)                                       // 2 bytes short
+  assert !out.ok && out.pos == 4
+  out.put_u8(3)                                        // would fit, but the cursor failed
+  assert out.pos == 4 && small[4] == 0
+}
+
+test "a truncated record reads as not ok" {
+  out.* = cursor(wire)
+  out.write_player(Player(1, "a much longer name", 3, 0.0, 0.0, 99))
+  assert out.ok
+  for cut in out.pos {
+    input.* = cursor(wire[..cut] ?? wire)
+    let (_, ok) = input.read_player()
+    assert !ok
+  }
+}
+
+test "a varint that is too long, or too large, fails" {
+  wire[..11] = 0x80
+  input.* = cursor(wire)
+  input.take_varint()
+  assert !input.ok
+  wire[..9] = 0xFF
+  wire[9] = 0x02                                       // a bit past 64
+  input.* = cursor(wire)
+  input.take_varint()
+  assert !input.ok
+}

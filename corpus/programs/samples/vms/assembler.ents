@@ -1,0 +1,370 @@
+// An assembler and a disassembler for the bytecode of a small stack VM.
+//
+//   ; counts down from 3
+//          push 3
+//   loop:  dup
+//          print
+//          push 1
+//          sub
+//          dup
+//          jz done
+//          jmp loop
+//   done:  halt
+//
+// A line holds a label (`name:`), an instruction, both, or neither; `;`
+// starts a comment. The assembler makes two passes over the text: the
+// first finds where each label lands, the second writes the bytes, when
+// every label is known, so a jump may go forwards as well as back. push
+// takes the shortest encoding that holds its number, which the first pass
+// can tell from the number alone. A jump or call goes to a label or to a
+// numbered address, two bytes, little-endian, which is how the
+// disassembler writes it: its text assembles to the same bytes.
+
+def op_halt = 0:u8
+def op_push8 = 1:u8
+def op_push32 = 2:u8
+def op_add = 3:u8
+def op_sub = 4:u8
+def op_mul = 5:u8
+def op_dup = 6:u8
+def op_drop = 7:u8
+def op_print = 8:u8
+def op_jmp = 9:u8
+def op_jz = 10:u8
+def op_call = 11:u8
+def op_ret = 12:u8
+
+enum Takes { Nothing, Number, Address }
+
+type Mnemonic = (name: []u8, op: u8, takes: Takes)
+
+data mnemonics: []Mnemonic = [
+  Mnemonic("halt", op_halt, Nothing),
+  Mnemonic("push", op_push8, Number),
+  Mnemonic("add", op_add, Nothing),
+  Mnemonic("sub", op_sub, Nothing),
+  Mnemonic("mul", op_mul, Nothing),
+  Mnemonic("dup", op_dup, Nothing),
+  Mnemonic("drop", op_drop, Nothing),
+  Mnemonic("print", op_print, Nothing),
+  Mnemonic("jmp", op_jmp, Address),
+  Mnemonic("jz", op_jz, Address),
+  Mnemonic("call", op_call, Address),
+  Mnemonic("ret", op_ret, Nothing)
+]
+
+enum Problem {
+  Fine
+  UnknownMnemonic
+  MissingOperand
+  ExtraOperand
+  BadNumber
+  UnknownLabel
+  DuplicateLabel
+  TooManyLabels
+  OutputFull
+}
+
+// What assembling gives: the size of the code, or the first problem and
+// the line it is on, counting from 1.
+type Assembled = (problem: Problem, line: u32, size: u32)
+
+def max_labels = 64
+
+type Label = (name: []u8, at: u32)
+
+data labels: *mut [max_labels]Label = mut [Label("", 0); max_labels]
+global nlabels: u32#(max_labels + 1) = 0
+
+// ---- Text ----
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, x in a {
+    return false when x != (b[i] ?? 0)
+  }
+  return true
+}
+
+func is_blank(c: u8) -> bool => c == ' ' || c == '\t' || c == '\r'
+
+func trim(s: []u8) -> []u8 {
+  while s.len > 0 && is_blank(s[0]) { s = s[1..] }
+  while s.len > 0 && is_blank(s[s.len - 1] ?? 0) { s = s[..s.len - 1] ?? "" }
+  return s
+}
+
+// The text before the first c, and after it; all of s and none when there
+// is no c.
+func split(s: []u8, c: u8) -> (head: []u8, rest: ?[]u8) {
+  for i, x in s {
+    return (s[..i] ?? s, s[i + 1..]) when x == c
+  }
+  return (s, none)
+}
+
+// The first word of s, and what follows it.
+func word(s: []u8) -> (first: []u8, rest: []u8) {
+  s = trim(s)
+  for i, x in s {
+    return (s[..i] ?? s, trim(s[i..] ?? "")) when is_blank(x)
+  }
+  return (s, "")
+}
+
+func parse_number(s: []u8) -> (n: i32, ok: bool) {
+  let negative = s.len > 1 && s[0] == '-'
+  let digits = if negative { s[1..] ?? "" } else { s }
+  let v: i64 = 0
+  for d in digits {
+    return (0, false) when d < '0' || d > '9' || v > 2147483648
+    v = v * 10 + (d - '0') as i64
+  }
+  if negative { v = -v }
+  return (0, false) when digits.len == 0 || v < -2147483648 || v > 2147483647
+  return (v to i32, true)
+}
+
+// ---- The assembler ----
+
+func find_label(name: []u8) -> (at: u32, found: bool) {
+  for i in nlabels {
+    return (labels[i].at, true) when same(labels[i].name, name)
+  }
+  return (0, false)
+}
+
+func find_mnemonic(name: []u8) -> ?*Mnemonic {
+  for &known in mnemonics {
+    return known when same(known.name, name)
+  }
+  return none
+}
+
+// One pass over the text. The first (out is none) records the labels; the
+// second writes the code.
+func pass(text: []u8, out: ?[]mut u8) -> (result: Assembled) {
+  let pc: u32 = 0
+  let line: u32 = 0
+  let rest: ?[]u8 = text
+
+  func fail(p: Problem) -> Assembled => Assembled(p, line, 0)
+
+  // Writes one byte of code, when this pass writes
+  func put(b: u8) -> bool {
+    if let o = out {
+      if let slot = &o[pc] { slot.* = b } else { return false }
+    }
+    pc += 1
+    return true
+  }
+
+  while let remaining = rest {
+    let (this_line, next) = split(remaining, '\n')
+    rest = next
+    line += 1
+    let (source, _) = split(this_line, ';')
+    let (before, after) = split(source, ':')
+    if let instruction = after {
+      // A label, defined in the first pass only
+      let name = trim(before)
+      if out == none {
+        return fail(DuplicateLabel) when find_label(name).found
+        let n = nlabels
+        return fail(TooManyLabels) when n >= max_labels
+        labels[n] = Label(name, pc)
+        nlabels = n + 1
+      }
+      source = instruction
+    }
+    let (name, operand) = word(source)
+    continue when name.len == 0
+
+    if let mn = find_mnemonic(name) {
+      if let Nothing = mn.takes {
+        return fail(ExtraOperand) when operand.len > 0
+        return fail(OutputFull) when !put(mn.op)
+      } else {
+        return fail(MissingOperand) when operand.len == 0
+        let (arg, extra) = word(operand)
+        return fail(ExtraOperand) when extra.len > 0
+        if let Number = mn.takes {
+          let (n, ok) = parse_number(arg)
+          return fail(BadNumber) when !ok
+          if n >= -128 && n <= 127 {
+            return fail(OutputFull) when !put(op_push8) || !put(n as u8)
+          } else {
+            return fail(OutputFull) when !put(op_push32)
+            for k in 4 {
+              return fail(OutputFull) when !put((n >> (k * 8) as i32) as u8)
+            }
+          }
+        } else {
+          // An address: a number, or a label, known in the second pass;
+          // the first needs only its size
+          let (at, found) = find_label(arg)
+          let (n, is_number) = parse_number(arg)
+          if is_number {
+            return fail(BadNumber) when n < 0 || n > 0xffff
+            at = n as u32
+          } else {
+            return fail(UnknownLabel) when out != none && !found
+          }
+          return fail(OutputFull) when !put(mn.op) || !put(at as u8) || !put((at >> 8) as u8)
+        }
+      }
+    } else {
+      return fail(UnknownMnemonic)
+    }
+  }
+  return Assembled(Fine, 0, pc)
+}
+
+// Assembles text into out: the size of the code, or the first problem.
+export func assemble(text: []u8, out: []mut u8) -> Assembled {
+  nlabels = 0
+  let first = pass(text, none)
+  return first when first.problem != Fine
+  return pass(text, out)
+}
+
+// ---- The disassembler ----
+
+// The mnemonic of an opcode: push for both of push's encodings.
+func mnemonic_of(op: u8) -> ?*Mnemonic {
+  let wanted = if op == op_push32 { op_push8 } else { op }
+  for &known in mnemonics {
+    return known when known.op == wanted
+  }
+  return none
+}
+
+// Writes code as text into out, an instruction a line, jumps to numbered
+// addresses: the length written. Stops at a byte that is no opcode.
+export func disassemble(code: []u8, out: []mut u8) -> (n: u32) {
+  n = 0
+  func put(c: u8) {
+    if let slot = &out[n] {
+      slot.* = c
+      n += 1
+    }
+  }
+  func text(s: []u8) {
+    for c in s { put(c) }
+  }
+  func digits(m: u32) {
+    if m >= 10 { digits(m / 10) }
+    put('0' + (m % 10) as u8)
+  }
+  func number(v: i32) {
+    if v < 0 { put('-') }
+    digits(if v < 0 { (-v) as u32 } else { v as u32 })
+  }
+
+  let pc: u32 = 0
+  while pc < code.len {
+    let op = code[pc]
+    if let mn = mnemonic_of(op) {
+      text(mn.name)
+      if op == op_push8 {
+        put(' ')
+        number((code[pc + 1] ?? 0) as i8)
+        pc += 2
+      } elif op == op_push32 {
+        let v: i32 = 0
+        for k in 4 {
+          v |= (code[pc + 1 + k] ?? 0) as i32 << (k * 8) as i32
+        }
+        put(' ')
+        number(v)
+        pc += 5
+      } elif let Address = mn.takes {
+        put(' ')
+        number(((code[pc + 1] ?? 0) as u32 | (code[pc + 2] ?? 0) as u32 << 8) as i32)
+        pc += 3
+      } else {
+        pc += 1
+      }
+      put('\n')
+    } else {
+      return
+    }
+  }
+}
+
+data code = mut [0:u8; 256]
+data listing = mut [0:u8; 512]
+
+test "a program with a backward and a forward jump" {
+  let src = "; counts down from 3
+        push 3
+ loop:  dup
+        print
+        push 1
+        sub
+        dup
+        jz done
+        jmp loop
+ done:  halt"
+  let a = assemble(src, code)
+  assert a.problem == Fine
+  assert a.size == 15
+  // loop is at 2, done at 14; the jz is at 8 and the jmp at 11
+  assert code[2] == op_dup
+  assert code[8] == op_jz && code[9] == 14 && code[10] == 0
+  assert code[11] == op_jmp && code[12] == 2 && code[13] == 0
+  assert code[14] == op_halt
+}
+
+test "push picks the shortest encoding" {
+  let a = assemble("push 127\npush -128\npush 128\npush -2147483648", code)
+  assert a.problem == Fine && a.size == 2 + 2 + 5 + 5
+  assert code[0] == op_push8 && code[1] == 127
+  assert code[2] == op_push8 && code[3] == 0x80
+  assert code[4] == op_push32 && code[5] == 128 && code[6] == 0
+  assert code[9] == op_push32 && code[13] == 0x80
+}
+
+test "what is assembled disassembles to the same program" {
+  let src = "start: push 1000\ncall sq\nprint\nhalt\nsq: dup\nmul\nret"
+  let a = assemble(src, code)
+  assert a.problem == Fine
+  let n = disassemble(code[..a.size] ?? "", listing)
+  assert same(listing[..n] ?? "", "push 1000\ncall 10\nprint\nhalt\ndup\nmul\nret\n")
+  // ...and that text assembles to the same bytes again
+  data again = mut [0:u8; 256]
+  let b = assemble(listing[..n] ?? "", again)
+  assert b.problem == Fine && b.size == a.size
+  assert same(again[..b.size] ?? "", code[..a.size] ?? "")
+}
+
+test "labels alone, blank lines and comments take no room" {
+  let a = assemble("\n  ; nothing\na:\nb: ; still nothing\n\nc: halt", code)
+  assert a.problem == Fine && a.size == 1
+  assert find_label("a").at == 0 && find_label("c").at == 0
+}
+
+test "problems, with the line they are on" {
+  let a = assemble("push 1\nfrob", code)
+  assert a.problem == UnknownMnemonic && a.line == 2
+  assert assemble("push", code).problem == MissingOperand
+  assert assemble("add 1", code).problem == ExtraOperand
+  assert assemble("push 1 2", code).problem == ExtraOperand
+  assert assemble("push x", code).problem == BadNumber
+  assert assemble("push 2147483648", code).problem == BadNumber
+  assert assemble("push -", code).problem == BadNumber
+  let b = assemble("halt\njmp nowhere", code)
+  assert b.problem == UnknownLabel && b.line == 2
+  let c = assemble("x: halt\nx: halt", code)
+  assert c.problem == DuplicateLabel && c.line == 2
+  assert assemble("jmp 65536", code).problem == BadNumber
+  assert assemble("jmp -1", code).problem == BadNumber
+  assert assemble("jmp 65535", code).problem == Fine
+  data tiny = mut [0:u8; 3]
+  assert assemble("push 1\npush 2", tiny).problem == OutputFull
+}
+
+test "a byte that is no opcode ends the listing" {
+  let n = disassemble(&[op_dup, 99, op_add], listing)
+  assert same(listing[..n] ?? "", "dup\n")
+}

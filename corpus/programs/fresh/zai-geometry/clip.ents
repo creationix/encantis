@@ -1,0 +1,269 @@
+// Clipping to an axis-aligned rectangle, in floats: a segment by the
+// Cohen-Sutherland outcodes, and a polygon by Sutherland-Hodgman, which walks
+// the polygon round against each of the four sides in turn.
+//
+//   let (from, till, seen) = box.clip_line(a, b)      // the part of a-b inside the box
+//   let n = box.clip_polygon(poly, room)              // room[..n]: the part of the polygon inside
+//
+// An outcode is four bits saying which sides of the box a point lies beyond.
+// Both ends beyond the same side: the segment is out, and nothing is cut.
+// Both inside: it is in whole. Otherwise the end that is out is cut at the
+// side it is beyond, which is one division, and the segment is looked at
+// again: at most four cuts in all. The polygon clipper uses the same four
+// tests and the same four cuts, given at compile time: each side is a copy
+// of the walk that calls its own test and its own cut directly, with no
+// function pointer and no indirect call.
+//
+// A cut point is where a segment meets a side of the box, which is a
+// fraction of the way along it, so the points here are floats, unlike the
+// integer geometry of the other modules. The clipped polygon is written
+// through two scratch buffers, one per pass, from the bump stack at the
+// bottom; the result is copied into the caller's room, which traps when the
+// result does not fit it.
+
+type Point = (x: f64, y: f64)
+
+// The box: its lower-left and upper-right corners.
+type Box = (lo: Point, hi: Point)
+
+// Beyond the left, right, bottom and top side: one bit each.
+def past_lo_x = 1
+def past_hi_x = 2
+def past_lo_y = 4
+def past_hi_y = 8
+
+// Which sides of the box p lies beyond: 0 for inside.
+func outcode(p: Point, box: Box) -> u8 =>
+  ((p.x < box.lo.x) as u8) * past_lo_x | ((p.x > box.hi.x) as u8) * past_hi_x |
+  ((p.y < box.lo.y) as u8) * past_lo_y | ((p.y > box.hi.y) as u8) * past_hi_y
+
+// The four cuts, each where the segment p-q meets one side. q is never on
+// p's side of that side, so the divisions are by nonzero numbers.
+func meet_lo_x(box: Box, p: Point, q: Point) -> Point => Point(box.lo.x, p.y + (box.lo.x - p.x) * (q.y - p.y) / (q.x - p.x))
+
+func meet_hi_x(box: Box, p: Point, q: Point) -> Point => Point(box.hi.x, p.y + (box.hi.x - p.x) * (q.y - p.y) / (q.x - p.x))
+
+func meet_lo_y(box: Box, p: Point, q: Point) -> Point => Point(p.x + (box.lo.y - p.y) * (q.x - p.x) / (q.y - p.y), box.lo.y)
+
+func meet_hi_y(box: Box, p: Point, q: Point) -> Point => Point(p.x + (box.hi.y - p.y) * (q.x - p.x) / (q.y - p.y), box.hi.y)
+
+// The four tests, each whether a point is on the box's side of one side.
+func right_of_lo_x(p: Point, box: Box) -> bool => p.x >= box.lo.x
+
+func left_of_hi_x(p: Point, box: Box) -> bool => p.x <= box.hi.x
+
+func above_lo_y(p: Point, box: Box) -> bool => p.y >= box.lo.y
+
+func below_hi_y(p: Point, box: Box) -> bool => p.y <= box.hi.y
+
+// The part of the segment a-b inside the box, as its ends; visible says
+// whether there is one. An end on the side is inside.
+func clip_line(box: Box, a: Point, b: Point) -> (from: Point, till: Point, visible: bool) {
+  from = a
+  till = b
+  let code_a = a.outcode(box)
+  let code_b = b.outcode(box)
+  visible = false
+  loop {
+    break when (code_a & code_b) != 0             // both beyond one side: nothing to show
+    if code_a == 0 && code_b == 0 {
+      visible = true
+      break
+    }
+    // The end that is out, cut at the side it is beyond, top first.
+    let code = if code_a != 0 { code_a } else { code_b }
+    let p = if code_a != 0 { from } else { till }
+    let q = if code_a != 0 { till } else { from }
+    let cut = if code & past_hi_y != 0 {
+      box.meet_hi_y(p, q)
+    } elif code & past_lo_y != 0 {
+      box.meet_lo_y(p, q)
+    } elif code & past_hi_x != 0 {
+      box.meet_hi_x(p, q)
+    } else {
+      box.meet_lo_x(p, q)
+    }
+    if code_a != 0 {
+      from = cut
+      code_a = from.outcode(box)
+    } else {
+      till = cut
+      code_b = till.outcode(box)
+    }
+  }
+}
+
+// One pass of Sutherland-Hodgman: the parts of the polygon src on the side
+// of the box that `keeps` says, written to dst with each edge that crosses
+// the side cut by `meet`: how many points were written.
+func clip_side(comptime keeps: (Point, Box) -> bool, comptime meet: (Box, Point, Point) -> Point, box: Box, src: []Point, dst: [*]mut Point) -> (n: u32) {
+  n = 0
+  return when src.len == 0
+  let s = src.ptr[src.len - 1]                  // the last point precedes the first
+  for e in src {
+    if e.keeps(box) {
+      if !s.keeps(box) {
+        dst[n] = box.meet(s, e)                 // entering: the way in, then the point
+        n += 1
+      }
+      dst[n] = e
+      n += 1
+    } elif s.keeps(box) {
+      dst[n] = box.meet(s, e)                   // leaving: the way out
+      n += 1
+    }
+    s = e
+  }
+}
+
+data scratch = mut [0:u8; 8192]
+global top: u32 = 0
+
+// n bytes of scratch, 8-byte aligned. Traps when scratch has no room, and
+// leaves top as it was.
+func alloc(n: u32) -> u32 {
+  let at = (top + 7) & ~7:u32
+  assert n <= scratch.len - at
+  top = at + n
+  return (scratch as u32) + at
+}
+
+// Gives back everything taken since mark.
+func release(mark: u32) {
+  top = mark
+}
+
+// The polygon clipped to the box, copied into out: how many of its slots it
+// filled. A polygon fully outside fills none. Each side can at most double
+// the points there are, and the scratch holds four times the polygon and
+// sixteen more: one that grows past that, a polygon that crosses itself many
+// times, traps, as does a room too small for the result.
+func clip_polygon(comptime cap: u32, box: Box, poly: []Point, out: *mut [cap]Point) -> u32#(cap + 1) {
+  assert poly.len <= 512
+  let scope = top
+  defer release(scope)
+  let room = 4 * poly.len + 16
+  let a = alloc(room * sizeof(Point)) as [*]mut Point
+  let b = alloc(room * sizeof(Point)) as [*]mut Point
+  a[..poly.len] = poly
+  let n = poly.len
+  // A pass per side, each reading one buffer and writing the other.
+  let n1 = clip_side(right_of_lo_x, meet_lo_x, box, (a, n), b)
+  let n2 = clip_side(left_of_hi_x, meet_hi_x, box, (b, n1), a)
+  let n3 = clip_side(above_lo_y, meet_lo_y, box, (a, n2), b)
+  let n4 = clip_side(below_hi_y, meet_hi_y, box, (b, n3), a)
+  assert n4 <= room
+  let count = n4 as u32#(cap + 1)
+  assert count <= cap
+  out[..count] = a[..count]
+  return count
+}
+
+func near(a: Point, b: Point) -> bool => abs(a.x - b.x) < 1.0e-9 && abs(a.y - b.y) < 1.0e-9
+
+// Twice the area of a polygon, by the shoelace formula.
+func area2(poly: []Point) -> (twice: f64) {
+  twice = 0.0
+  for i, p in poly {
+    let q = if i + 1 < poly.len { poly[i + 1] } else { poly.ptr[0] }
+    twice += p.x * q.y - q.x * p.y
+  }
+}
+
+global box: Box = Box(Point(0.0, 0.0), Point(10.0, 10.0))
+
+test "outcodes say which sides a point is beyond" {
+  assert Point(5.0, 5.0).outcode(box) == 0
+  assert Point(0.0, 10.0).outcode(box) == 0                   // the sides are inside
+  assert Point(-1.0, 5.0).outcode(box) == past_lo_x
+  assert Point(11.0, 5.0).outcode(box) == past_hi_x
+  assert Point(5.0, -1.0).outcode(box) == past_lo_y
+  assert Point(5.0, 11.0).outcode(box) == past_hi_y
+  assert Point(-1.0, -1.0).outcode(box) == past_lo_x | past_lo_y
+  assert Point(11.0, 11.0).outcode(box) == past_hi_x | past_hi_y
+  assert Point(11.0, -1.0).outcode(box) == past_hi_x | past_lo_y
+}
+
+test "a segment is cut to the box, or left alone, or dropped" {
+  let (a, b, seen) = box.clip_line(Point(-5.0, 5.0), Point(15.0, 5.0))
+  assert seen && a.near(Point(0.0, 5.0)) && b.near(Point(10.0, 5.0))
+  let (c, d, up) = box.clip_line(Point(5.0, -5.0), Point(5.0, 15.0))
+  assert up && c.near(Point(5.0, 0.0)) && d.near(Point(5.0, 10.0))
+  // Whole inside: as it was.
+  let (e, f, whole) = box.clip_line(Point(1.0, 2.0), Point(3.0, 4.0))
+  assert whole && e.near(Point(1.0, 2.0)) && f.near(Point(3.0, 4.0))
+  // Beyond one side together: nothing to show.
+  let (_, _, left_out) = box.clip_line(Point(-5.0, 2.0), Point(-1.0, 9.0))
+  assert !left_out
+  let (_, _, skew_out) = box.clip_line(Point(-5.0, 2.0), Point(2.0, -5.0))
+  assert !skew_out
+  // Through the corner: both ends cut, on different sides.
+  let (g, h, diag) = box.clip_line(Point(-5.0, -5.0), Point(15.0, 15.0))
+  assert diag && g.near(Point(0.0, 0.0)) && h.near(Point(10.0, 10.0))
+  let (i, j, cross) = box.clip_line(Point(-3.0, 7.0), Point(7.0, -3.0))
+  assert cross && i.near(Point(0.0, 4.0)) && j.near(Point(4.0, 0.0))
+  // One end cut twice: it is beyond the bottom and the left, and the line
+  // enters by the left side at (0, 3).
+  let (k, l, twice) = box.clip_line(Point(-5.0, -2.0), Point(4.0, 7.0))
+  assert twice && k.near(Point(0.0, 3.0)) && l.near(Point(4.0, 7.0))
+  // The ends in the other order.
+  let (m, n, back) = box.clip_line(Point(15.0, 5.0), Point(-5.0, 5.0))
+  assert back && m.near(Point(10.0, 5.0)) && n.near(Point(0.0, 5.0))
+}
+
+test "a polygon is clipped side by side" {
+  data room = mut [Point(0.0, 0.0); 32]
+  // A triangle with one corner in the box and two beyond the right side and
+  // the top, whose hypotenuse passes through the box's corner: the corner
+  // is output twice, once by each side that meets there.
+  let tri = &[Point(5.0, 5.0), Point(15.0, 5.0), Point(5.0, 15.0)]
+  let n = box.clip_polygon(tri, room)
+  assert n == 5
+  let shape = room[..n]
+  assert shape[0].near(Point(5.0, 10.0))
+  assert shape[1].near(Point(5.0, 5.0))
+  assert shape[2].near(Point(10.0, 5.0))
+  assert shape[3].near(Point(10.0, 10.0))
+  assert shape[4].near(Point(10.0, 10.0))
+  assert shape.area2() == 50.0                        // the square from (5, 5) to (10, 10)
+  // Whole inside: every corner kept.
+  let tri2 = &[Point(1.0, 1.0), Point(3.0, 1.0), Point(2.0, 2.0)]
+  assert box.clip_polygon(tri2, room) == 3
+  assert room[0].near(Point(1.0, 1.0)) && room[2].near(Point(2.0, 2.0))
+  // Around the box on every side: the box itself, starting where the top
+  // side cut it.
+  let big = &[Point(-5.0, -5.0), Point(15.0, -5.0), Point(15.0, 15.0), Point(-5.0, 15.0)]
+  let four = box.clip_polygon(big, room)
+  assert four == 4 && room[..four].area2() == 200.0
+  assert room[0].near(Point(0.0, 10.0)) && room[1].near(Point(0.0, 0.0))
+  assert room[2].near(Point(10.0, 0.0)) && room[3].near(Point(10.0, 10.0))
+  // Outside altogether: nothing.
+  let far = &[Point(11.0, 11.0), Point(15.0, 11.0), Point(13.0, 15.0)]
+  assert box.clip_polygon(far, room) == 0
+  assert box.clip_polygon(&[], room) == 0
+  assert top == 0
+}
+
+test "an L that pokes out of two sides loses its arms' ends" {
+  data room = mut [Point(0.0, 0.0); 32]
+  // An L, run clockwise: up its left arm from (2, 2) to (2, 14), across to
+  // (14, 14), down to (14, 8), back to (8, 8), and down to (8, 2).
+  let ell = &[
+    Point(2.0, 2.0), Point(2.0, 14.0), Point(14.0, 14.0), Point(14.0, 8.0), Point(8.0, 8.0), Point(8.0, 2.0),
+  ]
+  let n = box.clip_polygon(ell, room)
+  assert n == 6
+  let shape = room[..n]
+  assert shape[0].near(Point(2.0, 2.0))
+  assert shape[1].near(Point(2.0, 10.0))      // up the left arm to the top side
+  assert shape[2].near(Point(10.0, 10.0))     // along it
+  assert shape[3].near(Point(10.0, 8.0))      // down the right side
+  assert shape[4].near(Point(8.0, 8.0))
+  assert shape[5].near(Point(8.0, 2.0))
+  assert shape.area2() == -104.0              // clockwise, so negative: 8 by 8 less the notch
+  // Every point of the result is in the box.
+  for p in shape {
+    assert p.outcode(box) == 0
+  }
+  assert top == 0
+}

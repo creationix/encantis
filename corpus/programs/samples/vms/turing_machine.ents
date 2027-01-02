@@ -1,0 +1,143 @@
+// A Turing machine: a tape of symbols, a head, a state, and a table that
+// says for each state and the symbol under the head what to write, which
+// way to move, and which state comes next. It is the machine computability
+// is defined by, and the simplest VM there is to write.
+//
+// The rules of a machine are a table of rows, one per state and symbol,
+// in a slice: state s reading symbol k is row s * symbols + k. The state
+// `halt` stops it. The tape is 65536 cells and the head a u16, so it wraps
+// at the ends, which no machine here comes near.
+
+def halt = 0xff:u8
+
+enum Move { Left, Right, Stay }
+
+type Rule = (write: u8, move: Move, next: u8)
+
+type Machine = (symbols: u32, rules: []Rule)
+
+data tape = mut [0:u8; 65536]
+
+type Run = (halted: bool, steps: u32, state: u8, head: u16)
+
+// Runs m from state 0, with input written on a blank tape from `at` on and
+// the head at `start`, for at most fuel steps. Input that would run past
+// the last cell is not written at all.
+export func run(m: Machine, input: []u8, at: u16, start: u16, fuel: u32) -> (r: Run) {
+  tape[..] = 0
+  if let dest = tape[at..at as u32 + input.len] { dest[..] = input }
+  r = Run(false, 0, 0, start)
+  while r.steps < fuel {
+    if r.state == halt {
+      r.halted = true
+      return
+    }
+    let k = tape[r.head]
+    // (a symbol past the last would read the row of another state)
+    let row = if k < m.symbols { r.state as u32 * m.symbols + k } else { m.rules.len }
+    let rule = m.rules[row] ?? Rule(k, Stay, halt)
+    tape[r.head] = rule.write
+    if let Left = rule.move {
+      r.head -= 1
+    } elif let Right = rule.move {
+      r.head += 1
+    }
+    r.state = rule.next
+    r.steps += 1
+  }
+  r.halted = r.state == halt
+}
+
+// The number of cells that are not blank.
+export func ones() -> (n: u32) {
+  n = 0
+  for c in tape {
+    if c != 0 { n += 1 }
+  }
+}
+
+// The busy beavers: of all machines of n states and two symbols that halt,
+// the ones that write the most 1s. Rows are A0, A1, B0, B1, ...
+data beaver2: []Rule = [
+  Rule(1, Right, 1), Rule(1, Left, 1),
+  Rule(1, Left, 0), Rule(1, Right, halt)
+]
+
+data beaver3: []Rule = [
+  Rule(1, Right, 1), Rule(1, Right, halt),
+  Rule(0, Right, 2), Rule(1, Right, 1),
+  Rule(1, Left, 2), Rule(1, Left, 0)
+]
+
+data beaver4: []Rule = [
+  Rule(1, Right, 1), Rule(1, Left, 1),
+  Rule(1, Left, 0), Rule(0, Left, 2),
+  Rule(1, Right, halt), Rule(1, Left, 3),
+  Rule(1, Right, 3), Rule(0, Right, 0)
+]
+
+test "the busy beavers of 2, 3 and 4 states" {
+  let two = run(Machine(2, beaver2), "", 0, 32768, 1000)
+  assert two.halted && two.steps == 6 && ones() == 4
+  let three = run(Machine(2, beaver3), "", 0, 32768, 1000)
+  assert three.halted && three.steps == 14 && ones() == 6
+  let four = run(Machine(2, beaver4), "", 0, 32768, 1000)
+  assert four.halted && four.steps == 107 && ones() == 13
+}
+
+// Adds one to a number in unary: walks right over the 1s, and writes one
+// more on the first blank.
+data unary_increment: []Rule = [Rule(1, Stay, halt), Rule(1, Right, 0)]
+
+// Adds one to a number in binary, the head on its last digit. The symbols
+// are blank, the digit 0 and the digit 1: a 1 becomes 0 and carries left;
+// a 0 or a blank takes the carry and halts.
+data binary_increment: []Rule = [Rule(2, Stay, halt), Rule(2, Stay, halt), Rule(1, Left, 0)]
+
+test "increments, in unary and in binary" {
+  let u = run(Machine(2, unary_increment), &[1, 1, 1], 100, 100, 100)
+  assert u.halted && u.steps == 4 && ones() == 4
+  assert tape[103] == 1 && tape[104] == 0
+
+  // 1011 (11) + 1 = 1100 (12)
+  let b = run(Machine(3, binary_increment), &[2, 1, 2, 2], 100, 103, 100)
+  assert b.halted && b.head == 101
+  assert tape[100] == 2 && tape[101] == 2 && tape[102] == 1 && tape[103] == 1
+  // 111 + 1 = 1000: the carry runs onto the blank before the number
+  let c = run(Machine(3, binary_increment), &[2, 2, 2], 100, 102, 100)
+  assert c.halted && c.head == 99
+  assert tape[99] == 2 && tape[100] == 1 && tape[102] == 1
+}
+
+test "a machine that never halts runs out of fuel" {
+  data spin: []Rule = [Rule(0, Right, 0), Rule(0, Right, 0)]
+  let r = run(Machine(2, spin), "", 0, 0, 500)
+  assert !r.halted && r.steps == 500 && r.head == 500
+}
+
+test "the head wraps at the ends of the tape" {
+  data left: []Rule = [Rule(1, Left, 1), Rule(1, Left, 1), Rule(1, Stay, halt), Rule(1, Stay, halt)]
+  let r = run(Machine(2, left), "", 0, 0, 10)
+  assert r.halted && r.head == 65535
+  assert tape[0] == 1 && tape[65535] == 1
+}
+
+test "a state or symbol with no row halts where it is" {
+  data short: []Rule = [Rule(1, Right, 1)]
+  let r = run(Machine(2, short), "", 0, 10, 100)
+  assert r.halted && r.steps == 2 && r.head == 11
+  assert tape[10] == 1 && tape[11] == 0
+}
+
+test "input that runs past the end of the tape is not written" {
+  let r = run(Machine(2, unary_increment), &[1, 1], 65535, 65535, 10)
+  assert r.halted && ones() == 1
+}
+
+test "a symbol the machine does not have halts, and reads no other state's row" {
+  let r = run(Machine(2, unary_increment), &[2], 0, 0, 10)
+  assert r.halted && r.steps == 1 && r.head == 0 && tape[0] == 2
+  data two_states: []Rule = [Rule(1, Right, 1), Rule(1, Right, 1), Rule(1, Left, 0), Rule(1, Left, 0)]
+  let s = run(Machine(2, two_states), &[2], 0, 0, 10)
+  assert s.halted && s.steps == 1 && s.head == 0 && tape[0] == 2
+}

@@ -1,0 +1,129 @@
+// a * b / c, exactly, for amounts too large to multiply in 64 bits.
+//
+// Prorating a charge, taking a percentage, converting at a rate: each is an
+// amount times a part over a whole, and the product is the step that
+// overflows. A $50 million balance in cents times a rate of a billion parts
+// is past 2^64 long before the division brings it back. Here the product is
+// a u128, and it is divided by long division, a bit at a time (u128 has no
+// `/`), keeping the remainder, so the quotient can be rounded as money needs.
+// The answer is refused only when the quotient itself doesn't fit a u64.
+
+enum Round {
+  Down      // toward zero
+  Up        // any remainder adds one
+  HalfUp    // to the nearest, a half up
+  HalfEven  // to the nearest, a half to the even one
+}
+
+enum Quotient {
+  Exact(value: u64)   // fits, rounded as asked
+  Overflow            // the quotient is 2^64 or more
+  DivideByZero
+}
+
+// The product and the quotient of it by c, with the remainder. The high half
+// of the product must already be below c, so the quotient fits 64 bits.
+func divide(p: u128, c: u64) -> (q: u64, rem: u64) {
+  let r = p >> 64
+  let lo = p to u64
+  q = 0
+  // Shift the low half in a bit at a time; r stays below c, so r << 1 fits
+  // a u128 with room to spare.
+  for i in 64 {
+    r = (r << 1) | ((lo >> (63 - i)) & 1)
+    q <<= 1
+    if r >= c {
+      r -= c
+      q |= 1
+    }
+  }
+  rem = r to u64
+}
+
+// a * b / c, rounded by mode.
+export func mul_div(a: u64, b: u64, c: u64, mode: Round) -> Quotient {
+  return DivideByZero when c == 0
+  let p = a:u128 * b
+  return Overflow when p >> 64 >= c
+  let (q:, rem:) = divide(p, c)
+  return Exact(q) when rem == 0
+  // Compare rem with c - rem, not 2 * rem with c, which can overflow.
+  let rest = c - rem
+  let up = if let Down = mode {
+    false
+  } elif let Up = mode {
+    true
+  } elif let HalfUp = mode {
+    rem >= rest
+  } elif let HalfEven = mode {
+    rem > rest || (rem == rest && q & 1 == 1)
+  }
+  if up {
+    return Overflow when q == 18446744073709551615
+    return Exact(q + 1)
+  }
+  return Exact(q)
+}
+
+// The value, or the fallback where there is none.
+export func mul_div_or(a: u64, b: u64, c: u64, mode: Round, fallback: u64) -> u64 => if let Exact(value) = mul_div(a, b, c, mode) { value } else { fallback }
+
+// A charge for part of a period: amount * used / days, to the nearest cent.
+export func prorate(amount: u64, used: u32, days: u32) -> u64 => mul_div_or(amount, used, days, HalfUp, 0)
+
+// A rate in parts per billion of an amount, banker's rounded: fine enough for
+// exchange rates and daily interest.
+export func ppb_of(amount: u64, ppb: u64) -> u64 => mul_div_or(amount, ppb, 1000000000, HalfEven, 0)
+
+test "small numbers agree with plain arithmetic" {
+  for a in 40 {
+    for c in 9 {
+      let d = c + 1
+      assert mul_div_or(a, 7, d, Down, 0) == a * 7 / d
+      assert mul_div_or(a, 7, d, Up, 0) == (a * 7 + d - 1) / d
+    }
+  }
+}
+
+test "each rounding on a half" {
+  // 5 * 3 / 2 = 7.5, 5 * 1 / 2 = 2.5
+  assert mul_div_or(5, 3, 2, Down, 0) == 7
+  assert mul_div_or(5, 3, 2, Up, 0) == 8
+  assert mul_div_or(5, 3, 2, HalfUp, 0) == 8
+  assert mul_div_or(5, 3, 2, HalfEven, 0) == 8
+  assert mul_div_or(5, 1, 2, HalfEven, 0) == 2
+  assert mul_div_or(5, 1, 2, HalfUp, 0) == 3
+  // 1/3 and 2/3
+  assert mul_div_or(1, 1, 3, HalfUp, 0) == 0
+  assert mul_div_or(2, 1, 3, HalfUp, 0) == 1
+}
+
+test "products past 64 bits" {
+  def most = 18446744073709551615:u64
+  // most * most / most is most, though most * most is nearly 2^128.
+  assert mul_div_or(most, most, most, Down, 0) == most
+  // $50 million in cents at 0.123456789, in parts per billion.
+  assert ppb_of(5000000000, 123456789) == 617283945
+  assert ppb_of(most, 500000000) == 9223372036854775808
+  // 2^63 * 6 / 4 = 3 * 2^62 * 4 / 4
+  assert mul_div_or(9223372036854775808, 6, 4, Down, 0) == 13835058055282163712
+}
+
+test "a quotient that doesn't fit is refused, not wrapped" {
+  assert if let Overflow = mul_div(18446744073709551615, 2, 1, Down) { true } else { false }
+  assert if let Overflow = mul_div(4294967296, 4294967296, 1, Down) { true } else { false }
+  // Rounding up past the top refuses too.
+  assert if let Overflow = mul_div(18446744073709551615, 3, 2, Down) { true } else { false }
+  assert mul_div_or(18446744073709551614, 2, 2, Up, 0) == 18446744073709551614
+  assert if let DivideByZero = mul_div(1, 1, 0, Down) { true } else { false }
+}
+
+test "prorating a month" {
+  // $99.99 for 17 of 31 days: 54.8329... -> $54.83
+  assert prorate(9999, 17, 31) == 5483
+  assert prorate(9999, 31, 31) == 9999
+  assert prorate(9999, 0, 31) == 0
+  assert prorate(9999999999999, 1, 3) == 3333333333333
+  // A bad period gives the fallback, not a trap.
+  assert prorate(9999, 1, 0) == 0
+}

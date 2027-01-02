@@ -1,0 +1,97 @@
+// Reading logfmt lines, the key=value form structured logs are written in:
+//
+//   level=warn msg="disk low" free=12 ok
+//
+// A value is a run of bytes up to a space, or quoted, with \" and \\ in it.
+// A key with no = has no value. next_pair walks a line a pair at a time and
+// gives slices of it: a quoted value comes back between its quotes, escapes
+// and all, with `quoted` set, for the caller to unescape if it needs to.
+
+export type Pair = (key: []u8, value: []u8, quoted: bool, has_value: bool)
+
+func skip_spaces(s: []u8) -> []u8 {
+  for i, c in s {
+    return s[i..] when c != ' '
+  }
+  return ""
+}
+
+// The first pair of the line, and the rest after it; a key of "" when the
+// line has no more. ok is false for a quote that is never closed.
+export func next_pair(line: []u8) -> (pair: Pair, rest: []u8, ok: bool) {
+  let s = skip_spaces(line)
+  let end: u32 = 0
+  while end < s.len && (s[end] ?? 0) != ' ' && (s[end] ?? 0) != '=' { end += 1 }
+  let key = s[..end] ?? ""
+  if (s[end] ?? 0) != '=' {
+    return (Pair(key, "", false, false), s[end..] ?? "", true)
+  }
+  let v = s[end + 1..] ?? ""
+  if (v[0] ?? 0) != '"' {
+    let stop: u32 = 0
+    while stop < v.len && (v[stop] ?? 0) != ' ' { stop += 1 }
+    return (Pair(key, v[..stop] ?? "", false, true), v[stop..] ?? "", true)
+  }
+  let i: u32 = 1
+  while let c = v[i] {
+    if c == '\\' {
+      i += 2
+      continue
+    }
+    return (Pair(key, v[1..i] ?? "", true, true), v[i + 1..] ?? "", true) when c == '"'
+    i += 1
+  }
+  return (Pair("", "", false, false), "", false)
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+// The value of key in line, or none when the line does not have it, or
+// has it with no value.
+export func find(line: []u8, key: []u8) -> ?[]u8 {
+  let rest = line
+  loop {
+    let (pair: p, rest: after, ok:) = next_pair(rest)
+    return none when !ok || p.key.len == 0
+    return p.value when p.has_value && same(p.key, key)
+    rest = after
+  }
+}
+
+data sample = "level=warn msg=\"disk \\\"low\\\"\" free=12 ok  empty= path=/tmp"
+
+test "walking the pairs" {
+  let (pair: a, rest: r1, ok:) = next_pair(sample)
+  assert ok && same(a.key, "level") && same(a.value, "warn") && !a.quoted
+  let (pair: b, rest: r2) = next_pair(r1)
+  assert same(b.key, "msg") && b.quoted && same(b.value, "disk \\\"low\\\"")
+  let (pair: c, rest: r3) = next_pair(r2)
+  assert same(c.value, "12")
+  let (pair: d, rest: r4) = next_pair(r3)
+  assert same(d.key, "ok") && !d.has_value
+  let (pair: e, rest: r5) = next_pair(r4)
+  assert same(e.key, "empty") && e.has_value && e.value.len == 0
+  let (pair: f, rest: r6) = next_pair(r5)
+  assert same(f.value, "/tmp")
+  assert next_pair(r6).pair.key.len == 0
+}
+
+test "finding a value" {
+  assert same(find(sample, "free") ?? "", "12")
+  assert same(find(sample, "path") ?? "", "/tmp")
+  assert find(sample, "ok") == none           // a key alone has no value
+  assert find(sample, "missing") == none
+  assert find("", "x") == none
+}
+
+test "a quote never closed" {
+  assert !next_pair("msg=\"open").ok
+  assert !next_pair("msg=\"ends in an escape\\\"").ok
+  assert find("a=1 b=\"open c=3", "c") == none
+}

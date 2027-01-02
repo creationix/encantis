@@ -1,0 +1,137 @@
+// Sorting without comparisons: counting sort and LSD radix sort.
+//
+// A counting sort of bytes counts each value, then writes each value out as
+// many times as it was counted. A radix sort of 32-bit keys does a stable
+// counting pass on each byte of the key, least significant first: after the
+// pass on byte d the elements are sorted by their low d + 1 bytes, because
+// the pass is stable and so keeps the order the earlier bytes set among equal
+// digits. Four passes of n each sort any n keys, with no comparison at all.
+//
+// The key is a comptime function, so records sort by a field and signed or
+// float keys sort by a key that orders as they do.
+
+data counts = mut [0:u32; 256]
+
+// Sorts bytes in place: a histogram, then each value written back as a run.
+func sort_bytes(s: []mut u8) {
+  counts[..] = 0
+  for b in s { counts[b] += 1 }
+  let at: u32 = 0
+  for v in 256 {
+    let run = counts[v]
+    s[at..at + run] = v as u8
+    at += run
+  }
+}
+
+// Sorts xs stably by key(x), ascending, using scratch, which must be as long
+// as xs, for the elements between passes. An even number of passes ends with
+// the elements back in xs.
+func radix_sort(comptime T: type, xs: []mut T, scratch: []mut T, comptime key: (T) -> u32) {
+  assert scratch.len == xs.len
+  let src = xs
+  let dst = scratch
+  for pass in 4 {
+    let shift = pass * 8
+    counts[..] = 0
+    for x in src {
+      counts[(key(x) >> shift) & 0xff] += 1
+    }
+    // Each count becomes where its digit's run starts: an exclusive prefix sum.
+    let start: u32 = 0
+    for d in 256 {
+      let n = counts[d]
+      counts[d] = start
+      start += n
+    }
+    let out = dst.ptr                // a run start plus its count is at most n
+    for x in src {
+      let d = (key(x) >> shift) & 0xff
+      out[counts[d]] = x
+      counts[d] += 1
+    }
+    (src, dst) = (dst, src)
+  }
+}
+
+func unsigned(x: u32) -> u32 => x
+
+// Two's complement puts negatives above positives as unsigned numbers;
+// flipping the sign bit puts them below, in order.
+func signed(x: i32) -> u32 => (x as u32) ^ 0x80000000
+
+// An IEEE float's bits order as its value does when it is positive, and in
+// reverse when it is negative: flip every bit of a negative, and only the
+// sign bit of a positive.
+func float_key(x: f32) -> u32 {
+  let bits = x asbits u32
+  return if bits & 0x80000000 != 0 { ~bits } else { bits ^ 0x80000000 }
+}
+
+type Score = (player: u8, points: u16)
+func by_points(s: Score) -> u32 => s.points
+
+test "bytes by counting" {
+  data s = mut "radix sort!"
+  sort_bytes(s)
+  data want = " !adiorrstx"
+  for i, c in s {
+    assert c == want[i]
+  }
+  let empty: []mut u8 = &[]
+  sort_bytes(empty)
+}
+
+test "unsigned keys, all four bytes deciding" {
+  data xs = mut [0xdeadbeef:u32, 0, 0xffffffff, 0x100, 0xff, 0x01000000, 7]
+  data tmp = mut [0:u32; 7]
+  radix_sort(xs, tmp, unsigned)
+  assert xs[0] == 0 && xs[1] == 7 && xs[2] == 0xff && xs[3] == 0x100
+  assert xs[4] == 0x01000000 && xs[5] == 0xdeadbeef && xs[6] == 0xffffffff
+}
+
+test "signed keys" {
+  data xs = mut [5:i32, -1, 0, -2147483648, 2147483647, -7, 3]
+  data tmp = mut [0:i32; 7]
+  radix_sort(xs, tmp, signed)
+  for i in xs.len - 1 {
+    assert xs[i] <= xs[i + 1]
+  }
+  assert xs[0] == -2147483648 && xs[6] == 2147483647
+}
+
+test "float keys" {
+  data xs = mut [1.5:f32, -0.25, 0.0, -3.0, 100.0, 0.125]
+  data tmp = mut [0.0:f32; 6]
+  radix_sort(xs, tmp, float_key)
+  for i in xs.len - 1 {
+    assert xs[i] <= xs[i + 1]
+  }
+  assert xs[0] == -3.0 && xs[5] == 100.0
+}
+
+test "records sort stably by a field" {
+  data scores = mut [Score(1, 30), Score(2, 10), Score(3, 30), Score(4, 20), Score(5, 10)]
+  data tmp = mut [Score(0, 0); 5]
+  radix_sort(scores, tmp, by_points)
+  data players = [2:u8, 5, 4, 1, 3]
+  for i, s in scores {
+    assert s.player == players[i]
+  }
+}
+
+test "many keys agree with their order" {
+  data xs = mut [0:u32; 500]
+  data tmp = mut [0:u32; 500]
+  let s: u32 = 12345
+  for i in xs.len {
+    s ^= s << 13
+    s ^= s >> 17
+    s ^= s << 5
+    xs[i] = s
+  }
+  radix_sort(xs, tmp, unsigned)
+  for i in xs.len - 1 {
+    assert xs[i] <= xs[i + 1]
+  }
+}

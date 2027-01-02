@@ -1,0 +1,153 @@
+// A double-entry ledger.
+//
+// Every entry moves money between accounts: its postings debit some and
+// credit others, and the debits equal the credits. An entry that doesn't
+// balance, or names an account the chart doesn't have, is refused whole,
+// before any balance changes, so the books balance after every entry: the
+// balances of all the accounts always add up to zero, and assets always equal
+// liabilities plus equity plus what has been earned.
+//
+// Accounts are numbered by a brand, AccountId, which indexes only tables of
+// accounts: an amount or a count can't be used as one by mistake.
+
+type AccountId = brand u32
+
+enum Kind {
+  Asset
+  Liability
+  Equity
+  Income
+  Expense
+}
+
+type Account = (name: []u8, kind: Kind)
+
+// A debit is positive and a credit negative, in cents.
+type Posting = (account: AccountId, amount: i64)
+
+enum Posted {
+  Ok
+  Empty                       // an entry must move something
+  Unbalanced(by: i64)         // debits less credits
+  NoSuchAccount(id: AccountId)
+}
+
+type Ledger = (accounts: [AccountId]Account, balances: [AccountId]mut i64, entries: u32)
+
+// The book of a small shop.
+def cash = 0
+def stock = 1
+def loan = 2
+def capital = 3
+def sales = 4
+def cost_of_sales = 5
+def rent = 6
+
+data chart: *[7]Account = [
+  Account("cash", Asset),
+  Account("stock", Asset),
+  Account("loan", Liability),
+  Account("capital", Equity),
+  Account("sales", Income),
+  Account("cost of sales", Expense),
+  Account("rent", Expense),
+]
+
+// Whether an account's balance is normally a debit: assets and expenses grow
+// with debits, the rest with credits.
+func debit_normal(kind: Kind) -> bool => kind == Asset || kind == Expense
+
+// Records an entry, or says why it can't be, changing nothing.
+export func post(book: *mut Ledger, entry: []Posting) -> Posted {
+  return Empty when entry.len == 0
+  let net: i64 = 0
+  for p in entry {
+    return NoSuchAccount(p.account) when p.account >= book.balances.len as AccountId
+    net += p.amount
+  }
+  return Unbalanced(net) when net != 0
+  for p in entry {
+    if let b = &book.balances[p.account] { b.* += p.amount }
+  }
+  book.entries += 1
+  return Ok
+}
+
+// An account's balance on its normal side: what a cash account holds, or
+// what a loan still owes, as a positive number.
+export func balance(book: *Ledger, id: AccountId) -> i64 {
+  let raw = book.balances[id] ?? 0
+  if let a = book.accounts[id] {
+    return if debit_normal(a.kind) { raw } else { -raw }
+  }
+  return 0
+}
+
+// The sum of the normal balances of every account of a kind.
+export func total(book: *Ledger, kind: Kind) -> (sum: i64) {
+  sum = 0
+  for id, a in book.accounts {
+    if a.kind == kind { sum += balance(book, id) }
+  }
+}
+
+// The trial balance: the raw balances add up to zero in a ledger whose every
+// entry balanced.
+export func trial_balance(book: *Ledger) -> (sum: i64) {
+  sum = 0
+  for b in book.balances { sum += b }
+}
+
+export func net_income(book: *Ledger) -> i64 => total(book, Income) - total(book, Expense)
+
+func posted(result: Posted) -> bool => if let Ok = result { true } else { false }
+
+test "a shop's first month" {
+  data balances = mut [0:i64; 7]
+  data shop = mut Ledger(chart as [AccountId]Account, balances as [AccountId]mut i64, 0)
+
+  test "owners put in capital and borrow" {
+    assert posted(shop.post(&[Posting(cash, 500000), Posting(capital, -500000)]))
+    assert posted(shop.post(&[Posting(cash, 200000), Posting(loan, -200000)]))
+    assert shop.balance(cash) == 700000
+    assert shop.balance(loan) == 200000
+    assert shop.balance(capital) == 500000
+  }
+
+  test "buying stock, selling some, paying rent" {
+    assert posted(shop.post(&[Posting(stock, 300000), Posting(cash, -300000)]))
+    // A sale for $1,800 of goods that cost $1,000: two entries.
+    assert posted(shop.post(&[Posting(cash, 180000), Posting(sales, -180000)]))
+    assert posted(shop.post(&[Posting(cost_of_sales, 100000), Posting(stock, -100000)]))
+    // Rent, paid partly from cash and partly by adding to the loan.
+    assert posted(shop.post(&[Posting(rent, 120000), Posting(cash, -90000), Posting(loan, -30000)]))
+    assert shop.entries == 6
+    assert shop.balance(cash) == 490000
+    assert shop.balance(stock) == 200000
+    assert shop.balance(loan) == 230000
+  }
+
+  test "the books balance" {
+    assert shop.trial_balance() == 0
+    assert shop.net_income() == 180000 - 100000 - 120000
+    assert shop.total(Asset) == 690000
+    // assets = liabilities + equity + earnings
+    assert shop.total(Asset) == shop.total(Liability) + shop.total(Equity) + shop.net_income()
+  }
+
+  test "a bad entry changes nothing" {
+    let before = shop.balance(cash)
+    let lopsided = shop.post(&[Posting(cash, -5000), Posting(rent, 4999)])
+    assert if let Unbalanced(by) = lopsided { by == -1 } else { false }
+    let unknown = shop.post(&[Posting(cash, 100), Posting(9, -100)])
+    assert if let NoSuchAccount(id) = unknown { id == 9 } else { false }
+    assert if let Empty = shop.post(&[]) { true } else { false }
+    assert shop.balance(cash) == before
+    assert shop.entries == 6
+    assert shop.trial_balance() == 0
+  }
+
+  test "an account that isn't in the chart has no balance" {
+    assert shop.balance(7) == 0
+  }
+}

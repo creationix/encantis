@@ -1,0 +1,188 @@
+// Stride scheduling (Waldspurger and Weihl): proportional-share CPU time,
+// without the randomness of a lottery. Each client holds tickets; its stride
+// is a large constant divided by its tickets, and its pass goes up by its
+// stride each time it runs. The client with the lowest pass runs next, so
+// over any stretch each gets quanta in proportion to its tickets, to within
+// one quantum.
+//
+// Clients may leave and join. The scheduler keeps a global pass that moves
+// as if one client held all the tickets; a client that leaves remembers how
+// far it was from it, and takes up the same distance when it joins again,
+// so it neither loses its place nor gains from having been away.
+
+def stride1 = 1048576:u32
+
+type Client = (tickets: u32, stride: u32, pass: i64, remain: i64, runs: u32, active: bool)
+
+global global_tickets: u32 = 0
+global global_pass: i64 = 0
+
+// The global pass moves by this each quantum.
+func global_stride() -> i64 => if global_tickets == 0 { 0 } else { stride1 / global_tickets }
+
+// A client with some tickets, not yet running.
+func client(tickets: u32) -> Client {
+  assert tickets > 0
+  let stride = stride1 / tickets
+  return Client(tickets, stride, 0, stride, 0, false)
+}
+
+func join(c: *mut Client) {
+  return when c.active
+  c.pass = global_pass + c.remain
+  global_tickets += c.tickets
+  c.active = true
+}
+
+func leave(c: *mut Client) {
+  return when !c.active
+  c.remain = c.pass - global_pass
+  global_tickets -= c.tickets
+  c.active = false
+}
+
+// Gives a client a new number of tickets. What it had left to wait is
+// scaled by the change of stride, so a client given more tickets comes up
+// sooner at once.
+func set_tickets(c: *mut Client, tickets: u32) {
+  assert tickets > 0
+  let was_active = c.active
+  leave(c)
+  let stride = stride1 / tickets
+  c.remain = c.remain * stride / c.stride
+  c.tickets = tickets
+  c.stride = stride
+  if was_active { join(c) }
+}
+
+// The active client with the lowest pass, the first of them on a tie; none
+// when no client is active.
+func pick(clients: []mut Client) -> (best: ?*mut Client) {
+  best = none
+  for &c in clients {
+    continue when !c.active
+    if let b = best {
+      continue when b.pass <= c.pass
+    }
+    best = c
+  }
+}
+
+// Runs one quantum: the client picked runs, and its pass and the global
+// pass move on. Returns the client that ran, or none when none was active.
+func run(clients: []mut Client) -> ?*mut Client {
+  let chosen = pick(clients)
+  if let c = chosen {
+    c.pass += c.stride
+    c.runs += 1
+    global_pass += global_stride()
+  }
+  return chosen
+}
+
+func reset() {
+  global_tickets = 0
+  global_pass = 0
+}
+
+test "quanta in proportion to tickets" {
+  reset()
+  data cs = mut [Client(0, 0, 0, 0, 0, false); 3]
+  cs[0] = client(300)
+  cs[1] = client(200)
+  cs[2] = client(100)
+  for &c in cs {
+    join(c)
+  }
+  for _ in 600 {
+    run(cs)
+  }
+  assert cs[0].runs == 300 && cs[1].runs == 200 && cs[2].runs == 100
+}
+
+test "the share is kept over short stretches too" {
+  reset()
+  data cs = mut [Client(0, 0, 0, 0, 0, false); 2]
+  cs[0] = client(3)
+  cs[1] = client(1)
+  join(&cs[0])
+  join(&cs[1])
+  // At every point, each is within one quantum of its share.
+  for q in 400 {
+    run(cs)
+    let total = q + 1
+    let share0 = total * 3 / 4
+    assert cs[0].runs + 1 >= share0 && cs[0].runs <= share0 + 1
+  }
+}
+
+test "a client that joins late gets its share from then, not a catch-up" {
+  reset()
+  data cs = mut [Client(0, 0, 0, 0, 0, false); 2]
+  cs[0] = client(10)
+  cs[1] = client(10)
+  join(&cs[0])
+  for _ in 100 {
+    run(cs)
+  }
+  assert cs[0].runs == 100
+  join(&cs[1])
+  for _ in 100 {
+    run(cs)
+  }
+  assert cs[0].runs == 150 && cs[1].runs == 50
+}
+
+test "a client away is owed nothing for the time away, and loses nothing" {
+  reset()
+  data cs = mut [Client(0, 0, 0, 0, 0, false); 2]
+  cs[0] = client(1)
+  cs[1] = client(1)
+  join(&cs[0])
+  join(&cs[1])
+  for _ in 10 {
+    run(cs)
+  }
+  leave(&cs[1])
+  leave(&cs[1])                                // twice: nothing more
+  for _ in 20 {
+    let who = run(cs)
+    assert who == &cs[0]
+  }
+  assert cs[1].remain == cs[1].stride          // one stride from its turn
+  join(&cs[1])
+  assert cs[1].pass - global_pass == cs[1].stride
+  // Back, it takes turns with the other, as before it left.
+  for _ in 10 {
+    run(cs)
+  }
+  assert cs[0].runs == 30 && cs[1].runs == 10
+}
+
+test "more tickets take effect at once" {
+  reset()
+  data cs = mut [Client(0, 0, 0, 0, 0, false); 2]
+  cs[0] = client(1)
+  cs[1] = client(1)
+  join(&cs[0])
+  join(&cs[1])
+  for _ in 10 {
+    run(cs)
+  }
+  set_tickets(&cs[1], 4)
+  let before = cs[1].runs
+  for _ in 50 {
+    run(cs)
+  }
+  assert cs[1].runs - before == 40
+}
+
+test "nothing active: nothing runs" {
+  reset()
+  data cs = mut [Client(0, 0, 0, 0, 0, false); 1]
+  cs[0] = client(5)
+  assert run(cs) == none
+  assert pick(&[]) == none
+  join(&cs[0])
+  assert run(cs) == &cs[0]
+}

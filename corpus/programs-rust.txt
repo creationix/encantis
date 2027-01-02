@@ -1,0 +1,37 @@
+# The programs of corpus/programs that the Rust compiler's command fails
+# (corpus/programs.ts): the path and why, with a tab between. `open` is to be
+# looked into: one of the two compilers, or the reference, is to be mended.
+fresh/astra-crypto/blake2s.ents	not supported yet: an integer wider than 64 bits
+fresh/astra-crypto/hmac_sha512.ents	not supported yet: an integer wider than 64 bits
+fresh/astra-crypto/poly1305.ents	not supported yet: an integer wider than 64 bits
+fresh/astra-crypto/sha256.ents	not supported yet: an integer wider than 64 bits
+fresh/big/claude-chess/chess.ents	open: a nested function's parameter has the name of a data block, which the released compiler refuses for a loop variable only
+fresh/big/claude-inflate/inflate.ents	open: a range proof that the released compiler makes, of an element of a u16#n or n
+fresh/big/claude-markdown/markdown.ents	the reference (1.5): & before a literal lays out a constant, so the empty []mut T is written [], and the released compiler takes &[] too
+fresh/big/claude-scheme/scheme.ents	not supported yet: an integer wider than 64 bits
+fresh/big/claude-sql/sql.ents	not supported yet: a generic of another file
+fresh/glm-numbers/wide_div.ents	not supported yet: an integer wider than 64 bits
+fresh/zai-codecs/utf16.ents	open: view(u16, x"...") of a string literal, which the released compiler takes
+fresh/zai-geometry/circumcircle.ents	not supported yet: an integer wider than 64 bits
+fresh/zai-geometry/min_area_rect.ents	not supported yet: an integer wider than 64 bits
+fresh/zai-geometry/rotating_calipers.ents	not supported yet: an integer wider than 64 bits
+samples/algorithms/heap_sort.ents	the reference (1.5): & before a literal lays out a constant, so the empty []mut T is written [], and the released compiler takes &[] too
+samples/algorithms/inversions.ents	the reference (1.5): & before a literal lays out a constant, so the empty []mut T is written [], and the released compiler takes &[] too
+samples/algorithms/quicksort.ents	the reference (1.5): & before a literal lays out a constant, so the empty []mut T is written [], and the released compiler takes &[] too
+samples/algorithms/radix_sort.ents	the reference (1.5): & before a literal lays out a constant, so the empty []mut T is written [], and the released compiler takes &[] too
+samples/bits/sudoku.ents	not supported yet: an integer wider than 64 bits
+samples/encoding/crockford32.ents	not supported yet: an integer wider than 64 bits
+samples/finance/muldiv.ents	not supported yet: an integer wider than 64 bits
+samples/finance/reconcile.ents	the reference (1.5): & before a literal lays out a constant, so the empty []mut T is written [], and the released compiler takes &[] too
+samples/math/factor.ents	not supported yet: an integer wider than 64 bits
+samples/math/rational.ents	not supported yet: an integer wider than 64 bits
+samples/math/shamir.ents	not supported yet: an integer wider than 64 bits
+samples/math/wide_div.ents	not supported yet: an integer wider than 64 bits
+samples/random/distributions.ents	not supported yet: an integer wider than 64 bits
+samples/scheduling/round_robin.ents	the reference (1.5): & before a literal lays out a constant, so the empty []mut T is written [], and the released compiler takes &[] too
+samples/scheduling/stride.ents	the reference (1.5): & before a literal lays out a constant, so the empty []mut T is written [], and the released compiler takes &[] too
+samples/search/lcs.ents	open: a range proof that the released compiler makes, of an index below the other in a loop
+samples/simulation/bank_queue.ents	the reference (1.5): & before a literal lays out a constant, so the empty []mut T is written [], and the released compiler takes &[] too
+samples/simulation/sir_epidemic.ents	the reference (1.5): & before a literal lays out a constant, so the empty []mut T is written [], and the released compiler takes &[] too
+samples/types/priority_queue.ents	the reference (1.5): & before a literal lays out a constant, so the empty []mut T is written [], and the released compiler takes &[] too
+samples/types/slice_algos.ents	the reference (1.5): & before a literal lays out a constant, so the empty []mut T is written [], and the released compiler takes &[] too

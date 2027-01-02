@@ -1,0 +1,146 @@
+// Reads settings out of INI text without copying or allocating: every
+// answer is a slice of the text itself. A setting that may be absent is a
+// ?[]u8, none where it is missing, which is not the same as present and
+// empty ("key ="). Numbers are read into a Number, which says whether the
+// setting was there, was a number, or was something else.
+//
+//   [window]
+//   title = Main
+//   width = 640
+
+enum Number { Absent, Invalid([]u8), Value(u32) }
+
+func is_space(c: u8) -> bool => c == ' ' || c == '\t' || c == '\r'
+
+func trim(s: []u8) -> []u8 {
+  let lo: u32 = 0
+  let hi = s.len
+  while lo < hi && is_space(s[lo] ?? 0) { lo += 1 }
+  while hi > lo && is_space(s[hi - 1] ?? 0) { hi -= 1 }
+  return s[lo..hi] ?? s
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, x in a {
+    return false when x != (b[i] ?? 0)
+  }
+  return true
+}
+
+// The bytes before the first c, and those after it; none for the second
+// where s has no c.
+func split_once(s: []u8, c: u8) -> (head: []u8, rest: ?[]u8) {
+  for i, x in s {
+    return (s[..i] ?? s, s[i + 1..]) when x == c
+  }
+  return (s, none)
+}
+
+// The first line of s, and what follows it: none after the last line.
+func next_line(s: []u8) -> (line: []u8, rest: ?[]u8) => split_once(s, '\n')
+
+// The name of a section header, "[name]", or none for any other line.
+func header(line: []u8) -> ?[]u8 {
+  let t = trim(line)
+  return none when t.len < 2 || (t[0] ?? 0) != '[' || (t[t.len - 1] ?? 0) != ']'
+  return t[1..t.len - 1]
+}
+
+// The value of key in section, or none. Keys before the first header are
+// in the section named "". A key given twice has the value of the last.
+func lookup(text: []u8, section: []u8, key: []u8) -> ?[]u8 {
+  let found: ?[]u8 = none
+  let current: []u8 = ""
+  let left: ?[]u8 = text
+  while let s = left {
+    let (line, rest) = next_line(s)
+    left = rest
+    if let name = header(line) {
+      current = trim(name)
+      continue
+    }
+    continue when !same(current, section)
+    let t = trim(line)
+    continue when t.len == 0 || (t[0] ?? 0) == ';' || (t[0] ?? 0) == '#'
+    let (k, v) = split_once(t, '=')
+    if let value = v {
+      if same(trim(k), key) { found = trim(value) }
+    }
+  }
+  return found
+}
+
+// The decimal number in s, or none where s is empty, holds anything but
+// digits, or is more than a u32 holds.
+func parse_u32(s: []u8) -> (n: u32, ok: bool) {
+  n = 0
+  return (0, false) when s.len == 0
+  for c in s {
+    return (0, false) when c < '0' || c > '9'
+    let d: u32 = c - '0'
+    return (0, false) when n > (4294967295 - d) / 10
+    n = n * 10 + d
+  }
+  ok = true
+}
+
+func number(text: []u8, section: []u8, key: []u8) -> Number {
+  if let s = lookup(text, section, key) {
+    let (n, ok) = parse_u32(s)
+    return if ok { Value(n) } else { Invalid(s) }
+  }
+  return Absent
+}
+
+// A number with a default for when it is absent; an invalid one is a
+// mistake in the file and traps.
+func number_or(text: []u8, section: []u8, key: []u8, fallback: u32) -> u32 {
+  let got = number(text, section, key)
+  if let Value(n) = got { return n }
+  elif let Absent = got { return fallback }
+  assert false
+}
+
+data file = "name = demo\n[window]\ntitle =  Main Window \nwidth=640\n; height = 1\n\nheight = 480\nborder =\n[ audio ]\nvolume = 11\nwidth = loud\nvolume = 7"
+
+test "values by section and key, trimmed" {
+  assert same(lookup(file, "window", "title") ?? "?", "Main Window")
+  assert same(lookup(file, "", "name") ?? "?", "demo")
+  assert same(lookup(file, "audio", "width") ?? "?", "loud")   // trimmed header
+  assert same(lookup(file, "audio", "volume") ?? "?", "7")     // the last one wins
+}
+
+test "absent is not empty" {
+  let border = lookup(file, "window", "border")
+  assert border != none
+  assert (border ?? "?").len == 0
+  assert lookup(file, "window", "depth") == none
+  assert lookup(file, "nowhere", "title") == none
+  assert lookup("", "", "x") == none
+  assert lookup(file, "window", "; height") == none           // a comment is no key
+}
+
+test "numbers, present, absent and malformed" {
+  assert if let Value(n) = number(file, "window", "width") { n == 640 } else { false }
+  assert if let Value(n) = number(file, "window", "height") { n == 480 } else { false }
+  assert if let Absent = number(file, "window", "depth") { true } else { false }
+  assert if let Invalid(s) = number(file, "audio", "width") { same(s, "loud") } else { false }
+  assert if let Invalid(s) = number(file, "window", "border") { s.len == 0 } else { false }
+  assert number_or(file, "window", "depth", 24) == 24
+  assert number_or(file, "audio", "volume", 0) == 7
+}
+
+test "the pieces on their own" {
+  let (h, r) = split_once("a=b=c", '=')
+  assert same(h, "a") && same(r ?? "?", "b=c")
+  let (h2, r2) = split_once("abc", '=')
+  assert same(h2, "abc") && r2 == none
+  let (_, r3) = split_once("abc=", '=')
+  assert r3 != none && (r3 ?? "?").len == 0
+  assert same(header(" [x] ") ?? "?", "x")
+  assert header("[]") != none && header("[") == none && header("x]") == none
+  assert same(trim("  \t "), "")
+  assert parse_u32("4294967295").ok && !parse_u32("4294967296").ok
+  assert !parse_u32("12a").ok && !parse_u32("").ok
+}

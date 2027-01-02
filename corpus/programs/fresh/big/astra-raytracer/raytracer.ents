@@ -1,0 +1,835 @@
+// A pinhole camera looking into a world of spheres and infinite planes.
+// render(width, height, bounces, samples) returns the address and length
+// in pixels of the image. Read four bytes per pixel in RGBA order, from
+// the top left. The next successful render reuses the same memory.
+
+export memory
+
+// Geometry. Light and pigment use the same operations on triples
+// as positions do. Their x, y and z are linear red, green and blue.
+type Vec = (x: f64, y: f64, z: f64)
+type Ray = (origin: Vec, direction: Vec)
+
+func zero() -> Vec => Vec(0.0, 0.0, 0.0)
+func add(a: Vec, b: Vec) -> Vec => Vec(a.x + b.x, a.y + b.y, a.z + b.z)
+func sub(a: Vec, b: Vec) -> Vec => Vec(a.x - b.x, a.y - b.y, a.z - b.z)
+func scale(a: Vec, k: f64) -> Vec => Vec(a.x * k, a.y * k, a.z * k)
+func tint(a: Vec, b: Vec) -> Vec => Vec(a.x * b.x, a.y * b.y, a.z * b.z)
+func dot(a: Vec, b: Vec) -> f64 => a.x * b.x + a.y * b.y + a.z * b.z
+func cross(a: Vec, b: Vec) -> Vec =>
+  Vec(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+
+// A degenerate direction stays zero and intersects nothing.
+func unit(v: Vec) -> Vec {
+  let length = sqrt(v.dot(v))
+  return zero() when length == 0.0
+  return v.scale(1.0 / length)
+}
+
+func reflected(v: Vec, normal: Vec) -> Vec => v.sub(normal.scale(2.0 * v.dot(normal)))
+func at(ray: Ray, t: f64) -> Vec => ray.origin.add(ray.direction.scale(t))
+
+enum Shape {
+  Sphere(center: Vec, radius: f64)
+  Plane(point: Vec, normal: Vec)
+}
+
+// A distance of zero means a miss. All queries use an open interval
+// (0, limit), so the first of two coincident surfaces wins a tie.
+// Directions needn't have unit length. For a shadow ray t = 1 is the lamp.
+func sphere_hit(ray: Ray, center: Vec, radius: f64, limit: f64) -> f64 {
+  let d = ray.direction
+  let speed2 = d.dot(d)
+  return 0.0 when radius <= 0.0 || speed2 == 0.0
+
+  // Project the center onto the line. Measuring the perpendicular
+  // directly keeps a small sphere visible even far from the eye.
+  let delta = center.sub(ray.origin)
+  let middle = delta.dot(d) / speed2
+  let offset = delta.sub(d.scale(middle))
+  let chord2 = radius * radius - offset.dot(offset)
+  return 0.0 when chord2 < 0.0
+  let half = sqrt(chord2 / speed2)
+  let entry = middle - half
+  let t = if entry > 0.0 { entry } else { middle + half }
+  return if t > 0.0 && t < limit { t } else { 0.0 }
+}
+
+func plane_hit(ray: Ray, point: Vec, normal: Vec, limit: f64) -> f64 {
+  let slope = normal.dot(ray.direction)
+  return 0.0 when slope == 0.0
+  let t = point.sub(ray.origin).dot(normal) / slope
+  return if t > 0.0 && t < limit { t } else { 0.0 }
+}
+
+func intersect(shape: Shape, ray: Ray, limit: f64) -> f64 =>
+  if let Sphere(c, r) = shape {
+    ray.sphere_hit(c, r, limit)
+  } elif let Plane(p, n) = shape {
+    ray.plane_hit(p, n, limit)
+  }
+
+// Both sides can be seen, even from inside a sphere.
+func facing(shape: Shape, point: Vec, incoming: Vec) -> Vec {
+  let n = if let Sphere(center:) = shape {
+    point.sub(center).unit()
+  } elif let Plane(normal:) = shape {
+    normal.unit()
+  }
+  return if n.dot(incoming) > 0.0 { n.scale(-1.0) } else { n }
+}
+
+// The two finishes of a tiled floor can differ in gloss and reflectivity
+// as well as color. The checker pattern is projected down the y axis.
+type Paint = brand u32#5
+type Finish = (color: Vec, gloss: f64, mirror: f64)
+enum Pattern { Solid(Paint), Tiles(even: Paint, odd: Paint, size: f64) }
+
+type Object = (shape: Shape, pattern: Pattern)
+type Light = (position: Vec, power: Vec)
+type World = (
+  objects: []Object,
+  paints: *[Paint]Finish,
+  lights: []Light,
+  ambient: f64,
+  horizon: Vec,
+  zenith: Vec
+)
+
+func paint(pattern: Pattern, p: Vec) -> Paint {
+  if let Solid(id) = pattern {
+    return id
+  } elif let Tiles(even, odd, size) = pattern {
+    return even when size <= 0.0
+    let x = floor(p.x / size) within i64
+    let z = floor(p.z / size) within i64
+    return if (x ^ z) & 1 == 0 { even } else { odd }
+  }
+}
+
+def far = 1.0e12
+def bias = 1.0e-6
+
+// Keep just a pointer while visiting candidates. Only the winner needs
+// a normal or a material lookup.
+func nearest_hit(objects: []Object, ray: Ray) -> (object: ?*Object, distance: f64) {
+  object = none
+  distance = far
+  for &candidate in objects {
+    let t = candidate.shape.intersect(ray, distance)
+    if t > 0.0 {
+      object = candidate
+      distance = t
+    }
+  }
+}
+
+func blocked(objects: []Object, start: Vec, end: Vec) -> bool {
+  let segment = Ray(start, end.sub(start))
+  for &object in objects {
+    return true when object.shape.intersect(segment, 1.0) > 0.0
+  }
+  return false
+}
+
+// Lighting. The reflected view ray is also the direction from which
+// a point light makes the brightest Phong highlight.
+type Surface = (point: Vec, normal: Vec, bounce: Ray, finish: *Finish)
+
+func surface(world: World, ray: Ray, object: *Object, distance: f64) -> Surface {
+  let p = ray.at(distance)
+  let n = object.shape.facing(p, ray.direction)
+  // Lift secondary rays off the surface, including at grazing angles.
+  let bounce = Ray(p.add(n.scale(bias)), ray.direction.reflected(n).unit())
+  let id = object.pattern.paint(p)
+  return Surface(p, n, bounce, &world.paints[id])
+}
+
+func highlight(cosine: f64) -> f64 {
+  let c = min(1.0, max(0.0, cosine))
+  let square = c * c
+  let fourth = square * square
+  let eighth = fourth * fourth
+  return eighth * eighth
+}
+
+// Each lamp's power is its illumination at unit distance. Neither
+// shadow nor distance attenuation applies to the ambient term.
+func illuminate(world: World, hit: Surface) -> (color: Vec) {
+  let base = hit.finish.color
+  color = base.scale(world.ambient)
+  for lamp in world.lights {
+    let delta = lamp.position.sub(hit.point)
+    let range2 = delta.dot(delta)
+    continue when range2 <= bias * bias
+    let toward_light = delta.scale(1.0 / sqrt(range2))
+    let cosine = toward_light.dot(hit.normal)
+    continue when cosine <= 0.0
+    continue when world.objects.blocked(hit.bounce.origin, lamp.position)
+    let shine = hit.finish.gloss * highlight(toward_light.dot(hit.bounce.direction))
+    let reflected_light = base.scale(cosine).add(Vec(shine, shine, shine))
+    color = color.add(lamp.power.tint(reflected_light).scale(1.0 / range2))
+  }
+}
+
+func sky(world: World, direction: Vec) -> Vec {
+  let t = max(0.0, direction.y)
+  return world.horizon.scale(1.0 - t).add(world.zenith.scale(t))
+}
+
+def max_bounces = 8
+type Depth = u32#(max_bounces + 1)
+
+// Camera and reflected directions have unit length. Each step spends
+// part of the remaining weight on local light. At the depth limit the
+// untraced part contributes black, even for two opposing perfect mirrors.
+func trace(world: World, ray: Ray, depth: Depth) -> (color: Vec) {
+  color = zero()
+  let weight = 1.0
+  for _ in depth + 1 {
+    let (object, distance) = world.objects.nearest_hit(ray)
+    if object == none {
+      return color.add(world.sky(ray.direction).scale(weight))
+    }
+    let hit = world.surface(ray, object, distance)
+    let mirror = hit.finish.mirror
+    if mirror < 1.0 {
+      color = color.add(world.illuminate(hit).scale(weight * (1.0 - mirror)))
+    }
+    break when mirror == 0.0
+    weight *= mirror
+    ray = hit.bounce
+  }
+}
+
+// Camera. The film is one unit ahead of the eye. The vertical field
+// of view is specified by its half-height there (tan of half the angle).
+type Lens = (eye: Vec, target: Vec, up: Vec, half_height: f64)
+type Camera = (eye: Vec, forward: Vec, right: Vec, up: Vec, pitch: f64, cx: f64, cy: f64)
+enum Projection { Invalid, Focused(Camera) }
+
+func between(comptime T: ord, x: T, low: T, high: T) -> bool => low <= x && x <= high
+
+func focus(lens: Lens, width: u32, height: u32) -> Projection {
+  return Invalid when width == 0 || height == 0
+  return Invalid when !between(lens.half_height, 0.001, 100.0)
+  let forward = lens.target.sub(lens.eye).unit()
+  // Check the sine of the angle before normalizing the cross product.
+  // Roundoff can make even parallel directions give a tiny nonzero cross.
+  let horizontal = forward.cross(lens.up.unit())
+  return Invalid when !(horizontal.dot(horizontal) > 1.0e-24)
+  let right = horizontal.unit()
+  let up = right.cross(forward)
+  let pitch = 2.0 * lens.half_height / height to f64
+  return Focused(Camera(lens.eye, forward, right, up, pitch, width to f64 * 0.5, height to f64 * 0.5))
+}
+
+func primary(camera: Camera, x: f64, y: f64) -> Ray {
+  let across = camera.right.scale((x - camera.cx) * camera.pitch)
+  let above = camera.up.scale((camera.cy - y) * camera.pitch)
+  return Ray(camera.eye, camera.forward.add(across).add(above).unit())
+}
+
+// Film. A deterministic sample pattern for each quality setting.
+// Average in linear light before applying the display transfer curve.
+type Offset = (x: f64, y: f64)
+data center_sample = [Offset(0.5, 0.5)]
+data four_samples = [Offset(0.25, 0.25), Offset(0.75, 0.25), Offset(0.25, 0.75), Offset(0.75, 0.75)]
+
+func sample(comptime n: u32, offsets: *[n]Offset, world: World, camera: Camera, x: u32, y: u32, depth: Depth) -> Vec {
+  let sum = zero()
+  for offset in offsets {
+    let ray = camera.primary(x to f64 + offset.x, y to f64 + offset.y)
+    sum = sum.add(world.trace(ray, depth))
+  }
+  return sum.scale(1.0 / n to f64)
+}
+
+// Gamma 2 with round-to-nearest. Saturation also maps a NaN to black.
+func channel(v: f64) -> u32#256 => min((sqrt(max(0.0, v)) * 255.0 + 0.5) within u32, 255)
+
+func rgba(color: Vec) -> u32 =>
+  channel(color.x) | (channel(color.y) << 8) | (channel(color.z) << 16) | 0xff000000
+
+func Film(comptime T: type) -> type => (pixels: []mut T, width: u32, height: u32)
+
+// Walk the destination itself, so there's no unchecked stride arithmetic.
+// A linear film can use the same loop as a packed display.
+func expose(
+  comptime T: type, comptime n: u32, film: Film(T), offsets: *[n]Offset,
+  comptime encode: (Vec) -> T, lens: Lens, world: World, depth: Depth
+) -> bool {
+  return false when n == 0
+  return false when film.width as u64 * film.height != film.pixels.len
+  if let Focused(camera) = lens.focus(film.width, film.height) {
+    let x: u32 = 0
+    let y: u32 = 0
+    for &pixel in film.pixels {
+      pixel.* = encode(sample(offsets, world, camera, x, y, depth))
+      x += 1
+      if x == film.width {
+        y += 1
+        x = 0
+      }
+    }
+    return true
+  }
+  return false
+}
+
+// The still life. Two differently colored lights cast overlapping shadows.
+// A silver sphere picks up the red and blue ones on either side.
+data finishes: *[Paint]Finish = [
+  Finish(Vec(0.74, 0.72, 0.60), 0.06, 0.18),
+  Finish(Vec(0.06, 0.09, 0.14), 0.18, 0.32),
+  Finish(Vec(0.92, 0.07, 0.025), 0.55, 0.12),
+  Finish(Vec(0.025, 0.35, 0.68), 0.40, 0.08),
+  Finish(Vec(0.55, 0.59, 0.64), 0.90, 0.85),
+]
+
+data still_life = [
+  Object(Plane(Vec(0.0, 0.0, 0.0), Vec(0.0, 1.0, 0.0)), Tiles(0, 1, 1.0)),
+  Object(Sphere(Vec(-1.35, 0.85, -0.35), 0.85), Solid(2)),
+  Object(Sphere(Vec(1.3, 0.65, 0.15), 0.65), Solid(3)),
+  Object(Sphere(Vec(0.15, 1.0, -1.7), 1.0), Solid(4)),
+]
+
+data lamps = [
+  Light(Vec(-3.0, 5.0, 3.5), Vec(34.0, 28.0, 21.0)),
+  Light(Vec(3.0, 3.0, -2.0), Vec(5.0, 7.0, 11.0)),
+]
+
+func studio() -> World =>
+  World(still_life, finishes, lamps, 0.08, Vec(0.62, 0.77, 0.94), Vec(0.08, 0.18, 0.48))
+
+def capacity = 640 * 360
+
+// One allocation shared by the byte display and a floating point film
+// for hosts that want to apply their own exposure and tone mapping.
+type Rgb = (r: f32, g: f32, b: f32)
+data framebuffer = mut [0:u32; capacity * 3]
+
+func linear(color: Vec) -> Rgb => Rgb(color.x to f32, color.y to f32, color.z to f32)
+
+// Reject bad requests before touching the last image. Test the product
+// in 64 bits before narrowing it to a count the buffer can hold.
+func capture(
+  comptime T: type, comptime n: u32, buffer: *mut [n]T, comptime encode: (Vec) -> T,
+  width: u32, height: u32, bounces: u32, samples: u32, eye: Vec
+) -> ?[]T {
+  let count = width as u64 * height
+  return none when bounces > max_bounces
+  return none when count > min(capacity, n)
+  let lens = Lens(eye, Vec(0.0, 0.8, -0.6), Vec(0.0, 1.0, 0.0), 0.42)
+  let size: u32#(n + 1) = count
+  let pixels = buffer[..size]
+  let film = Film(T)(pixels, width, height)
+  if samples == 1 {
+    return pixels when expose(film, center_sample, encode, lens, studio(), bounces)
+  } elif samples == 4 {
+    return pixels when expose(film, four_samples, encode, lens, studio(), bounces)
+  }
+  return none
+}
+
+export func render_from(width: u32, height: u32, bounces: u32, samples: u32, eye: Vec) -> ?[]u32 =>
+  capture(framebuffer, rgba, width, height, bounces, samples, eye)
+
+export func render_linear(width: u32, height: u32, bounces: u32, samples: u32, eye: Vec) -> ?[]Rgb =>
+  capture(view(Rgb, framebuffer), linear, width, height, bounces, samples, eye)
+
+export func render(width: u32, height: u32, bounces: u32, samples: u32) -> ?[]u32 =>
+  render_from(width, height, bounces, samples, Vec(0.0, 2.25, 5.5))
+
+test "ray tracer" {
+  func close(a: f64, b: f64) -> bool => abs(a - b) <= 1.0e-10 * max(1.0, abs(b))
+
+  func same(a: Vec, b: Vec) -> bool => close(a.x, b.x) && close(a.y, b.y) && close(a.z, b.z)
+
+  func up() -> Vec => Vec(0.0, 1.0, 0.0)
+  func east() -> Vec => Vec(1.0, 0.0, 0.0)
+  func south() -> Vec => Vec(0.0, 0.0, 1.0)
+
+  test "directions and distances" {
+    assert zero().unit().same(zero())
+    assert Vec(3.0, 0.0, 4.0).unit().same(Vec(0.6, 0.0, 0.8))
+    assert east().cross(up()).same(south())
+    assert south().cross(up()).same(east().scale(-1.0))
+    assert Vec(1.0, -1.0, 0.0).reflected(up()).same(Vec(1.0, 1.0, 0.0))
+    let diagonal = Vec(1.0, 1.0, 0.0).unit()
+    assert up().scale(-1.0).reflected(diagonal).same(east())
+    let ray = Ray(Vec(2.0, 3.0, 4.0), Vec(1.0, 0.0, -2.0))
+    assert ray.at(0.0).same(ray.origin)
+    assert ray.at(2.5).same(Vec(4.5, 3.0, -1.0))
+  }
+
+  test "unit sphere" {
+    func along_z(y: f64, z: f64) -> Ray => Ray(Vec(0.0, y, z), south())
+
+    test "entry, tangent, miss and exit" {
+      let ball = Sphere(zero(), 1.0)
+      assert ball.intersect(along_z(0.0, -5.0), far) == 4.0
+      assert ball.intersect(along_z(1.0, -5.0), far) == 5.0
+      assert ball.intersect(along_z(1.000001, -5.0), far) == 0.0
+      assert ball.intersect(along_z(0.0, 0.0), far) == 1.0
+      assert ball.intersect(along_z(0.0, 5.0), far) == 0.0
+      assert ball.intersect(along_z(0.0, -1.0), far) == 2.0
+      assert ball.intersect(along_z(0.0, 1.0), far) == 0.0
+      assert ball.intersect(along_z(1.0, 0.0), far) == 0.0
+    }
+
+    test "finite interval and nonunit direction" {
+      let ray = Ray(Vec(0.0, 0.0, -5.0), south().scale(2.0))
+      let ball = Sphere(zero(), 1.0)
+      assert ball.intersect(ray, 2.0) == 0.0
+      assert ball.intersect(ray, 2.001) == 2.0
+      assert ball.intersect(ray, 0.0) == 0.0
+      assert ball.intersect(Ray(zero(), zero()), far) == 0.0
+      assert Sphere(zero(), 0.0).intersect(ray, far) == 0.0
+      assert Sphere(zero(), -1.0).intersect(ray, far) == 0.0
+    }
+
+    test "a distant silhouette still resolves" {
+      let ray = along_z(0.0, -1.0e9)
+      assert Sphere(zero(), 1.0).intersect(ray, far) == 999999999.0
+      assert Sphere(up().scale(1.01), 1.0).intersect(ray, far) == 0.0
+    }
+
+    test "normal on the inside and outside" {
+      let ball = Sphere(east(), 2.0)
+      let p = east().add(up().scale(2.0))
+      assert ball.facing(p, up()).same(up().scale(-1.0))
+      assert ball.facing(p, up().scale(-1.0)).same(up())
+      assert ball.facing(p, east()).same(up())
+    }
+  }
+
+  test "planes from both sides" {
+    let plane = Plane(up(), up().scale(3.0))
+    let incoming = Ray(up().scale(5.0), up().scale(-2.0))
+    assert plane.intersect(incoming, far) == 2.0
+    assert plane.intersect(incoming, 2.0) == 0.0
+    assert plane.intersect(Ray(zero(), up()), far) == 1.0
+    assert plane.intersect(Ray(up(), up()), far) == 0.0
+    assert plane.intersect(Ray(up(), east()), far) == 0.0
+    assert plane.intersect(Ray(zero(), east()), far) == 0.0
+    assert plane.intersect(Ray(up().scale(2.0), up()), far) == 0.0
+    assert Plane(zero(), zero()).intersect(incoming, far) == 0.0
+    assert plane.facing(up(), up()).same(up().scale(-1.0))
+    let tilt = Plane(east(), Vec(1.0, 1.0, 0.0))
+    assert tilt.intersect(Ray(zero(), Vec(2.0, 2.0, 1.0)), far) == 0.25
+    assert plane.intersect(Ray(zero(), Vec(1.0, 1.0e-9, 0.0)), far).close(1.0e9)
+  }
+
+  test "nearest object wins and a tie keeps the first" {
+    data row = [
+      Object(Sphere(Vec(0.0, 0.0, 8.0), 1.0), Solid(0)),
+      Object(Plane(Vec(0.0, 0.0, 3.0), Vec(0.0, 0.0, 1.0)), Solid(1)),
+      Object(Sphere(Vec(0.0, 0.0, 4.0), 1.0), Solid(2)),
+    ]
+    let ray = Ray(zero(), south())
+    let (winner, t) = nearest_hit(row, ray)
+    assert winner == &row[1] && t == 3.0
+    assert nearest_hit(row[2..], ray).distance == t
+    assert nearest_hit(row, Ray(zero(), east())).object == none
+    let distant = Plane(south().scale(far), south())
+    assert distant.intersect(ray, far) == 0.0
+    assert distant.intersect(ray, far + 1.0) == far
+    let (empty, limit) = nearest_hit(&[], ray)
+    assert empty == none && limit == far
+  }
+
+  test "tiles use floor across the origin" {
+    let pattern = Tiles(1, 4, 2.0)
+    assert pattern.paint(zero()) == 1
+    assert pattern.paint(Vec(1.99, 10.0, 0.0)) == 1
+    assert pattern.paint(Vec(2.0, 0.0, 0.0)) == 4
+    assert pattern.paint(Vec(-0.01, 0.0, 0.0)) == 4
+    assert pattern.paint(Vec(-2.0, 0.0, -2.0)) == 1
+    assert pattern.paint(Vec(2.0, 0.0, -2.01)) == 4
+    assert Tiles(3, 0, 0.0).paint(south()) == 3
+    assert Solid(2).paint(east()) == 2
+  }
+
+  test "generated rays" {
+    // Direct quadratic formula, deliberately independent of the
+    // projection and half-chord construction in sphere_hit.
+    func quadratic(ray: Ray, center: Vec, radius: f64, limit: f64) -> f64 {
+      let o = ray.origin.sub(center)
+      let d = ray.direction
+      let a = d.dot(d)
+      let b = 2.0 * d.dot(o)
+      let c = o.dot(o) - radius * radius
+      let disc = b * b - 4.0 * a * c
+      return 0.0 when disc < 0.0
+      let first = (-b - sqrt(disc)) / (2.0 * a)
+      let last = (-b + sqrt(disc)) / (2.0 * a)
+      return first when first > 0.0 && first < limit
+      return last when last > 0.0 && last < limit
+      return 0.0
+    }
+
+    // A recursive model of the color arriving along one ray. Combine
+    // colors on the way out instead of carrying a running path weight.
+    func recursive(world: World, ray: Ray, depth: u32) -> Vec {
+      let (obj, t) = world.objects.nearest_hit(ray)
+      return world.sky(ray.direction) when obj == none
+      let hit = world.surface(ray, obj, t)
+      let m = hit.finish.mirror
+      let local = world.illuminate(hit).scale(1.0 - m)
+      return local when depth == 0 || m == 0.0
+      return local.add(recursive(world, hit.bounce, depth - 1).scale(m))
+    }
+
+    test "reflection weights agree with recursive tracing" {
+      let world = studio()
+      let eye = Vec(-0.4, 2.0, 4.0)
+      for y in 17 {
+        for x in 29 {
+          let target = Vec(x to f64 / 5.0 - 2.8, y to f64 / 5.0, -1.0)
+          let ray = Ray(eye, target.sub(eye).unit())
+          for depth in max_bounces + 1 {
+            assert world.trace(ray, depth).same(recursive(world, ray, depth))
+          }
+        }
+      }
+    }
+
+    test "4096 rays agree with the quadratic formula" {
+      let state: u32 = 0x734a91ed
+      func random() -> f64 {
+        state = state * 1664525 + 1013904223
+        return (state >> 8) to f64 / 16777216.0
+      }
+      func vector() -> Vec => Vec(random() - 0.5, random() - 0.5, random() - 0.5)
+
+      let hits: u32 = 0
+      let exits: u32 = 0
+      for _ in 4096 {
+        let c = vector().scale(4.0)
+        let r = 0.1 + random() * 3.0
+        let ray = Ray(vector().scale(6.0), vector().scale(4.0))
+        let limit = random() * 6.0
+        let t = ray.sphere_hit(c, r, limit)
+        let answer = quadratic(ray, c, r, limit)
+        assert (answer == 0.0) == (t == 0.0)
+        assert t.close(answer)
+        if t > 0.0 {
+          hits += 1
+          let radial = ray.at(t).sub(c)
+          assert radial.dot(radial).close(r * r)
+          if radial.dot(ray.direction) > 0.0 { exits += 1 }
+        }
+      }
+      assert between(hits, 501, 1999)
+      assert exits > 100 && exits < hits
+    }
+  }
+
+  test "shadows end at the lamp" {
+    data obstacles = [
+      Object(Plane(Vec(0.0, 2.0, 0.0), Vec(0.0, 1.0, 0.0)), Solid(0)),
+      Object(Sphere(Vec(0.0, 4.0, 0.0), 1.0), Solid(1)),
+    ]
+    assert !blocked(&[], zero(), up())
+    assert !blocked(obstacles, zero(), up())
+    assert !blocked(obstacles, zero(), up().scale(2.0))
+    assert blocked(obstacles, zero(), up().scale(2.01))
+    assert !blocked(obstacles[1..], zero(), up().scale(3.0))
+    assert blocked(obstacles[1..], zero(), up().scale(4.0))
+    assert !blocked(obstacles, up(), up())
+    assert !blocked(obstacles, up(), zero())
+  }
+
+  test "light transport" {
+    // A red chalk, a glossy green, two mirrors and half-silvered blue.
+    data swatches: *[Paint]Finish = [
+      Finish(Vec(1.0, 0.0, 0.0), 0.0, 0.0),
+      Finish(Vec(0.0, 0.5, 0.0), 0.25, 0.0),
+      Finish(Vec(1.0, 1.0, 1.0), 0.0, 1.0),
+      Finish(Vec(0.0, 0.0, 0.0), 0.0, 1.0),
+      Finish(Vec(0.0, 0.0, 1.0), 0.0, 0.5),
+    ]
+    data floorboards = [
+      Object(Plane(Vec(0.0, 0.0, 0.0), Vec(0.0, 1.0, 0.0)), Solid(0)),
+      Object(Plane(Vec(0.0, 0.0, 0.0), Vec(0.0, 1.0, 0.0)), Solid(1)),
+    ]
+
+    func room(objects: []Object, lights: []Light) -> World =>
+      World(objects, swatches, lights, 0.125, Vec(0.5, 0.25, 0.0), Vec(0.0, 1.0, 0.5))
+
+    func down() -> Ray => Ray(up(), up().scale(-1.0))
+
+    test "empty room and sky gradient" {
+      let world = room(&[], &[])
+      assert world.trace(down(), 0).same(world.horizon)
+      assert world.trace(Ray(zero(), east()), 1).same(world.horizon)
+      assert world.trace(Ray(zero(), up()), 2).same(world.zenith)
+      let slant = Ray(zero(), Vec(0.0, 0.5, sqrt(0.75:f64)))
+      assert world.trace(slant, 0).same(Vec(0.25, 0.625, 0.25))
+    }
+
+    test "a normal hit separates diffuse and specular light" {
+      data bulb = [Light(Vec(0.0, 2.0, 0.0), Vec(2.0, 4.0, 8.0))]
+      let flat = room(floorboards[..1], bulb)
+      let glossy = room(floorboards[1..], bulb)
+      assert flat.trace(down(), 8).same(Vec(0.625, 0.0, 0.0))
+      // Green receives 0.0625 ambient, 0.5 diffuse and 0.25 specular.
+      assert glossy.trace(down(), 0).same(Vec(0.125, 0.8125, 0.5))
+      assert highlight(-0.5) == 0.0 && highlight(0.0) == 0.0
+      assert highlight(0.5) == 1.0 / 65536.0
+      assert highlight(1.0) == 1.0 && highlight(1.001) == 1.0
+    }
+
+    test "cosine, inverse square, backlight and a coincident lamp" {
+      data sources = [
+        Light(Vec(3.0, 4.0, 0.0), Vec(25.0, 0.0, 0.0)),
+        Light(Vec(6.0, 8.0, 0.0), Vec(25.0, 0.0, 0.0)),
+        Light(Vec(0.0, -1.0, 0.0), Vec(1.0, 1.0, 1.0)),
+        Light(Vec(0.0, 0.0, 0.0), Vec(1.0, 1.0, 1.0)),
+      ]
+      let ground = floorboards[..1]
+      assert room(ground, &[]).trace(down(), 0).same(east().scale(0.125))
+      assert room(ground, sources[..1]).trace(down(), 0).same(east().scale(0.925))
+      assert room(ground, sources[1..2]).trace(down(), 0).same(east().scale(0.325))
+      assert room(ground, sources).trace(down(), 0).same(east().scale(1.125))
+    }
+
+    test "an occluder blocks just one of two lights" {
+      data scene = [
+        Object(Plane(Vec(0.0, 0.0, 0.0), Vec(0.0, 1.0, 0.0)), Solid(0)),
+        Object(Sphere(Vec(1.5, 2.0, 0.0), 0.5), Solid(1)),
+      ]
+      data pair = [
+        Light(Vec(3.0, 4.0, 0.0), Vec(25.0, 0.0, 0.0)),
+        Light(Vec(0.0, 1.0, 0.0), Vec(0.25, 1.0, 1.0)),
+      ]
+      assert room(scene, pair[..1]).trace(down(), 1).same(east().scale(0.125))
+      assert room(scene, pair).trace(down(), 1).same(east().scale(0.375))
+    }
+
+    test "a mirror sees the sky or the underside of a sphere" {
+      data scene = [
+        Object(Plane(Vec(0.0, 0.0, 0.0), Vec(0.0, 1.0, 0.0)), Solid(2)),
+        Object(Sphere(Vec(0.0, 3.0, 0.0), 1.0), Solid(0)),
+      ]
+      let world = room(scene, &[])
+      let hit = world.surface(down(), &scene[0], 1.0)
+      assert hit.point.same(zero()) && hit.normal.same(up())
+      assert hit.bounce.origin.same(up().scale(bias))
+      assert hit.bounce.direction.same(up())
+      assert world.trace(down(), 0).same(zero())
+      assert room(scene[..1], &[]).trace(down(), 1).same(world.zenith)
+      assert world.trace(down(), 1).same(east().scale(0.125))
+    }
+
+    test "geometric series between mirrors" {
+      data walls = [
+        Object(Plane(Vec(0.0, 0.0, 0.0), Vec(0.0, 1.0, 0.0)), Solid(4)),
+        Object(Plane(Vec(0.0, 2.0, 0.0), Vec(0.0, 1.0, 0.0)), Solid(4)),
+      ]
+      let world = room(walls, &[])
+      assert world.trace(down(), 0).same(south().scale(0.0625))
+      assert world.trace(down(), 1).same(south().scale(0.09375))
+      assert world.trace(down(), 8).same(south().scale(0.125 * 511.0 / 512.0))
+      let open = room(walls[..1], &[])
+      assert open.trace(down(), 1).same(Vec(0.0, 0.5, 0.3125))
+    }
+
+    test "perfect mirrors terminate" {
+      data tunnel = [
+        Object(Plane(Vec(0.0, 0.0, 0.0), Vec(0.0, 1.0, 0.0)), Solid(2)),
+        Object(Plane(Vec(0.0, 2.0, 0.0), Vec(0.0, -1.0, 0.0)), Solid(3)),
+      ]
+      assert room(tunnel, &[]).trace(down(), max_bounces).same(zero())
+    }
+  }
+
+  test "camera" {
+    func ready(lens: Lens, w: u32, h: u32) -> bool {
+      if let Invalid = lens.focus(w, h) { return false }
+      return true
+    }
+
+    test "bad dimensions, field of view and basis" {
+      let lens = Lens(south(), zero(), up(), 1.0)
+      assert !lens.ready(0, 3) && !lens.ready(3, 0)
+      assert !Lens(zero(), zero(), up(), 1.0).ready(1, 1)
+      assert !Lens(up(), zero(), up(), 1.0).ready(2, 1)
+      assert !Lens(east(), zero(), zero(), 1.0).ready(2, 1)
+      let axis = Vec(3.0, -7.0, 11.0)
+      assert !Lens(zero(), axis, axis.scale(-3.0), 1.0).ready(1, 1)
+      assert !Lens(east(), zero(), up(), 0.0).ready(1, 1)
+      assert !Lens(east(), zero(), up(), 100.1).ready(1, 1)
+      assert Lens(east(), zero(), up(), 0.001).ready(1, 1)
+      assert Lens(east(), zero(), up(), 100.0).ready(1, 1)
+    }
+
+    test "square pixels on a wide film" {
+      let lens = Lens(south(), zero(), up(), 1.0)
+      if let Focused(camera) = lens.focus(6, 2) {
+        let ray = camera.primary(3.0, 1.0)
+        assert ray.origin.same(south())
+        assert ray.direction.same(south().scale(-1.0))
+        let top_left = camera.primary(0.5, 0.5)
+        let bottom_right = camera.primary(5.5, 1.5)
+        assert top_left.direction.same(Vec(-2.5, 0.5, -1.0).unit())
+        assert bottom_right.direction.same(Vec(2.5, -0.5, -1.0).unit())
+      } else {
+        assert false
+      }
+    }
+
+    test "a skewed up vector is orthogonalized" {
+      let lens = Lens(east(), zero(), Vec(2.0, 3.0, 0.0), 0.5)
+      if let Focused(camera) = lens.focus(1, 3) {
+        assert camera.right.same(south().scale(-1.0))
+        assert camera.up.same(up())
+        assert camera.primary(0.5, 0.0).direction.same(Vec(-1.0, 0.5, 0.0).unit())
+      } else {
+        assert false
+      }
+    }
+  }
+
+  test "film" {
+    test "gamma, clipping, rounding and byte order" {
+      let nan = (0x7ff8000000000000:u64) asbits f64
+      assert channel(-1.0) == 0 && channel(nan) == 0
+      assert channel(0.0) == 0 && channel(0.25) == 128
+      assert channel(1.0) == 255 && channel(4.0) == 255
+      assert rgba(Vec(1.0, 0.25, 0.0)) == 0xff0080ff
+      assert rgba(zero()) == 0xff000000
+      assert linear(Vec(4.0, 2.0, 1.5)).r == 4.0
+    }
+
+    test "four samples average before gamma" {
+      // The center hits a white sphere. Only the upper left sample of
+      // the four hits it, giving 1/4 intensity and hence byte 128.
+      data white: *[Paint]Finish = [Finish(Vec(1.0, 1.0, 1.0), 0.0, 0.0); 5]
+      data target = [Object(Sphere(Vec(-0.25, 0.25, -1.0), 0.4), Solid(0))]
+      let world = World(target, white, &[], 1.0, zero(), zero())
+      let lens = Lens(zero(), south().scale(-1.0), up(), 1.0)
+      data canvas = mut [0:u32]
+      let film = Film(u32)(canvas, 1, 1)
+      assert expose(film, center_sample, rgba, lens, world, 0)
+      assert canvas[0] == 0xffffffff
+      assert expose(film, four_samples, rgba, lens, world, 0)
+      assert canvas[0] == 0xff808080
+    }
+
+    test "empty samples and mismatched films leave memory untouched" {
+      data empty: *[0]Offset = []
+      data canvas = mut [99:u32; 3]
+      let lens = Lens(south(), zero(), up(), 0.4)
+      let full = Film(u32)(canvas, 3, 1)
+      assert !expose(full, empty, rgba, lens, studio(), 0)
+      let short = Film(u32)(canvas, 2, 2)
+      let long = Film(u32)(canvas, 2, 1)
+      assert !expose(short, center_sample, rgba, lens, studio(), 0)
+      assert !expose(long, four_samples, rgba, lens, studio(), 0)
+      for p in canvas { assert p == 99 }
+    }
+  }
+
+  test "images" {
+    // FNV-1a over bytes in display order, including alpha.
+    func fnv(bytes: []u8) -> (hash: u32) {
+      hash = 2166136261
+      for b in bytes { hash = (hash ^ b) * 16777619 }
+    }
+
+    func checksum(w: u32, h: u32, depth: u32, samples: u32) -> u32 {
+      let image = render(w, h, depth, samples) ?? &[]
+      assert image.len == w * h
+      return fnv(image.u8)
+    }
+
+    test "FNV-1a 32 bit test vectors" {
+      assert fnv("") == 0x811c9dc5
+      assert fnv("a") == 0xe40c292c
+      assert fnv("foobar") == 0xbf9cf968
+    }
+
+    // These answers were also computed by a separate quadratic solver
+    // with recursive reflection and a reflected-light Phong term.
+    test "still life in landscape and portrait" {
+      assert checksum(1, 1, 0, 1) == 0x5778b5a9
+      assert checksum(12, 8, 0, 1) == 0xa6f82262
+      assert checksum(17, 11, 3, 1) == 0xf4b623b6
+      assert checksum(16, 9, 4, 4) == 0xe6888ce9
+      assert checksum(9, 15, 8, 4) == 0x1a441cb1
+      let side = render_from(5, 5, 8, 1, Vec(3.0, 2.0, 5.0)) ?? &[]
+      assert side.len == 25 && fnv(side.u8) == 0xc556cc61
+
+      // From the center of the silver sphere every bounce is internal.
+      let inside = render_from(10, 9, 7, 1, Vec(0.15, 1.0, -1.7)) ?? &[]
+      assert inside.len == 90 && fnv(inside.u8) == 0x67eb67c5
+    }
+
+    test "linear RGB agrees with packed pixels" {
+      let eye = Vec(0.0, 2.25, 5.5)
+      data copy = mut [0:u32; 144]
+      for count in &[1:u32, 4] {
+        let image = render_linear(16, 9, 4, count, eye) ?? &[]
+        assert image.len == copy.len && image.f32.len == 432
+        let pixels = view(Rgb, framebuffer)
+        assert image.ptr as u32 == pixels as u32
+        for i in copy.len {
+          let rgb = pixels[i]
+          copy[i] = rgba(Vec(rgb.r, rgb.g, rgb.b))
+        }
+        let display = render(16, 9, 4, count) ?? &[]
+        assert display.ptr as u32 == image.ptr as u32
+        assert fnv(display.u8) == fnv(copy.u8)
+        for i in copy.len { assert framebuffer[i] == copy[i] }
+      }
+    }
+
+    test "invalid requests preserve the last image" {
+      let nan = (0x7ff8000000000000:u64) asbits f64
+      let snapshot = render(7, 3, 2, 4) ?? &[]
+      assert snapshot.len == 21
+      let before = fnv(snapshot.u8)
+      assert render(0, 1, 0, 1) == none
+      assert render(1, 0, 0, 4) == none
+      assert render(1, 1, 9, 1) == none
+      assert render(1, 1, 0, 0) == none
+      assert render(1, 1, 0, 2) == none
+      assert render(capacity + 1, 1, 0, 1) == none
+      assert render(65536, 65536, 1, 4) == none
+      assert render(0xffffffff, 0xffffffff, 0, 1) == none
+      assert render_from(2, 2, 0, 1, Vec(0.0, 1.0, -0.6)) == none
+      assert render_linear(2, 2, 1, 4, Vec(nan, 1.0, 3.0)) == none
+      assert render_linear(1, capacity + 1, 0, 1, south()) == none
+      assert fnv(snapshot.u8) == before
+    }
+
+    test "linear film reaches the last float and preserves highlights" {
+      framebuffer.f32[capacity * 3 - 1] = -1.0
+      let image = render_linear(640, 360, 1, 1, Vec(0.0, 2.25, 5.5)) ?? &[]
+      assert image.len == capacity
+      let peak = 0.0
+      for value in image.f32 {
+        assert value >= 0.0
+        peak = max(peak, value)
+      }
+      assert peak > 1.0
+      assert framebuffer.f32[capacity * 3 - 1] > 0.0
+    }
+
+    test "the full buffer and a one pixel replacement" {
+      framebuffer[..capacity] = 0
+      let full = render(640, 360, 0, 1) ?? &[]
+      assert full.len == capacity
+      for pixel in full { assert pixel >> 24 == 255 }
+      let saved = framebuffer[1]
+      func restore() { framebuffer[1] = saved }
+      defer restore()
+      framebuffer[1] = 0x11223344
+      let tiny = render(1, 1, 0, 1) ?? &[]
+      assert tiny.len == 1 && framebuffer[0] == 0xff2d3133
+      assert framebuffer[1] == 0x11223344
+    }
+  }
+}

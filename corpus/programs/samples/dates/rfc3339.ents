@@ -1,0 +1,239 @@
+// RFC 3339 timestamps, as JSON APIs, logs and Atom feeds write them:
+//
+//   2026-12-31T23:59:59Z
+//   2026-12-31T18:29:59.250-05:30
+//
+// format writes a Unix time as the local time of a fixed offset from UTC,
+// with the offset after it, and parse reads one back to the same instant.
+// parse takes what RFC 3339 allows: a lower-case t or a space between the
+// date and the time, a lower-case z, and a fraction of a second of any
+// length, of which it keeps milliseconds. A second of 60, a leap second,
+// is read as the first second of the next minute, as Unix time has none.
+
+enum Parsed {
+  Instant(seconds: i64, millis: u32, offset: i32)   // offset in minutes east of UTC
+  Malformed(at: u32)                                // the byte where it stops making sense
+  OutOfRange                                        // well formed, but no such date or time
+}
+
+data month_days = [31:u8, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+func is_leap(year: i64) -> bool => year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+
+// Days since 1970-01-01, for a year from 0 and a month from 1 to 12
+func days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+  let y = if month <= 2 { year - 1 } else { year }
+  let era = if y >= 0 { y / 400 } else { (y - 399) / 400 }
+  let year_of_era = y - era * 400
+  let day_of_year = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1
+  return era * 146097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year - 719468
+}
+
+// The date of a count of days since 1970-01-01
+func civil_from_days(days: i64) -> (year: i64, month: u32, day: u32) {
+  let z = days + 719468
+  let era = if z >= 0 { z / 146097 } else { (z - 146096) / 146097 }
+  let day_of_era = z - era * 146097
+  let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36524 - day_of_era / 146096) / 365
+  let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100)
+  let mp = (5 * day_of_year + 2) / 153
+  let m = if mp < 10 { mp + 3 } else { mp - 9 }
+  return (era * 400 + year_of_era + if m <= 2 { 1 } else { 0 }, m to u32, (day_of_year - (153 * mp + 2) / 5 + 1) to u32)
+}
+
+// Writes n as width decimal digits, the last at p[width - 1]
+func put_digits(p: [*]mut u8, n: u32, width: u32) {
+  let left = n
+  for i in width {
+    p[width - 1 - i] = '0' + (left % 10) as u8
+    left /= 10
+  }
+}
+
+// Writes seconds since the epoch as RFC 3339 in the local time of offset
+// (minutes east of UTC), and returns the part of out written: 20 bytes for
+// UTC, written with a Z, or 25 with the offset. Years run from 0 to 9999.
+export func format(seconds: i64, offset: i32, out: *mut [25]u8) -> []u8 {
+  let local = seconds + offset as i64 * 60
+  let within_day = local % 86400
+  let second_of_day = (if within_day < 0 { within_day + 86400 } else { within_day }) to u32
+  let (year:, month:, day:) = civil_from_days((local - second_of_day) / 86400)
+  assert year >= 0 && year <= 9999
+
+  let p = out as [*]mut u8
+  put_digits(p, year to u32, 4)
+  out[4] = '-'
+  put_digits(p + 5, month, 2)
+  out[7] = '-'
+  put_digits(p + 8, day, 2)
+  out[10] = 'T'
+  put_digits(p + 11, second_of_day / 3600, 2)
+  out[13] = ':'
+  put_digits(p + 14, second_of_day / 60 % 60, 2)
+  out[16] = ':'
+  put_digits(p + 17, second_of_day % 60, 2)
+  if offset == 0 {
+    out[19] = 'Z'
+    return out[..20]
+  }
+  out[19] = if offset < 0 { '-' } else { '+' }
+  let away = abs(offset) as u32
+  put_digits(p + 20, away / 60, 2)
+  out[22] = ':'
+  put_digits(p + 23, away % 60, 2)
+  return out[..25]
+}
+
+// The number of the n digits at s[at..], or none where one is no digit
+func digits(s: []u8, at: u32, n: u32) -> (value: u32, ok: bool) {
+  value = 0
+  for i in n {
+    let c = s[at + i] ?? 0
+    return (value, false) when c < '0' || c > '9'
+    value = value * 10 + (c - '0')
+  }
+  return (value, true)
+}
+
+// Whether s[at] is c
+func is_at(s: []u8, at: u32, c: u8) -> bool => (s[at] ?? 0) == c
+
+export func parse(s: []u8) -> Parsed {
+  // The fixed part: YYYY-MM-DDTHH:MM:SS
+  let (value: year, ok: y) = digits(s, 0, 4)
+  return Malformed(0) when !y
+  return Malformed(4) when !is_at(s, 4, '-')
+  let (value: month, ok: m) = digits(s, 5, 2)
+  return Malformed(5) when !m
+  return Malformed(7) when !is_at(s, 7, '-')
+  let (value: day, ok: d) = digits(s, 8, 2)
+  return Malformed(8) when !d
+  let t = s[10] ?? 0
+  return Malformed(10) when t != 'T' && t != 't' && t != ' '
+  let (value: hour, ok: h) = digits(s, 11, 2)
+  return Malformed(11) when !h
+  return Malformed(13) when !is_at(s, 13, ':')
+  let (value: minute, ok: mi) = digits(s, 14, 2)
+  return Malformed(14) when !mi
+  return Malformed(16) when !is_at(s, 16, ':')
+  let (value: second, ok: se) = digits(s, 17, 2)
+  return Malformed(17) when !se
+
+  // A fraction: the first three digits are milliseconds, the rest dropped
+  let at: u32 = 19
+  let millis: u32 = 0
+  if is_at(s, at, '.') {
+    at += 1
+    let start = at
+    while let c = s[at] {
+      break when c < '0' || c > '9'
+      if at - start < 3 { millis = millis * 10 + (c - '0') }
+      at += 1
+    }
+    return Malformed(at) when at == start
+    for _ in 3 - min(at - start, 3) { millis *= 10 }
+  }
+
+  // The offset: Z, or +HH:MM or -HH:MM, and nothing after it
+  let offset: i32 = 0
+  let sign = s[at] ?? 0
+  if sign == 'Z' || sign == 'z' {
+    at += 1
+  } elif sign == '+' || sign == '-' {
+    let (value: oh, ok: a) = digits(s, at + 1, 2)
+    return Malformed(at + 1) when !a
+    return Malformed(at + 3) when !is_at(s, at + 3, ':')
+    let (value: om, ok: b) = digits(s, at + 4, 2)
+    return Malformed(at + 4) when !b
+    return OutOfRange when oh > 23 || om > 59
+    offset = (oh * 60 + om) as i32
+    if sign == '-' { offset = -offset }
+    at += 6
+  } else {
+    return Malformed(at)
+  }
+  return Malformed(at) when at != s.len
+
+  // The fields must name a real date and time
+  return OutOfRange when month < 1 || month > 12 || day < 1
+  let length: u32 = if month == 2 && is_leap(year) { 29 } else { month_days[month - 1] }
+  return OutOfRange when day > length || hour > 23 || minute > 59 || second > 60
+
+  let local = days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second
+  return Instant(local - offset as i64 * 60, millis, offset)
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+// Whether s parses to the instant seconds, with millis and offset
+func parses_to(s: []u8, seconds: i64, millis: u32, offset: i32) -> bool =>
+  if let Instant(seconds: t, millis: ms, offset: o) = parse(s) { t == seconds && ms == millis && o == offset } else { false }
+
+func malformed_at(s: []u8, at: u32) -> bool => if let Malformed(where) = parse(s) { where == at } else { false }
+
+func out_of_range(s: []u8) -> bool => if let OutOfRange = parse(s) { true } else { false }
+
+test "formatting" {
+  data out = mut [0:u8; 25]
+  assert same(format(0, 0, out), "1970-01-01T00:00:00Z")
+  assert same(format(1798761599, 0, out), "2026-12-31T23:59:59Z")
+  assert same(format(1798761599, 330, out), "2027-01-01T05:29:59+05:30")
+  assert same(format(1798761599, -300, out), "2026-12-31T18:59:59-05:00")
+  assert same(format(-1, 0, out), "1969-12-31T23:59:59Z")
+  assert same(format(-62167219200, 0, out), "0000-01-01T00:00:00Z")
+  assert same(format(253402300799, 0, out), "9999-12-31T23:59:59Z")
+  assert same(format(0, -1439, out), "1969-12-31T00:01:00-23:59")
+}
+
+test "parsing" {
+  assert parses_to("1970-01-01T00:00:00Z", 0, 0, 0)
+  assert parses_to("2026-12-31T23:59:59Z", 1798761599, 0, 0)
+  assert parses_to("2027-01-01T05:29:59+05:30", 1798761599, 0, 330)
+  assert parses_to("2026-12-31t18:59:59.250-05:00", 1798761599, 250, -300)
+  assert parses_to("2026-12-31 23:59:59.5z", 1798761599, 500, 0)
+  assert parses_to("2026-12-31T23:59:59.123456789Z", 1798761599, 123, 0)
+  assert parses_to("1969-12-31T23:59:59Z", -1, 0, 0)
+  assert parses_to("2016-12-31T23:59:60Z", 1483228800, 0, 0)    // a leap second
+}
+
+test "what isn't a timestamp" {
+  assert malformed_at("", 0)
+  assert malformed_at("2026", 4)
+  assert malformed_at("2026-1-31T00:00:00Z", 5)
+  assert malformed_at("2026-12-31X00:00:00Z", 10)
+  assert malformed_at("2026-12-31T00:00:00", 19)
+  assert malformed_at("2026-12-31T00:00:00.Z", 20)
+  assert malformed_at("2026-12-31T00:00:00+0530", 22)
+  assert malformed_at("2026-12-31T00:00:00Z!", 20)
+  assert malformed_at("2026-12-31T00:00:00+05:30 ", 25)
+}
+
+test "what isn't a date or a time" {
+  assert out_of_range("2026-13-01T00:00:00Z")
+  assert out_of_range("2026-00-01T00:00:00Z")
+  assert out_of_range("2026-02-29T00:00:00Z")
+  assert !out_of_range("2024-02-29T00:00:00Z")
+  assert out_of_range("2026-04-31T00:00:00Z")
+  assert out_of_range("2026-12-00T00:00:00Z")
+  assert out_of_range("2026-12-31T24:00:00Z")
+  assert out_of_range("2026-12-31T23:60:00Z")
+  assert out_of_range("2026-12-31T23:59:61Z")
+  assert out_of_range("2026-12-31T23:59:59+24:00")
+}
+
+test "what format writes, parse reads" {
+  data out = mut [0:u8; 25]
+  let t: i64 = -3000000000
+  let offset: i32 = -720
+  while t < 3000000000 {
+    assert parses_to(format(t, offset, out), t, 0, offset)
+    t += 86399 * 37
+    offset = if offset >= 840 { -720 } else { offset + 45 }
+  }
+}

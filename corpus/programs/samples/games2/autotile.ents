@@ -1,0 +1,113 @@
+// Autotiling: picking the sprite of each wall tile from its neighbours, so a
+// level drawn as plain `#` and `.` shows joined-up walls with the right
+// corners, ends and crossings.
+//
+// Each wall looks at the four tiles beside it and makes a 4-bit mask, one
+// bit for each side that is also wall: 1 up, 2 right, 4 down, 8 left. The
+// 16 masks are the 16 sprites of a standard "blob-lite" tileset; the
+// tileset is laid out in that order, so the mask is the sprite index. Off
+// the edge of the map counts as wall, so a room's outer walls join the
+// border rather than ending in stubs.
+
+def map_w = 10
+def map_h = 6
+
+type Level = *[map_h]*[map_w]u8
+
+data room: Level = [
+  "##########",
+  "#........#",
+  "#..##....#",
+  "#...#..#.#",
+  "#......#.#",
+  "##########",
+]
+
+def up = 1
+def right = 2
+def down = 4
+def left = 8
+
+// The sprite shown for a floor tile: past the 16 wall sprites.
+def floor_sprite = 16
+
+// Whether (x, y) is wall, with x and y as signed so the tiles off each edge
+// can be asked about too.
+func wall(m: Level, x: i32, y: i32) -> bool {
+  return true when x < 0 || y < 0 || x >= map_w || y >= map_h
+  return m[y as u32 % map_h][x as u32 % map_w] == '#'
+}
+
+// The mask of the wall neighbours of (x, y). Added rather than or'd, the
+// bits keep their range: `|` would lose it, and the mask indexes the
+// tileset.
+export func mask(m: Level, x: u32#map_w, y: u32#map_h) -> u32#16 {
+  let (sx, sy) = (x as i32, y as i32)
+  return (if wall(m, sx, sy - 1) { up } else { 0 }) +
+    (if wall(m, sx + 1, sy) { right } else { 0 }) +
+    (if wall(m, sx, sy + 1) { down } else { 0 }) +
+    (if wall(m, sx - 1, sy) { left } else { 0 })
+}
+
+// The sprite of every tile, row by row, into out.
+export func autotile(m: Level, out: *mut [map_h][map_w]u8) {
+  for y, &row in out {
+    for x in map_w {
+      row[x] = if m[y][x] == '#' { mask(m, x, y) } else { floor_sprite }
+    }
+  }
+}
+
+// What each mask draws, for the tests and a debug view: the 16 box-drawing
+// characters, in mask order. A lone wall is a dot.
+data glyphs: *[16][]u8 = [
+  "·", "╵", "╶", "└", "╷", "│", "┌", "├",
+  "╴", "┘", "─", "┴", "┐", "┤", "┬", "┼",
+]
+
+test "the masks of a room" {
+  data sprites = mut [[0:u8; map_w]; map_h]
+  autotile(room, sprites)
+  // Corners of the border: their outside neighbours are off the map, and
+  // count as wall, so every border tile joins on all four sides but the
+  // one facing the room.
+  assert sprites[0][0] == up | right | down | left
+  assert sprites[0][5] == up | right | left
+  assert sprites[5][5] == right | down | left
+  assert sprites[3][0] == up | down | left
+  assert sprites[1][1] == floor_sprite
+  // The L of walls at (3, 2), (4, 2) and (4, 3).
+  assert sprites[2][3] == right
+  assert sprites[2][4] == down | left
+  assert sprites[3][4] == up
+  // The wall at (7, 3) and (7, 4) meets the bottom border.
+  assert sprites[3][7] == down
+  assert sprites[4][7] == up | down
+}
+
+test "glyphs follow the masks" {
+  assert glyphs[up | down].len == 3
+  assert (glyphs[right | down][0] ?? 0) == 0xe2    // all are 3 UTF-8 bytes but ·
+  assert glyphs[0].len == 2
+}
+
+test "every tile gets a sprite in range" {
+  data sprites = mut [[0:u8; map_w]; map_h]
+  autotile(room, sprites)
+  let floors: u32 = 0
+  for &row in sprites {
+    for s in row {
+      assert s <= floor_sprite
+      if s == floor_sprite { floors += 1 }
+    }
+  }
+  assert floors == 8 * 4 - 5
+}
+
+test "off the map is wall" {
+  assert wall(room, -1, 0)
+  assert wall(room, 0, -1)
+  assert wall(room, map_w, 2)
+  assert wall(room, 3, map_h)
+  assert !wall(room, 1, 1)
+}

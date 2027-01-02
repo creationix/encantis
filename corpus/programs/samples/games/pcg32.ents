@@ -1,0 +1,205 @@
+// PCG32, Melissa O'Neill's permuted congruential generator: a 64-bit LCG
+// whose state is hashed down to 32 bits of output by a xorshift and a
+// rotation chosen by the state's top bits. Small, fast and good enough for
+// games, and every stream is reproducible from its seed, which is what a
+// replay or a shared puzzle of the day needs.
+//
+// The generator lives in memory, where a game keeps it between frames, and
+// each call steps it through a *mut Pcg32.
+
+type Pcg32 = (state: u64, inc: u64)
+
+def multiplier = 6364136223846793005:u64
+
+// Starts a generator at `seed` on stream `seq`. Two different streams never
+// share a sequence, whatever their seeds: the increment must be odd.
+func seed(rng: *mut Pcg32, seed: u64, seq: u64) {
+  rng.* = Pcg32(0, (seq << 1) | 1)
+  rng.next()
+  rng.state += seed
+  rng.next()
+}
+
+// The next 32 random bits.
+func next(rng: *mut Pcg32) -> u32 {
+  let old = rng.state
+  rng.state = old * multiplier + rng.inc
+  let mixed = (((old >> 18) ^ old) >> 27) to u32
+  let rot = (old >> 59) to u32
+  return mixed >>> rot
+}
+
+// A number below `bound`, every one equally likely. Taking next() % bound
+// would favour the small numbers whenever bound doesn't divide 2^32, so the
+// outputs below 2^32 % bound are thrown away and drawn again.
+func below(rng: *mut Pcg32, bound: u32) -> u32 {
+  assert bound > 0
+  let threshold = (0 - bound) % bound
+  loop {
+    let r = rng.next()
+    return r % bound when r >= threshold
+  }
+}
+
+// A number from lo to hi, both included.
+func between(rng: *mut Pcg32, lo: i32, hi: i32) -> i32 {
+  assert lo <= hi
+  let span = (hi - lo) as u32 + 1
+  // span is 0 only for the whole range of i32, where any 32 bits will do.
+  let r = if span == 0 { rng.next() } else { rng.below(span) }
+  return lo + r as i32
+}
+
+// A number in [0, 1), from 53 random bits: every double it can give is a
+// multiple of 2^-53.
+func unit(rng: *mut Pcg32) -> f64 {
+  let hi = (rng.next() >> 5) as u64      // 27 bits
+  let lo = (rng.next() >> 6) as u64      // 26 bits
+  return ((hi << 26) | lo) to f64 * (1.0 / 9007199254740992.0)
+}
+
+// True with probability num / den.
+func chance(rng: *mut Pcg32, num: u32, den: u32) -> bool => rng.below(den) < num
+
+// Moves the generator `delta` steps on in O(log delta) time, as if next()
+// had been called that many times (Brown, "Random number generation with
+// arbitrary strides"). The LCG's step is x -> a x + c, and doing it twice is
+// x -> a^2 x + (a + 1) c: squaring that pair walks the bits of delta.
+func advance(rng: *mut Pcg32, delta: u64) {
+  let (acc_mult, acc_plus) = (1:u64, 0:u64)
+  let (cur_mult, cur_plus) = (multiplier, rng.inc)
+  while delta > 0 {
+    if delta & 1 != 0 {
+      acc_mult *= cur_mult
+      acc_plus = acc_plus * cur_mult + cur_plus
+    }
+    cur_plus = (cur_mult + 1) * cur_plus
+    cur_mult *= cur_mult
+    delta >>= 1
+  }
+  rng.state = acc_mult * rng.state + acc_plus
+}
+
+// Puts xs in a random order, each of its n! orders equally likely
+// (Fisher and Yates, as Durstenfeld wrote it).
+func shuffle(comptime T: type, rng: *mut Pcg32, xs: []mut T) {
+  let p = xs.ptr
+  let i = xs.len
+  while i > 1 {
+    let j = rng.below(i)
+    i -= 1
+    let t = p[i]
+    p[i] = p[j]
+    p[j] = t
+  }
+}
+
+test "pcg32" {
+  data rng: *mut Pcg32 = mut (0, 0)
+
+  test "the outputs of seed 42, stream 54 are the reference's" {
+    // From pcg32-demo in the C reference implementation.
+    rng.seed(42, 54)
+    assert rng.next() == 0xa15c02b7
+    assert rng.next() == 0x7b47f409
+    assert rng.next() == 0xba1d3330
+    assert rng.next() == 0x83d2f293
+    assert rng.next() == 0xbfa4784b
+    assert rng.next() == 0xcbed606e
+  }
+
+  test "the same seed gives the same numbers, another stream others" {
+    data other: *mut Pcg32 = mut (0, 0)
+    rng.seed(7, 1)
+    other.seed(7, 1)
+    for _ in 100 {
+      assert rng.next() == other.next()
+    }
+    other.seed(7, 2)
+    let differ: u32 = 0
+    for _ in 100 {
+      if rng.next() != other.next() { differ += 1 }
+    }
+    assert differ > 90
+  }
+
+  test "advance is the same as stepping" {
+    data other: *mut Pcg32 = mut (0, 0)
+    rng.seed(42, 54)
+    other.seed(42, 54)
+    for _ in 1000 { rng.next() }
+    other.advance(1000)
+    assert other.state == rng.state
+    assert other.next() == rng.next()
+    // Advancing by 0 changes nothing.
+    let before = rng.state
+    rng.advance(0)
+    assert rng.state == before
+  }
+
+  test "below stays below, and reaches every value" {
+    rng.seed(1, 1)
+    data seen = mut [0:u32; 6]
+    for _ in 6000 {
+      let r = rng.below(6)
+      if r < 6 { seen[r] += 1 } else { assert false }
+    }
+    // Each face of a fair die comes up near a thousand times in 6000.
+    for n in seen {
+      assert n > 850 && n < 1150
+    }
+    assert rng.below(1) == 0
+  }
+
+  test "between includes both ends" {
+    rng.seed(3, 3)
+    let (lo_seen, hi_seen) = (false, false)
+    for _ in 1000 {
+      let r = rng.between(-2, 2)
+      assert r >= -2 && r <= 2
+      if r == -2 { lo_seen = true }
+      if r == 2 { hi_seen = true }
+    }
+    assert lo_seen && hi_seen
+    assert rng.between(5, 5) == 5
+    let any = rng.between(-2147483648, 2147483647)   // the whole range
+    assert any >= -2147483648
+  }
+
+  test "unit is in [0, 1) and averages a half" {
+    rng.seed(9, 9)
+    let sum = 0.0
+    for _ in 10000 {
+      let u = rng.unit()
+      assert u >= 0.0 && u < 1.0
+      sum += u
+    }
+    assert abs(sum / 10000.0 - 0.5) < 0.02
+  }
+
+  test "chance of 0 never happens, of den always does" {
+    rng.seed(5, 5)
+    for _ in 100 {
+      assert !rng.chance(0, 7)
+      assert rng.chance(7, 7)
+    }
+  }
+
+  test "a shuffle is a permutation" {
+    data deck = mut [0:u8; 52]
+    for i, &card in deck { card.* = i as u8 }
+    rng.seed(11, 0)
+    rng.shuffle(deck)
+    data count = mut [0:u8; 52]
+    let moved: u32 = 0
+    for i, card in deck {
+      if let c = &count[card] { c.* += 1 }
+      if card != i { moved += 1 }
+    }
+    for c in count { assert c == 1 }
+    assert moved > 40
+    // Nothing to shuffle in none or one.
+    rng.shuffle(deck[0..0])
+    rng.shuffle(deck[0..1])
+  }
+}

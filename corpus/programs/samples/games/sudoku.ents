@@ -1,0 +1,164 @@
+// A Sudoku solver.
+//
+// The grid is 81 cells, row by row, each 0 for empty or a digit 1 to 9. Next
+// to it the solver keeps a mask of the digits used in each row, column and
+// box, bit d for digit d, so the digits a cell may take are one `or` and one
+// `not` away. It searches by backtracking, always at the empty cell with the
+// fewest candidates: a cell with one is forced, and a cell with none means
+// the guess before was wrong, found as early as it can be.
+
+type Sudoku = (cells: [81]u8, rows: [9]u16, cols: [9]u16, boxes: [9]u16)
+
+def all_digits = 0b1111111110:u16
+
+func row_of(k: u32#81) -> u32#9 => k / 9
+func col_of(k: u32#81) -> u32#9 => k % 9
+func box_of(k: u32#81) -> u32#9 => k / 27 * 3 + k % 9 / 3
+
+func candidates(s: *Sudoku, k: u32#81) -> u16 =>
+  all_digits & ~(s.rows[row_of(k)] | s.cols[col_of(k)] | s.boxes[box_of(k)])
+
+func put(s: *mut Sudoku, k: u32#81, d: u8) {
+  let bit = 1:u16 << d
+  s.cells[k] = d
+  s.rows[row_of(k)] |= bit
+  s.cols[col_of(k)] |= bit
+  s.boxes[box_of(k)] |= bit
+}
+
+func take(s: *mut Sudoku, k: u32#81) {
+  let bit = ~(1:u16 << s.cells[k])
+  s.cells[k] = 0
+  s.rows[row_of(k)] &= bit
+  s.cols[col_of(k)] &= bit
+  s.boxes[box_of(k)] &= bit
+}
+
+enum Load { Loaded, BadChar(at: u32), Clash(at: u32) }
+
+// Reads a puzzle of 81 characters, a digit or '.' or '0' for empty. A digit
+// that repeats one already in its row, column or box is a clash.
+func load(s: *mut Sudoku, text: *[81]u8) -> Load {
+  s.* = Sudoku([0; 81], [0; 9], [0; 9], [0; 9])
+  for k, c in text {
+    continue when c == '.' || c == '0'
+    return BadChar(k) when c < '1' || c > '9'
+    let d = c - '0'
+    return Clash(k) when candidates(s, k) & (1:u16 << d) == 0
+    s.put(k, d)
+  }
+  return Loaded
+}
+
+// The empty cell with the fewest candidates, and how many it has. With no
+// empty cell, found is false.
+func most_constrained(s: *Sudoku) -> (at: u32#81, options: u32, found: bool) {
+  (at, options, found) = (0, 10, false)
+  for k, c in s.cells {
+    continue when c != 0
+    let n = popcnt(candidates(s, k))
+    if n < options {
+      (at, options, found) = (k, n, true)
+      return when n <= 1          // forced, or a dead end: look no further
+    }
+  }
+}
+
+// Counts the solutions, stopping at `limit`. The grid is left holding the
+// first solution found, when there is one, and as it was otherwise. To know
+// that a puzzle has one solution and no more, ask for a limit of 2: the
+// search that looks for the second undoes the first, so the first is kept
+// aside in `first`, and put back at the end.
+func solve(s: *mut Sudoku, first: *mut [81]u8, limit: u32) -> (found: u32) {
+  found = 0
+  func search() -> bool {
+    let (at, _, empty) = most_constrained(s)
+    if !empty {
+      if found == 0 { first.* = s.cells }
+      found += 1
+      return found >= limit
+    }
+    let options = candidates(s, at)
+    while options != 0 {
+      let d = ctz(options) as u8
+      options &= options - 1
+      s.put(at, d)
+      let done = search()
+      s.take(at)
+      return true when done
+    }
+    return false
+  }
+  search()
+  if found > 0 {
+    for k, d in first {
+      if s.cells[k] == 0 { s.put(k, d) }
+    }
+  }
+}
+
+// Whether every row, column and box holds each digit once.
+func is_solved(s: *Sudoku) -> bool {
+  for i in 9 {
+    return false when s.rows[i] != all_digits || s.cols[i] != all_digits || s.boxes[i] != all_digits
+  }
+  return true
+}
+
+func matches(s: *Sudoku, text: *[81]u8) -> bool {
+  for k, c in text {
+    return false when s.cells[k] + '0' != c
+  }
+  return true
+}
+
+test "sudoku" {
+  data s: *mut Sudoku = mut ([0; 81], [0; 9], [0; 9], [0; 9])
+  data first = mut [0:u8; 81]
+
+  test "the cells of a box" {
+    assert box_of(0) == 0 && box_of(8) == 2 && box_of(30) == 4
+    assert box_of(80) == 8 && box_of(54) == 6 && box_of(26) == 2
+  }
+
+  test "the puzzle from Wikipedia" {
+    let loaded = s.load("53..7....6..195....98....6.8...6...34..8.3..17...2...6.6....28....419..5....8..79")
+    assert if let Loaded = loaded { true } else { false }
+    assert candidates(s, 2) == 0b0000010110    // 1, 2 or 4
+    assert s.solve(first, 2) == 1              // and only one
+    assert s.is_solved()
+    assert s.matches("534678912672195348198342567859761423426853791713924856961537284287419635345286179")
+  }
+
+  test "a hard one, with few givens" {
+    // Arto Inkala's, said to be among the hardest for people.
+    s.load("8..........36......7..9.2...5...7.......457.....1...3...1....68..85...1..9....4..")
+    assert s.solve(first, 2) == 1
+    assert s.is_solved()
+    assert s.matches("812753649943682175675491283154237896369845721287169534521974368438526917796318452")
+  }
+
+  test "an empty grid has many solutions" {
+    s.load(".................................................................................")
+    assert s.solve(first, 5) == 5
+    assert s.is_solved()
+  }
+
+  test "a clash and a bad character are found where they are" {
+    let clash = s.load("11...............................................................................")
+    assert if let Clash(at) = clash { at == 1 } else { false }
+    let column = s.load("5........5.......................................................................")
+    assert if let Clash(at) = column { at == 9 } else { false }
+    let bad = s.load("123x.............................................................................")
+    assert if let BadChar(at) = bad { at == 3 } else { false }
+  }
+
+  test "a puzzle with no solution leaves the grid as it was" {
+    // Every rule holds for the givens, but the top left cell can take
+    // nothing: its row has 1 to 7, and its column 8 and 9.
+    s.load(".1234567.8........9..............................................................")
+    assert candidates(s, 0) == 0
+    assert s.solve(first, 1) == 0
+    assert s.cells[0] == 0 && s.cells[1] == 1 && s.cells[9] == 8
+  }
+}

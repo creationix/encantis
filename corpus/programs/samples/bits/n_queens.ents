@@ -1,0 +1,50 @@
+// Counting the ways to place n queens on an n by n board, none attacking
+// another, one row at a time. Three masks say which squares of the next row
+// are attacked: by a queen in the same column, or on either diagonal. Going
+// down a row moves each diagonal's attacks one column over, which is a shift.
+// The free squares are what none of the three covers, taken lowest first.
+
+func count_from(n: u32#17, cols: u32, left: u32, right: u32) -> (total: u32) {
+  total = 0
+  let full = (1:u32 << n) - 1
+  return 1 when cols == full
+  let free = ~(cols | left | right) & full
+  while free != 0 {
+    let q = free & -free         // the lowest free square
+    free ^= q
+    total += count_from(n, cols | q, (left | q) << 1, (right | q) >> 1)
+  }
+}
+
+// The number of solutions on an n by n board, n up to 16.
+func queens(n: u32#17) -> u32 {
+  return 1 when n == 0
+  return count_from(n, 0, 0, 0)
+}
+
+// The same count, using the board's mirror symmetry: solutions with the
+// first queen in the left half are as many as with it in the right half, so
+// only the left half is tried and doubled, with the middle column of an odd
+// board counted once.
+func queens_mirrored(n: u32#17) -> (total: u32) {
+  total = 0
+  return 1 when n <= 1
+  for c in n / 2 {
+    let q = 1:u32 << c
+    total += 2 * count_from(n, q, q << 1, q >> 1)
+  }
+  if n % 2 == 1 {
+    let q = 1:u32 << (n / 2)
+    total += count_from(n, q, q << 1, q >> 1)
+  }
+}
+
+test "n queens" {
+  data known = [1:u32, 1, 0, 0, 2, 10, 4, 40, 92, 352, 724]
+  for n, expected in known {
+    assert queens(n) == expected
+    assert queens_mirrored(n) == expected
+  }
+  assert queens(12) == 14200
+  assert queens_mirrored(13) == 73712
+}

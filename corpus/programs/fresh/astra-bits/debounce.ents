@@ -1,0 +1,56 @@
+// Sample 32 switches together. A switch must disagree with its accepted
+// state for four consecutive samples before it can generate an edge.
+export type Bank = (held: u32, ones: u32, twos: u32)
+
+export func sample(b: Bank, pins: u32) -> (next: Bank, pressed: u32, released: u32) {
+  let different = pins ^ b.held
+  // Ripple the carry up the two planes. A lane in agreement resets
+  // both bits, and a fourth disagreement wraps its count back to zero.
+  let carry = b.ones & different
+  let flip = b.twos & carry
+  let ones = ~b.ones & different
+  let twos = (b.twos ^ carry) & different
+  next = Bank(b.held ^ flip, ones, twos)
+  pressed = flip & pins
+  released = flip & b.held
+}
+
+test "bounce cancels the entire pending run" {
+  let b = Bank(0, 0, 0)
+  for _ in 3 { b = b.sample(1).next }
+  b = b.sample(0).next
+  for _ in 3 { b = b.sample(1).next }
+  assert b.held == 0
+  let (next, down, up) = b.sample(1)
+  assert next.held == 1 && down == 1 && up == 0
+  assert next.sample(1).pressed == 0
+}
+
+test "opposite edges on the same tick" {
+  let b = Bank(1, 0, 0)
+  for _ in 3 { b = b.sample(0x80000000).next }
+  let (next, down, up) = b.sample(0x80000000)
+  assert down == 0x80000000 && up == 1
+  assert next.ones == 0 && next.twos == 0
+}
+
+test "all ten-sample histories against a single switch" {
+  for history in 1024 {
+    let b = Bank(0, 0, 0)
+    let held = false
+    let run = 0
+    for t in 10 {
+      let high = (history >> t) & 1 != 0
+      let (next, down, up) = b.sample(high as u32)
+      run = if high == held { 0 } else { run + 1 }
+      assert down == (run == 4 && high) as u32
+      assert up == (run == 4 && !high) as u32
+      if run == 4 {
+        held = high
+        run = 0
+      }
+      assert next.held == held as u32
+      b = next
+    }
+  }
+}

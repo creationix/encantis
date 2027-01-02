@@ -1,0 +1,166 @@
+// Extended Hamming (8,4): four data bits in a byte with four check bits.
+// Any one flipped bit is found and corrected, and any two are detected,
+// "SECDED", as ECC memory does with wider words. It suits a slow, noisy
+// link such as a radio packet, where a resend is expensive.
+//
+// Bit k of a codeword is position k + 1. Positions 1, 2 and 4, the powers
+// of two, are parity bits; 3, 5, 6 and 7 hold the data. Each parity bit
+// covers the positions whose number has its bit set, so the positions that
+// fail their parity add up to the position of a single error: the
+// syndrome. Bit 7, position 8, is the parity of the other seven, which
+// tells one error (overall parity wrong) from two (right, with a syndrome).
+
+export memory
+
+// Which bit of the codeword each data bit goes to: positions 3, 5, 6, 7
+data data_bits = [2:u8, 4, 5, 6]
+
+func bit(v: u32, k: u32) -> u32 => (v >> k) & 1
+
+export func encode(nibble: u8#16) -> u8 {
+  let code: u32 = 0
+  for i, at in data_bits {
+    code |= bit(nibble, i) << at
+  }
+  // Each parity bit makes the positions it covers XOR to zero
+  let p1 = bit(code, 2) ^ bit(code, 4) ^ bit(code, 6)
+  let p2 = bit(code, 2) ^ bit(code, 5) ^ bit(code, 6)
+  let p4 = bit(code, 4) ^ bit(code, 5) ^ bit(code, 6)
+  code |= p1 | p2 << 1 | p4 << 3
+  code |= (popcnt(code) & 1) << 7
+  return code as u8
+}
+
+func extract(code: u32) -> u8#16 {
+  let nibble: u32 = 0
+  for i, at in data_bits {
+    nibble |= bit(code, at) << i
+  }
+  return nibble & 15
+}
+
+enum Received {
+  Clean(nibble: u8#16)
+  // One bit was wrong, at this position (1 to 8), and has been put right
+  Corrected(nibble: u8#16, position: u32)
+  // Two bits were wrong: the data can't be trusted
+  Uncorrectable
+}
+
+export func decode(code: u8) -> Received {
+  let syndrome: u32 = 0
+  for k in 7 {
+    if bit(code, k) == 1 { syndrome ^= k + 1 }
+  }
+  let odd = popcnt(code) & 1 == 1
+  return Clean(extract(code)) when syndrome == 0 && !odd
+  return Uncorrectable when !odd
+  // One error: at the syndrome's position, or in bit 8 when the other
+  // seven agree
+  let position = if syndrome == 0 { 8 } else { syndrome }
+  return Corrected(extract(code ^ (1:u32 << (position - 1))), position)
+}
+
+// Each byte of input as two codewords, low nibble first. out holds twice
+// as many bytes as input.
+export func protect(input: []u8, out: []mut u8) {
+  assert out.len == input.len * 2
+  let dst = out.ptr
+  for i, b in input {
+    dst[2 * i] = encode(b & 15)
+    dst[2 * i + 1] = encode(b >> 4)
+  }
+}
+
+// Recovers what protect wrote, correcting what it can. Gives how many bits
+// it corrected, and false when a codeword had two errors.
+export func recover(codes: []u8, out: []mut u8) -> (fixed: u32, ok: bool) {
+  assert codes.len == out.len * 2
+  let src = codes.ptr
+  let dst = out.ptr
+  fixed = 0
+  for i in out.len {
+    let byte: u32 = 0
+    for half in 2 {
+      let r = decode(src[2 * i + half])
+      if let Clean(nibble) = r {
+        byte |= nibble << (4 * half)
+      } elif let Corrected(nibble:) = r {
+        byte |= nibble << (4 * half)
+        fixed += 1
+      } elif let Uncorrectable = r {
+        return (fixed, false)
+      }
+    }
+    dst[i] = byte as u8
+  }
+  return (fixed, true)
+}
+
+test "hamming" {
+  func nibble_of(r: Received) -> u32 => if let Clean(nibble) = r { nibble } elif let Corrected(nibble:) = r { nibble } else { 99 }
+
+  test "every nibble round-trips clean" {
+    for n in 16 {
+      let r = decode(encode(n))
+      assert if let Clean(nibble) = r { nibble == n } else { false }
+    }
+  }
+
+  test "codewords differ in at least four bits" {
+    for a in 16 {
+      for b in 16 {
+        continue when a == b
+        assert popcnt(encode(a) ^ encode(b)) >= 4
+      }
+    }
+  }
+
+  test "every single flip is corrected, at its position" {
+    for n in 16 {
+      let code = encode(n)
+      for k in 8 {
+        let r = decode(code ^ (1:u8 << k))
+        assert if let Corrected(nibble:, position:) = r { nibble == n && position == k + 1 } else { false }
+      }
+    }
+  }
+
+  test "every double flip is detected" {
+    for n in 16 {
+      let code = encode(n)
+      for j in 8 {
+        for k in j {
+          let r = decode(code ^ (1:u8 << j) ^ (1:u8 << k))
+          assert if let Uncorrectable = r { true } else { false }
+        }
+      }
+    }
+  }
+
+  test "a message survives one error per codeword" {
+    data codes = mut [0:u8; 32]
+    data back = mut [0:u8; 16]
+    let msg = "radio packet #42"
+    protect(msg, codes)
+    for i in codes.len {
+      codes[i] ^= 1:u8 << (i % 8)
+    }
+    let (fixed:, ok:) = recover(codes, back)
+    assert ok && fixed == 32
+    for i, c in msg {
+      assert back[i] == c
+    }
+  }
+
+  test "two errors in one codeword stop the recovery" {
+    data codes = mut [0:u8; 4]
+    data back = mut [0:u8; 2]
+    protect("ok", codes)
+    codes[1] ^= 0x41
+    codes[3] ^= 0x01
+    let (fixed:, ok:) = recover(codes, back)
+    assert !ok && fixed == 0
+    assert nibble_of(decode(codes[3])) == ('k' >> 4)
+  }
+}

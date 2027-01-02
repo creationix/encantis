@@ -1,0 +1,185 @@
+// A least-recently-used cache of 16 entries from u32 keys to u64 values:
+// what a program keeps of results that are dear to compute, dropping the one
+// used longest ago when a new one needs the room.
+//
+// Two structures share the entries. A doubly linked list orders them from
+// newest to oldest, so a use moves an entry to the front and eviction takes
+// the back, each in a few stores. A hash index of 32 slots, open addressing
+// with linear probing, finds an entry by key. Removing from the index shifts
+// the entries after the hole back towards their home slots, so the index
+// never needs tombstones.
+
+def capacity = 16
+def slots = 32
+def mask = slots - 1
+
+type Entry = (key: u32, value: u64, newer: ?*mut Entry, older: ?*mut Entry)
+
+data entries = mut [Entry(0, 0, none, none); capacity]
+data index: *mut [slots]?*mut Entry = mut [none; slots]
+global count: u32 = 0
+global newest: ?*mut Entry = none
+global oldest: ?*mut Entry = none
+
+func home(key: u32) -> u32#slots => ((key * 0x9E3779B1) >> 27) & mask
+
+// The slot that holds key, or the empty slot where it would go.
+func slot_of(key: u32) -> u32#slots {
+  let i: u32#slots = home(key)
+  loop {
+    if let e = index[i] {
+      return i when e.key == key
+    } else {
+      return i
+    }
+    i = (i + 1) & mask
+  }
+}
+
+// Empties slot i, then moves back each entry after it that would no longer
+// be found past the hole.
+func index_remove(i: u32#slots) {
+  let hole: u32#slots = i
+  let j: u32#slots = (i + 1) & mask
+  loop {
+    let e = index[j]
+    break when e == none
+    // An entry may fill the hole if the hole is between its home and j.
+    if (j - home(e.key)) & mask >= (j - hole) & mask {
+      index[hole] = e
+      hole = j
+    }
+    j = (j + 1) & mask
+  }
+  index[hole] = none
+}
+
+func unlink(e: *mut Entry) {
+  if let n = e.newer { n.older = e.older } else { newest = e.older }
+  if let o = e.older { o.newer = e.newer } else { oldest = e.newer }
+}
+
+func push_front(e: *mut Entry) {
+  e.newer = none
+  e.older = newest
+  if let n = newest { n.newer = e } else { oldest = e }
+  newest = e
+}
+
+// The value of key, now the newest entry, or none where it isn't cached.
+export func get(key: u32) -> ?*mut u64 {
+  if let e = index[slot_of(key)] {
+    unlink(e)
+    push_front(e)
+    return &e.value
+  }
+  return none
+}
+
+// Caches value for key, as the newest entry. Gives the key it evicted to
+// make room, or key itself where nothing was evicted.
+export func put(key: u32, value: u64) -> (evicted: u32) {
+  evicted = key
+  let i: u32#slots = slot_of(key)
+  if let e = index[i] {
+    e.value = value
+    unlink(e)
+    push_front(e)
+    return
+  }
+  let e: *mut Entry = &entries[0]
+  let n = count
+  if n < capacity {
+    e = &entries[n]
+    count = n + 1
+  } elif let last = oldest {
+    evicted = last.key
+    unlink(last)
+    index_remove(slot_of(last.key))
+    e = last
+    i = slot_of(key)               // the removal may have moved what was in the way
+  }
+  e.* = Entry(key, value, none, none)
+  push_front(e)
+  index[i] = e
+}
+
+export func clear() {
+  index[..] = none
+  count = 0
+  newest = none
+  oldest = none
+}
+
+// The keys from newest to oldest, into out; how many there are.
+export func keys_by_age(out: []mut u32) -> (n: u32) {
+  n = 0
+  let at = newest
+  while let e = at {
+    if let slot = &out[n] { slot.* = e.key }
+    n += 1
+    at = e.older
+  }
+}
+
+func value_of(key: u32) -> u64 {
+  if let v = get(key) { return v.* }
+  return 0xFFFFFFFFFFFFFFFF
+}
+
+test "values come back, and the oldest is evicted" {
+  clear()
+  for k in capacity {
+    assert put(k, k * 100) == k
+  }
+  assert count == capacity
+  assert value_of(3) == 300
+  assert put(1000, 7) == 0           // 0 is the oldest
+  assert get(0) == none
+  assert put(1001, 8) == 1           // 3 was used, so 1 goes next
+  assert value_of(3) == 300
+  assert value_of(1000) == 7
+}
+
+test "a put of a key that is there updates it in place" {
+  clear()
+  put(5, 1)
+  put(6, 2)
+  assert put(5, 10) == 5
+  assert count == 2
+  assert value_of(5) == 10
+  data order = mut [0:u32; 4]
+  assert keys_by_age(order) == 2
+  assert order[0] == 5 && order[1] == 6
+}
+
+test "a value changed through get" {
+  clear()
+  put(9, 1)
+  if let v = get(9) { v.* += 41 }
+  assert value_of(9) == 42
+}
+
+test "the index finds every key through many evictions" {
+  clear()
+  // Keys that share home slots, so removals shift probes back.
+  for k in 400 {
+    put(k * 32, k)
+    let lo = if k >= capacity { k - capacity + 1 } else { 0 }
+    for j in k - lo + 1 {
+      let key = lo + j
+      assert (index[slot_of(key * 32)] ?? &entries[0]).key == key * 32
+    }
+  }
+  data order = mut [0:u32; capacity]
+  assert keys_by_age(order) == capacity
+  assert order[0] == 399 * 32 && order[15] == 384 * 32
+  assert get(383 * 32) == none
+}
+
+test "an empty cache" {
+  clear()
+  assert get(1) == none
+  data order = mut [0:u32; 1]
+  assert keys_by_age(order) == 0
+}

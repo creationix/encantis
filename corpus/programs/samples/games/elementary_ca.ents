@@ -1,0 +1,138 @@
+// Wolfram's elementary cellular automata: a row of cells, each alive or not,
+// where a cell's next state depends on itself and its two neighbours. The
+// eight possible neighbourhoods are numbered 0 to 7 (left, centre, right as
+// the bits of a 3-bit number), and a rule is the byte whose bit k says what a
+// cell with neighbourhood k becomes: rule 30, rule 90, rule 110.
+//
+// A row of 64 cells is a u64, ring-shaped: the two ends are neighbours. Cell
+// i is bit i, drawn from the highest bit on the left, so the left neighbour
+// of cell i is bit i + 1. A whole generation is computed at once, eight masks
+// over all 64 cells, instead of one cell at a time.
+
+def width = 64
+
+func step(row: u64, rule: u8) -> (next: u64) {
+  let left = row >>> 1      // bit i is now the cell that was left of i
+  let right = row <<< 1
+  next = 0
+  for k in 8 {
+    if (rule >> k) & 1 != 0 {
+      // The cells whose neighbourhood is k: each of the three is the bit of
+      // k at its place, or the complement where that bit is 0.
+      let l = if k & 4 != 0 { left } else { ~left }
+      let c = if k & 2 != 0 { row } else { ~row }
+      let r = if k & 1 != 0 { right } else { ~right }
+      next |= l & c & r
+    }
+  }
+}
+
+// The row after n generations.
+func run(row: u64, rule: u8, n: u32) -> u64 {
+  for _ in n { row = step(row, rule) }
+  return row
+}
+
+// The row as text, '#' alive and '.' dead, leftmost cell first.
+func render(row: u64, out: *mut [width]u8) {
+  for i in width {
+    let bit = (row >> (width - 1 - i)) & 1
+    out[i] = if bit != 0 { '#' } else { '.' }
+  }
+}
+
+// The rule that does the same with left and right swapped: neighbourhood
+// (l, c, r) of the mirror is (r, c, l) of the original.
+func mirror(rule: u8) -> (m: u8) {
+  m = 0
+  for k in 8 {
+    let swapped = ((k & 1) << 2) | (k & 2) | ((k >> 2) & 1)
+    m |= (((rule >> swapped) & 1) << k) as u8
+  }
+}
+
+// The rule that does the same with alive and dead swapped.
+func complement(rule: u8) -> (m: u8) {
+  m = 0
+  for k in 8 {
+    m |= ((((rule >> (7 - k)) & 1) ^ 1) << k) as u8
+  }
+}
+
+def centre = 1:u64 << 32
+
+test "rule 204 is the identity and rule 0 clears" {
+  let row = 0x0123456789abcdef:u64
+  assert step(row, 204) == row
+  assert step(row, 0) == 0
+  assert step(row, 255) == ~0:u64
+}
+
+test "rule 170 shifts every cell one place to the left, round the ring" {
+  // Rule 170 copies the right neighbour, so a pattern moves left.
+  assert step(1, 170) == 2
+  assert step(1:u64 << 63, 170) == 1
+  assert run(0xff, 170, 64) == 0xff
+}
+
+test "rule 90 from one cell draws Sierpinski's triangle" {
+  // After n generations, the number alive is 2 to the number of 1 bits of n,
+  // until the triangle meets itself round the ring.
+  let row = centre
+  for n in 31 {
+    assert popcnt(row) == 1:u64 << popcnt(n)
+    row = step(row, 90)
+  }
+}
+
+test "the centre column of rule 30 is the known sequence" {
+  // OEIS A051023, the first 24 terms.
+  data expected = [1:u8, 1, 0, 1, 1, 1, 0, 0, 1, 1, 0, 0, 0, 1, 0, 1, 1, 0, 0, 1, 0, 0, 1, 1]
+  let row = centre
+  for bit in expected {
+    assert (row >> 32) & 1 == bit
+    row = step(row, 30)
+  }
+}
+
+test "rule 110 grows to the left only" {
+  let row = run(centre, 110, 20)
+  assert row & (centre - 1) == 0       // nothing right of the start
+  assert row >> 52 != 0                // and something 20 cells to its left
+}
+
+test "rule 184 is traffic, and keeps every car" {
+  let road = 0b1101001110000101:u64
+  for _ in 100 {
+    road = step(road, 184)
+    assert popcnt(road) == 8
+  }
+}
+
+test "a mirror rule draws the mirror image" {
+  assert mirror(110) == 124
+  assert mirror(30) == 86
+  assert mirror(90) == 90                // already symmetric
+  assert mirror(mirror(110)) == 110
+  let a = run(centre, 110, 15)
+  let b = run(centre >> 1, 124, 15)
+  // Bit i of one is bit 63 - i of the other: reversed rows. The second
+  // starts one place right, at 31 = 63 - 32, for the reverse of 32.
+  for i in width {
+    assert ((a >> i) & 1) == ((b >> (63 - i)) & 1)
+  }
+}
+
+test "a complement rule draws the negative" {
+  assert complement(204) == 204
+  assert complement(0) == 255
+  assert complement(110) == 137
+  let row = 0x00ff00f0f0f0ff00:u64
+  assert step(~row, complement(30)) == ~step(row, 30)
+}
+
+test "render draws the leftmost cell first" {
+  data line = mut [0:u8; 64]
+  render(0x8000000000000001, line)
+  assert line[0] == '#' && line[1] == '.' && line[62] == '.' && line[63] == '#'
+}

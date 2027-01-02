@@ -1,0 +1,231 @@
+// Square matrices of f64: products, transposes, determinants, linear
+// systems and inverses, for any size fixed when the program is compiled.
+//
+// A matrix is n rows of n numbers in memory, a *[n][n]f64. n is a comptime
+// parameter found from the arrays passed, so each size is its own copy of
+// each function, and every index, a counter of a `for i in n`, is proven in
+// range: there are no bounds checks in the loops.
+//
+// Elimination works in place, with partial pivoting: at each column the row
+// with the largest entry becomes the pivot, which keeps rounding error from
+// growing through small divisors.
+
+// A pivot smaller than this is taken for zero: the matrix is singular.
+def tiny = 1.0e-12
+
+func identity(comptime n: u32, m: *mut [n][n]f64) {
+  for i, &row in m {
+    row[..] = 0.0
+    row[i] = 1.0
+  }
+}
+
+// out = a * b. out must be neither a nor b, which it overwrites as it goes.
+func mul(comptime n: u32, a: *[n][n]f64, b: *[n][n]f64, out: *mut [n][n]f64) {
+  for i in n {
+    for j in n {
+      let sum = 0.0
+      for k in n { sum += a[i][k] * b[k][j] }
+      out[i][j] = sum
+    }
+  }
+}
+
+// out = a * x
+func apply(comptime n: u32, a: *[n][n]f64, x: *[n]f64, out: *mut [n]f64) {
+  for i, &row in a {
+    let sum = 0.0
+    for k, v in row { sum += v * x[k] }
+    out[i] = sum
+  }
+}
+
+func transpose(comptime n: u32, m: *mut [n][n]f64) {
+  for i in n {
+    for j in n {
+      if j > i {
+        let t = m[i][j]
+        m[i][j] = m[j][i]
+        m[j][i] = t
+      }
+    }
+  }
+}
+
+func swap_rows(comptime n: u32, m: *mut [n][n]f64, a: u32#n, b: u32#n) {
+  return when a == b
+  // A row is a value of n numbers: it is copied whole.
+  let t = m[a]
+  m[a] = m[b]
+  m[b] = t
+}
+
+// The row at or below column `col` whose entry in that column is largest.
+func pivot(comptime n: u32, m: *[n][n]f64, col: u32#n) -> (best: u32#n) {
+  best = col
+  for r in n {
+    if r > col && abs(m[r][col]) > abs(m[best][col]) { best = r }
+  }
+}
+
+// The determinant of m. m is reduced to upper triangular form in place.
+func det(comptime n: u32, m: *mut [n][n]f64) -> (d: f64) {
+  d = 1.0
+  for col in n {
+    let p = pivot(m, col)
+    return 0.0 when abs(m[p][col]) < tiny
+    if p != col {
+      swap_rows(m, p, col)
+      d = -d                          // each swap flips the sign
+    }
+    let lead = m[col][col]
+    d *= lead
+    for r in n {
+      continue when r <= col
+      let f = m[r][col] / lead
+      for k in n { m[r][k] -= f * m[col][k] }
+    }
+  }
+}
+
+// Solves a * x = b, leaving x in b; false, with b changed, when a is
+// singular. a is reduced in place.
+func solve(comptime n: u32, a: *mut [n][n]f64, b: *mut [n]f64) -> bool {
+  for col in n {
+    let p = pivot(a, col)
+    return false when abs(a[p][col]) < tiny
+    swap_rows(a, p, col)
+    let bp = b[p]
+    b[p] = b[col]
+    b[col] = bp
+    for r in n {
+      continue when r <= col
+      let f = a[r][col] / a[col][col]
+      for k in n { a[r][k] -= f * a[col][k] }
+      b[r] -= f * b[col]
+    }
+  }
+  // Back substitution, from the last row up.
+  for i in n {
+    let r = n - 1 - i
+    let sum = b[r]
+    for k in n {
+      if k > r { sum -= a[r][k] * b[k] }
+    }
+    b[r] = sum / a[r][r]
+  }
+  return true
+}
+
+// out = the inverse of a, by Gauss-Jordan elimination on a beside the
+// identity; false when a is singular. a is reduced to the identity.
+func invert(comptime n: u32, a: *mut [n][n]f64, out: *mut [n][n]f64) -> bool {
+  identity(out)
+  for col in n {
+    let p = pivot(a, col)
+    return false when abs(a[p][col]) < tiny
+    swap_rows(a, p, col)
+    swap_rows(out, p, col)
+    let inv = 1.0 / a[col][col]
+    for k in n {
+      a[col][k] *= inv
+      out[col][k] *= inv
+    }
+    // Clear the column above and below the pivot.
+    for r in n {
+      continue when r == col
+      let f = a[r][col]
+      for k in n {
+        a[r][k] -= f * a[col][k]
+        out[r][k] -= f * out[col][k]
+      }
+    }
+  }
+  return true
+}
+
+// Whether every entry of a is within eps of the one of b.
+func near(comptime n: u32, a: *[n][n]f64, b: *[n][n]f64, eps: f64) -> bool {
+  for i in n {
+    for j in n {
+      return false when abs(a[i][j] - b[i][j]) > eps
+    }
+  }
+  return true
+}
+
+test "products with the identity and transposes" {
+  data a = mut [[1.0, 2.0], [3.0, 4.0]]
+  data i2 = mut [[0.0; 2]; 2]
+  data out = mut [[0.0; 2]; 2]
+  identity(i2)
+  mul(a, i2, out)
+  assert near(out, a, 0.0)
+  data b = [[5.0, 6.0], [7.0, 8.0]]
+  mul(a, b, out)
+  assert out[0][0] == 19.0 && out[0][1] == 22.0 && out[1][0] == 43.0 && out[1][1] == 50.0
+  transpose(a)
+  assert a[0][1] == 3.0 && a[1][0] == 2.0 && a[1][1] == 4.0
+}
+
+test "a matrix times a vector" {
+  data a = [[2.0, 0.0, 1.0], [0.0, 1.0, 0.0], [1.0, 1.0, 1.0]]
+  data x = [1.0, 2.0, 3.0]
+  data y = mut [0.0; 3]
+  apply(a, x, y)
+  assert y[0] == 5.0 && y[1] == 2.0 && y[2] == 6.0
+}
+
+test "determinants" {
+  data a = mut [[2.0, 0.0, 1.0], [1.0, 3.0, 2.0], [1.0, 1.0, 1.0]]
+  // 2(3 - 2) - 0 + 1(1 - 3) = 0
+  assert abs(det(a)) < 1.0e-12
+  data b = mut [[0.0, 1.0], [1.0, 0.0]]          // needs a row swap
+  assert det(b) == -1.0
+  data c = mut [[4.0, 3.0, 2.0, 1.0], [0.0, 3.0, 2.0, 1.0], [0.0, 0.0, 2.0, 1.0], [0.0, 0.0, 0.0, 1.0]]
+  assert abs(det(c) - 24.0) < 1.0e-9
+}
+
+test "solving a linear system" {
+  // 2x + y - z = 8, -3x - y + 2z = -11, -2x + y + 2z = -3: x = 2, y = 3, z = -1
+  data a = mut [[2.0, 1.0, -1.0], [-3.0, -1.0, 2.0], [-2.0, 1.0, 2.0]]
+  data b = mut [8.0, -11.0, -3.0]
+  assert solve(a, b)
+  assert abs(b[0] - 2.0) < 1.0e-12
+  assert abs(b[1] - 3.0) < 1.0e-12
+  assert abs(b[2] + 1.0) < 1.0e-12
+  data s = mut [[1.0, 2.0], [2.0, 4.0]]
+  data t = mut [1.0, 2.0]
+  assert !solve(s, t)
+}
+
+test "inverses" {
+  data a = mut [[4.0, 7.0], [2.0, 6.0]]
+  data keep = mut [[4.0, 7.0], [2.0, 6.0]]
+  data inv = mut [[0.0; 2]; 2]
+  data prod = mut [[0.0; 2]; 2]
+  data i2 = mut [[0.0; 2]; 2]
+  assert invert(a, inv)
+  // 1/10 * [[6, -7], [-2, 4]]
+  assert abs(inv[0][0] - 0.6) < 1.0e-12 && abs(inv[0][1] + 0.7) < 1.0e-12
+  mul(keep, inv, prod)
+  identity(i2)
+  assert near(prod, i2, 1.0e-12)
+  data sing = mut [[1.0, 2.0], [2.0, 4.0]]
+  assert !invert(sing, inv)
+}
+
+test "a larger system: the 4x4 Hilbert matrix" {
+  // a[i][j] = 1 / (i + j + 1); with b the row sums, x is all ones.
+  data a = mut [[0.0; 4]; 4]
+  data b = mut [0.0; 4]
+  for i in 4 {
+    b[i] = 0.0
+    for j in 4 {
+      a[i][j] = 1.0 / (i + j + 1) to f64
+      b[i] += a[i][j]
+    }
+  }
+  assert solve(a, b)
+  for x in b { assert abs(x - 1.0) < 1.0e-9 }
+}

@@ -1,0 +1,253 @@
+// One elevator in a building of up to 32 floors, run by the LOOK rule that
+// most real controllers use: keep going the way you are going while anyone
+// ahead wants you, stopping for riders who want to get off and for hall
+// calls in your direction; when nobody is ahead, turn round or rest.
+//
+// Requests are bitmasks, one bit a floor: the buttons in the car, and the up
+// and down buttons in the halls. "Anyone ahead" is then a mask and a test
+// against zero.
+//
+// Time goes in ticks. Moving one floor takes a tick, and the doors stay open
+// for `dwell` ticks.
+
+def dwell = 2
+
+enum State {
+  Idle
+  Moving(up: bool)
+  Open(left: u32, up: bool)
+}
+
+type Elevator = (floors: u32, floor: u32, state: State, car: u32, up_calls: u32, down_calls: u32, travelled: u32, stops: u32)
+
+func elevator(floors: u32) -> Elevator {
+  assert floors >= 2 && floors <= 32
+  return Elevator(floors, 0, Idle, 0, 0, 0, 0, 0)
+}
+
+func bit(floor: u32) -> u32 => 1:u32 << floor
+
+// The floors above `floor` in a mask, or those below it.
+func above(mask: u32, floor: u32) -> u32 => mask & ~((bit(floor) << 1) - 1)
+func below(mask: u32, floor: u32) -> u32 => mask & (bit(floor) - 1)
+func ahead(mask: u32, floor: u32, up: bool) -> u32 => if up { above(mask, floor) } else { below(mask, floor) }
+
+func requests(e: *Elevator) -> u32 => e.car | e.up_calls | e.down_calls
+
+// A rider inside presses the button for `floor`.
+func press(e: *mut Elevator, floor: u32) {
+  assert floor < e.floors
+  e.car |= bit(floor)
+}
+
+// Someone in the hall of `floor` presses up or down.
+func call(e: *mut Elevator, floor: u32, up: bool) {
+  assert floor < e.floors
+  assert if up { floor + 1 < e.floors } else { floor > 0 }
+  if up { e.up_calls |= bit(floor) } else { e.down_calls |= bit(floor) }
+}
+
+// Whether a car passing `floor` going up (or down) stops there: for a rider
+// getting out, for a hall call its way, or for the last call of all, which
+// it takes whichever way it is going.
+func stops_at(e: *Elevator, up: bool) -> bool {
+  let here = bit(e.floor)
+  let calls_its_way = if up { e.up_calls } else { e.down_calls }
+  return true when (e.car | calls_its_way) & here != 0
+  return requests(e) & here != 0 && ahead(requests(e), e.floor, up) == 0
+}
+
+// Opens the doors, and clears what this stop serves: the car's button, and
+// the hall call of the way it will leave. It keeps its way while anyone
+// further on wants it, or someone here wants to go that way too; otherwise
+// it will turn, and the call it answers is the other one.
+func open(e: *mut Elevator, up: bool) {
+  let here = bit(e.floor)
+  let calls_its_way = if up { e.up_calls } else { e.down_calls }
+  let onward = ahead(requests(e) & ~here, e.floor, up) != 0 || calls_its_way & here != 0
+  let leaving = if onward { up } else { !up }
+  e.car &= ~here
+  if leaving { e.up_calls &= ~here } else { e.down_calls &= ~here }
+  e.stops += 1
+  e.state = Open(dwell, leaving)
+}
+
+// Where to go next after a stop or a rest, preferring the way it was going.
+// A call here for the other way waits for the car to come back, unless there
+// is nothing else to do.
+func depart(e: *mut Elevator, up: bool) {
+  let all = requests(e)
+  if stops_at(e, up) {
+    open(e, up)
+  } elif ahead(all, e.floor, up) != 0 {
+    e.state = Moving(up)
+  } elif ahead(all, e.floor, !up) != 0 {
+    e.state = Moving(!up)
+  } else {
+    e.state = Idle
+  }
+}
+
+// One tick of time. Gives whether the doors opened in it.
+func tick(e: *mut Elevator) -> bool {
+  let s = e.state
+  if let Idle = s {
+    depart(e, true)
+  } elif let Moving(up) = s {
+    e.floor = if up { e.floor + 1 } else { e.floor - 1 }
+    e.travelled += 1
+    if stops_at(e, up) { open(e, up) }
+  } elif let Open(left, up) = s {
+    if left > 1 {
+      e.state = Open(left - 1, up)
+    } else {
+      depart(e, up)
+    }
+  }
+  // Doors with all their time still to run have just opened.
+  return if let Open(left, _) = e.state { left == dwell } else { false }
+}
+
+func resting(e: *Elevator) -> bool => if let Idle = e.state { true } else { false }
+
+// Runs until the elevator rests, writing each floor it stops at to `log`
+// as far as `log` has room. Gives the ticks taken and the stops made.
+func settle(e: *mut Elevator, log: []mut u32, limit: u32) -> (ticks: u32, stops: u32) {
+  ticks = 0
+  stops = 0
+  while ticks < limit {
+    if tick(e) {
+      if let slot = &log[stops] {
+        slot.* = e.floor
+      }
+      stops += 1
+    }
+    ticks += 1
+    break when e.resting() && requests(e) == 0
+  }
+}
+
+test "elevator" {
+  data building = mut Elevator(10, 0, Idle, 0, 0, 0, 0, 0)
+  data log = mut [0:u32; 16]
+
+  func fresh(floors: u32) {
+    building.* = elevator(floors)
+    log[..] = 0
+  }
+
+  test "the doors open, count down, and the car turns for a call behind" {
+    fresh(10)
+    building.press(2)
+    building.call(1, false)
+    assert !tick(building)       // sets off up: nothing is below floor 0
+    assert !tick(building)       // floor 1: the call is for down, passed
+    assert tick(building)        // floor 2: the doors open
+    assert if let Open(left, up) = building.state { left == dwell && !up } else { false }
+    assert !tick(building)
+    assert if let Open(left, _) = building.state { left == 1 } else { false }
+    assert !tick(building)
+    assert if let Moving(up) = building.state { !up } else { false }
+    assert tick(building)
+    assert building.floor == 1
+    assert requests(building) == 0
+  }
+
+  test "calls both ways at one floor are answered on separate passes" {
+    fresh(10)
+    building.call(4, true)
+    building.call(4, false)
+    building.press(8)
+    let (stops:) = settle(building, log, 100)
+    assert stops == 3
+    assert log[0] == 4 && log[1] == 8 && log[2] == 4
+    assert building.stops == 3
+  }
+
+  test "the masks above and below a floor" {
+    assert above(0b1011011, 3) == 0b1010000
+    assert below(0b1011011, 3) == 0b0000011
+    assert above(0xffffffff, 31) == 0
+    assert below(0xffffffff, 0) == 0
+  }
+
+  test "a rider goes up and the car rests" {
+    fresh(10)
+    building.press(4)
+    let (ticks:, stops:) = settle(building, log, 100)
+    assert stops == 1 && log[0] == 4
+    assert building.floor == 4
+    assert building.travelled == 4
+    assert ticks == 1 + 4 + dwell     // depart, four floors, the doors
+  }
+
+  test "riders get out in the order of the floors, not of the presses" {
+    fresh(10)
+    building.press(8)
+    building.press(2)
+    building.press(5)
+    let (stops:) = settle(building, log, 100)
+    assert stops == 3
+    assert log[0] == 2 && log[1] == 5 && log[2] == 8
+    assert building.travelled == 8
+  }
+
+  test "a call for down is passed on the way up and taken on the way back" {
+    fresh(10)
+    building.press(7)
+    building.call(3, false)
+    building.call(5, true)
+    let (stops:) = settle(building, log, 100)
+    assert stops == 3
+    assert log[0] == 5 && log[1] == 7 && log[2] == 3
+    assert building.travelled == 7 + 4
+  }
+
+  test "the topmost call is taken whichever way it points" {
+    fresh(10)
+    building.call(6, false)
+    building.call(2, true)
+    let (stops:) = settle(building, log, 100)
+    assert stops == 2
+    assert log[0] == 2 && log[1] == 6
+    assert requests(building) == 0
+  }
+
+  test "a press at the floor it rests on opens the doors there" {
+    fresh(5)
+    building.press(0)
+    let (stops:) = settle(building, log, 100)
+    assert stops == 1 && log[0] == 0
+    assert building.travelled == 0
+  }
+
+  test "a call made while it travels joins the sweep" {
+    fresh(12)
+    building.press(10)
+    for _ in 3 {
+      tick(building)
+    }
+    assert building.floor == 2
+    building.press(6)        // ahead: taken on this sweep
+    building.press(1)        // behind: taken after
+    let (stops:) = settle(building, log, 200)
+    assert stops == 3
+    assert log[0] == 6 && log[1] == 10 && log[2] == 1
+  }
+
+  test "nothing to do is a rest" {
+    fresh(3)
+    let (ticks:, stops:) = settle(building, log, 100)
+    assert ticks == 1 && stops == 0
+    assert building.resting()
+  }
+
+  test "the top floor of a 32-floor tower" {
+    fresh(32)
+    building.press(31)
+    building.call(30, false)
+    let (stops:) = settle(building, log, 200)
+    assert stops == 2
+    assert log[0] == 31 && log[1] == 30
+  }
+}

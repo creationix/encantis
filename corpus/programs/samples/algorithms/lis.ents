@@ -1,0 +1,130 @@
+// The longest strictly increasing subsequence, in n log n.
+//
+// Patience sorting: tails[k] is the index of the smallest element that ends
+// an increasing subsequence of length k + 1 so far. The tails' values
+// increase with k, so each new element finds, by binary search, the first
+// tail not below it and takes its place, or starts a new, longer tail when
+// there is none. Its predecessor is the tail just before its place, and
+// following predecessors back from the last tail spells out one longest
+// subsequence, from its end.
+//
+// At most n elements, n comptime: an index is a u32#n, and the table copies
+// the values in, so neither the search nor the walk back indexes the input.
+
+func Patience(comptime n: u32) -> type => (vals: [n]i32, tails: [n]u32#n, prev: [n]u32#n)
+
+// Exchanges the elements at i and j.
+func swap(xs: []mut i32, i: u32, j: u32) {
+  assert i < xs.len && j < xs.len
+  let t = xs[i]
+  xs[i] = xs[j]
+  xs[j] = t
+}
+
+// A longest increasing subsequence of xs, written into out, which needs room
+// for it (xs.len is always enough). xs has at most n elements.
+func lis(comptime n: u32, p: *mut Patience(n), xs: []i32, out: []mut i32) -> []i32 {
+  let count = xs.len
+  assert count <= n
+  let len: u32#(n + 1) = 0
+  for i in count {
+    let x = xs[i]
+    p.vals[i] = x
+    // The first tail not below x. lo + hi is below 2n, so it can't wrap.
+    let lo: u32#(n + 1) = 0
+    let hi: u32#(n + 1) = len
+    while lo < hi {
+      let mid = (lo + hi) / 2
+      if p.vals[p.tails[mid]] < x {
+        lo = mid + 1
+      } else {
+        hi = mid
+      }
+    }
+    // lo is at most len, which is at most i: min says so to the compiler.
+    let k = min(lo, i)
+    p.prev[i] = if k > 0 { p.tails[k - 1] } else { i }
+    p.tails[k] = i
+    if k == len { len = k + 1 }
+  }
+  return out[..0] when len == 0
+  assert len <= out.len
+  let result = out[..len]
+  // Follow the predecessors back from the last tail: the elements come out
+  // largest first, so the result is turned round after.
+  let at: u32#n = p.tails[len - 1]
+  for j in len {
+    result[j] = p.vals[at]
+    at = p.prev[at]
+  }
+  for j in len / 2 {
+    result.swap(j, len - 1 - j)
+  }
+  return result
+}
+
+data p = mut Patience(16)([0; 16], [0; 16], [0; 16])
+data out = mut [0:i32; 16]
+
+// Whether xs is strictly increasing.
+func increasing(xs: []i32) -> bool {
+  for i, x in xs {
+    if let next = xs[i + 1] {
+      return false when next <= x
+    }
+  }
+  return true
+}
+
+// Whether sub can be found in xs in order, not necessarily side by side.
+func subsequence_of(sub: []i32, xs: []i32) -> bool {
+  let k: u32 = 0
+  for x in xs {
+    if let want = sub[k] {
+      if x == want { k += 1 }
+    }
+  }
+  return k == sub.len
+}
+
+test "a classic example" {
+  data xs = [10:i32, 9, 2, 5, 3, 7, 101, 18]
+  let s = p.lis(xs, out)
+  assert s.len == 4
+  assert increasing(s)
+  assert subsequence_of(s, xs)
+  assert s[0] == 2 && s[3] == 18
+}
+
+test "the longest of several" {
+  data xs = [0:i32, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15]
+  let s = p.lis(xs, out)
+  assert s.len == 6
+  assert increasing(s) && subsequence_of(s, xs)
+}
+
+test "sorted, reversed and constant input" {
+  data up = [1:i32, 2, 3, 4, 5]
+  assert p.lis(up, out).len == 5
+  data down = [5:i32, 4, 3, 2, 1]
+  let s = p.lis(down, out)
+  assert s.len == 1 && s[0] == 1
+  data flat = [7:i32, 7, 7, 7]
+  let f = p.lis(flat, out)
+  assert f.len == 1 && f[0] == 7    // strictly increasing: equal values don't extend
+}
+
+test "empty and single" {
+  let nothing: []i32 = &[]
+  assert p.lis(nothing, out).len == 0
+  data one = [-3:i32]
+  let s = p.lis(one, out)
+  assert s.len == 1 && s[0] == -3
+}
+
+test "negative values" {
+  data xs = [-5:i32, -10, -3, -8, -1, -2, 0]
+  let s = p.lis(xs, out)
+  assert s.len == 4
+  assert increasing(s) && subsequence_of(s, xs)
+}

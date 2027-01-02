@@ -1,0 +1,51 @@
+// In a finite graph with one successor per vertex, find the first vertex
+// visited twice. Floyd's two walkers need no table of visited vertices.
+export func orbit(comptime T: eq, start: T, comptime step: (T) -> T) -> (entry: T, tail: u64, period: u64) {
+  let slow: T = step(start)
+  let fast: T = step(slow)
+  while slow != fast {
+    slow = step(slow)
+    fast = step(step(fast))
+  }
+
+  // The meeting time is a multiple of the cycle length. Starting one
+  // walker over puts them the same distance from the entry, modulo a lap.
+  entry = start
+  tail = 0
+  while entry != slow {
+    entry = step(entry)
+    slow = step(slow)
+    tail += 1
+  }
+  period = 1
+  slow = step(entry)
+  while slow != entry {
+    slow = step(slow)
+    period += 1
+  }
+}
+
+type Stop = u32#7
+
+data line: *[7]Stop = [1, 2, 3, 4, 2, 5, 5]
+func ride(s: Stop) -> Stop => line[s]
+
+test "successor table" {
+  test "two stops before a three-stop loop" {
+    let (at, distance, lap) = orbit(Stop, 0, ride)
+    assert at == 2 && distance == 2 && lap == 3
+    assert orbit(Stop, 4, ride).entry == 4
+  }
+
+  test "a terminus points to itself" {
+    let result = orbit(Stop, 6, ride)
+    assert result.entry == 5 && result.tail == 1 && result.period == 1
+  }
+}
+
+func flip(b: bool) -> bool => !b
+
+test "a different successor with no tail" {
+  let r = orbit(true, flip)
+  assert r.entry && r.period == 2 && r.tail == 0
+}

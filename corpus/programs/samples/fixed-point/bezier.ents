@@ -1,0 +1,158 @@
+// Cubic Bézier curves in Q16.16: the curves of fonts and vector drawings,
+// evaluated, split, and turned into the straight segments a rasterizer
+// draws. Points are structs in registers; a curve is four of them, eight
+// i32s, passed and returned with no memory at all.
+//
+// de Casteljau's construction does it all with lerps: the points a
+// fraction t along each side of the control polygon, then along the sides
+// of those, down to one point, which is on the curve. The points on the
+// way are the control points of the two halves.
+
+def one = 0x10000
+
+export type Point = (x: i32, y: i32)
+export type Cubic = (p0: Point, p1: Point, p2: Point, p3: Point)
+
+func lerp(a: i32, b: i32, t: i32) -> i32 => (a + (((b as i64 - a) * t + 0x8000) >> 16)) to i32
+
+func between(a: Point, b: Point, t: i32) -> Point => Point(lerp(a.x, b.x, t), lerp(a.y, b.y, t))
+
+// The point of c at t, from 0 at p0 to 1 at p3: exactly p0 and p3 at the
+// ends, as lerp is exact there.
+export func at(c: Cubic, t: i32) -> Point {
+  let a = between(c.p0, c.p1, t)
+  let b = between(c.p1, c.p2, t)
+  let d = between(c.p2, c.p3, t)
+  let e = between(a, b, t)
+  let f = between(b, d, t)
+  return between(e, f, t)
+}
+
+// c cut at t into the curve before it and the curve after, which trace the
+// same points between them.
+export func split(c: Cubic, t: i32) -> (before: Cubic, after: Cubic) {
+  let a = between(c.p0, c.p1, t)
+  let b = between(c.p1, c.p2, t)
+  let d = between(c.p2, c.p3, t)
+  let e = between(a, b, t)
+  let f = between(b, d, t)
+  let m = between(e, f, t)
+  return (Cubic(c.p0, a, e, m), Cubic(m, f, d, c.p3))
+}
+
+// Whether c is within tolerance of its chord, p0 to p3. The control points
+// of a straight, evenly paced cubic are a third and two thirds of the way
+// along it; 3 p1 - 2 p0 - p3 and 3 p2 - p0 - 2 p3 measure how far they are
+// from there, and the curve strays at most 3/4 of the larger of them
+// (Willcocks's test), so 16 tolerance² bounds their squares.
+func flat(c: Cubic, tolerance: i32) -> bool {
+  // A control point's distance, squared, from a third of the way from
+  // near to far
+  func away(control: i32, near: i32, far: i32) -> i64 {
+    let d = 3 * control as i64 - 2 * near as i64 - far
+    return d * d
+  }
+  let ux = away(c.p1.x, c.p0.x, c.p3.x)
+  let uy = away(c.p1.y, c.p0.y, c.p3.y)
+  let vx = away(c.p2.x, c.p3.x, c.p0.x)
+  let vy = away(c.p2.y, c.p3.y, c.p0.y)
+  let limit = 16 * tolerance as i64 * tolerance
+  return max(ux, vx) + max(uy, vy) <= limit
+}
+
+// The curve as a polyline within tolerance of it, written into out: p0
+// first, then the end of each segment, p3 last. Returns how many points
+// there are; where out is too short, only those that fit are written, and
+// the count says how many it would take.
+export func flatten(c: Cubic, tolerance: i32, out: []mut Point) -> (n: u32) {
+  n = 0
+  func emit(p: Point) {
+    if n < out.len {
+      out[n] = p
+    }
+    n += 1
+  }
+  // Halves until each piece is flat. 16 levels, 65536 pieces, is as fine
+  // as a Q16.16 t can be split, and stops a tolerance of 0 from going on.
+  func walk(piece: Cubic, depth: u32) {
+    if depth == 16 || flat(piece, tolerance) {
+      emit(piece.p3)
+      return
+    }
+    let (before, after) = split(piece, one / 2)
+    walk(before, depth + 1)
+    walk(after, depth + 1)
+  }
+  emit(c.p0)
+  walk(c, 0)
+}
+
+test "bezier" {
+  // A quarter of a circle of radius 100, the usual way: control points
+  // 0.5523 of the radius out along the tangents
+  def r = 100 * one
+  def k = 3619521                                      // 0.55228475 * 100
+  func arc() -> Cubic => Cubic(Point(r, 0), Point(r, k), Point(k, r), Point(0, r))
+  data out = mut [Point(0, 0); 64]
+
+  test "at" {
+    let c = arc()
+    let s = at(c, 0)
+    assert s.x == r && s.y == 0
+    let e = at(c, one)
+    assert e.x == 0 && e.y == r
+    // Halfway: 70.71 along each axis, as on the circle, to within 0.03%
+    let m = at(c, one / 2)
+    assert m.x == m.y
+    assert abs(m.x - 4634165) < 2000                   // 70.7107 * 65536
+  }
+
+  test "split traces the same curve" {
+    let c = arc()
+    let (before, after) = split(c, one / 2)
+    let cut = at(c, one / 2)
+    assert before.p3.x == cut.x && after.p0.y == cut.y
+    // Halfway along each half is a quarter and three quarters of the way
+    // along the whole: t values a Q16.16 holds exactly, so only the
+    // roundings of the lerps differ
+    let p = at(before, one / 2)
+    let q = at(c, one / 4)
+    assert abs(p.x - q.x) <= 2 && abs(p.y - q.y) <= 2
+    p = at(after, one / 2)
+    q = at(c, 3 * one / 4)
+    assert abs(p.x - q.x) <= 2 && abs(p.y - q.y) <= 2
+  }
+
+  test "a straight line is one segment" {
+    let line = Cubic(Point(0, 0), Point(one, one), Point(2 * one, 2 * one), Point(3 * one, 3 * one))
+    assert flatten(line, one / 100, out) == 2
+    assert out[1].x == 3 * one && out[1].y == 3 * one
+  }
+
+  test "the arc, as finely as it is asked" {
+    let c = arc()
+    // The arc is symmetric, so it halves evenly: 8 segments to stay within
+    // 1 of it, 32 to stay within 1/20 (a chord of angle θ strays rθ²/8)
+    let coarse = flatten(c, one, out)
+    assert coarse == 9
+    let fine = flatten(c, one / 20, out)
+    assert fine == 33
+    // Ends exactly at the ends, and every point on the circle, to within
+    // what a cubic quarter circle strays (0.027%) and the rounding
+    assert out[0].x == r && out[0].y == 0
+    let last = out[fine - 1] ?? Point(-1, -1)
+    assert last.x == 0 && last.y == r
+    for p in out[..fine] ?? [] {
+      let dist2 = p.x as i64 * p.x + p.y as i64 * p.y
+      let r2 = r as i64 * r
+      assert abs(dist2 - r2) < r2 / 1000
+    }
+  }
+
+  test "a short buffer still gets the count" {
+    data two = mut [Point(0, 0); 2]
+    let n = flatten(arc(), one / 100, two)
+    assert n > 2
+    assert two[0].x == r
+  }
+}

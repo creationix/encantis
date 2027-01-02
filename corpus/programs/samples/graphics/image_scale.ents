@@ -1,0 +1,160 @@
+// Resizing images: nearest neighbour, for pixel art that must stay crisp,
+// and bilinear, for photos that must stay smooth.
+//
+// Each destination pixel's centre is mapped to a point in the source, so
+// the two images' edges line up and a 2× enlargement shifts nothing:
+//
+//   sx = (dx + ½) · source width / destination width - ½
+//
+// Positions are fixed point, 16.16, stepped by one addition per pixel.
+// Bilinear takes the four source pixels around the point and weighs them by
+// how near it is, each channel of 0xAARRGGBB on its own, with weights of 8
+// bits. Points past the outer pixel centres repeat the edge.
+
+def one = 0x10000     // 1.0 in 16.16
+
+// Where the centres of `count` destination pixels fall in a source of
+// `from` pixels: the first centre, and the step between them.
+func mapping(from: u32, count: u32) -> (first: i32, step: i32) {
+  step = ((from as u64 * one / count) to u32) as i32
+  first = step / 2 - one / 2
+}
+
+export func scale_nearest(comptime sw: u32, comptime sh: u32, comptime dw: u32, comptime dh: u32, src: *[sh][sw]u32, dst: *mut [dh][dw]u32) {
+  let (fx, stepx) = mapping(sw, dw)
+  let (fy, stepy) = mapping(sh, dh)
+  let sy = fy
+  for &row in dst {
+    // The nearest centre is the one the point rounds to.
+    let from = &src[min(max(sy + one / 2, 0) as u32 >> 16, sh - 1)]
+    let sx = fx
+    for &p in row {
+      p.* = from[min(max(sx + one / 2, 0) as u32 >> 16, sw - 1)]
+      sx += stepx
+    }
+    sy += stepy
+  }
+}
+
+// a and b mixed, t of 256 toward b, each 8-bit channel apart.
+func lerp(a: u32, b: u32, t: u32#257) -> (out: u32) {
+  out = 0
+  for k in 4 {
+    let shift = k * 8
+    let (ca, cb) = ((a >> shift) & 0xff, (b >> shift) & 0xff)
+    out |= ((ca * (256 - t) + cb * t + 128) >> 8) << shift
+  }
+}
+
+// A source position along an axis of n pixels: the pixel at or before it,
+// the one after (the same one at the far edge), and the weight of the
+// second, 0 to 256.
+func taps(comptime n: u32, pos: i32) -> (lo: u32#n, hi: u32#n, t: u32#257) {
+  let p = min(max(pos, 0) as u32, (n - 1) << 16)
+  lo = min(p >> 16, n - 1)
+  hi = min(lo + 1, n - 1)
+  t = min(((p & 0xffff) + 128) >> 8, 256)
+}
+
+export func scale_bilinear(comptime sw: u32, comptime sh: u32, comptime dw: u32, comptime dh: u32, src: *[sh][sw]u32, dst: *mut [dh][dw]u32) {
+  let (fx, stepx) = mapping(sw, dw)
+  let (fy, stepy) = mapping(sh, dh)
+  let sy = fy
+  for &row in dst {
+    let (y0, y1, ty) = taps(sh, sy)
+    let (top, bottom) = (&src[y0], &src[y1])
+    let sx = fx
+    for &p in row {
+      let (x0, x1, tx) = taps(sw, sx)
+      p.* = lerp(lerp(top[x0], top[x1], tx), lerp(bottom[x0], bottom[x1], tx), ty)
+      sx += stepx
+    }
+    sy += stepy
+  }
+}
+
+test "scaling" {
+  data checker = [
+    [0xff000000:u32, 0xffffffff, 0xff000000, 0xffffffff],
+    [0xffffffff, 0xff000000, 0xffffffff, 0xff000000],
+    [0xff000000, 0xffffffff, 0xff000000, 0xffffffff],
+    [0xffffffff, 0xff000000, 0xffffffff, 0xff000000],
+  ]
+
+  test "the same size changes nothing" {
+    data out = mut [[0:u32; 4]; 4]
+    scale_nearest(checker, out)
+    for y, &row in checker {
+      for x, p in row { assert out[y][x] == p }
+    }
+    out[..] = [0; 4]
+    scale_bilinear(checker, out)
+    for y, &row in checker {
+      for x, p in row { assert out[y][x] == p }
+    }
+  }
+
+  test "nearest doubles every pixel into a 2 × 2 block" {
+    data big = mut [[0:u32; 8]; 8]
+    scale_nearest(checker, big)
+    for y, &row in big {
+      for x, p in row {
+        assert p == checker[y / 2][x / 2]
+      }
+    }
+  }
+
+  test "nearest halves by taking every other pixel" {
+    data small = mut [[0:u32; 2]; 2]
+    scale_nearest(checker, small)
+    // centres at 0.5 and 2.5 of the source: they round to pixels 1 and 3
+    assert small[0][0] == checker[1][1] && small[1][0] == checker[3][1]
+  }
+
+  test "bilinear halving averages pairs" {
+    data stripes = [[0xff000000:u32, 0xff0000c8, 0xff640000, 0xffc80064]; 2]
+    data half = mut [[0:u32; 2]; 1]
+    scale_bilinear(stripes, half)
+    assert half[0][0] == 0xff000064
+    assert half[0][1] == 0xff960032
+  }
+
+  test "bilinear stretching is a smooth ramp with the ends kept" {
+    data two = [[0xff000000:u32, 0xffff0000]]
+    data wide = mut [[0:u32; 16]; 3]
+    scale_bilinear(two, wide)
+    for &row in wide {
+      // past the outer centres the edge repeats
+      assert row[0] == 0xff000000 && row[15] == 0xffff0000
+      for x in 15 {
+        assert (row[x] >> 16) & 0xff <= (row[x + 1] >> 16) & 0xff
+      }
+    }
+    // a centre halfway between the two source centres is half way
+    data three = mut [[0:u32; 3]; 1]
+    scale_bilinear(two, three)
+    assert three[0][1] == 0xff800000
+  }
+
+  test "a flat image stays flat at any size" {
+    data flat = [[0x80406080:u32; 3]; 5]
+    data out = mut [[0:u32; 7]; 2]
+    scale_bilinear(flat, out)
+    for &row in out {
+      for p in row { assert p == 0x80406080 }
+    }
+    scale_nearest(flat, out)
+    for &row in out {
+      for p in row { assert p == 0x80406080 }
+    }
+  }
+
+  test "one pixel fills any size" {
+    data dot = [[0xff123456:u32]]
+    data out = mut [[0:u32; 5]; 4]
+    scale_bilinear(dot, out)
+    assert out[0][0] == 0xff123456 && out[3][4] == 0xff123456
+    scale_nearest(dot, out)
+    assert out[2][2] == 0xff123456
+  }
+}

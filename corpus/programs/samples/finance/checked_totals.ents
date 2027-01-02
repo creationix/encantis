@@ -1,0 +1,113 @@
+// Totals that refuse to wrap.
+//
+// Integer arithmetic wraps silently, and in money a wrapped total is the
+// worst kind of wrong: plausible. A till that keeps its counters in 32 bits
+// holds a little over $21 million in cents, which a busy year can pass.
+// These add and multiply any integer type and say when the answer doesn't
+// fit, so a caller can stop, or move to a wider type, instead of printing
+// nonsense. One generic serves every width and sign: each type gets its own
+// copy, with its own comparisons.
+
+// a + b, and whether it fit. Adding a non-negative b can only wrap below a,
+// and a negative one only above it, which covers signed and unsigned alike.
+export func add_checked(comptime T: int, a: T, b: T) -> (value: T, ok: bool) {
+  value = a + b
+  ok = if b >= 0 { value >= a } else { value < a }
+}
+
+// a - b, and whether it fit.
+export func sub_checked(comptime T: int, a: T, b: T) -> (value: T, ok: bool) {
+  value = a - b
+  ok = if b >= 0 { value <= a } else { value > a }
+}
+
+// a * b, and whether it fit: the product divided by one factor gives back
+// the other unless it wrapped. The one product that passes that test and
+// still wrapped is -1 times the most negative value, whose quotient traps, so
+// a factor of -1 is checked as a negation.
+export func mul_checked(comptime T: int, a: T, b: T) -> (value: T, ok: bool) {
+  value = a * b
+  return (value, true) when a == 0
+  if a < 0 && a + 1 == 0 {
+    return (value, b == 0 || value != b)
+  }
+  ok = value / a == b
+}
+
+// The sum of amounts, or the sum up to the first that didn't fit and false.
+export func total(comptime T: int, amounts: []T) -> (sum: T, ok: bool) {
+  sum = 0
+  for x in amounts {
+    let (value:, ok: fits) = add_checked(sum, x)
+    return (sum, false) when !fits
+    sum = value
+  }
+  ok = true
+}
+
+// quantity * unit price, summed over lines, checked at every step.
+export func extended(comptime T: int, quantities: []T, prices: []T) -> (sum: T, ok: bool) {
+  sum = 0
+  return (sum, false) when quantities.len != prices.len
+  for i, q in quantities {
+    let price = prices[i] ?? 0
+    let (value: line, ok: fits) = mul_checked(q, price)
+    return (sum, false) when !fits
+    let (value:, ok: added) = add_checked(sum, line)
+    return (sum, false) when !added
+    sum = value
+  }
+  ok = true
+}
+
+test "adding and subtracting near the limits" {
+  assert add_checked(2147483000:i32, 647).ok
+  assert !add_checked(2147483000:i32, 648).ok
+  assert !add_checked(-2147483000:i32, -649).ok
+  assert add_checked(-5:i32, 3).value == -2
+  assert !add_checked(4294967295:u32, 1).ok
+  assert add_checked(255:u8, 0).ok
+  assert !add_checked(200:u8, 56).ok
+  assert sub_checked(5:u32, 5).ok
+  assert !sub_checked(5:u32, 6).ok              // no negative cents in a u32
+  assert sub_checked(5:i32, 6).value == -1
+  assert !sub_checked(-2147483648:i32, 1).ok
+  assert !sub_checked(0:i32, -2147483648).ok
+}
+
+test "multiplying" {
+  assert mul_checked(46340:i32, 46340).ok
+  assert !mul_checked(46341:i32, 46341).ok
+  assert mul_checked(-46340:i32, 46340).value == -2147395600
+  assert !mul_checked(65536:u32, 65536).ok
+  assert mul_checked(0:u32, 4294967295).ok
+  assert mul_checked(-1:i32, 2147483647).value == -2147483647
+  assert !mul_checked(-1:i32, -2147483648).ok
+  assert !mul_checked(-2147483648:i32, -1).ok
+  assert mul_checked(-1:i64, 0).ok
+  assert mul_checked(3037000499:i64, 3037000499).ok
+  assert !mul_checked(3037000500:i64, 3037000500).ok
+}
+
+test "a till's takings in 32 bits" {
+  data day = [1999:i32, 4500, -1999, 250000]
+  let (sum:, ok:) = total(day)
+  assert ok && sum == 254500
+  data year = [2000000000:i32, 100000000, 100000000]
+  let t = total(year)
+  assert !t.ok && t.sum == 2100000000           // stopped before the one that wrapped
+  // The same takings in 64 bits fit.
+  data wide = [2000000000:i64, 100000000, 100000000]
+  assert total(wide).sum == 2200000000
+}
+
+test "extended prices" {
+  data qty = [3:u32, 10, 1]
+  data price = [1999:u32, 250, 100000]
+  let (sum:, ok:) = extended(qty, price)
+  assert ok && sum == 5997 + 2500 + 100000
+  data many = [100000:u32]
+  data dear = [100000:u32]
+  assert !extended(many, dear).ok
+  assert !extended(qty, dear).ok                // the lists don't line up
+}

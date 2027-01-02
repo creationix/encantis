@@ -1,0 +1,119 @@
+// Semantic versions, "1.4.2", as a struct of three u16s in registers, and
+// the rule a package manager uses to pick one: a caret range "^1.4" takes
+// any later version with the same major number (or, below 1.0, the same
+// minor). Parsing gives a Parsed, which says what was wrong where it fails.
+
+type Version = (major: u16, minor: u16, patch: u16)
+
+enum Parsed { Bad(at: u32), Ok(Version) }
+
+// Compares two versions: -1, 0 or 1.
+func compare(a: Version, b: Version) -> i32 {
+  if a.major != b.major { return if a.major < b.major { -1 } else { 1 } }
+  if a.minor != b.minor { return if a.minor < b.minor { -1 } else { 1 } }
+  if a.patch != b.patch { return if a.patch < b.patch { -1 } else { 1 } }
+  return 0
+}
+
+// The decimal number at i, which must fit a u16: the number, the index
+// after it, and whether there was one. Where it is too big, the index is
+// that of the digit that made it so.
+func part(s: []u8, i: u32) -> (n: u16, next: u32, ok: bool) {
+  let v: u32 = 0
+  let j = i
+  while let c = s[j] {
+    break when c < '0' || c > '9'
+    v = v * 10 + (c - '0')
+    return (0, j, false) when v > 65535
+    j += 1
+  }
+  return (v as u16, j, j > i)
+}
+
+// "major.minor.patch"; a missing minor or patch is 0, as in "2" or "2.1".
+func parse(s: []u8) -> Parsed {
+  let (major, i, ok) = part(s, 0)
+  return Bad(i) when !ok
+  let v = Version(major, 0, 0)
+  return Ok(v) when i == s.len
+  return Bad(i) when (s[i] ?? 0) != '.'
+  let (minor, j, ok2) = part(s, i + 1)
+  return Bad(j) when !ok2
+  v.minor = minor
+  return Ok(v) when j == s.len
+  return Bad(j) when (s[j] ?? 0) != '.'
+  let (patch, k, ok3) = part(s, j + 1)
+  return Bad(k) when !ok3 || k != s.len
+  v.patch = patch
+  return Ok(v)
+}
+
+// Whether v is in the caret range of base: at least base, and below the
+// next version that may break it.
+func caret(base: Version, v: Version) -> bool {
+  return false when compare(v, base) < 0
+  if base.major > 0 { return v.major == base.major }
+  if base.minor > 0 { return v.major == 0 && v.minor == base.minor }
+  return v.major == 0 && v.minor == 0 && v.patch == base.patch
+}
+
+// The newest of the versions that the range of base takes, or none.
+func pick(base: Version, offered: []Version) -> ?*Version {
+  let best: ?*Version = none
+  for &v in offered {
+    continue when !caret(base, v.*)
+    if let b = best {
+      if compare(v.*, b.*) > 0 { best = v }
+    } else {
+      best = v
+    }
+  }
+  return best
+}
+
+func ver(s: []u8) -> Version {
+  if let Ok(v) = parse(s) { return v }
+  assert false
+}
+
+func bad_at(s: []u8) -> u32 => if let Bad(at) = parse(s) { at } else { 9999 }
+
+test "parsing, and where it fails" {
+  let v = ver("1.22.333")
+  assert v.major == 1 && v.minor == 22 && v.patch == 333
+  assert compare(ver("2"), Version(2, 0, 0)) == 0
+  assert compare(ver("2.1"), Version(2, 1, 0)) == 0
+  assert ver("65535.0.0").major == 65535
+  assert bad_at("") == 0
+  assert bad_at("x") == 0
+  assert bad_at("1.") == 2
+  assert bad_at("1.2.3.4") == 5
+  assert bad_at("1-2") == 1
+  assert bad_at("65536") == 4               // too big: stops at the digit that overflows
+}
+
+test "ordering is by major, then minor, then patch" {
+  assert compare(ver("1.2.3"), ver("1.2.4")) == -1
+  assert compare(ver("1.10.0"), ver("1.9.9")) == 1
+  assert compare(ver("2.0.0"), ver("1.99.99")) == 1
+  assert compare(ver("0.0.1"), ver("0.0.1")) == 0
+}
+
+test "caret ranges" {
+  assert caret(ver("1.4"), ver("1.9.2"))
+  assert !caret(ver("1.4"), ver("2.0"))
+  assert !caret(ver("1.4"), ver("1.3.9"))
+  assert caret(ver("0.3.1"), ver("0.3.7"))
+  assert !caret(ver("0.3.1"), ver("0.4.0"))
+  assert caret(ver("0.0.3"), ver("0.0.3")) && !caret(ver("0.0.3"), ver("0.0.4"))
+}
+
+data offered = [Version(1, 2, 0), Version(1, 9, 1), Version(2, 0, 0), Version(1, 10, 0), Version(0, 9, 0)]
+
+test "the newest version a range takes" {
+  if let v = pick(ver("1.2"), offered) { assert v.minor == 10 } else { assert false }
+  if let v = pick(ver("2"), offered) { assert v.major == 2 } else { assert false }
+  if let v = pick(ver("0.9"), offered) { assert v.minor == 9 && v.major == 0 } else { assert false }
+  assert pick(ver("3"), offered) == none
+  assert pick(ver("1.11"), offered) == none
+}

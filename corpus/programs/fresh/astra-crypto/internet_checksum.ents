@@ -1,0 +1,59 @@
+// Internet checksum over network-order bytes. Save the high byte between
+// fragments so splitting a packet at an odd address doesn't swap the rest.
+
+export memory
+
+type Sum = (words: u32, high: ?*u8)
+
+func fold(x: u32) -> u16 {
+  let once = (x & 0xffff) + (x >> 16)
+  return ((once & 0xffff) + (once >> 16)) as u16
+}
+
+// A trailing byte belongs to the caller until the next append or finish.
+func append(s: Sum, bytes: []u8) -> Sum {
+  for &b in bytes {
+    if let hi = s.high {
+      s.words = fold(s.words + (hi.* as u32 << 8) + b.*)
+      s.high = none
+    } else {
+      s.high = b
+    }
+  }
+  return s
+}
+
+data zero = 0:u8
+func finish(s: Sum) -> u16 {
+  let high = s.high ?? zero
+  return ~fold(s.words + (high.* as u32 << 8))
+}
+
+export func checksum(packet: []u8) -> u16 => Sum(0, none).append(packet).finish()
+
+// RFC 1624, equation 3. Complement after adding so that a recomputed
+// checksum of zero has exactly the same representation.
+export func replace(check: u16, old: u16, fresh: u16) -> u16 =>
+  ~fold((~check) as u32 + ~old + fresh)
+
+test "RFC 1071 section 3, split on every byte" {
+  data packet = x"0001 f203 f4f5 f6f7"
+  assert checksum(packet) == 0x220d
+  for i in packet.len + 1 {
+    assert Sum(0, none).append(packet[..i]).append("").append(packet[i..]).finish() == 0x220d
+  }
+}
+
+test "RFC 1624 section 4, the two representations of zero" {
+  assert checksum(x"cd7a 5555") == 0xdd2f
+  assert replace(0xdd2f, 0x5555, 0x3285) == 0
+  assert checksum(x"cd7a 3285") == 0
+  assert replace(0, 0x3285, 0x5555) == 0xdd2f
+}
+
+test "a final odd byte is padded on the right" {
+  assert checksum("") == 0xffff
+  assert checksum(x"01") == 0xfeff
+  assert checksum(x"ffff 01") == checksum(x"0100")
+  assert checksum(x"ffff ffff") == 0
+}

@@ -1,0 +1,229 @@
+// A gap buffer: the text of an editor in one array of n bytes, with the free
+// space kept as a gap at the cursor. Typing fills the gap from its start and
+// deleting widens it, each without moving anything else; only moving the
+// cursor moves bytes, and only those between the old place and the new.
+//
+//   text:  h e l l o _ _ _ _ w o r l d
+//                    ^start  ^end
+//
+// The bytes before start and from end on are the text, in order.
+//
+// Below it, an editor keeps its edits as enum values, so that undo can take
+// the last one back: an insertion by deleting what it put in, a deletion by
+// putting back the bytes it saved.
+
+export func GapBuffer(comptime n: u32) -> type => (start: u32, end: u32, buf: [n]u8)
+
+// How many bytes of text it holds.
+export func len(comptime n: u32, b: *GapBuffer(n)) -> u32 => b.start + (n - b.end)
+
+// Room for more text.
+export func room(comptime n: u32, b: *GapBuffer(n)) -> u32 => b.end - b.start
+
+// Moves the gap to pos, which is at most len: the bytes between pos and the
+// gap cross over to its other side.
+func move_gap(comptime n: u32, b: *mut GapBuffer(n), pos: u32) {
+  let start = b.start
+  let end = b.end
+  if pos < start {
+    let k = start - pos
+    b.buf[end - k..end] = b.buf[pos..start]
+    b.start = pos
+    b.end = end - k
+  } elif pos > start {
+    let k = pos - start
+    b.buf[start..pos] = b.buf[end..end + k]
+    b.start = pos
+    b.end = end + k
+  }
+}
+
+// Puts text in at pos. False, with nothing changed, where pos is past the
+// end or the gap has no room for it.
+export func insert(comptime n: u32, b: *mut GapBuffer(n), pos: u32, text: []u8) -> bool {
+  return false when pos > b.len() || text.len > b.room()
+  b.move_gap(pos)
+  let start = b.start
+  b.buf[start..start + text.len] = text
+  b.start = start + text.len
+  return true
+}
+
+// Deletes up to count bytes from pos, and says how many it deleted. They are
+// left in the gap, at its start, until something is typed over them.
+export func delete(comptime n: u32, b: *mut GapBuffer(n), pos: u32, count: u32) -> u32 {
+  let len = b.len()
+  return 0 when pos >= len
+  let k = min(count, len - pos)
+  b.move_gap(pos)
+  b.end += k
+  return k
+}
+
+// The text, copied into out: the part of it that fits.
+export func text(comptime n: u32, b: *GapBuffer(n), out: []mut u8) -> []u8 {
+  let before = b.buf[..b.start] ?? b.buf[..0]
+  let after = b.buf[b.end..] ?? b.buf[..0]
+  let k = min(before.len, out.len)
+  out[..k] = before[..k] ?? before
+  let m = min(after.len, out.len - k)
+  out[k..k + m] = after[..m] ?? after
+  return out[..k + m] ?? out
+}
+
+// The byte at i, or 0 past the end.
+export func byte_at(comptime n: u32, b: *GapBuffer(n), i: u32) -> u8 {
+  return b.buf[i] ?? 0 when i < b.start
+  return b.buf[b.end + (i - b.start)] ?? 0
+}
+
+// The editor: one document, and the edits that can be undone.
+enum Edit {
+  Inserted(at: u32, len: u32)
+  // Its bytes are the last len of trash.
+  Deleted(at: u32, len: u32)
+}
+
+data doc: *mut GapBuffer(32) = mut (0, 32, [0; 32])
+data history = mut [Inserted(0, 0); 16]
+global edits: u32 = 0
+data trash = mut [0:u8; 64]
+global trashed: u32 = 0
+
+// Remembers an edit. The oldest half of the history is dropped when it is full.
+func record(e: Edit) {
+  if edits >= history.len {
+    history[..8] = history[8..]
+    edits = 8
+  }
+  if let slot = &history[edits] {
+    slot.* = e
+    edits += 1
+  }
+}
+
+func type_text(at: u32, s: []u8) -> bool {
+  return false when !doc.insert(at, s)
+  record(Inserted(at, s.len))
+  return true
+}
+
+func erase(at: u32, count: u32) -> u32 {
+  let k = min(count, doc.len() - min(at, doc.len()))
+  return 0 when k == 0 || k > trash.len - trashed
+  // Saved before deleting: they stay in the gap, but the next insert
+  // writes over them.
+  for i in k {
+    if let slot = &trash[trashed + i] {
+      slot.* = doc.byte_at(at + i)
+    }
+  }
+  trashed += k
+  doc.delete(at, k)
+  record(Deleted(at, k))
+  return k
+}
+
+// Takes back the last edit. False where there is none.
+func undo() -> bool {
+  return false when edits == 0
+  edits -= 1
+  let e = history[edits] ?? Inserted(0, 0)
+  if let Inserted(at, len) = e {
+    doc.delete(at, len)
+  } elif let Deleted(at, len) = e {
+    trashed -= len
+    doc.insert(at, trash[trashed..trashed + len] ?? trash[..0])
+  }
+  return true
+}
+
+data shown = mut [0:u8; 64]
+
+// Whether the document's text is want.
+func shows(want: []u8) -> bool {
+  let got = doc.text(shown)
+  return false when got.len != want.len
+  for i, c in want {
+    return false when (got[i] ?? 0) != c
+  }
+  return true
+}
+
+test "typing at the cursor, and away from it" {
+  data b: *mut GapBuffer(16) = mut (0, 16, [0; 16])
+  data out = mut [0:u8; 16]
+  assert b.insert(0, "world")
+  assert b.insert(0, "hello ")
+  assert b.len() == 11 && b.room() == 5
+  let t = b.text(out)
+  assert t.len == 11 && (t[0] ?? 0) == 'h' && (t[6] ?? 0) == 'w'
+  assert b.insert(11, "!")
+  assert b.insert(5, ",")
+  assert b.byte_at(5) == ',' && b.byte_at(12) == '!'
+  assert b.byte_at(13) == 0
+  assert !b.insert(14, "x")
+  assert !b.insert(0, "toolong")
+  assert b.len() == 13
+}
+
+test "deleting widens the gap" {
+  data b: *mut GapBuffer(8) = mut (0, 8, [0; 8])
+  data out = mut [0:u8; 8]
+  b.insert(0, "abcdefgh")
+  assert b.room() == 0
+  assert b.delete(2, 3) == 3
+  assert b.room() == 3
+  let t = b.text(out)
+  assert t.len == 5 && (t[2] ?? 0) == 'f'
+  assert b.delete(4, 10) == 1
+  assert b.delete(4, 1) == 0
+  assert b.delete(0, 0) == 0
+  assert b.text(out).len == 4
+  // The gap moves back to the start, carrying the text past it.
+  assert b.insert(0, "xy")
+  assert b.byte_at(0) == 'x' && b.byte_at(2) == 'a' && b.byte_at(5) == 'g'
+}
+
+test "a short copy of the text" {
+  data b: *mut GapBuffer(8) = mut (0, 8, [0; 8])
+  data out = mut [0:u8; 3]
+  b.insert(0, "abef")
+  b.insert(2, "cd")
+  let t = b.text(out)
+  assert t.len == 3 && (t[2] ?? 0) == 'c'
+  assert b.text(out[..0]).len == 0
+}
+
+test "undo takes edits back, newest first" {
+  assert type_text(0, "hello")
+  assert type_text(5, " world")
+  assert erase(0, 6) == 6
+  assert shows("world")
+  assert type_text(0, "big ")
+  assert shows("big world")
+  assert undo()
+  assert shows("world")
+  assert undo()
+  assert shows("hello world")
+  assert undo()
+  assert shows("hello")
+  assert undo()
+  assert shows("")
+  assert !undo()
+  assert trashed == 0
+}
+
+test "a long history keeps its newest half" {
+  for i in 20 {
+    assert type_text(i, "a")
+  }
+  assert doc.len() == 20
+  for _ in 20 {
+    undo()
+  }
+  // The 17th found the history full and dropped the oldest eight, so twelve
+  // were left to take back.
+  assert doc.len() == 8
+  assert edits == 0
+}

@@ -1,0 +1,257 @@
+// Breadth-first search on a graph in compressed sparse row form.
+//
+// A graph of at most n vertices and m edges keeps every edge's head in
+// `targets`, grouped by tail: vertex v's are targets[first[v]..end[v]]. It is
+// built from a list of edges by a counting sort on the tail. There is no node
+// per edge and no pointer to chase: a vertex's neighbours are a slice.
+//
+// n and m are comptime, so a vertex is a u32#n and an edge's place a
+// u32#(m + 1), and the arrays are indexed by them with no check.
+//
+// BFS visits vertices in order of their distance from the source, so the
+// first time it reaches a vertex is along a shortest path, counting edges.
+
+type Edge = (u: u32, v: u32)
+
+func Graph(comptime n: u32, comptime m: u32) -> type =>
+  (first: [n]u32#(m + 1), end: [n]u32#(m + 1), targets: [m]u32#n, edges: u32#(m + 1))
+
+// What a search leaves: each vertex's distance from the source (unseen where
+// it wasn't reached) and the vertex it was reached from, with the queue of
+// vertices in the order they were reached.
+func Search(comptime n: u32) -> type =>
+  (dist: [n]u32, parent: [n]u32#n, queue: [n]u32#n, reached: u32#(n + 1))
+
+def unseen = 0xffffffff:u32
+
+// The vertices v has an edge to.
+func neighbours(comptime n: u32, comptime m: u32, g: *Graph(n, m), v: u32#n) -> []u32#n {
+  let from = g.first[v]
+  let end = g.end[v]
+  assert from <= end
+  return g.targets[from..end]
+}
+
+// Lays out the edges as the graph. With `both`, each edge goes both ways and
+// counts twice. False, leaving the graph as it was, when an edge names a
+// vertex past n or there are more than m edges.
+func build(comptime n: u32, comptime m: u32, g: *mut Graph(n, m), edges: []Edge, both: bool) -> bool {
+  let total = if both { 2 * edges.len } else { edges.len }
+  return false when total > m
+  for e in edges {
+    return false when e.u >= n || e.v >= n
+  }
+  // Each end is a cursor: it counts its vertex's edges, then, set back to
+  // where the vertex's edges start, moves along them as they are placed.
+  // Every count and every place is below the total, which is at most m.
+  g.end[..] = 0
+  func count(v: u32#n) {
+    let k = g.end[v]
+    assert k < m
+    g.end[v] = k + 1
+  }
+  for e in edges {
+    let (u, v) = (e.u as u32#n, e.v as u32#n)    // both checked above
+    count(u)
+    if both { count(v) }
+  }
+  let at: u32#(m + 1) = 0
+  for v in n {
+    let next = at + g.end[v]
+    assert next <= m
+    g.first[v] = at
+    g.end[v] = at
+    at = next
+  }
+  func place(tail: u32#n, head: u32#n) {
+    let slot = g.end[tail]
+    assert slot < m
+    g.targets[slot] = head
+    g.end[tail] = slot + 1
+  }
+  for e in edges {
+    let (u, v) = (e.u as u32#n, e.v as u32#n)
+    place(u, v)
+    if both { place(v, u) }
+  }
+  g.edges = total
+  return true
+}
+
+// Forgets every vertex the search has reached.
+func clear(comptime n: u32, s: *mut Search(n)) {
+  s.dist[..] = unseen
+  s.reached = 0
+}
+
+// Searches on from source, which the search hasn't reached, adding what it
+// reaches to the queue after what earlier searches reached. Gives where in
+// the queue this search's vertices start.
+func explore(comptime n: u32, comptime m: u32, g: *Graph(n, m), s: *mut Search(n), source: u32#n) -> u32 {
+  let start = s.reached
+  assert start < n && s.dist[source] == unseen
+  s.dist[source] = 0
+  s.parent[source] = source
+  s.queue[start] = source
+  let tail: u32#(n + 1) = start + 1
+  let head = start
+  while head < tail {
+    let v = s.queue[head]
+    head += 1
+    for w in g.neighbours(v) {
+      continue when s.dist[w] != unseen
+      s.dist[w] = s.dist[v] + 1
+      s.parent[w] = v
+      assert tail < n              // each vertex is queued once
+      s.queue[tail] = w
+      tail += 1
+    }
+  }
+  s.reached = tail
+  return start
+}
+
+// Searches from source alone.
+func bfs(comptime n: u32, comptime m: u32, g: *Graph(n, m), s: *mut Search(n), source: u32#n) {
+  s.clear()
+  g.explore(s, source)
+}
+
+// The shortest path from the search's source to target, written into out
+// from the source on, or none when target wasn't reached or out is too short.
+func path_to(comptime n: u32, s: *Search(n), target: u32#n, out: []mut u32) -> ?[]u32 {
+  return none when s.dist[target] == unseen
+  let len = s.dist[target] + 1
+  return none when len > out.len
+  // Walk the parents back from the target, filling out from the end.
+  let v: u32#n = target
+  let k = len
+  while k > 0 {
+    k -= 1
+    if let slot = &out[k] { slot.* = v }
+    v = s.parent[v]
+  }
+  return out[..len]
+}
+
+enum Coloring {
+  TwoColored
+  // An edge whose ends would need the same colour: it closes an odd cycle.
+  OddCycle(a: u32, b: u32)
+}
+
+// Whether the vertices of an undirected graph can be coloured with two
+// colours, no edge joining two of one colour. Each component is searched from
+// its first vertex, and a vertex's colour is the parity of its distance: an
+// edge between two of equal parity closes a cycle of odd length.
+func two_colour(comptime n: u32, comptime m: u32, g: *Graph(n, m), s: *mut Search(n)) -> Coloring {
+  s.clear()
+  for v in n {
+    continue when s.dist[v] != unseen
+    g.explore(s, v)
+  }
+  for u in n {
+    for w in g.neighbours(u) {
+      return OddCycle(u, w) when (s.dist[u] ^ s.dist[w]) & 1 == 0
+    }
+  }
+  return TwoColored
+}
+
+// The number of connected components of an undirected graph: the number of
+// searches it takes to reach every vertex.
+func components(comptime n: u32, comptime m: u32, g: *Graph(n, m), s: *mut Search(n)) -> (count: u32) {
+  count = 0
+  s.clear()
+  for v in n {
+    continue when s.dist[v] != unseen
+    g.explore(s, v)
+    count += 1
+  }
+}
+
+data g = mut Graph(8, 32)([0; 8], [0; 8], [0; 32], 0)
+data s = mut Search(8)([0; 8], [0; 8], [0; 8], 0)
+
+// Two squares, 0-1-2-3 and 4-5-6-7, joined by the edge 2-4.
+data squares = [
+  Edge(0, 1), Edge(1, 2), Edge(2, 3), Edge(3, 0),
+  Edge(4, 5), Edge(5, 6), Edge(6, 7), Edge(7, 4),
+  Edge(2, 4),
+]
+
+test "building the rows" {
+  assert g.build(squares, true)
+  assert g.edges == 18
+  assert g.neighbours(2).len == 3
+  assert g.neighbours(0).len == 2
+  let sum: u32 = 0
+  for w in g.neighbours(2) { sum += w }
+  assert sum == 1 + 3 + 4
+}
+
+test "bad edges are refused" {
+  assert !g.build(&[Edge(0, 8)], false)
+  assert !g.build(&[Edge(9, 0)], true)
+  data many = [Edge(0, 1); 17]
+  assert !g.build(many, true)
+  assert g.build(many, false)
+}
+
+test "distances from a source" {
+  assert g.build(squares, true)
+  g.bfs(s, 0)
+  assert s.reached == 8
+  assert s.dist[0] == 0
+  assert s.dist[2] == 2
+  assert s.dist[4] == 3
+  assert s.dist[6] == 5
+}
+
+test "a shortest path, read back through the parents" {
+  assert g.build(squares, true)
+  g.bfs(s, 1)
+  data out = mut [0:u32; 8]
+  if let p = s.path_to(6, out) {
+    assert p.len == 5
+    assert p[0] == 1 && p[1] == 2 && p[2] == 4 && p[4] == 6
+  } else {
+    assert false
+  }
+  assert s.path_to(6, out[..3]) == none
+}
+
+test "directed edges are followed one way only" {
+  assert g.build(&[Edge(0, 1), Edge(1, 2), Edge(3, 2)], false)
+  g.bfs(s, 0)
+  assert s.reached == 3
+  assert s.dist[2] == 2
+  assert s.dist[3] == unseen
+  data out = mut [0:u32; 8]
+  assert s.path_to(3, out) == none
+}
+
+test "a search goes on from a second source" {
+  assert g.build(&[Edge(0, 1), Edge(2, 3), Edge(3, 4)], true)
+  s.clear()
+  assert g.explore(s, 0) == 0
+  assert s.reached == 2
+  assert g.explore(s, 3) == 2        // its vertices follow the first search's
+  assert s.reached == 5
+  assert s.queue[2] == 3 && s.dist[2] == 1 && s.dist[4] == 1
+  assert s.dist[5] == unseen
+}
+
+test "components and two-colouring" {
+  assert g.build(squares, true)
+  assert g.components(s) == 1
+  assert if let TwoColored = g.two_colour(s) { true } else { false }
+  // A triangle on 5, 6, 7 makes the second square's half an odd cycle.
+  assert g.build(&[Edge(0, 1), Edge(1, 2), Edge(5, 6), Edge(6, 7), Edge(7, 5)], true)
+  assert g.components(s) == 4      // {0,1,2}, {3}, {4}, {5,6,7}
+  if let OddCycle(a, b) = g.two_colour(s) {
+    assert a >= 5 && b >= 5
+  } else {
+    assert false
+  }
+}

@@ -1,0 +1,230 @@
+// Durations in milliseconds written for people and for machines:
+//
+//   clock    26:03:07.250   hours:minutes:seconds, hours past a day
+//   compact  1d 2h 3m       the largest units, a few of them
+//   iso      P1DT2H3M7.25S  ISO 8601, as JSON APIs and XML schemas want
+//
+// The parts of a duration are ranged: minutes are a u32#60, so a remainder by
+// 60 is one, and the table of units below is indexed by a u32#5 with no check.
+
+type Parts = (days: u64, hours: u32#24, minutes: u32#60, seconds: u32#60, millis: u32#1000)
+
+export func split(ms: u64) -> Parts {
+  let s = ms / 1000
+  let m = s / 60
+  let h = m / 60
+  return Parts(h / 24, (h % 24) to u32#24, (m % 60) to u32#60, (s % 60) to u32#60, (ms % 1000) to u32#1000)
+}
+
+// The units of compact, largest first, with their sizes in milliseconds.
+data unit_names = ["d", "h", "m", "s", "ms"]
+data unit_ms = [86400000:u64, 3600000, 60000, 1000, 1]
+def unit_count = 5
+
+// Room for the 20 digits of the largest u64.
+data scratch = mut [0:u8; 20]
+
+// v in decimal, zero-padded to at least `least` digits: a slice of scratch,
+// good until the next call.
+func decimal(v: u64, least: u32#21) -> []u8 {
+  let i: u32#21 = 20
+  while i > 0 {
+    let at = i - 1
+    scratch[at] = '0' + (v % 10) as u8
+    i = at
+    v /= 10
+    break when v == 0 && 20 - i >= least
+  }
+  return scratch[i..]
+}
+
+// A writer over a caller's buffer. What doesn't fit is counted but not
+// written, and text() is then none.
+type Out = (buf: []mut u8, len: u32)
+
+func put(o: *mut Out, b: u8) {
+  if let slot = &o.buf[o.len] { slot.* = b }
+  o.len += 1
+}
+
+func put_all(o: *mut Out, s: []u8) {
+  for b in s { o.put(b) }
+}
+
+func text(o: *Out) -> ?[]u8 => o.buf[..o.len]
+
+// clock: hours (all of them, past 24 too), then two-digit minutes and
+// seconds, then milliseconds when asked for or when there are some.
+export func clock(o: *mut Out, ms: u64, show_millis: bool) {
+  let p = split(ms)
+  o.put_all(decimal(p.days * 24 + p.hours, 2))
+  o.put(':')
+  o.put_all(decimal(p.minutes, 2))
+  o.put(':')
+  o.put_all(decimal(p.seconds, 2))
+  if show_millis || p.millis != 0 {
+    o.put('.')
+    o.put_all(decimal(p.millis, 3))
+  }
+}
+
+// compact: at most `most` units, from the largest one the duration reaches,
+// leaving out those that are zero. 0s for no time at all.
+export func compact(o: *mut Out, ms: u64, most: u32) {
+  if ms == 0 {
+    o.put_all("0s")
+    return
+  }
+  let shown: u32 = 0
+  let first = true
+  let rest = ms
+  for k in unit_count {
+    break when shown >= most
+    let count = rest / unit_ms[k]
+    rest %= unit_ms[k]
+    // Units after the first count toward `most` even when zero, so 1h 0m 5s
+    // with most = 2 is 1h, not 1h 5s: what's shown is never a gap.
+    if count > 0 || !first { shown += 1 }
+    if count > 0 {
+      if !first { o.put(' ') }
+      o.put_all(decimal(count, 1))
+      o.put_all(unit_names[k])
+      first = false
+    }
+  }
+}
+
+// iso: PnDTnHnMnS, with only the parts that aren't zero, seconds with as many
+// decimals as they need, and PT0S for nothing.
+export func iso(o: *mut Out, ms: u64) {
+  let p = split(ms)
+  o.put('P')
+  if p.days > 0 {
+    o.put_all(decimal(p.days, 1))
+    o.put('D')
+  }
+  let has_time = p.hours != 0 || p.minutes != 0 || p.seconds != 0 || p.millis != 0
+  if has_time || p.days == 0 { o.put('T') }
+  if p.hours != 0 {
+    o.put_all(decimal(p.hours, 1))
+    o.put('H')
+  }
+  if p.minutes != 0 {
+    o.put_all(decimal(p.minutes, 1))
+    o.put('M')
+  }
+  if p.seconds != 0 || p.millis != 0 || !has_time && p.days == 0 {
+    o.put_all(decimal(p.seconds, 1))
+    if p.millis != 0 {
+      // The milliseconds as a fraction, without its trailing zeros.
+      o.put('.')
+      let frac = p.millis
+      let unit: u32 = 100
+      while frac != 0 {
+        o.put('0' + (frac / unit) as u8)
+        frac %= unit
+        unit /= 10
+      }
+    }
+    o.put('S')
+  }
+}
+
+test "durations" {
+  data buf = mut [0:u8; 64]
+  data out = mut Out(buf, 0)
+
+  func same(a: ?[]u8, b: []u8) -> bool {
+    let s = a ?? "<too long>"
+    return false when s.len != b.len
+    for i, c in s {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  func as_clock(ms: u64, show_millis: bool) -> ?[]u8 {
+    out.len = 0
+    out.clock(ms, show_millis)
+    return out.text()
+  }
+
+  func as_compact(ms: u64, most: u32) -> ?[]u8 {
+    out.len = 0
+    out.compact(ms, most)
+    return out.text()
+  }
+
+  func as_iso(ms: u64) -> ?[]u8 {
+    out.len = 0
+    out.iso(ms)
+    return out.text()
+  }
+
+  def second = 1000:u64
+  def minute = 60 * second
+  def hour = 60 * minute
+  def day = 24 * hour
+
+  test "split" {
+    let p = split(day + 2 * hour + 3 * minute + 4 * second + 5)
+    assert p.days == 1 && p.hours == 2 && p.minutes == 3 && p.seconds == 4 && p.millis == 5
+    let z = split(0)
+    assert z.days == 0 && z.millis == 0
+  }
+
+  test "decimal pads to the least digits" {
+    assert same(decimal(0, 1), "0")
+    assert same(decimal(0, 3), "000")
+    assert same(decimal(42, 3), "042")
+    assert same(decimal(12345, 2), "12345")
+    assert same(decimal(18446744073709551615, 20), "18446744073709551615")
+  }
+
+  test "clock" {
+    assert same(as_clock(0, false), "00:00:00")
+    assert same(as_clock(0, true), "00:00:00.000")
+    assert same(as_clock(61 * second, false), "00:01:01")
+    assert same(as_clock(hour + 2 * minute + 3 * second + 450, false), "01:02:03.450")
+    assert same(as_clock(26 * hour + 7 * second + 250, false), "26:00:07.250")
+    assert same(as_clock(100 * hour, false), "100:00:00")
+    assert same(as_clock(5, false), "00:00:00.005")
+  }
+
+  test "compact" {
+    assert same(as_compact(0, 2), "0s")
+    assert same(as_compact(999, 2), "999ms")
+    assert same(as_compact(90 * second, 2), "1m 30s")
+    assert same(as_compact(day + 2 * hour + 3 * minute, 2), "1d 2h")
+    assert same(as_compact(day + 2 * hour + 3 * minute, 3), "1d 2h 3m")
+    assert same(as_compact(hour + 5 * second, 2), "1h")
+    assert same(as_compact(hour + 5 * second, 3), "1h 5s")
+    assert same(as_compact(3 * day + 1, 5), "3d 1ms")
+    assert same(as_compact(1234567890, 5), "14d 6h 56m 7s 890ms")
+  }
+
+  test "iso 8601" {
+    assert same(as_iso(0), "PT0S")
+    assert same(as_iso(second), "PT1S")
+    assert same(as_iso(hour + 2 * minute + 3 * second), "PT1H2M3S")
+    assert same(as_iso(2 * day), "P2D")
+    assert same(as_iso(day + hour), "P1DT1H")
+    assert same(as_iso(7 * second + 250), "PT7.25S")
+    assert same(as_iso(5), "PT0.005S")
+    assert same(as_iso(minute + 100), "PT1M0.1S")
+  }
+
+  test "the longest duration" {
+    let longest = 18446744073709551615:u64
+    assert same(as_compact(longest, 1), "213503982334d")
+    assert same(as_clock(longest, false), "5124095576030:25:51.615")
+  }
+
+  test "a buffer too short" {
+    data small = mut [0:u8; 4]
+    data tight = mut Out(small, 0)
+    tight.clock(hour, false)
+    assert tight.len == 8
+    assert tight.text() == none
+  }
+}

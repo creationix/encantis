@@ -1,0 +1,156 @@
+// Tridiagonal systems, solved in linear time by the Thomas algorithm: the
+// special case of Gaussian elimination where each row has only three
+// non-zero entries, so elimination touches one row below and back
+// substitution one row after. Heat diffusion in one dimension gives such a
+// system, and so do the second derivatives of a cubic spline, which is the
+// use shown here.
+//
+// Row i is  lower[i] x[i-1] + diag[i] x[i] + upper[i] x[i+1] = rhs[i],  with
+// lower[0] and upper[n-1] unused. No pivoting, so the matrix must be
+// diagonally dominant (|diag| > |lower| + |upper| in each row), as both of
+// those systems are: then no pivot can be zero.
+
+// Solves the system, overwriting upper and rhs as working space; x gets the
+// solution. All five slices have the same length.
+func solve(lower: []f64, diag: []f64, upper: []mut f64, rhs: []mut f64, x: []mut f64) {
+  let n = x.len
+  assert lower.len == n && diag.len == n && upper.len == n && rhs.len == n
+  return when n == 0
+  let (a, b, c, d) = (lower.ptr, diag.ptr, upper.ptr, rhs.ptr)
+  // Forward: scale each row so its diagonal is 1, and remove its lower entry
+  // using the row above, which is already scaled.
+  c[0] /= b[0]
+  d[0] /= b[0]
+  for k in n - 1 {
+    let i = k + 1
+    let m = b[i] - a[i] * c[i - 1]
+    c[i] /= m
+    d[i] = (d[i] - a[i] * d[i - 1]) / m
+  }
+  // Back: each unknown is its right-hand side less the one after it.
+  let out = x.ptr
+  out[n - 1] = d[n - 1]
+  for k in n - 1 {
+    let i = n - 2 - k
+    out[i] = d[i] - c[i] * out[i + 1]
+  }
+}
+
+// The room the spline needs: its four working vectors of n values each.
+data work = mut [0.0:f64; 256]
+
+// The second derivatives of the natural cubic spline through (xs[i], ys[i]),
+// into m: the curve whose pieces are cubics, with matching slope and
+// curvature where they meet and no curvature at the two ends. Each interior
+// point gives one row of the tridiagonal system. Up to 64 points.
+func spline(xs: []f64, ys: []f64, m: []mut f64) {
+  let n = xs.len
+  assert ys.len == n && m.len == n && n >= 2 && n <= 64
+  let w = work.ptr
+  let (lower, diag, upper, rhs) = (w[0..n], w[n..2 * n], w[2 * n..3 * n], w[3 * n..4 * n])
+  let x = xs.ptr
+  let y = ys.ptr
+  // The ends: m = 0, a row of just the diagonal.
+  lower[..] = 0.0
+  upper[..] = 0.0
+  diag[..] = 1.0
+  rhs[..] = 0.0
+  for k in n - 2 {
+    let i = k + 1
+    let h0 = x[i] - x[i - 1]
+    let h1 = x[i + 1] - x[i]
+    if let p = &lower[i] { p.* = h0 }
+    if let p = &diag[i] { p.* = 2.0 * (h0 + h1) }
+    if let p = &upper[i] { p.* = h1 }
+    if let p = &rhs[i] { p.* = 6.0 * ((y[i + 1] - y[i]) / h1 - (y[i] - y[i - 1]) / h0) }
+  }
+  solve(lower, diag, upper, rhs, m)
+}
+
+// The spline's value at t, which lies in [xs[i], xs[i + 1]].
+func evaluate(xs: []f64, ys: []f64, m: []f64, i: u32, t: f64) -> f64 {
+  assert i + 1 < xs.len && ys.len == xs.len && m.len == xs.len
+  let (x, y, k) = (xs.ptr, ys.ptr, m.ptr)
+  let h = x[i + 1] - x[i]
+  let a = (x[i + 1] - t) / h
+  let b = (t - x[i]) / h
+  return a * y[i] + b * y[i + 1] + ((a * a * a - a) * k[i] + (b * b * b - b) * k[i + 1]) * h * h / 6.0
+}
+
+func close(a: f64, b: f64) -> bool => abs(a - b) < 1.0e-12
+
+test "a small system" {
+  // [2 1 0; 1 3 1; 0 1 2] x = (4, 9.5, 7): x = (1, 2, 2.5)
+  data lower = [0.0:f64, 1.0, 1.0]
+  data diag = [2.0:f64, 3.0, 2.0]
+  data upper = mut [1.0:f64, 1.0, 0.0]
+  data rhs = mut [4.0:f64, 9.5, 7.0]
+  data x = mut [0.0:f64; 3]
+  solve(lower, diag, upper, rhs, x)
+  assert close(x[0], 1.0) && close(x[1], 2.0) && close(x[2], 2.5)
+}
+
+test "one unknown, and none" {
+  data upper = mut [0.0:f64]
+  data rhs = mut [9.0:f64]
+  data x = mut [0.0:f64]
+  solve(&[0.0], &[3.0], upper, rhs, x)
+  assert x[0] == 3.0
+  data nothing: []mut f64 = mut []
+  solve(nothing, nothing, nothing, nothing, nothing)
+}
+
+test "the discrete Laplacian" {
+  // -x[i-1] + 2 x[i] - x[i+1] = 0 inside, with x fixed at 0 and 1 at the
+  // ends: the steady heat along a rod is a straight line.
+  def n = 11
+  data lower = mut [-1.0:f64; n]
+  data diag = mut [2.0:f64; n]
+  data upper = mut [-1.0:f64; n]
+  data rhs = mut [0.0:f64; n]
+  data x = mut [0.0:f64; n]
+  lower[0] = 0.0
+  upper[0] = 0.0
+  diag[0] = 1.0
+  lower[n - 1] = 0.0
+  upper[n - 1] = 0.0
+  diag[n - 1] = 1.0
+  rhs[n - 1] = 1.0
+  solve(lower, diag, upper, rhs, x)
+  for i in n { assert close(x[i], i to f64 / 10.0) }
+}
+
+test "a spline passes through its points" {
+  data xs = [0.0:f64, 1.0, 2.5, 3.0, 5.0]
+  data ys = [1.0:f64, 3.0, -1.0, 0.0, 2.0]
+  data m = mut [0.0:f64; 5]
+  spline(xs, ys, m)
+  assert m[0] == 0.0 && m[4] == 0.0
+  for i in 4 {
+    assert close(evaluate(xs, ys, m, i, xs[i]), ys[i])
+    assert close(evaluate(xs, ys, m, i, xs[i + 1]), ys[i + 1])
+  }
+}
+
+test "a spline through points on a line is the line" {
+  data xs = [0.0:f64, 1.0, 3.0, 4.0]
+  data ys = [1.0:f64, 3.0, 7.0, 9.0]
+  data m = mut [0.0:f64; 4]
+  spline(xs, ys, m)
+  for i in 4 { assert close(m[i], 0.0) }
+  assert close(evaluate(xs, ys, m, 1, 2.0), 5.0)
+}
+
+test "a spline's pieces meet with the same slope" {
+  data xs = [0.0:f64, 1.0, 2.0]
+  data ys = [0.0:f64, 1.0, 0.0]
+  data m = mut [0.0:f64; 3]
+  spline(xs, ys, m)
+  // Symmetric about x = 1, so the curve peaks there: its slope from either
+  // side, by a difference over a small step, is zero.
+  let h = 1.0e-6
+  let left = (evaluate(xs, ys, m, 0, 1.0) - evaluate(xs, ys, m, 0, 1.0 - h)) / h
+  let right = (evaluate(xs, ys, m, 1, 1.0 + h) - evaluate(xs, ys, m, 1, 1.0)) / h
+  assert abs(left) < 1.0e-5 && abs(right) < 1.0e-5
+  assert close(m[1], -3.0)
+}

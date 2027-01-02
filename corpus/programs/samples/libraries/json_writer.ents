@@ -1,0 +1,330 @@
+// A streaming JSON writer: a program writes values one after another and the
+// writer puts in the commas, colons and escapes, into a buffer it owns.
+//
+//   j.begin_object()
+//   j.key("name")
+//   j.string("demo")
+//   j.key("sizes")
+//   j.begin_array()
+//   j.int(1)
+//   j.int(2)
+//   j.end_array()
+//   j.end_object()        // {"name":"demo","sizes":[1,2]}
+//
+// What it knows of the nesting is two bits per level, in two u64s: whether
+// the level is an object or an array, and whether it has anything in it yet.
+// So it needs no stack in memory, and nests 64 deep. A call out of place (a
+// value where a key is due, an end that closes the wrong kind, a 65th level)
+// or output too long for the buffer marks the writer failed, and it writes
+// nothing more: check `failed` once, at the end.
+
+export type Json = (
+  out: []mut u8,
+  used: u32,
+  depth: u32,
+  objects: u64,       // bit d: level d is an object
+  filled: u64,        // bit d: level d has an element already
+  key_done: bool,     // in an object, a key is written and its value is due
+  failed: bool
+)
+
+export func json_reset(j: *mut Json) {
+  j.used = 0
+  j.depth = 0
+  j.objects = 0
+  j.filled = 0
+  j.key_done = false
+  j.failed = false
+}
+
+// The text written, when it is a whole value; "" while a level is open or
+// after a failure.
+export func json_text(j: *Json) -> []u8 {
+  return "" when j.failed || j.depth > 0 || j.used == 0
+  return j.out[..j.used] ?? ""
+}
+
+func raw(j: *mut Json, s: []u8) {
+  return when j.failed
+  if let dst = j.out[j.used..j.used + s.len] {
+    dst[..] = s
+    j.used += s.len
+  } else {
+    j.failed = true
+  }
+}
+
+func raw_byte(j: *mut Json, c: u8) {
+  return when j.failed
+  if let slot = &j.out[j.used] {
+    slot.* = c
+    j.used += 1
+  } else {
+    j.failed = true
+  }
+}
+
+// The bit of the innermost open level. Only called with depth > 0.
+func level_bit(j: *Json) -> u64 => 1:u64 << (j.depth - 1) to u64
+
+func in_object(j: *Json) -> bool => j.depth > 0 && j.objects & j.level_bit() != 0
+
+// Before a value: the comma after the one before it, or a check that its
+// key was written. A second value at the top level is refused.
+func before_value(j: *mut Json) {
+  if j.depth == 0 {
+    j.failed = j.failed || j.used > 0
+    return
+  }
+  let bit = j.level_bit()
+  if j.objects & bit != 0 {
+    j.failed = j.failed || !j.key_done
+    j.key_done = false
+    return
+  }
+  if j.filled & bit != 0 { j.raw(",") }
+  j.filled |= bit
+}
+
+data hex = "0123456789abcdef"
+
+// s in quotes, with what JSON requires escaped.
+func quoted(j: *mut Json, s: []u8) {
+  j.raw("\"")
+  let start: u32 = 0
+  for i, c in s {
+    if c == '"' || c == '\\' || c < 0x20 {
+      j.raw(s[start..i] ?? "")
+      if c == '"' {
+        j.raw("\\\"")
+      } elif c == '\\' {
+        j.raw("\\\\")
+      } elif c == '\n' {
+        j.raw("\\n")
+      } elif c == '\t' {
+        j.raw("\\t")
+      } elif c == '\r' {
+        j.raw("\\r")
+      } else {
+        j.raw("\\u00")
+        j.raw_byte(hex[c >> 4])
+        j.raw_byte(hex[c & 15])
+      }
+      start = i + 1
+    }
+  }
+  j.raw(s[start..] ?? "")
+  j.raw("\"")
+}
+
+export func key(j: *mut Json, name: []u8) {
+  let bit = if j.depth > 0 { j.level_bit() } else { 0 }
+  if !j.in_object() || j.key_done {
+    j.failed = true
+    return
+  }
+  if j.filled & bit != 0 { j.raw(",") }
+  j.filled |= bit
+  j.quoted(name)
+  j.raw(":")
+  j.key_done = true
+}
+
+export func string(j: *mut Json, s: []u8) {
+  j.before_value()
+  j.quoted(s)
+}
+
+export func boolean(j: *mut Json, b: bool) {
+  j.before_value()
+  j.raw(if b { "true" } else { "false" })
+}
+
+export func null(j: *mut Json) {
+  j.before_value()
+  j.raw("null")
+}
+
+// A whole number. Beyond 2^53 a reader of JSON in doubles loses digits, but
+// the text is exact.
+export func int (j: *mut Json, n: i64) {
+  j.before_value()
+  if n < 0 { j.raw("-") }
+  let m = if n < 0 { 0 - n as u64 } else { n as u64 }
+  let scale: u64 = 1
+  while m / scale >= 10 { scale *= 10 }
+  while scale > 0 {
+    j.raw_byte('0' + (m / scale % 10) to u8)
+    scale /= 10
+  }
+}
+
+func open(j: *mut Json, object: bool, bracket: []u8) {
+  j.before_value()
+  if j.depth == 64 {
+    j.failed = true
+    return
+  }
+  j.depth += 1
+  let bit = j.level_bit()
+  j.filled &= ~bit
+  j.objects = if object { j.objects | bit } else { j.objects & ~bit }
+  j.raw(bracket)
+}
+
+func close(j: *mut Json, object: bool, bracket: []u8) {
+  if j.depth == 0 || j.in_object() != object || j.key_done {
+    j.failed = true
+    return
+  }
+  j.depth -= 1
+  j.raw(bracket)
+}
+
+export func begin_object(j: *mut Json) => j.open(true, "{")
+export func end_object(j: *mut Json) => j.close(true, "}")
+export func begin_array(j: *mut Json) => j.open(false, "[")
+export func end_array(j: *mut Json) => j.close(false, "]")
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+test "json" {
+  data out = mut [0:u8; 200]
+  data j: *mut Json = mut (out, 0, 0, 0, 0, false, false)
+
+  test "a value alone" {
+    j.json_reset()
+    j.int (-42)
+    assert same(j.json_text(), "-42")
+    j.json_reset()
+    j.string("hi")
+    assert same(j.json_text(), "\"hi\"")
+    j.json_reset()
+    assert j.json_text().len == 0
+  }
+
+  test "an object with an array in it" {
+    j.json_reset()
+    j.begin_object()
+    j.key("name")
+    j.string("demo")
+    j.key("sizes")
+    j.begin_array()
+    j.int (1)
+    j.int (2)
+    j.end_array()
+    j.key("ok")
+    j.boolean(true)
+    j.key("none")
+    j.null()
+    j.end_object()
+    assert !j.failed
+    assert same(j.json_text(), "{\"name\":\"demo\",\"sizes\":[1,2],\"ok\":true,\"none\":null}")
+  }
+
+  test "empty containers, nested" {
+    j.json_reset()
+    j.begin_array()
+    j.begin_object()
+    j.end_object()
+    j.begin_array()
+    j.end_array()
+    j.begin_array()
+    j.begin_array()
+    j.int (0)
+    j.end_array()
+    j.end_array()
+    j.end_array()
+    assert same(j.json_text(), "[{},[],[[0]]]")
+  }
+
+  test "strings are escaped" {
+    j.json_reset()
+    j.begin_array()
+    j.string("say \"hi\"")
+    j.string("back\\slash")
+    j.string("line\nbreak\ttab\r")
+    j.string("\x01\x1f")
+    j.string("")
+    j.end_array()
+    assert same(j.json_text(), "[\"say \\\"hi\\\"\",\"back\\\\slash\",\"line\\nbreak\\ttab\\r\",\"\\u0001\\u001f\",\"\"]")
+  }
+
+  test "the extremes of an i64" {
+    j.json_reset()
+    j.begin_array()
+    j.int (9223372036854775807)
+    j.int (-9223372036854775807 - 1)
+    j.int (0)
+    j.end_array()
+    assert same(j.json_text(), "[9223372036854775807,-9223372036854775808,0]")
+  }
+
+  test "the text is whole only when every level is closed" {
+    j.json_reset()
+    j.begin_object()
+    assert j.json_text().len == 0
+    j.end_object()
+    assert same(j.json_text(), "{}")
+  }
+
+  test "calls out of place fail" {
+    j.json_reset()
+    j.begin_object()
+    j.int (1)                  // a value where a key is due
+    assert j.failed
+    j.json_reset()
+    j.begin_array()
+    j.key("k")                // a key in an array
+    assert j.failed
+    j.json_reset()
+    j.begin_object()
+    j.key("a")
+    j.key("b")                // two keys in a row
+    assert j.failed
+    j.json_reset()
+    j.begin_object()
+    j.key("a")
+    j.end_object()            // a key with no value
+    assert j.failed
+    j.json_reset()
+    j.begin_array()
+    j.end_object()            // the wrong kind of end
+    assert j.failed
+    j.json_reset()
+    j.end_array()             // an end with nothing open
+    assert j.failed
+    j.json_reset()
+    j.int (1)
+    j.int (2)                  // two values at the top
+    assert j.failed
+    assert j.json_text().len == 0
+  }
+
+  test "sixty-four levels, and no more" {
+    j.json_reset()
+    for _ in 64 { j.begin_array() }
+    assert !j.failed
+    for _ in 64 { j.end_array() }
+    assert !j.failed && j.json_text().len == 128
+    j.json_reset()
+    for _ in 65 { j.begin_array() }
+    assert j.failed
+  }
+
+  test "output too long for the buffer fails" {
+    j.json_reset()
+    j.begin_array()
+    for _ in 100 { j.int (1) }
+    j.end_array()
+    assert j.failed
+    assert j.json_text().len == 0
+    assert j.used <= 200
+  }
+}

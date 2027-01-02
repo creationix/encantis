@@ -1,0 +1,114 @@
+// Integer square roots: the largest r with r * r <= n, with no floats.
+// A float sqrt of a u64 can be off by one past 2^52, where the f64 no longer
+// holds n exactly; these are exact for every n.
+//
+// isqrt is the digit-by-digit method, one result bit per pass, for any
+// unsigned width: the same loop a hardware divider runs. isqrt_newton does
+// fewer passes from a first guess that clz puts within a factor of 2.
+
+// The floor of the square root of n, and what is left over: n is
+// root * root + rem, with rem at most 2 * root. T is an unsigned type.
+export func isqrt_rem(comptime T: int, n: T) -> (root: T, rem: T) {
+  root = 0
+  rem = n
+  // The highest power of 4 that is at most n: the first pair of bits
+  let bit: T = 1
+  bit <<= sizeof(T) * 8 - 2
+  while bit > n {
+    bit >>= 2
+  }
+  while bit != 0 {
+    if rem >= root + bit {
+      rem -= root + bit
+      root = (root >> 1) + bit
+    } else {
+      root >>= 1
+    }
+    bit >>= 2
+  }
+}
+
+export func isqrt(comptime T: int, n: T) -> T => isqrt_rem(n).root
+
+export func is_square(comptime T: int, n: T) -> bool => isqrt_rem(n).rem == 0
+
+// Newton's method for a u64: x' = (x + n / x) / 2 falls toward the root
+// from above, so it stops as soon as a step doesn't go down.
+export func isqrt_newton(n: u64) -> u64 {
+  return n when n < 2
+  // 2^ceil(bits / 2) is at least the root: a start from above.
+  let bits = 64 - clz(n)
+  let x: u64 = 1:u64 << ((bits + 1) / 2)
+  loop {
+    let next = (x + n / x) >> 1
+    return x when next >= x
+    x = next
+  }
+}
+
+// The root rounded to the nearest: up when n is nearer (r + 1)^2 than r^2,
+// which is when n - r^2 is more than r. It can't be a half, as n and r are
+// whole.
+export func isqrt_round(n: u32) -> u32 {
+  let (root, rem) = isqrt_rem(n)
+  return if rem > root { root + 1 } else { root }
+}
+
+test "small numbers" {
+  assert isqrt(0:u32) == 0
+  assert isqrt(1:u32) == 1
+  assert isqrt(2:u32) == 1
+  assert isqrt(3:u32) == 1
+  assert isqrt(4:u32) == 2
+  assert isqrt(8:u32) == 2
+  assert isqrt(9:u32) == 3
+  assert isqrt(99:u32) == 9
+  assert isqrt(100:u32) == 10
+}
+
+test "the remainder" {
+  let (root, rem) = isqrt_rem(50:u32)
+  assert root == 7 && rem == 1
+  let r = isqrt_rem(63:u32)
+  assert r.root == 7 && r.rem == 14          // 2 * root, the most there can be
+  assert is_square(144:u32)
+  assert !is_square(145:u32)
+  assert is_square(0:u32)
+}
+
+test "every width" {
+  assert isqrt(255:u8) == 15
+  assert isqrt(224:u8) == 14
+  assert isqrt(65535:u16) == 255
+  assert isqrt(0xffffffff:u32) == 65535
+  assert isqrt(0xfffe0001:u32) == 65535      // 65535^2 exactly
+  assert isqrt(0xfffe0000:u32) == 65534
+  assert isqrt(0xffffffffffffffff:u64) == 0xffffffff
+  assert isqrt(1000000000000000000:u64) == 1000000000
+}
+
+test "newton agrees with digit by digit" {
+  assert isqrt_newton(0) == 0
+  assert isqrt_newton(1) == 1
+  assert isqrt_newton(2) == 1
+  assert isqrt_newton(0xffffffffffffffff) == 0xffffffff
+  assert isqrt_newton(0xfffffffe00000001) == 0xffffffff
+  assert isqrt_newton(0xfffffffe00000000) == 0xfffffffe
+  // Around 2^53, where an f64 stops holding every integer
+  let big: u64 = 9007199254740993
+  assert isqrt_newton(big) == isqrt(big)
+  let n: u64 = 12345
+  for _ in 2000 {
+    assert isqrt_newton(n) == isqrt(n)
+    n = n * 3 + 7
+  }
+}
+
+test "rounded to the nearest" {
+  assert isqrt_round(0) == 0
+  assert isqrt_round(2) == 1
+  assert isqrt_round(3) == 2                 // 1.73
+  assert isqrt_round(6) == 2                 // 2.45
+  assert isqrt_round(7) == 3                 // 2.65
+  assert isqrt_round(0xffffffff) == 65536
+}

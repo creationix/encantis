@@ -1,0 +1,132 @@
+// A circuit breaker, for a program that calls a service which may be
+// down. While the calls succeed the breaker is closed and lets them all
+// through. When too many fail in a row it opens, and for a while refuses
+// every call at once, without trying: a service that is down gets no
+// flood of retries, and callers get their answer without waiting on a
+// timeout. After the wait it lets a few trial calls through, half-open;
+// if they succeed it closes again, and if one fails it opens for longer.
+//
+// The breaker is a value, held in registers; `allow` and `record` take one
+// and give back the next. The time is passed in, in ms.
+
+enum Breaker {
+  Closed(failures: u32)
+  Open(until: u64, wait: u64)
+  HalfOpen(trials: u32, passed: u32, wait: u64)
+}
+
+def threshold = 5          // failures in a row that open it
+def first_wait = 1000:u64
+def longest_wait = 60000:u64
+def trials = 3             // calls let through half-open, all of which must succeed
+
+export func closed() -> Breaker => Closed(0)
+
+// Whether a call may go through now, and the breaker after asking: an open
+// breaker whose wait is over becomes half-open, and each trial call let
+// through is counted.
+export func allow(b: Breaker, now: u64) -> (ok: bool, next: Breaker) {
+  if let Closed = b {
+    return (true, b)
+  } elif let Open(until:, wait:) = b {
+    return (false, b) when now < until
+    return (true, HalfOpen(1, 0, wait))
+  } elif let HalfOpen(trials: let_through, passed:, wait:) = b {
+    return (false, b) when let_through >= trials
+    return (true, HalfOpen(let_through + 1, passed, wait))
+  }
+}
+
+// What a call that was allowed did: the breaker after it.
+export func record(b: Breaker, succeeded: bool, now: u64) -> Breaker {
+  if let Closed(failures) = b {
+    return Closed(0) when succeeded
+    return Open(now + first_wait, first_wait) when failures + 1 >= threshold
+    return Closed(failures + 1)
+  } elif let HalfOpen(trials: let_through, passed:, wait:) = b {
+    if !succeeded {
+      let longer = min(wait * 2, longest_wait)
+      return Open(now + longer, longer)
+    }
+    return Closed(0) when passed + 1 >= trials
+    return HalfOpen(let_through, passed + 1, wait)
+  }
+  // a call that was allowed before the breaker opened, finishing late,
+  // changes nothing
+  return b
+}
+
+test "the circuit breaker" {
+  func is_open(b: Breaker) -> bool => if let Open = b { true } else { false }
+  func is_closed(b: Breaker) -> bool => if let Closed = b { true } else { false }
+
+  // A call at `now` that fails or succeeds, through breaker b.
+  func call(b: Breaker, now: u64, works: bool) -> (went: bool, next: Breaker) {
+    let (ok:, next: asked) = allow(b, now)
+    return (false, asked) when !ok
+    return (true, record(asked, works, now))
+  }
+
+  test "successes keep it closed, and reset the count" {
+    let b = closed()
+    for _ in threshold - 1 { b = call(b, 0, false).next }
+    b = call(b, 0, true).next
+    assert if let Closed(failures) = b { failures == 0 } else { false }
+    for _ in threshold - 1 { b = call(b, 0, false).next }
+    assert is_closed(b)
+  }
+
+  test "too many failures open it, and it refuses without trying" {
+    let b = closed()
+    for _ in threshold { b = call(b, 100, false).next }
+    assert is_open(b)
+    let (went:, next:) = call(b, 500, true)
+    assert !went && is_open(next)
+    assert !call(b, 1099, true).went
+  }
+
+  test "after the wait, trials that succeed close it" {
+    let b: Breaker = Open(1000, first_wait)
+    for _ in trials {
+      let (went:, next:) = call(b, 1000, true)
+      assert went
+      b = next
+    }
+    assert is_closed(b)
+  }
+
+  test "half-open lets only its trials through at once" {
+    let b: Breaker = Open(1000, first_wait)
+    for _ in trials {
+      let (ok:, next:) = allow(b, 1000)
+      assert ok
+      b = next
+    }
+    // the trials haven't answered yet: nothing more goes through
+    assert !allow(b, 1000).ok
+    b = record(b, true, 1010)
+    b = record(b, true, 1020)
+    assert !is_closed(b)
+    b = record(b, true, 1030)
+    assert is_closed(b)
+  }
+
+  test "a failed trial opens it for twice as long, up to a ceiling" {
+    let b: Breaker = Open(1000, first_wait)
+    b = call(b, 1000, false).next
+    assert if let Open(until:, wait:) = b { wait == 2000 && until == 3000 } else { false }
+    let now: u64 = 3000
+    for _ in 10 {
+      let (next: after) = call(b, now, false)
+      b = after
+      if let Open(until:) = b { now = until }
+    }
+    assert if let Open(wait:) = b { wait == longest_wait } else { false }
+  }
+
+  test "a late answer to an open breaker changes nothing" {
+    let b: Breaker = Open(5000, first_wait)
+    let after = record(b, true, 100)
+    assert if let Open(until:) = after { until == 5000 } else { false }
+  }
+}

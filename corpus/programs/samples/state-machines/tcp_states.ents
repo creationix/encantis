@@ -1,0 +1,160 @@
+// The connection states of TCP, from the diagram in RFC 793: how one end
+// of a connection moves from CLOSED through the handshake to ESTABLISHED
+// and back down through the closing states, and what segment it sends on
+// each step.
+//
+// The diagram is written here as it is drawn: a list of arrows, each from
+// a state, on an event, to a state, sending a segment. `step` finds the
+// arrow for a state and an event, or none: an event the diagram has no
+// arrow for is a protocol error, not a transition. Sequence numbers,
+// windows and data are left out: this is the skeleton only.
+
+enum State {
+  Closed
+  Listen
+  SynSent
+  SynReceived
+  Established
+  FinWait1
+  FinWait2
+  CloseWait
+  Closing
+  LastAck
+  TimeWait
+}
+
+enum Event {
+  PassiveOpen     // the application listens
+  ActiveOpen      // the application connects
+  Close           // the application is done sending
+  Timeout         // TIME-WAIT's two maximum segment lifetimes have passed
+  GotSyn
+  GotSynAck
+  GotAck
+  GotFin
+  GotFinAck
+  GotRst
+}
+
+enum Segment { NoSegment, Syn, SynAck, Ack, Fin, Rst }
+
+type Arrow = (from: State, on: Event, into: State, send: Segment)
+
+data diagram = [
+  Arrow(Closed, PassiveOpen, Listen, NoSegment),
+  Arrow(Closed, ActiveOpen, SynSent, Syn),
+  Arrow(Listen, GotSyn, SynReceived, SynAck),
+  Arrow(Listen, Close, Closed, NoSegment),
+  Arrow(SynSent, GotSynAck, Established, Ack),
+  Arrow(SynSent, GotSyn, SynReceived, SynAck),     // both ends opened at once
+  Arrow(SynSent, Close, Closed, NoSegment),
+  Arrow(SynReceived, GotAck, Established, NoSegment),
+  Arrow(SynReceived, GotSynAck, Established, Ack), // the other half of a simultaneous open
+  Arrow(SynReceived, Close, FinWait1, Fin),
+  Arrow(SynReceived, GotRst, Listen, NoSegment),
+  Arrow(Established, Close, FinWait1, Fin),
+  Arrow(Established, GotFin, CloseWait, Ack),
+  Arrow(FinWait1, GotAck, FinWait2, NoSegment),
+  Arrow(FinWait1, GotFin, Closing, Ack),           // both ends closed at once
+  Arrow(FinWait1, GotFinAck, TimeWait, Ack),
+  Arrow(FinWait2, GotFin, TimeWait, Ack),
+  Arrow(CloseWait, Close, LastAck, Fin),
+  Arrow(Closing, GotAck, TimeWait, NoSegment),
+  Arrow(LastAck, GotAck, Closed, NoSegment),
+  Arrow(TimeWait, Timeout, Closed, NoSegment),
+]
+
+// The arrow out of `from` on `on`, or none where the diagram has none.
+export func arrow(from: State, on: Event) -> ?*Arrow {
+  for &a in diagram {
+    return a when a.from == from && a.on == on
+  }
+  return none
+}
+
+// One end of a connection takes an event: where it goes and what it sends.
+// A reset closes any connection the diagram has no arrow for it in; any
+// other event with no arrow is answered with a reset, and changes nothing.
+export func step(s: State, e: Event) -> (next: State, send: Segment) {
+  if let a = arrow(s, e) { return (a.into, a.send) }
+  if e == GotRst { return (Closed, NoSegment) }
+  return (s, if s == Closed { NoSegment } else { Rst })
+}
+
+// What receiving a segment is, as an event.
+export func received(seg: Segment) -> Event {
+  if seg == Syn { return GotSyn }
+  if seg == SynAck { return GotSynAck }
+  if seg == Fin { return GotFin }
+  if seg == Rst { return GotRst }
+  return GotAck
+}
+
+test "tcp states" {
+  // Two ends on a wire that delivers each segment at once. An event for
+  // one end runs until neither has anything left to send.
+  data ends = mut [Closed, Closed]
+
+  func on(side: u32#2, e: Event) {
+    let (next:, send:) = step(ends[side], e)
+    ends[side] = next
+    if send != NoSegment { on(1 - side, received(send)) }
+  }
+
+  def client = 0
+  def server = 1
+
+  test "every arrow is the only one out of its state on its event" {
+    for i, a in diagram {
+      for b in diagram[i + 1..] {
+        assert a.from != b.from || a.on != b.on
+      }
+    }
+  }
+
+  test "the three-way handshake" {
+    on(server, PassiveOpen)
+    assert ends[server] == Listen
+    on(client, ActiveOpen)
+    assert ends[client] == Established && ends[server] == Established
+  }
+
+  test "the client closes first, and waits" {
+    on(client, Close)
+    assert ends[client] == FinWait2 && ends[server] == CloseWait
+    on(server, Close)
+    assert ends[server] == Closed && ends[client] == TimeWait
+    on(client, Timeout)
+    assert ends[client] == Closed
+  }
+
+  test "both ends open at once, and close at once" {
+    // each SYN crosses the other on the wire
+    let (next: c, send: from_c) = step(Closed, ActiveOpen)
+    let (next: s, send: from_s) = step(Closed, ActiveOpen)
+    assert c == SynSent && from_c == Syn && from_s == Syn
+    let (next: c2, send: c_reply) = step(c, received(from_s))
+    let (next: s2, send: s_reply) = step(s, received(from_c))
+    assert c2 == SynReceived && s2 == SynReceived && c_reply == SynAck
+    let (next: c3) = step(c2, received(s_reply))
+    let (next: s3) = step(s2, received(c_reply))
+    assert c3 == Established && s3 == Established
+    let (next: c4, send: fin) = step(c3, Close)
+    let (next: s4) = step(s3, Close)
+    assert fin == Fin
+    let (next: c5, send: ack) = step(c4, received(fin))
+    assert c5 == Closing && ack == Ack
+    assert step(c5, GotAck).next == TimeWait
+    assert s4 == FinWait1
+  }
+
+  test "what the diagram has no arrow for" {
+    assert arrow(Listen, GotFin) == none
+    let (next:, send:) = step(Established, ActiveOpen)
+    assert next == Established && send == Rst
+    assert step(Closed, GotAck).send == NoSegment
+    assert step(Established, GotRst).next == Closed
+    // a reset in SYN-RECEIVED goes back to listening, as the diagram says
+    assert step(SynReceived, GotRst).next == Listen
+  }
+}

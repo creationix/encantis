@@ -1,0 +1,124 @@
+// A build plan for up to 64 tasks. Bit j of row i means task i needs
+// task j. Keep the direct edges for scheduling and close a copy to
+// explain which tasks are cyclic and which are merely waiting on them.
+export type Task = brand u32#64
+export type Graph = [Task]u64
+
+func bit(t: Task) -> u64 => 1:u64 << t as u32
+
+export func require(g: *mut Graph, job: Task, prerequisite: Task) {
+  g[job] |= prerequisite.bit()
+}
+
+// Warshall's algorithm. On pass k, allow paths through k by copying
+// all its dependencies into every row that already reaches it.
+// Do not add reflexive edges. A diagonal bit then witnesses a cycle.
+export func close(g: *mut Graph) {
+  for k, through in g {
+    let flag = k.bit()
+    for &row in g {
+      if flag & row.* != 0 { row.* |= through }
+    }
+  }
+}
+
+// Include the requested jobs even when they have no prerequisites.
+export func needed(closed: *Graph, requested: u64) -> (jobs: u64) {
+  jobs = requested
+  for i, deps in closed {
+    if requested & i.bit() != 0 { jobs |= deps }
+  }
+}
+
+// Given a changed input, invalidate all jobs downstream of it.
+export func affected(closed: *Graph, changed: u64) -> (dirty: u64) {
+  dirty = changed
+  for i, deps in closed {
+    if changed & deps != 0 { dirty |= i.bit() }
+  }
+}
+
+export enum Batch {
+  Ready(jobs: u64)
+  Stalled(cycles: u64, waiting: u64)
+  Complete
+}
+
+// remaining starts at needed(targets). Remove completed jobs from it
+// after each batch. A task outside remaining has already been built.
+export func schedule(g: *Graph, closed: *Graph, remaining: u64) -> Batch {
+  return Complete when remaining == 0
+  let ready: u64 = 0
+  for i, deps in g {
+    if deps & remaining == 0 { ready |= i.bit() }
+  }
+  ready &= remaining
+  return Ready(ready) when ready != 0
+  let cycles: u64 = 0
+  for i, deps in closed { cycles |= deps & i.bit() }
+  return Stalled(cycles & remaining, remaining & ~cycles)
+}
+
+test "plans" {
+  data g: *mut Graph = mut [0; 64]
+  data paths: *mut Graph = mut [0; 64]
+
+  func update() {
+    paths.* = g.*
+    paths.close()
+  }
+
+  func batch(remaining: u64) -> u64 {
+    if let Ready(jobs) = schedule(g, paths, remaining) { return jobs }
+    return 0
+  }
+
+  test "two branches share one prerequisite" {
+    g[..] = 0
+    g.require(63, 2)
+    g.require(63, 1)
+    g.require(2, 0)
+    g.require(1, 0)
+    g.require(3, 0)
+    update()
+    let all = paths.needed(bit(63))
+    assert all == bit(63) | 7
+    assert paths.affected(1) == bit(63) | 15
+    assert paths.affected(4) == bit(63) | 4
+    assert batch(all) == 1
+    assert batch(all ^ 1) == 6
+    assert batch(bit(63)) == bit(63)
+    assert g[63] == 6
+    if let Complete = schedule(g, paths, 0) {} else { assert false }
+  }
+
+  test "unrelated work runs before diagnosing a stall" {
+    g[..] = 0
+    g.require(1, 2)
+    g.require(2, 3)
+    g.require(3, 1)
+    g.require(4, 2)
+    g.require(5, 5)
+    update()
+    assert paths[1] == 14 && paths[2] == 14 && paths[3] == 14
+    assert batch(63) == 1
+    if let Stalled(cycles, waiting) = schedule(g, paths, 62) {
+      assert cycles == 46 && waiting == 16
+    } else { assert false }
+    assert paths.needed(16) == 30
+    assert paths.affected(2) == 30
+  }
+
+  test "a chain spans every bit, closing twice changes nothing" {
+    g[..] = 0
+    for i in 63 { g.require(i as Task, (i + 1) as Task) }
+    update()
+    assert paths.needed(1) == ~0:u64
+    assert paths.affected(bit(63)) == ~0:u64
+    assert batch(~0:u64) == bit(63)
+    paths.close()
+    for i in 64 {
+      assert paths[i as Task] == ~(1:u64 << i | ((1:u64 << i) - 1))
+    }
+  }
+}

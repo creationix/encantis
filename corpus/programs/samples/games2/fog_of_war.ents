@@ -1,0 +1,150 @@
+// Fog of war for a strategy map of 32 by 16 tiles.
+//
+// Each tile is in one of three states: never seen, seen before (drawn dim,
+// with what was there then), or in sight now. Two bitsets of one bit per
+// tile hold that: `explored` only ever gains bits, `visible` is cleared and
+// worked out again each turn from where the units stand. Kept as bits, a
+// whole map's fog is 64 bytes a layer, cheap to copy into a save or send
+// to another player.
+//
+// A tile is y * map_w + x, a u32#tiles, so the word it's in, tile >> 5, is a
+// u32#words and every read and write of the bitsets is proven in range.
+
+def map_w = 32
+def map_h = 16
+def tiles = map_w * map_h
+def words = tiles / 32
+
+type Bits = *mut [words]u32
+
+data explored: Bits = mut [0; words]
+data visible: Bits = mut [0; words]
+
+enum Fog { Hidden, Remembered, Seen }
+
+func tile(x: u32#map_w, y: u32#map_h) -> u32#tiles => y * map_w + x
+
+func set_bit(b: Bits, t: u32#tiles) {
+  b[t >> 5] |= 1:u32 << (t & 31)
+}
+
+func has_bit(b: *[words]u32, t: u32#tiles) -> bool => (b[t >> 5] >> (t & 31)) & 1 == 1
+
+func count(b: *[words]u32) -> (n: u32) {
+  n = 0
+  for w in b { n += popcnt(w) }
+}
+
+export func fog(x: u32#map_w, y: u32#map_h) -> Fog {
+  let t = tile(x, y)
+  return Seen when has_bit(visible, t)
+  return Remembered when has_bit(explored, t)
+  return Hidden
+}
+
+// Starts a turn: nothing is in sight until the units look.
+export func begin_turn() {
+  visible[..] = 0
+}
+
+// A unit at (cx, cy) sees every tile within `radius` tiles, measured to
+// the tile's centre, a disc clipped to the map. It is remembered too.
+export func look(cx: u32#map_w, cy: u32#map_h, radius: u32) {
+  let r2 = radius * radius
+  // The rows and columns the disc can touch, clipped to the map.
+  let y0 = cy - min(cy, radius)
+  let x0 = cx - min(cx, radius)
+  for dy in min(radius * 2 + 1, map_h - y0) {
+    let y = y0 + dy
+    let ddy = if y > cy { y - cy } else { cy - y }
+    for dx in min(radius * 2 + 1, map_w - x0) {
+      let x = x0 + dx
+      let ddx = if x > cx { x - cx } else { cx - x }
+      continue when ddx * ddx + ddy * ddy > r2
+      // Always so, by the clipping above; the comparison is what proves it.
+      if x < map_w && y < map_h {
+        let t = tile(x, y)
+        set_bit(visible, t)
+        set_bit(explored, t)
+      }
+    }
+  }
+}
+
+// How much of the map has been explored, in percent, for the end-of-game
+// screen.
+export func explored_percent() -> u32 => count(explored) * 100 / tiles
+
+// Forgets everything: a new map.
+export func reset() {
+  explored[..] = 0
+  visible[..] = 0
+}
+
+test "nothing is seen at the start" {
+  reset()
+  assert fog(0, 0) == Hidden
+  assert fog(31, 15) == Hidden
+  assert explored_percent() == 0
+}
+
+test "a unit sees a disc" {
+  reset()
+  begin_turn()
+  look(10, 8, 2)
+  assert fog(10, 8) == Seen
+  assert fog(12, 8) == Seen
+  assert fog(10, 6) == Seen
+  assert fog(11, 9) == Seen
+  assert fog(12, 10) == Hidden      // the corner: 4 + 4 > 4
+  assert fog(13, 8) == Hidden
+  assert count(visible) == 13        // 1 + 4 + 4 + 4
+}
+
+test "what was seen is remembered" {
+  begin_turn()
+  look(20, 8, 1)
+  assert fog(10, 8) == Remembered
+  assert fog(20, 8) == Seen
+  assert fog(25, 8) == Hidden
+  assert count(visible) == 5
+  assert count(explored) == 13 + 5
+}
+
+test "a disc at the corner is clipped to the map" {
+  reset()
+  begin_turn()
+  look(0, 0, 3)
+  // The tiles of the quarter disc with x, y >= 0 and x^2 + y^2 <= 9.
+  assert count(visible) == 11
+  assert fog(3, 0) == Seen && fog(0, 3) == Seen && fog(2, 2) == Seen
+  assert fog(3, 1) == Hidden
+  begin_turn()
+  look(31, 15, 3)
+  assert count(visible) == 11
+  assert fog(28, 15) == Seen && fog(31, 12) == Seen
+}
+
+test "two units' sight overlaps" {
+  reset()
+  begin_turn()
+  look(5, 5, 1)
+  look(6, 5, 1)
+  assert count(visible) == 8
+}
+
+test "a huge radius sees the whole map" {
+  reset()
+  begin_turn()
+  look(16, 8, 100)
+  assert count(visible) == tiles
+  assert explored_percent() == 100
+}
+
+test "radius 0 sees one tile" {
+  reset()
+  begin_turn()
+  look(7, 7, 0)
+  assert count(visible) == 1
+  assert explored_percent() == 0     // 1 in 512 rounds down
+}

@@ -1,0 +1,171 @@
+// A sparse set of the integers below n (Briggs and Torczon, 1993): add,
+// remove, membership and clear in constant time, and the members as a dense
+// slice to walk, in the order they were added, holes filled from the end.
+//
+// dense holds the members one after another, and sparse[x] says where x is in
+// dense. A stale sparse[x] is harmless, as x is a member only where dense
+// agrees: so neither array is ever cleared, and clear is one store. Both hold
+// u32#n values, so each is a proven index into the other.
+//
+//   data live: *mut SparseSet(1024) = mut (0, [0; 1024], [0; 1024])
+//   live.add(id & 1023)
+
+export func SparseSet(comptime n: u32#2147483649) -> type => (count: u32#(n + 1), dense: [n]u32#n, sparse: [n]u32#n)
+
+export func has(comptime n: u32, s: *SparseSet(n), x: u32#n) -> bool {
+  let i = s.sparse[x]
+  return i < s.count && s.dense[i] == x
+}
+
+// Adds x. True where it was not a member.
+export func add(comptime n: u32, s: *mut SparseSet(n), x: u32#n) -> bool {
+  return false when s.has(x)
+  // x is new and there are n values in all, so there is room for it.
+  let c = s.count
+  return false when c >= n
+  s.dense[c] = x
+  s.sparse[x] = c
+  s.count = c + 1
+  return true
+}
+
+// Removes x. True where it was a member. The last member takes its place
+// in dense.
+export func remove(comptime n: u32, s: *mut SparseSet(n), x: u32#n) -> bool {
+  let i = s.sparse[x]
+  let c = s.count
+  return false when i >= c || s.dense[i] != x
+  let last = s.dense[c - 1]
+  s.dense[i] = last
+  s.sparse[last] = i
+  s.count = c - 1
+  return true
+}
+
+export func clear(comptime n: u32, s: *mut SparseSet(n)) {
+  s.count = 0
+}
+
+// The members: valid until the next add or remove.
+export func members(comptime n: u32, s: *SparseSet(n)) -> []u32#n => s.dense[0..s.count]
+
+// Takes some member out, or none when it is empty: the last added of those
+// left, so the set is also a stack without repeats.
+export func take(comptime n: u32, s: *mut SparseSet(n)) -> ?*u32#n {
+  let c = s.count
+  return none when c == 0
+  s.count = c - 1
+  return &s.dense[c - 1]
+}
+
+// The vertices reachable from start in a graph of 16 vertices, whose edges
+// are bits: bit j of edges[i] is an edge from i to j. The work list and the
+// set of those seen are both sparse sets, so each vertex is added to the work
+// list once, and clearing them for the next call costs nothing.
+def vertices = 16
+
+data seen: *mut SparseSet(vertices) = mut (0, [0; vertices], [0; vertices])
+data work: *mut SparseSet(vertices) = mut (0, [0; vertices], [0; vertices])
+
+func reachable(edges: *[vertices]u16, start: u32#vertices) -> u32 {
+  seen.clear()
+  work.clear()
+  seen.add(start)
+  work.add(start)
+  while let v = work.take() {
+    let out = edges[v.*]
+    for j in vertices {
+      if (out >> j) & 1 == 1 && seen.add(j) {
+        work.add(j)
+      }
+    }
+  }
+  return seen.count
+}
+
+test "add, has, remove" {
+  data s: *mut SparseSet(8) = mut (0, [0; 8], [0; 8])
+  assert !s.has(3)
+  assert s.add(3)
+  assert s.add(7)
+  assert s.add(0)
+  assert !s.add(7)
+  assert s.count == 3
+  assert s.has(0) && s.has(3) && s.has(7)
+  assert !s.has(1)
+  assert s.remove(3)
+  assert !s.remove(3)
+  assert !s.has(3)
+  // 0, the last added, filled the hole 3 left.
+  let m = s.members()
+  assert m.len == 2
+  assert (m[0] ?? 9) == 0 && (m[1] ?? 9) == 7
+}
+
+test "a stale entry is not a member" {
+  data s: *mut SparseSet(4) = mut (0, [0; 4], [0; 4])
+  s.add(2)
+  s.add(1)
+  s.clear()
+  // sparse still says 2 is at 0, and 1 at 1: dense no longer agrees.
+  assert !s.has(2) && !s.has(1)
+  assert s.add(1)
+  assert !s.has(2)
+  assert s.has(1)
+  assert s.members().len == 1
+}
+
+test "every value at once" {
+  data s: *mut SparseSet(5) = mut (0, [0; 5], [0; 5])
+  for x in 5 {
+    assert s.add(x)
+  }
+  assert s.count == 5
+  for x in 5 {
+    assert !s.add(x)
+  }
+  let total: u32 = 0
+  while let x = s.take() {
+    total += x.*
+  }
+  assert total == 0 + 1 + 2 + 3 + 4
+  assert s.count == 0
+  assert s.take() == none
+}
+
+test "against a plain array of flags" {
+  data s: *mut SparseSet(32) = mut (0, [0; 32], [0; 32])
+  data flags = mut [false; 32]
+  let r: u32 = 12345
+  for _ in 500 {
+    r = r * 1103515245 + 12345
+    let x = (r >> 16) % 32
+    if (r >> 8) & 3 == 0 {
+      assert s.remove(x) == flags[x]
+      flags[x] = false
+    } else {
+      assert s.add(x) != flags[x]
+      flags[x] = true
+    }
+  }
+  let expected: u32 = 0
+  for x in 32 {
+    assert s.has(x) == flags[x]
+    if flags[x] { expected += 1 }
+  }
+  assert s.count == expected
+  for x in s.members() {
+    assert flags[x]
+  }
+}
+
+data ring_edges = [0b10:u16, 0b100, 0b1000, 0b1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+data star_edges = [0b1111111111111110:u16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+test "what a walk of a graph reaches" {
+  assert reachable(ring_edges, 0) == 4
+  assert reachable(ring_edges, 2) == 4
+  assert reachable(ring_edges, 9) == 1
+  assert reachable(star_edges, 0) == 16
+  assert reachable(star_edges, 5) == 1
+}

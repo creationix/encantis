@@ -1,0 +1,51 @@
+// A scanline filter for interleaved pixels. Each channel predicts its own
+// next sample, so even a bright, solid row turns into mostly zeroes.
+// Subtract and add in the sample's width to make wraparound reversible.
+// Keep the previous pixel separate from the row and seed both passes alike.
+
+export func difference(comptime channels: u32, comptime T: int, row: []mut [channels]T, previous: *mut [channels]T) {
+  for &pixel in row {
+    for c in channels {
+      let sample = pixel[c]
+      pixel[c] -= previous[c]
+      previous[c] = sample
+    }
+  }
+}
+
+export func restore(comptime channels: u32, comptime T: int, row: []mut [channels]T, previous: *mut [channels]T) {
+  for &pixel in row {
+    for c in channels {
+      previous[c] += pixel[c]
+      pixel[c] = previous[c]
+    }
+  }
+}
+
+test "RGB can be filtered across a buffer boundary and restored in one pass" {
+  data rgb = mut [[250:u8, 5, 1], [1, 4, 1], [1, 4, 1]]
+  data last = mut [0:u8; 3]
+  difference(rgb[..1], last)
+  difference(rgb[1..], last)
+  assert rgb[0][0] == 250 && rgb[1][0] == 7
+  assert rgb[1][1] == 255 && rgb[1][2] == 0
+  for b in &rgb[2] { assert b == 0 }
+  last[..] = 0
+  restore(rgb, last)
+  assert rgb[0][0] == 250 && rgb[0][1] == 5 && rgb[0][2] == 1
+  assert rgb[1][0] == 1 && rgb[1][1] == 4 && rgb[1][2] == 1
+  assert rgb[2][0] == 1 && rgb[2][1] == 4 && rgb[2][2] == 1
+}
+
+test "a signed channel carries its predictor through empty input" {
+  data mono = mut [[-32768:i16], [32767], [0]]
+  data prev = mut [32767:i16]
+  difference(mono[..0], prev)
+  assert prev[0] == 32767
+  difference(mono, prev)
+  assert mono[0][0] == 1 && mono[1][0] == -1
+  assert mono[2][0] == -32767 && prev[0] == 0
+  prev[0] = 32767
+  restore(mono, prev)
+  assert mono[0][0] == -32768 && mono[1][0] == 32767 && mono[2][0] == 0
+}

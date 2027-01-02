@@ -1,0 +1,141 @@
+// Promotions at a checkout, and the order they apply in.
+//
+// "10% off", "$5 off orders over $50", "buy two, get one free" and "free
+// shipping over $35" each take money off, but how much depends on what was
+// taken off before: a percentage of a total that a coupon has already
+// lowered saves less. So the order is fixed, items first, then amounts, then
+// percentages, and no promotion can take the goods below zero. Only a
+// free-shipping offer takes off the shipping, which is owed on any order
+// that has something in it, even one whose goods came to nothing. A shop that
+// allows only one coupon takes the one that saves the customer the most.
+
+type Item = (sku: u32, qty: u32, unit: u64)
+
+enum Promo {
+  BuyGetFree(sku: u32, buy: u32, free: u32) // in each buy + free of the item, free cost nothing
+  AmountOff(cents: u64, min_spend: u64)
+  PercentOff(bp: u32)                       // basis points of what is left
+  FreeShipping(threshold: u64)
+}
+
+type Receipt = (subtotal: u64, savings: u64, shipping: u64, due: u64)
+
+def shipping_fee = 599:u64
+
+func subtotal(cart: []Item) -> (sum: u64) {
+  sum = 0
+  for item in cart { sum += item.qty * item.unit }
+}
+
+// What one promotion takes off a running total, where `spent` is the cart's
+// subtotal (a minimum spend is judged on what was bought, not what is left).
+func saving(promo: Promo, cart: []Item, left: u64, spent: u64) -> u64 {
+  if let BuyGetFree(sku:, buy:, free:) = promo {
+    let off: u64 = 0
+    for item in cart {
+      if item.sku == sku {
+        let sets: u64 = item.qty / (buy + free)
+        off += sets * free * item.unit
+      }
+    }
+    return min(off, left)
+  } elif let AmountOff(cents:, min_spend:) = promo {
+    return if spent >= min_spend { min(cents, left) } else { 0 }
+  } elif let PercentOff(bp) = promo {
+    return (left * bp + 5000) / 10000 // half a cent rounds toward the customer
+  }
+  return 0
+}
+
+// The stage of a promotion: the order they stack in.
+func stage(promo: Promo) -> u32 => if let BuyGetFree = promo {
+  0
+} elif let AmountOff = promo {
+  1
+} elif let PercentOff = promo {
+  2
+} elif let FreeShipping = promo {
+  3
+}
+
+// Applies every promotion, in stage order, each to what the ones before it
+// left.
+export func stacked(cart: []Item, promos: []Promo) -> (r: Receipt) {
+  let spent = subtotal(cart)
+  let left = spent
+  let free_over: u64 = 0xffffffffffffffff
+  for s in 4 {
+    for promo in promos {
+      continue when stage(promo) != s
+      left -= saving(promo, cart, left, spent)
+      if let FreeShipping(threshold) = promo { free_over = min(free_over, threshold) }
+    }
+  }
+  let shipping = if left >= free_over || spent == 0 { 0 } else { shipping_fee }
+  return Receipt(spent, spent - left, shipping, left + shipping)
+}
+
+// Applies only the one promotion that lowers what's due the most; the
+// earlier one wins a tie.
+export func best_single(cart: []Item, promos: []Promo) -> (r: Receipt) {
+  r = stacked(cart, &[])
+  for promo in promos {
+    let one = stacked(cart, &[promo])
+    if one.due < r.due { r = one }
+  }
+}
+
+data cart = [
+  Item(1, 3, 1500), // three shirts at $15
+  Item(2, 1, 2000), // a belt at $20
+  Item(3, 4, 250),  // four pairs of socks at $2.50
+]
+
+test "nothing off" {
+  let r = stacked(cart, &[])
+  assert r.subtotal == 7500 && r.savings == 0
+  assert r.shipping == 599 && r.due == 8099
+}
+
+test "each promotion alone" {
+  assert stacked(cart, &[BuyGetFree(1, 2, 1)]).savings == 1500
+  assert stacked(cart, &[BuyGetFree(3, 3, 1)]).savings == 250
+  assert stacked(cart, &[BuyGetFree(9, 1, 1)]).savings == 0
+  assert stacked(cart, &[AmountOff(500, 5000)]).savings == 500
+  assert stacked(cart, &[AmountOff(500, 10000)]).savings == 0
+  assert stacked(cart, &[PercentOff(1000)]).savings == 750
+  let free = stacked(cart, &[FreeShipping(3500)])
+  assert free.savings == 0 && free.shipping == 0 && free.due == 7500
+}
+
+test "stacking goes items, amounts, percentages, whatever the order given" {
+  data promos = [PercentOff(1000), AmountOff(500, 5000), BuyGetFree(1, 2, 1)]
+  // 7500 - 1500 = 6000, - 500 = 5500, - 10% = 4950
+  let s = stacked(cart, promos)
+  assert s.savings == 2550 && s.shipping == 599 && s.due == 5549
+}
+
+test "free shipping is judged after the discounts" {
+  let r = stacked(cart, &[AmountOff(4500, 0), FreeShipping(3500)])
+  assert r.due == 3000 + 599
+  let s = stacked(cart, &[AmountOff(4000, 0), FreeShipping(3500)])
+  assert s.due == 3500
+}
+
+test "the goods never go below zero, and shipping is still owed" {
+  let r = stacked(cart, &[AmountOff(10000, 0), PercentOff(5000), BuyGetFree(1, 1, 5)])
+  assert r.savings == 7500 && r.shipping == 599 && r.due == 599
+}
+
+test "one coupon only: the best one" {
+  let r = best_single(cart, &[PercentOff(1000), AmountOff(500, 5000), BuyGetFree(1, 2, 1)])
+  assert r.savings == 1500 && r.due == 6599
+  // A free-shipping offer can be the best when the rest save little.
+  let s = best_single(cart, &[AmountOff(300, 0), FreeShipping(5000)])
+  assert s.due == 7500 && s.savings == 0
+}
+
+test "an empty cart owes nothing, not shipping" {
+  let r = stacked(&[], &[PercentOff(1000)])
+  assert r.due == 0 && r.shipping == 0
+}

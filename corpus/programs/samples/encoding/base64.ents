@@ -1,0 +1,215 @@
+// Base64 as MIME and PEM write it (RFC 4648 §4): the + / alphabet, padded
+// with = to a multiple of four characters.
+//
+// The encoder streams: feed it bytes in pieces of any size and it carries
+// the one or two bytes that don't yet make a group of three to the next
+// piece, so a large file is encoded through a small buffer. The decoder
+// takes a whole text and skips the line breaks and spaces that MIME and PEM
+// put in it.
+
+export memory
+
+data alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+// An encoder between pieces: up to two bytes waiting for a third.
+type Encoder = (held: u32, count: u32#3)
+
+export func encoder(e: *mut Encoder) {
+  e.* = Encoder(0, 0)
+}
+
+// The characters of the 24 bits of group, high first
+func put_group(out: [*]mut u8, group: u32) {
+  out[0] = alphabet[(group >> 18) & 63]
+  out[1] = alphabet[(group >> 12) & 63]
+  out[2] = alphabet[(group >> 6) & 63]
+  out[3] = alphabet[group & 63]
+}
+
+// The most characters feeding n bytes can write
+export func feed_room(n: u32) -> u32 => (n + 2) / 3 * 4
+
+// Encodes the groups that the held bytes and input complete, and gives how
+// many characters it wrote into out. out must have feed_room(input.len).
+export func feed(e: *mut Encoder, input: []u8, out: []mut u8) -> (written: u32) {
+  assert out.len >= feed_room(input.len)
+  let dst = out.ptr
+  written = 0
+  let held = e.held
+  let count: u32 = e.count
+  for b in input {
+    held = held << 8 | b
+    count += 1
+    if count == 3 {
+      put_group(dst + written, held)
+      written += 4
+      held = 0
+      count = 0
+    }
+  }
+  e.* = Encoder(held, count % 3)
+}
+
+// Writes the last group, padded, and gives its length: 0, or 4, which out
+// must have room for.
+export func finish(e: *mut Encoder, out: []mut u8) -> u32 {
+  let count = e.count
+  return 0 when count == 0
+  assert out.len >= 4
+  let dst = out.ptr
+  // Shift the held bytes to the top of a 24-bit group; = stands for each
+  // missing byte's characters
+  let group = e.held << (8 * (3 - count))
+  put_group(dst, group)
+  dst[3] = '='
+  if count == 1 { dst[2] = '=' }
+  e.* = Encoder(0, 0)
+  return 4
+}
+
+// For each byte: its 6-bit value, or one of these
+def pad_mark = 64
+def space_mark = 65
+def bad_mark = 66
+data decode_table = mut [0:u8; 256]
+global table_ready = false
+
+func init_table() {
+  return when table_ready
+  decode_table[..] = bad_mark
+  for value, c in alphabet {
+    decode_table[c] = value as u8
+  }
+  decode_table['='] = pad_mark
+  decode_table[' '] = space_mark
+  decode_table['\t'] = space_mark
+  decode_table['\r'] = space_mark
+  decode_table['\n'] = space_mark
+  table_ready = true
+}
+
+enum Decoded {
+  Ok(len: u32)
+  BadChar(at: u32)
+  // Padding where it can't be: not at the end, or making a group of one
+  BadPadding
+  // Characters left over that make no whole group
+  Incomplete
+  NoRoom
+}
+
+export func decode(text: []u8, out: []mut u8) -> Decoded {
+  init_table()
+  let written: u32 = 0
+  let group: u32 = 0
+  let count: u32 = 0      // characters in the group so far
+  let pads: u32 = 0       // = seen; once one is, only = and spaces may follow
+
+  for at, c in text {
+    let v = decode_table[c]
+    continue when v == space_mark
+    return BadChar(at) when v == bad_mark
+    if v == pad_mark {
+      return BadPadding when count < 2
+      pads += 1
+      v = 0
+    } else {
+      return BadPadding when pads > 0
+    }
+    group = group << 6 | v
+    count += 1
+    if count == 4 {
+      // A group of four characters is three bytes, less one for each =
+      let n = 3 - pads
+      return NoRoom when n > out.len - written
+      let dst = out.ptr + written
+      dst[0] = (group >> 16) as u8
+      if n > 1 { dst[1] = (group >> 8) as u8 }
+      if n > 2 { dst[2] = group as u8 }
+      written += n
+      group = 0
+      count = 0
+    }
+  }
+  return Incomplete when count != 0
+  return Ok(written)
+}
+
+test "base64" {
+  data e: *mut Encoder = mut (0, 0)
+  data text = mut [0:u8; 256]
+  data bytes = mut [0:u8; 256]
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  // The whole encoding of input, fed in pieces of size piece
+  func encode(input: []u8, piece: u32) -> []u8 {
+    e.encoder()
+    let n: u32 = 0
+    let rest = input
+    while rest.len > 0 {
+      let k = min(piece, rest.len)
+      n += e.feed(rest[..k] ?? rest, text[n..] ?? text)
+      rest = rest[k..] ?? ""
+    }
+    n += e.finish(text[n..] ?? text)
+    return text[..n] ?? ""
+  }
+
+  func decodes_to(code: []u8, want: []u8) -> bool {
+    if let Ok(len) = decode(code, bytes) {
+      return same(bytes[..len] ?? "", want)
+    }
+    return false
+  }
+
+  test "the RFC 4648 vectors" {
+    assert same(encode("", 1), "")
+    assert same(encode("f", 1), "Zg==")
+    assert same(encode("fo", 1), "Zm8=")
+    assert same(encode("foo", 1), "Zm9v")
+    assert same(encode("foob", 1), "Zm9vYg==")
+    assert same(encode("fooba", 1), "Zm9vYmE=")
+    assert same(encode("foobar", 1), "Zm9vYmFy")
+    assert decodes_to("", "")
+    assert decodes_to("Zg==", "f")
+    assert decodes_to("Zm8=", "fo")
+    assert decodes_to("Zm9vYmFy", "foobar")
+  }
+
+  test "the piece size doesn't change the encoding" {
+    let s = "Man is distinguished, not only by his reason"
+    data whole = mut [0:u8; 60]
+    whole[..] = encode(s, 1000)
+    for piece in 7 {
+      assert same(encode(s, piece + 1), whole)
+    }
+    assert same(whole[..8], "TWFuIGlz")
+  }
+
+  test "the last characters of the alphabet" {
+    assert same(encode(x"fb ff", 5), "+/8=")
+    assert decodes_to("+/8=", x"fb ff")
+  }
+
+  test "line breaks and spaces are skipped" {
+    assert decodes_to("Zm9v\r\nYmFy", "foobar")
+    assert decodes_to("  Zm9v YmE=\n", "fooba")
+  }
+
+  test "bad text is refused" {
+    assert if let BadChar(at) = decode("Zm9v-_", bytes) { at == 4 } else { false }
+    assert if let BadPadding = decode("Z===", bytes) { true } else { false }
+    assert if let BadPadding = decode("Zg==Zg==", bytes) { true } else { false }
+    assert if let BadPadding = decode("Zg=a", bytes) { true } else { false }
+    assert if let Incomplete = decode("Zm9vY", bytes) { true } else { false }
+    assert if let Incomplete = decode("Zg=", bytes) { true } else { false }
+    assert if let NoRoom = decode("Zm9vYmFy", bytes[..5]) { true } else { false }
+  }
+}

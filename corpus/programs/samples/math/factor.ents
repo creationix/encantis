@@ -1,0 +1,263 @@
+// Factoring 64-bit integers: trial division for the small primes, Miller-Rabin
+// to recognise a prime, and Brent's variant of Pollard's rho to split what is
+// left.
+//
+// Both inner loops multiply modulo n many thousands of times, so they work in
+// Montgomery form: a residue a is held as a * 2^64 mod n, and a product needs
+// two 64x64 multiplications and no division. The constants of one modulus are
+// a struct held in registers, passed by value to each step.
+
+type Mont = (n: u64, neg_inv: u64, r2: u64)
+
+// The constants for an odd modulus n.
+func mont(n: u64) -> Mont {
+  assert n & 1 == 1
+  // Newton's iteration for 1/n mod 2^64: each step doubles the correct
+  // low bits, and n is its own inverse mod 8, three bits to start from.
+  let inv = n
+  for _ in 5 { inv *= 2 - n * inv }
+  // 2^64 mod n, then doubled 64 more times: 2^128 mod n.
+  let r = (0 - n) % n
+  for _ in 64 {
+    r = if r >= n - r { r - (n - r) } else { r + r }
+  }
+  return Mont(n, 0 - inv, r)
+}
+
+// (hi * 2^64 + lo) / 2^64 mod n, for a value below n * 2^64. Adding m * n
+// clears the low half; its carry out is 1 unless lo was already 0.
+func redc(k: Mont, hi: u64, lo: u64) -> u64 {
+  let m = lo * k.neg_inv
+  let carry: u64 = if lo != 0 { 1 } else { 0 }
+  // The sum may pass 2^64 when n is above 2^63: a u128 holds it.
+  let t: u128 = hi as u128 + mul_hi(m, k.n) + carry
+  if t >= k.n { t -= k.n }
+  return t to u64
+}
+
+func mul(k: Mont, a: u64, b: u64) -> u64 => k.redc(mul_hi(a, b), a * b)
+func to_mont(k: Mont, a: u64) -> u64 => k.mul(a % k.n, k.r2)
+func from_mont(k: Mont, a: u64) -> u64 => k.redc(0, a)
+
+func pow(k: Mont, base: u64, e: u64) -> (r: u64) {
+  r = k.to_mont(1)
+  while e != 0 {
+    if e & 1 == 1 { r = k.mul(r, base) }
+    base = k.mul(base, base)
+    e >>= 1
+  }
+}
+
+// These twelve bases decide every n below 2^64 (Sorenson and Webster).
+data witnesses = [2:u64, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37]
+
+// Whether n is prime.
+func is_prime(n: u64) -> bool {
+  return n == 2 || n == 3 when n < 4
+  return false when n & 1 == 0
+  let k = mont(n)
+  let one = k.to_mont(1)
+  let minus_one = n - one            // -1 in Montgomery form
+  // n - 1 = d * 2^s with d odd
+  let s = ctz(n - 1)
+  let d = (n - 1) >> s
+  for a in witnesses {
+    return a == n when a % n == 0
+    let x = k.pow(k.to_mont(a), d)
+    continue when x == one || x == minus_one
+    do witness {
+      for _ in s - 1 {
+        x = k.mul(x, x)
+        break witness when x == minus_one
+      }
+      return false                   // a proves n composite
+    }
+  }
+  return true
+}
+
+func gcd(a: u64, b: u64) -> u64 {
+  while b != 0 { (a, b) = (b, a % b) }
+  return a
+}
+
+// A proper factor of the odd composite n, by Brent's cycle finding on
+// x -> x^2 + c. The differences are multiplied together in batches so that
+// one gcd serves many steps; when a batch overshoots to n itself, the last
+// batch is walked again one step at a time.
+func rho(n: u64) -> u64 {
+  let k = mont(n)
+  let c: u64 = 1
+  loop {
+    let cm = k.to_mont(c)
+    // One step of x -> x^2 + c, in Montgomery form. The sum is taken mod n
+    // without passing 2^64, which n above 2^63 would otherwise do.
+    func step(v: u64) -> u64 {
+      let s = k.mul(v, v)
+      return if s >= n - cm { s - (n - cm) } else { s + cm }
+    }
+    let y = k.to_mont(2)
+    let (x, ys) = (y, y)
+    let g: u64 = 1
+    let q = k.to_mont(1)
+    let r: u32 = 1
+    while g == 1 {
+      x = y
+      for _ in r { y = step(y) }
+      let done: u32 = 0
+      while done < r && g == 1 {
+        ys = y
+        let batch = min(128, r - done)
+        for _ in batch {
+          y = step(y)
+          q = k.mul(q, if x > y { x - y } else { y - x })
+        }
+        g = gcd(q, n)
+        done += batch
+      }
+      r *= 2
+    }
+    if g == n {
+      // Retrace from the start of the last batch, one gcd a step.
+      loop {
+        ys = step(ys)
+        g = gcd(if x > ys { x - ys } else { ys - x }, n)
+        break when g != 1
+      }
+    }
+    return g when g != n
+    c += 1                           // that polynomial cycled mod n: another
+  }
+}
+
+type Factor = (p: u64, e: u8)
+
+// A u64 has at most 15 distinct prime factors: the product of the first 16
+// primes passes 2^64. So 15 pairs always hold a factorization, and a count
+// of them is a u32#16, which proves each index into them.
+def most = 15
+type Count = u32#(most + 1)
+
+// Adds p^e to the factors in out[..count], kept in increasing order of
+// prime, and gives the new count. A prime seen before adds to its exponent.
+func note(out: *mut [most]Factor, count: Count, p: u64, e: u8) -> Count {
+  let at = count
+  for i, &f in out[..count] {
+    if f.p == p {
+      f.e += e
+      return count
+    }
+    if f.p > p {
+      at = i
+      break
+    }
+  }
+  assert count < most && at <= count
+  // Move the larger ones up one to make room at `at`.
+  out[at + 1..count + 1] = out[at..count]
+  out[at] = Factor(p, e)
+  return count + 1
+}
+
+// Splits n, which has no factor below 1000, into primes.
+func split(n: u64, out: *mut [most]Factor, count: Count) -> Count {
+  return count when n == 1
+  return out.note(count, n, 1) when is_prime(n)
+  let d = rho(n)
+  return split(n / d, out, split(d, out, count))
+}
+
+// The prime factorization of n, written to out as (prime, exponent) pairs
+// in increasing order of prime; the number of pairs. 0 and 1 have none.
+func factor(n: u64, out: *mut [most]Factor) -> Count {
+  return 0 when n < 2
+  let count: Count = 0
+  let tz = ctz(n)
+  if tz > 0 {
+    count = out.note(count, 2, tz)
+    n >>= tz
+  }
+  let d: u64 = 3
+  while d < 1000 && d * d <= n {
+    let e: u8 = 0
+    while n % d == 0 {
+      n /= d
+      e += 1
+    }
+    if e > 0 { count = out.note(count, d, e) }
+    d += 2
+  }
+  return split(n, out, count)
+}
+
+// The number factor's pairs stand for.
+func product(fs: []Factor) -> (n: u64) {
+  n = 1
+  for f in fs {
+    for _ in f.e { n *= f.p }
+  }
+}
+
+test "Montgomery products" {
+  let k = mont(1000000007)
+  let a = k.to_mont(123456789)
+  let b = k.to_mont(987654321)
+  // 123456789 * 987654321 = 121932631112635269, and mod 1000000007 that is
+  // 121932631112635269 - 121932630 * 1000000007 = 259106859.
+  assert k.from_mont(k.mul(a, b)) == 259106859
+  assert k.from_mont(k.to_mont(5)) == 5
+  // A modulus above 2^63, where redc's sum passes 64 bits.
+  let big = mont(0xFFFFFFFFFFFFFFC5)
+  let m1 = big.to_mont(0xFFFFFFFFFFFFFFC4)          // -1
+  assert big.from_mont(big.mul(m1, m1)) == 1
+  assert big.from_mont(big.pow(big.to_mont(2), 64)) == 59
+}
+
+test "primes and composites" {
+  assert !is_prime(0) && !is_prime(1)
+  assert is_prime(2) && is_prime(3) && !is_prime(4)
+  assert is_prime(37) && is_prime(1000000007)
+  assert !is_prime(561) && !is_prime(41041)          // Carmichael numbers
+  assert !is_prime(3215031751)                       // strong pseudoprime to 2, 3, 5 and 7
+  assert is_prime(2305843009213693951)               // 2^61 - 1
+  assert is_prime(0xFFFFFFFFFFFFFFC5)                // 2^64 - 59
+  assert !is_prime(0xFFFFFFFFFFFFFFFF)
+  assert !is_prime(4294967291 * 4294967279)
+}
+
+test "factoring" {
+  data out = mut [Factor(0, 0); 15]
+  assert factor(1, out) == 0
+  assert factor(0, out) == 0
+
+  assert factor(600851475143, out) == 4
+  assert out[0].p == 71 && out[1].p == 839 && out[2].p == 1471 && out[3].p == 6857
+
+  // 2^64 - 1 = 3 * 5 * 17 * 257 * 641 * 65537 * 6700417
+  let n = factor(0xFFFFFFFFFFFFFFFF, out)
+  assert n == 7
+  assert out[4].p == 641 && out[6].p == 6700417
+  assert product(out[..n]) == 0xFFFFFFFFFFFFFFFF
+
+  assert factor(1 << 40, out) == 1
+  assert out[0].p == 2 && out[0].e == 40
+
+  assert factor(2 * 2 * 3 * 1009 * 1009 * 1009, out) == 3
+  assert out[2].p == 1009 && out[2].e == 3
+}
+
+test "factoring products of two large primes" {
+  data out = mut [Factor(0, 0); 15]
+  // The two largest primes below 2^32.
+  let n = factor(4294967291 * 4294967279, out)
+  assert n == 2
+  assert out[0].p == 4294967279 && out[1].p == 4294967291
+  // A square of a prime, which a cycle mod p finds as easily.
+  assert factor(4294967291 * 4294967291, out) == 1
+  assert out[0].p == 4294967291 && out[0].e == 2
+  // A prime itself comes back whole.
+  assert factor(2305843009213693951, out) == 1
+  assert out[0].e == 1
+  let m = factor(1000000007 * 998244353, out)
+  assert m == 2 && product(out[..m]) == 1000000007 * 998244353
+}

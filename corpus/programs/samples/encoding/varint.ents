@@ -1,0 +1,205 @@
+// Variable-length integers, LEB128 style: seven bits to a byte, least
+// significant group first, the top bit set on every byte but the last.
+// Small numbers take one byte and a u64 at most ten. Protocol Buffers,
+// WebAssembly's own binary format and DWARF all use it.
+//
+// Signed numbers go two ways. Signed LEB128 (wasm, DWARF) sign-extends from
+// the last byte's bit 6. Zigzag (Protocol Buffers' sint64) first maps
+// 0, -1, 1, -2, ... to 0, 1, 2, 3, ..., so small negatives stay small, and
+// then writes the result unsigned.
+
+export memory
+
+// The most bytes a u64 takes: ceil(64 / 7)
+def max_len = 10
+
+// Writes v into out and gives the number of bytes written, or 0 when out is
+// too short for them, with nothing written.
+export func put_uleb(out: []mut u8, v: u64) -> u32 {
+  return 0 when uleb_len(v) > out.len
+  let p = out.ptr
+  let n: u32 = 0
+  loop {
+    let low = v to u8 & 0x7f
+    v >>= 7
+    if v == 0 {
+      p[n] = low
+      return n + 1
+    }
+    p[n] = low | 0x80
+    n += 1
+  }
+}
+
+// The number of bytes v takes: one for every 7 of its significant bits,
+// and one for zero.
+export func uleb_len(v: u64) -> u32 {
+  let bits: u32 = 64 - clz(v)
+  return max((bits + 6) / 7, 1)
+}
+
+// What reading a varint found.
+enum Read {
+  Got(value: u64, len: u32)
+  // The bytes ended with the top bit still set
+  Truncated
+  // More than ten bytes, or a tenth byte with bits past the 64th
+  Overlong
+}
+
+// Reads an unsigned varint from the start of bytes.
+export func get_uleb(bytes: []u8) -> Read {
+  let value: u64 = 0
+  for i, b in bytes {
+    return Overlong when i == max_len - 1 && b > 1
+    value |= (b & 0x7f) as u64 << (7 * i)
+    return Got(value, i + 1) when b & 0x80 == 0
+  }
+  return Truncated
+}
+
+// Signed LEB128: the groups of v's two's complement, until what is left is
+// all sign bits and the sign is bit 6 of the last byte.
+export func put_sleb(out: []mut u8, v: i64) -> u32 {
+  let n: u32 = 0
+  loop {
+    let low = v to u8 & 0x7f
+    v >>= 7    // arithmetic: the sign comes in from the top
+    let done = (v == 0 && low & 0x40 == 0) || (v == -1 && low & 0x40 != 0)
+    if let at = &out[n] {
+      at.* = if done { low } else { low | 0x80 }
+    } else {
+      return 0
+    }
+    n += 1
+    return n when done
+  }
+}
+
+// Reads a signed LEB128. The value comes back as the bits of an i64 in a
+// u64, as Got carries; read it with `as i64`.
+export func get_sleb(bytes: []u8) -> Read {
+  let value: u64 = 0
+  for i, b in bytes {
+    // The tenth byte holds bit 63 alone, and must end the number with its
+    // other bits copies of it: 0x00 or 0x7f
+    return Overlong when i == max_len - 1 && b != 0 && b != 0x7f
+    let shift = 7 * (i as u64)
+    value |= (b & 0x7f) as u64 << shift
+    if b & 0x80 == 0 {
+      // Sign-extend from bit 6 of this, the last, byte
+      if shift + 7 < 64 && b & 0x40 != 0 {
+        value |= ~0:u64 << (shift + 7)
+      }
+      return Got(value, i + 1)
+    }
+  }
+  return Truncated
+}
+
+// Zigzag: the sign moves to bit 0. -1 is 1, 1 is 2, -2 is 3.
+export func zigzag(v: i64) -> u64 => ((v << 1) ^ (v >> 63)) as u64
+export func unzigzag(z: u64) -> i64 => (z >> 1) as i64 ^ -((z & 1) as i64)
+
+test "varint" {
+  data buf = mut [0:u8; 16]
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  // The value read, where the read used exactly len bytes, or 0xdead
+  func value_of(r: Read, len: u32) -> u64 => if let Got(value:, len: used) = r {
+    if used == len { value } else { 0xdead }
+  } else {
+    0xdead
+  }
+
+  test "unsigned values encode as the protobuf documentation shows" {
+    assert put_uleb(buf, 1) == 1 && buf[0] == 0x01
+    assert put_uleb(buf, 150) == 2 && same(buf[..2], x"96 01")
+    assert put_uleb(buf, 300) == 2 && same(buf[..2], x"ac 02")
+    assert put_uleb(buf, 0) == 1 && buf[0] == 0
+  }
+
+  test "lengths at each boundary of seven bits" {
+    assert uleb_len(0) == 1
+    assert uleb_len(127) == 1
+    assert uleb_len(128) == 2
+    assert uleb_len(16383) == 2
+    assert uleb_len(16384) == 3
+    assert uleb_len(0xFFFFFFFF) == 5
+    assert uleb_len(0xFFFFFFFFFFFFFFFF) == 10
+  }
+
+  test "the largest u64 round-trips in ten bytes" {
+    let n = put_uleb(buf, 0xFFFFFFFFFFFFFFFF)
+    assert n == 10
+    assert same(buf[..10], x"ff ff ff ff ff ff ff ff ff 01")
+    assert value_of(get_uleb(buf[..10]), 10) == 0xFFFFFFFFFFFFFFFF
+  }
+
+  test "reading stops at the first byte without the top bit" {
+    assert value_of(get_uleb(x"96 01 ff ff"), 2) == 150
+  }
+
+  test "bad input is refused" {
+    assert if let Truncated = get_uleb(x"96") { true } else { false }
+    assert if let Truncated = get_uleb("") { true } else { false }
+    assert if let Overlong = get_uleb(x"ff ff ff ff ff ff ff ff ff 02") { true } else { false }
+    assert if let Overlong = get_uleb(x"80 80 80 80 80 80 80 80 80 80 00") { true } else { false }
+    assert if let Overlong = get_sleb(x"80 80 80 80 80 80 80 80 80 80 00") { true } else { false }
+    assert if let Overlong = get_sleb(x"ff ff ff ff ff ff ff ff ff 3f") { true } else { false }
+    assert if let Truncated = get_sleb(x"ff ff") { true } else { false }
+  }
+
+  test "too short an output writes nothing" {
+    buf[0] = 0x55
+    assert put_uleb(buf[..1], 300) == 0
+    assert buf[0] == 0x55
+    assert put_sleb(buf[..1], -1000) == 0
+  }
+
+  test "signed LEB128 as wasm writes it" {
+    assert put_sleb(buf, 0) == 1 && buf[0] == 0x00
+    assert put_sleb(buf, -1) == 1 && buf[0] == 0x7f
+    assert put_sleb(buf, 63) == 1 && buf[0] == 0x3f
+    assert put_sleb(buf, 64) == 2 && same(buf[..2], x"c0 00")
+    assert put_sleb(buf, -64) == 1 && buf[0] == 0x40
+    assert put_sleb(buf, -65) == 2 && same(buf[..2], x"bf 7f")
+    assert put_sleb(buf, -123456) == 3 && same(buf[..3], x"c0 bb 78")
+  }
+
+  test "signed values round-trip, the extremes included" {
+    data samples = [0:i64, 1, -1, 63, -64, 64, -65, 1000000, -1000000,
+      0x7FFFFFFFFFFFFFFF, -0x7FFFFFFFFFFFFFFF - 1]
+    for v in samples {
+      let n = put_sleb(buf, v)
+      assert n > 0
+      assert value_of(get_sleb(buf[..n] ?? ""), n) as i64 == v
+    }
+  }
+
+  test "zigzag keeps small magnitudes small" {
+    assert zigzag(0) == 0
+    assert zigzag(-1) == 1
+    assert zigzag(1) == 2
+    assert zigzag(-2) == 3
+    assert zigzag(2147483647) == 4294967294
+    assert zigzag(-2147483648) == 4294967295
+    assert zigzag(-0x7FFFFFFFFFFFFFFF - 1) == 0xFFFFFFFFFFFFFFFF
+    data samples = [0:i64, 5, -5, 0x7FFFFFFFFFFFFFFF, -0x7FFFFFFFFFFFFFFF - 1]
+    for v in samples {
+      assert unzigzag(zigzag(v)) == v
+    }
+  }
+
+  test "a zigzagged -1 takes one byte, not ten" {
+    assert put_uleb(buf, zigzag(-1)) == 1
+    assert put_uleb(buf, (-1:i64) as u64) == 10
+  }
+}

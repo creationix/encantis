@@ -1,0 +1,115 @@
+// CRC-32, table driven, in its two common flavours: the IEEE polynomial of
+// zip, gzip, PNG and Ethernet, and Castagnoli's (CRC-32C) of iSCSI, ext4
+// and SSE4.2's crc32 instruction. Both are reflected: bits go in least
+// significant first, so the register shifts right.
+//
+// A CRC is a running value: feed it the bytes as they arrive, in as many
+// pieces as they come, and finish it once at the end. The register starts
+// all ones and is inverted when finished, so leading zero bytes still
+// change the result.
+
+export memory
+
+// The polynomials, bit-reversed for a register that shifts right
+def ieee = 0xEDB88320:u32
+def castagnoli = 0x82F63B78:u32
+
+// The register after each of the 256 bytes, filled in on first use
+data ieee_table = mut [0:u32; 256]
+data castagnoli_table = mut [0:u32; 256]
+global tables_ready = false
+
+// The effect of each byte on a register of zeros: eight shifts of one bit,
+// with the polynomial XORed in when a one falls off the end.
+func fill(table: *mut [256]u32, poly: u32) {
+  for n in 256 {
+    let c: u32 = n
+    for _ in 8 {
+      c = if c & 1 != 0 { (c >> 1) ^ poly } else { c >> 1 }
+    }
+    table[n] = c
+  }
+}
+
+func init() {
+  return when tables_ready
+  fill(ieee_table, ieee)
+  fill(castagnoli_table, castagnoli)
+  tables_ready = true
+}
+
+// A CRC in progress: the register, and which table drives it.
+type Crc = (reg: u32, table: *[256]u32)
+
+export func start_ieee() -> Crc {
+  init()
+  return Crc(0xFFFFFFFF, ieee_table)
+}
+
+export func start_castagnoli() -> Crc {
+  init()
+  return Crc(0xFFFFFFFF, castagnoli_table)
+}
+
+// Feeds bytes in. A byte indexes the table with no check: the low byte of
+// the register XOR the input is a u8.
+export func update(crc: Crc, bytes: []u8) -> Crc {
+  let reg = crc.reg
+  for b in bytes {
+    reg = (reg >> 8) ^ crc.table[(reg ^ b) as u8]
+  }
+  return Crc(reg, crc.table)
+}
+
+export func finish(crc: Crc) -> u32 => ~crc.reg
+
+// The whole CRC of one run of bytes
+export func crc32(bytes: []u8) -> u32 => start_ieee().update(bytes).finish()
+export func crc32c(bytes: []u8) -> u32 => start_castagnoli().update(bytes).finish()
+
+test "crc32" {
+  test "the check values of the catalogue" {
+    // "123456789" is the input every CRC catalogue gives its check value for
+    assert crc32("123456789") == 0xCBF43926
+    assert crc32c("123456789") == 0xE3069283
+  }
+
+  test "nothing has a CRC of zero" {
+    assert crc32("") == 0
+    assert crc32c("") == 0
+  }
+
+  test "known strings" {
+    assert crc32("a") == 0xE8B7BE43
+    assert crc32("The quick brown fox jumps over the lazy dog") == 0x414FA339
+    assert crc32c("a") == 0xC1D04330
+  }
+
+  test "leading zeros count" {
+    assert crc32(x"00") == 0xD202EF8D
+    assert crc32(x"0000") != crc32(x"00")
+  }
+
+  test "pieces give the same CRC as the whole" {
+    let text = "The quick brown fox jumps over the lazy dog"
+    let c = start_ieee()
+    c = c.update(text[..10])
+    c = c.update(text[10..11])
+    c = c.update(text[11..])
+    assert c.finish() == crc32(text)
+    let empty_piece = start_castagnoli().update("1234").update("").update("56789")
+    assert empty_piece.finish() == 0xE3069283
+  }
+
+  test "one flipped bit changes it" {
+    data msg = mut [0:u8; 32]
+    msg[..] = 0x5a
+    let before = crc32(msg)
+    for bit in 8 {
+      msg[17] ^= 1:u8 << bit
+      assert crc32(msg) != before
+      msg[17] ^= 1:u8 << bit
+    }
+    assert crc32(msg) == before
+  }
+}

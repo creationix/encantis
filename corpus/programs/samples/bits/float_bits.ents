@@ -1,0 +1,219 @@
+// The bits of an f32: a sign, 8 bits of exponent and 23 of fraction. Read as
+// an integer with `asbits`, a float can be taken apart, stepped to its
+// neighbour, and measured in the floats between two values, all with integer
+// operations. And it can be narrowed to the 16-bit half float of GPUs and ML
+// weights, which wasm has no instruction for, rounding to nearest even as the
+// hardware does.
+
+def sign_bit = 0x80000000:u32
+def exponent_mask = 0x7f800000:u32
+def fraction_mask = 0x007fffff:u32
+
+// There are no literals for these: a division by a typed zero makes them.
+def infinity = 1.0 / (0.0:f32)
+def not_a_number = 0.0 / (0.0:f32)
+
+enum Kind { Zero, Subnormal, Normal, Infinite, NotANumber }
+
+type Parts = (negative: bool, exponent: i32, fraction: u32)
+
+// The sign, the unbiased exponent and the fraction. A subnormal's exponent
+// is -126, as it has no implicit 1 to shift.
+func parts(x: f32) -> Parts {
+  let b = x asbits u32
+  let e = ((b & exponent_mask) >> 23) as i32
+  return Parts(b & sign_bit != 0, if e == 0 { -126 } else { e - 127 }, b & fraction_mask)
+}
+
+func kind(x: f32) -> Kind {
+  let b = x asbits u32
+  let e = b & exponent_mask
+  let f = b & fraction_mask
+  if e == exponent_mask {
+    return if f == 0 { Infinite } else { NotANumber }
+  } elif e == 0 {
+    return if f == 0 { Zero } else { Subnormal }
+  }
+  return Normal
+}
+
+// The bits of x mapped so that integer order is float order. Below the sign,
+// the bits of a float count up as its magnitude does, so a positive float is
+// placed that far above the middle of the u32s and a negative one that far
+// below. -0.0 and 0.0, which are equal, both land on the middle.
+func ordered(x: f32) -> u32 {
+  let b = x asbits u32
+  let magnitude = b & ~sign_bit
+  return if b & sign_bit != 0 { sign_bit - magnitude } else { sign_bit + magnitude }
+}
+
+func from_ordered(k: u32) -> f32 {
+  let b = if k >= sign_bit { k - sign_bit } else { sign_bit | (sign_bit - k) }
+  return b asbits f32
+}
+
+// The next float above x. NaN stays NaN, and infinity infinity.
+func next_up(x: f32) -> f32 {
+  return x when x != x || x == infinity
+  return from_ordered(ordered(x) + 1)
+}
+
+func next_down(x: f32) -> f32 {
+  return x when x != x || x == -infinity
+  return from_ordered(ordered(x) - 1)
+}
+
+// How many floats apart a and b are: 0 for equal ones, 1 for neighbours.
+// A test of "nearly equal" that means the same at every magnitude.
+func ulps_apart(a: f32, b: f32) -> u32 {
+  let x = ordered(a)
+  let y = ordered(b)
+  return if x > y { x - y } else { y - x }
+}
+
+// The f32 nearest x as a half float: 1 sign bit, 5 of exponent, 10 of
+// fraction. What doesn't fit rounds to nearest, ties to even; too large is
+// infinity, and too small is a subnormal or zero.
+func to_half(x: f32) -> u16 {
+  let b = x asbits u32
+  let sign = ((b >> 16) & 0x8000) as u16
+  let exp = ((b & exponent_mask) >> 23) as i32
+  let frac = b & fraction_mask
+  if exp == 0xff {
+    // Infinity stays infinity; a NaN stays a NaN, made quiet.
+    return sign | 0x7c00 | (if frac != 0 { 0x200 | (frac >> 13) as u16 } else { 0 })
+  }
+  let e = exp - 127 + 15
+  return sign | 0x7c00 when e >= 31
+  if e <= 0 {
+    return sign when e < -10              // below half the smallest subnormal
+    // A subnormal half: the fraction with its implicit 1, shifted so the
+    // exponent is the subnormals' own.
+    return sign | round_shift(frac | 0x800000, (14 - e) as u32)
+  }
+  // A carry out of the fraction rounds up into the exponent, and from the
+  // largest exponent to infinity, which is right in both cases.
+  return sign | ((e as u32) << 10 | frac >> 13) as u16 + round_up(frac, 13)
+}
+
+// 1 where the low `shift` bits of m, dropped, round what is kept up: they
+// are more than half, or exactly half and what is kept is odd.
+func round_up(m: u32, shift: u32) -> u16 {
+  let half = 1:u32 << (shift - 1)
+  let dropped = m & ((1:u32 << shift) - 1)
+  let odd = (m >> shift) & 1 == 1
+  return if dropped > half || dropped == half && odd { 1 } else { 0 }
+}
+
+func round_shift(m: u32, shift: u32) -> u16 => (m >> shift) as u16 + round_up(m, shift)
+
+// The half float h as an f32, which holds every one exactly.
+func from_half(h: u16) -> f32 {
+  let sign = (h as u32 & 0x8000) << 16
+  let exp = (h >> 10) & 0x1f
+  let frac: u32 = h & 0x3ff
+  let bits = if exp == 0x1f {
+    sign | exponent_mask | frac << 13
+  } elif exp != 0 {
+    sign | (exp as u32 + 112) << 23 | frac << 13
+  } elif frac == 0 {
+    sign
+  } else {
+    // A subnormal: shift its leading 1 up to the implicit place, and take
+    // one from the exponent for each step.
+    let s: u32 = clz(frac) - 21
+    sign | (113 - s) << 23 | (frac << s & 0x3ff) << 13
+  }
+  return bits asbits f32
+}
+
+test "float bits" {
+  // The float with these bits.
+  func float (bits: u32) -> f32 => bits asbits f32
+
+  test "parts" {
+    let one = parts(1.0)
+    assert !one.negative && one.exponent == 0 && one.fraction == 0
+    let p = parts(-6.5)          // -1.625 * 2^2
+    assert p.negative && p.exponent == 2 && p.fraction == 0x500000
+    let tiny = parts(float (0x00000001))
+    assert tiny.exponent == -126 && tiny.fraction == 1
+  }
+
+  test "kinds" {
+    assert kind(0.0) == Zero && kind(-0.0) == Zero
+    assert kind(1.5) == Normal && kind(-3.0e38) == Normal
+    assert kind(float (0x00400000)) == Subnormal
+    assert kind(infinity) == Infinite && kind(-infinity) == Infinite
+    assert kind(not_a_number) == NotANumber
+  }
+
+  test "neighbouring floats" {
+    assert next_up(1.0) == float (0x3f800001)
+    assert next_down(1.0) == float (0x3f7fffff)
+    assert next_up(0.0) == float (0x00000001)
+    assert next_down(0.0) == float (0x80000001)
+    assert next_up(float (0x80000001)) == -0.0
+    assert next_up(float (0x7f7fffff)) == infinity
+    assert next_up(infinity) == infinity
+    assert next_down(-infinity) == -infinity
+    assert next_down(infinity) == float (0x7f7fffff)
+    let nan = next_up(not_a_number)
+    assert nan != nan
+    let x: f32 = -2.5
+    assert next_down(next_up(x)) == x
+  }
+
+  test "distance in floats" {
+    assert ulps_apart(1.0, 1.0) == 0
+    assert ulps_apart(1.0, next_up(1.0)) == 1
+    assert ulps_apart(0.0, -0.0) == 0
+    assert ulps_apart(next_down(0.0), next_up(0.0)) == 2
+    assert ulps_apart(-1.0, 1.0) == 2 * 0x3f800000     // twice 1.0's bits
+    // One ulp at 1.0 is 2^-23; at 2.0 it is 2^-22.
+    assert ulps_apart(1.0, 1.0 + 0.0000002384185791015625) == 2
+    assert ulps_apart(2.0, 2.0 + 0.0000002384185791015625) == 1
+  }
+
+  test "half floats of known values" {
+    assert to_half(1.0) == 0x3c00
+    assert to_half(-2.0) == 0xc000
+    assert to_half(0.5) == 0x3800
+    assert to_half(65504.0) == 0x7bff           // the largest half
+    assert to_half(65519.0) == 0x7bff           // rounds down to it
+    assert to_half(65520.0) == 0x7c00           // a tie, to even: infinity
+    assert to_half(0.1) == 0x2e66
+    assert to_half(0.0) == 0 && to_half(-0.0) == 0x8000
+    assert to_half(infinity) == 0x7c00
+    assert to_half(not_a_number) & 0x7e00 == 0x7e00
+  }
+
+  test "half subnormals and rounding to even" {
+    let two_24 = float (0x33800000)      // 2^-24, the smallest half
+    assert to_half(two_24) == 0x0001
+    assert to_half(two_24 * 0.5) == 0           // a tie, to even: 0
+    assert to_half(two_24 * 1.5) == 0x0002      // a tie, to even: 2
+    assert to_half(two_24 * 2.5) == 0x0002
+    assert to_half(two_24 * 0.75) == 0x0001
+    assert to_half(two_24 * 1023.0) == 0x03ff   // the largest subnormal
+    assert to_half(two_24 * 1024.0) == 0x0400   // the smallest normal
+    // 1 + 2^-11 is a tie between 1 and the next half up; 1 is even.
+    assert to_half(1.00048828125) == 0x3c00
+    assert to_half(1.00146484375) == 0x3c02     // 1 + 3 * 2^-11: up to even
+  }
+
+  test "every half survives the trip through f32" {
+    for i in 65536 {
+      let h = i as u16
+      let x = from_half(h)
+      if h & 0x7c00 == 0x7c00 && h & 0x3ff != 0 {
+        assert x != x                           // NaN stays NaN
+      } else {
+        assert to_half(x) == h
+      }
+    }
+    assert from_half(0x3c00) == 1.0
+    assert from_half(0x0001) == float (0x33800000)
+    assert from_half(0xfc00) == -infinity
+  }
+}

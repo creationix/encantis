@@ -1,0 +1,227 @@
+// A priority queue of at most n elements, as a binary heap in one array: the
+// element at i comes no later than those at 2i + 1 and 2i + 2, so the first
+// element is always the one to take next. before(a, b) says a must come out
+// before b; it is a comptime function, so each queue calls its own directly.
+//
+//   func sooner(a: Timer, b: Timer) -> bool => a.due < b.due
+//   data timers: *mut Heap(32, Timer) = mut (0, [Timer(0, 0); 32])
+//   timers.push(t, sooner)
+//   while let t = timers.pop(sooner) { ... }
+//
+// The sifts work on a slice of the elements, whose length proves each index
+// they compare with it, so the same two functions also sort in place.
+
+export func Heap(comptime n: u32, comptime T: type) -> type => (len: u32#(n + 1), items: [n]T)
+
+// Moves the element at i up past the parents it comes before.
+func sift_up(comptime T: type, xs: []mut T, i: u32, comptime before: (T, T) -> bool) {
+  while i > 0 && i < xs.len {
+    let x = xs[i]
+    let parent = (i - 1) / 2
+    // The parent is before i, so always there: if let proves it.
+    if let p = &xs[parent] {
+      break when !before(x, p.*)
+      xs[i] = p.*
+      p.* = x
+    }
+    i = parent
+  }
+}
+
+// Moves the element at i down past the children that come before it.
+func sift_down(comptime T: type, xs: []mut T, i: u32, comptime before: (T, T) -> bool) {
+  loop {
+    let first = 2 * i + 1
+    break when first >= xs.len || i >= xs.len
+    // The child that comes first of the one or two there are.
+    let c = first
+    let child = &xs[first]
+    if let right = &xs[first + 1] {
+      if before(right.*, child.*) {
+        c = first + 1
+        child = right
+      }
+    }
+    let x = xs[i]
+    break when !before(child.*, x)
+    xs[i] = child.*
+    child.* = x
+    i = c
+  }
+}
+
+// Adds x. False, with nothing changed, when it is full.
+export func push(comptime n: u32, comptime T: type, h: *mut Heap(n, T), x: T, comptime before: (T, T) -> bool) -> bool {
+  let len = h.len
+  return false when len >= n
+  h.items[len] = x
+  h.len = len + 1
+  sift_up(h.items[..len + 1], len, before)
+  return true
+}
+
+// The element that comes first, left where it is, or none when it is empty.
+export func peek(comptime n: u32, comptime T: type, h: *Heap(n, T)) -> ?*T {
+  let len = h.len
+  return none when len == 0
+  return &h.items[0]
+}
+
+// Takes the element that comes first off, or none when it is empty. It is
+// moved to just past the end, and stays there until the next push.
+export func pop(comptime n: u32, comptime T: type, h: *mut Heap(n, T), comptime before: (T, T) -> bool) -> ?*T {
+  let len = h.len
+  return none when len == 0
+  let last = len - 1
+  let top = h.items[0]
+  h.items[0] = h.items[last]
+  h.items[last] = top
+  h.len = last
+  sift_down(h.items[..last], 0, before)
+  return &h.items[last]
+}
+
+// Swaps the first and last elements of xs, where it has two or more.
+func swap_ends(comptime T: type, xs: []mut T) {
+  return when xs.len < 2
+  let end = xs.len - 1
+  let first = xs[0]
+  xs[0] = xs[end]
+  xs[end] = first
+}
+
+// Sorts xs in place, in the order before gives: heap sort. The first element
+// of a heap of those left goes to the end, over and over, which leaves them
+// last-first, and one reversal turns that around. Not stable, and never more
+// than about 2n log n comparisons.
+func heap_sort(comptime T: type, xs: []mut T, comptime before: (T, T) -> bool) {
+  for k in xs.len / 2 {
+    sift_down(xs, xs.len / 2 - 1 - k, before)
+  }
+  let rest = xs
+  while rest.len > 1 {
+    swap_ends(rest)
+    rest = rest[..rest.len - 1]
+    sift_down(rest, 0, before)
+  }
+  // Reversed from the outside in: the ends swap while there is a middle.
+  rest = xs
+  while let middle = rest[1..rest.len - 1] {
+    swap_ends(rest)
+    rest = middle
+  }
+}
+
+func less(a: i32, b: i32) -> bool => a < b
+func greater(a: i32, b: i32) -> bool => a > b
+
+// Several sorted lists merged into one, through a heap of the head of each:
+// the smallest head comes out, and the next element of its list goes in.
+type Head = (value: i32, list: u32, next: u32)
+
+func by_value(a: Head, b: Head) -> bool => a.value < b.value || (a.value == b.value && a.list < b.list)
+
+data heads: *mut Heap(8, Head) = mut (0, [Head(0, 0, 0); 8])
+
+func merge(lists: [][]i32, out: []mut i32) -> (written: u32) {
+  heads.len = 0
+  for i, list in lists {
+    if let first = list[0] {
+      assert heads.push(Head(first, i, 1), by_value)
+    }
+  }
+  written = 0
+  while let h = heads.pop(by_value) {
+    let head = h.*
+    if let slot = &out[written] {
+      slot.* = head.value
+      written += 1
+    }
+    if let list = lists[head.list] {
+      if let next = list[head.next] {
+        heads.push(Head(next, head.list, head.next + 1), by_value)
+      }
+    }
+  }
+}
+
+test "the smallest comes out first" {
+  data h: *mut Heap(8, i32) = mut (0, [0; 8])
+  assert h.pop(less) == none
+  assert h.peek() == none
+  for x in &[5:i32, -3, 9, 0, 9, 2] {
+    assert h.push(x, less)
+  }
+  assert (h.peek() ?? &0).* == -3
+  for want in &[-3:i32, 0, 2, 5, 9, 9] {
+    let got = h.pop(less)
+    assert got != none && got.* == want
+  }
+  assert h.pop(less) == none
+}
+
+test "the order is the queue's to choose" {
+  data h: *mut Heap(4, i32) = mut (0, [0; 4])
+  for x in &[1:i32, 4, 2, 3] {
+    assert h.push(x, greater)
+  }
+  assert !h.push(5, greater)
+  assert (h.pop(greater) ?? &0).* == 4
+  assert h.push(10, greater)
+  assert (h.pop(greater) ?? &0).* == 10
+  assert (h.pop(greater) ?? &0).* == 3
+  assert h.len == 2
+}
+
+func ascending(xs: []i32) -> bool {
+  let prev = xs[0] ?? 0
+  for x in xs {
+    return false when x < prev
+    prev = x
+  }
+  return true
+}
+
+test "heap sort" {
+  data xs = mut [7:i32, -1, 3, 3, 0, 12, -8, 5, 1]
+  heap_sort(xs, less)
+  assert ascending(xs)
+  assert xs[0] == -8 && xs[8] == 12
+  heap_sort(xs, greater)
+  assert xs[0] == 12 && xs[8] == -8
+  data one = mut [4:i32]
+  heap_sort(one, less)
+  assert one[0] == 4
+  heap_sort(one[..0], less)
+}
+
+test "heap sort against a count of each value" {
+  data xs = mut [0:i32; 300]
+  data counts = mut [0:u32; 64]
+  let r: u32 = 42
+  for &x in xs {
+    r = r * 1103515245 + 12345
+    let v = (r >> 16) % 64
+    x.* = v as i32
+    counts[v] += 1
+  }
+  heap_sort(xs, less)
+  assert ascending(xs)
+  for x in xs {
+    counts[x as u32 % 64] -= 1
+  }
+  for c in counts {
+    assert c == 0
+  }
+}
+
+test "a merge of sorted lists" {
+  data out = mut [0:i32; 16]
+  let n = merge(&[&[1, 4, 9], &[], &[2, 3, 10, 11], &[-5, 4]], out)
+  assert n == 9
+  for i, want in &[-5:i32, 1, 2, 3, 4, 4, 9, 10, 11] {
+    assert out[i] == want
+  }
+  assert merge(&[], out) == 0
+  assert merge(&[&[7]], out) == 1 && out[0] == 7
+}

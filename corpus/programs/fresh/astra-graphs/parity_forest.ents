@@ -1,0 +1,65 @@
+// Online two-colouring. An edge can require equal or opposite colours.
+// Reject an inconsistent edge without losing the earlier constraints.
+func Link(comptime n: u32) -> type => (parent: u32#n, size: u32, flip: bool)
+
+func reset(comptime n: u32, forest: *mut [n]Link(n)) {
+  for i, &node in forest { node.* = Link(n)(i, 1, false) }
+}
+
+// flip is the difference across the parent link. Compression replaces
+// two differences by their XOR. Union by size bounds recursion depth.
+func find(comptime n: u32, forest: *mut [n]Link(n), i: u32#n) -> (root: u32#n, odd: bool) {
+  let node = &forest[i]
+  return (i, false) when node.parent == i
+  let above = forest.find(node.parent)
+  node.parent = above.root
+  node.flip = node.flip != above.odd
+  return (node.parent, node.flip)
+}
+
+func require(comptime n: u32, forest: *mut [n]Link(n), a: u32#n, b: u32#n, opposite: bool) -> bool {
+  let left = forest.find(a)
+  let right = forest.find(b)
+  let flip = (left.odd != right.odd) != opposite
+  return !flip when left.root == right.root
+
+  let big: u32#n = left.root
+  let small: u32#n = right.root
+  if forest[big].size < forest[small].size { (big, small) = (small, big) }
+  forest[small].parent = big
+  forest[small].flip = flip
+  forest[big].size += forest[small].size
+  return true
+}
+
+// Index of the first edge that closes an odd cycle, or edges.len.
+type Pair = (a: u32#64, b: u32#64)
+data groups: *mut [64]Link(64) = mut [(0, 0, false); 64]
+
+export func conflict(edges: []Pair) -> u32 {
+  groups.reset()
+  for i, edge in edges {
+    return i when !groups.require(edge.a, edge.b, true)
+  }
+  return edges.len
+}
+
+test "compressing the path across a join preserves both colours" {
+  data f: *mut [5]Link(5) = mut [(0, 0, false); 5]
+  f.reset()
+  assert f.require(0, 1, true)
+  assert f.require(2, 3, false)
+  assert f.require(1, 3, false)
+  assert f.find(3).odd && f[3].parent == 0
+  assert !f.require(0, 2, false)
+  assert f.require(0, 2, true)
+  assert f.require(4, 2, true)
+  assert !f.find(4).odd && f[0].size == 5
+}
+
+test "an even ring accepts a repeated edge and rejects a diagonal" {
+  assert conflict(&[Pair(0, 1), Pair(1, 2), Pair(2, 3), Pair(3, 0), Pair(3, 2), Pair(0, 2)]) == 5
+  assert conflict(&[Pair(63, 63)]) == 0
+  assert conflict(&[Pair(0, 2)]) == 1
+  assert conflict(&[]) == 0
+}

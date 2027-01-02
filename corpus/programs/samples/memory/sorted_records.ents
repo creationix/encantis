@@ -1,0 +1,154 @@
+// A table of records kept sorted by id, laid out in memory as C lays out a
+// struct, so the host (JavaScript reading the exported memory, or C beside
+// the module) reads them in place: every field at a multiple of its size,
+// and the record padded to a multiple of its widest field.
+//
+// Lookup is a binary search; insert and remove keep the order by sliding the
+// records after the place over by one, with one copy of an overlapping range.
+
+export memory
+
+type Employee = extern (id: u32, dept: u8, salary: u64, rating: f32)
+
+def capacity = 32
+
+data table = mut [Employee(0, 0, 0, 0.0); capacity]
+
+// How many records are in use: at most capacity, by its type, so the range
+// of the records in use, table[..count], needs no check.
+global count: u32#(capacity + 1) = 0
+
+func rows() -> []mut Employee => table[..count]
+
+// Where id is, or where it would go: the first record whose id is not less.
+func lower_bound(id: u32) -> u32 {
+  let rs = rows()
+  let p = rs.ptr                             // mid < hi <= rs.len: p[mid] is in range
+  let lo: u32 = 0
+  let hi = rs.len
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    if p[mid].id < id { lo = mid + 1 } else { hi = mid }
+  }
+  return lo
+}
+
+// The record with this id, or none.
+func find(id: u32) -> ?*mut Employee {
+  if let e = &rows()[lower_bound(id)] {
+    return e when e.id == id
+  }
+  return none
+}
+
+// Adds a record in its place; false when the table is full or the id is
+// taken.
+export func insert(id: u32, dept: u8, salary: u64, rating: f32) -> bool {
+  let n = count
+  return false when n >= capacity || find(id) != none
+  let i = lower_bound(id)
+  table[i + 1..n + 1] = table[i..n]
+  if let slot = &table[i] { slot.* = Employee(id, dept, salary, rating) }
+  count = n + 1                              // n is below capacity
+  return true
+}
+
+// Removes the record with this id; false when there is none.
+export func remove(id: u32) -> bool {
+  let n = count
+  return false when n == 0 || find(id) == none
+  let i = lower_bound(id)
+  table[i..n - 1] = table[i + 1..n]
+  count = n - 1
+  return true
+}
+
+// The address of the first record and how many there are, for the host to
+// read in place.
+export func records() -> (at: u32, n: u32) => (table as u32, count)
+
+// The total salary of a department, read field by field through pointers.
+export func payroll(dept: u8) -> (total: u64) {
+  total = 0
+  for &e in rows() {
+    if e.dept == dept { total += e.salary }
+  }
+}
+
+// Gives each record of a department a raise, in place, scaled by rating.
+export func raise(dept: u8, percent: u32) {
+  for &e in rows() {
+    if e.dept == dept {
+      let scaled = (e.salary to f64) * (percent to f64) / 100.0 * (e.rating to f64)
+      e.salary += scaled to u64
+    }
+  }
+}
+
+func clear() { count = 0 }
+
+test "the record is laid out as C lays it out" {
+  assert sizeof(Employee) == 24                  // id 0, dept 4, salary 8, rating 16, pad to 24
+  let base = table as u32
+  assert (&table[1]) as u32 == base + 24
+  table[0] = Employee(7, 3, 0x0102030405060708, 1.0)
+  let words = table.u32
+  assert words[0] == 7                           // id
+  assert table.u8[4] == 3                        // dept
+  assert words[2] == 0x05060708 && words[3] == 0x01020304   // salary at 8
+  assert table.f32[4] == 1.0                     // rating at 16
+}
+
+test "records stay sorted whatever order they come in" {
+  clear()
+  assert insert(30, 1, 3000, 1.0)
+  assert insert(10, 1, 1000, 1.0)
+  assert insert(20, 2, 2000, 1.0)
+  assert insert(5, 2, 500, 1.0)
+  assert count == 4
+  for i in 3 { assert table[i].id < table[i + 1].id }
+  assert !insert(20, 9, 9, 9.0)                  // taken
+  assert table[2].dept == 2
+}
+
+test "find, and what isn't there" {
+  clear()
+  for i in 10 { insert(i * 10, 0, i as u64, 1.0) }
+  if let e = find(70) { assert e.salary == 7 } else { assert false }
+  assert find(75) == none && find(1000) == none
+  assert lower_bound(75) == 8 && lower_bound(0) == 0 && lower_bound(999) == 10
+}
+
+test "remove closes the gap" {
+  clear()
+  for i in 5 { insert(i + 1, 0, 0, 0.0) }
+  assert remove(3)
+  assert !remove(3)
+  assert count == 4
+  assert table[2].id == 4 && table[3].id == 5
+  assert remove(5) && remove(1)
+  assert count == 2 && table[0].id == 2 && table[1].id == 4
+}
+
+test "a department's payroll and raise" {
+  clear()
+  insert(1, 1, 1000, 1.0)
+  insert(2, 2, 2000, 1.0)
+  insert(3, 1, 3000, 0.5)
+  assert payroll(1) == 4000
+  raise(1, 10)
+  assert find(1) != none
+  if let a = find(1) { assert a.salary == 1100 }
+  if let c = find(3) { assert c.salary == 3150 }
+  if let b = find(2) { assert b.salary == 2000 }
+  assert payroll(9) == 0
+}
+
+test "a full table refuses more" {
+  clear()
+  for i in capacity { assert insert(capacity - i, 0, 0, 0.0) }
+  assert !insert(1000, 0, 0, 0.0)
+  assert table[0].id == 1 && table[capacity - 1].id == capacity
+  let (at, n) = records()
+  assert at == table as u32 && n == capacity
+}

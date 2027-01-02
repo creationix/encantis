@@ -1,0 +1,151 @@
+// A PID controller in Q16.16, for the loop that holds an oven at its
+// temperature or a motor at its speed on a chip with no float unit.
+//
+// The output is the error now (P), the error summed over time (I), and how
+// fast the measurement moves (D), each by its gain, held to what the
+// actuator can do. Two details make it behave in the real world:
+//
+// - The sum stops growing while the output is pinned at a limit
+//   (anti-windup). Otherwise a long climb to a far setpoint builds up a sum
+//   that overshoots it by as much again before it unwinds.
+// - D is taken from the measurement, not the error, so a change of the
+//   setpoint doesn't kick the output: the setpoint jumps, the measurement
+//   doesn't.
+//
+// The sample time is folded into the gains: ki is per step, kd per step.
+// A controller is a value, eight numbers held in registers: update takes
+// one and gives back the next with the output, and nothing is in memory.
+
+def one = 0x10000
+
+export type Gains = (kp: i32, ki: i32, kd: i32)
+
+export type Pid = (
+  gains: Gains,
+  low: i32,                // the output's limits
+  high: i32,
+  sum: i32,                // ki times the errors so far, already in output units
+  last: i32,               // the last measurement, for D
+  started: bool            // whether there is a last measurement
+)
+
+// Q16.16 product, rounded
+func mul(a: i32, b: i32) -> i32 => ((a as i64 * b + 0x8000) >> 16) to i32
+
+export func pid(gains: Gains, low: i32, high: i32) -> Pid => Pid(gains, low, high, 0, 0, false)
+
+// One step: the controller after this measurement, and its output.
+export func update(c: Pid, setpoint: i32, measured: i32) -> (next: Pid, out: i32) {
+  let g = c.gains
+  let error = setpoint - measured
+  // No D on the first step: there is nothing yet to take the change from
+  let change = if c.started { measured - c.last } else { 0 }
+  let p = mul(g.kp, error)
+  let d = -mul(g.kd, change)
+  let candidate = c.sum + mul(g.ki, error)
+  // Anti-windup: keep the old sum where the new one would push further
+  // past a limit the output is already at
+  let unheld = p + candidate + d
+  let winding = unheld > c.high && error > 0 || unheld < c.low && error < 0
+  let sum = if winding { c.sum } else { min(max(candidate, c.low), c.high) }
+  next = Pid(g, c.low, c.high, sum, measured, true)
+  out = min(max(p + sum + d, c.low), c.high)
+}
+
+// The same controller at rest, as after a restart
+export func reset(c: Pid) -> Pid => pid(c.gains, c.low, c.high)
+
+// A small oven for the tests: heat in raises it, and it loses heat to the
+// room in proportion to how much warmer it is. Q16.16 °C and per-step
+// fractions.
+type Oven = (temp: i32, room: i32, heating: i32, loss: i32)
+
+func heat(o: Oven, power: i32) -> Oven {
+  let gained = mul(o.heating, power)
+  let lost = mul(o.loss, o.temp - o.room)
+  return Oven(o.temp + gained - lost, o.room, o.heating, o.loss)
+}
+
+test "the controller" {
+  def full = 100 * one
+  // Heating 5 °C a step at full power, losing 1% of the difference with
+  // the room a step: 180 °C takes about a third of full power to hold
+  func fresh_oven() -> Oven => Oven(20 * one, 20 * one, one / 20, one / 100)
+  func oven_pid() -> Pid => pid(Gains(8 * one, one / 8, 4 * one), 0, full)
+
+  test "P alone pushes by the error, and holds the output in its limits" {
+    let c = pid(Gains(2 * one, 0, 0), -10 * one, 10 * one)
+    assert update(c, 3 * one, 0).out == 6 * one
+    assert update(c, 100 * one, 0).out == 10 * one
+    assert update(c, -100 * one, 0).out == -10 * one
+    assert update(c, one, one).out == 0
+  }
+
+  test "I gathers the error over steps" {
+    let c = pid(Gains(0, one / 2, 0), -100 * one, 100 * one)
+    let out: i32
+    (c, out) = update(c, 2 * one, 0)
+    assert out == one
+    (c, out) = update(c, 2 * one, 0)
+    assert out == 2 * one
+    (c, out) = update(c, 2 * one, 0)
+    assert out == 3 * one
+    (c, out) = update(c, 0, 2 * one)
+    assert out == 2 * one
+  }
+
+  test "D pushes against motion, and not against a new setpoint" {
+    let c = pid(Gains(0, 0, 3 * one), -100 * one, 100 * one)
+    let out: i32
+    (c, out) = update(c, 0, 10 * one)
+    assert out == 0                              // the first step has no D
+    (c, out) = update(c, 0, 12 * one)
+    assert out == -6 * one                       // rising by 2: push down by 6
+    (c, out) = update(c, 50 * one, 12 * one)
+    assert out == 0                              // the setpoint jumps: no kick
+  }
+
+  test "the oven settles at its setpoint" {
+    let c = oven_pid()
+    let oven = fresh_oven()
+    let peak = oven.temp
+    for _ in 3000 {
+      let (next, power) = update(c, 180 * one, oven.temp)
+      c = next
+      oven = heat(oven, power)
+      peak = max(peak, oven.temp)
+    }
+    assert abs(oven.temp - 180 * one) < one / 100
+    // Never past it on the way, thanks to anti-windup
+    assert peak <= 180 * one
+  }
+
+  test "reset forgets the sum and the last measurement" {
+    let c = oven_pid()
+    for _ in 50 {
+      c = update(c, 180 * one, 20 * one).next
+    }
+    let r = c.reset()
+    assert r.sum == 0 && !r.started
+    assert r.gains.kp == c.gains.kp && r.high == full
+    assert update(r, 180 * one, 20 * one).out == full
+  }
+
+  test "without anti-windup it would overshoot" {
+    // The same loop, with the sum left to grow while pinned: the sum that
+    // builds during the climb carries the oven well past the setpoint
+    let oven = fresh_oven()
+    let sum = 0
+    let last = oven.temp
+    let peak = oven.temp
+    for _ in 3000 {
+      let error = 180 * one - oven.temp
+      sum += mul(one / 8, error)
+      let out = mul(8 * one, error) + sum - mul(4 * one, oven.temp - last)
+      last = oven.temp
+      oven = heat(oven, min(max(out, 0), full))
+      peak = max(peak, oven.temp)
+    }
+    assert peak > 185 * one
+  }
+}

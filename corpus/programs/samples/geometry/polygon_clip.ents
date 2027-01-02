@@ -1,0 +1,141 @@
+// Clipping a polygon to a convex window, by Sutherland and Hodgman.
+//
+// The polygon is clipped against one edge of the window at a time. Walking
+// its edges, a vertex inside the window's edge is kept, and where an edge of
+// the polygon crosses the window's edge the crossing point is added. After
+// the last window edge what is left is the part of the polygon inside the
+// window. The result of a concave polygon can have edges that run along the
+// window's boundary and double back, which is fine for filling it.
+//
+// Each pass reads one buffer and writes the other, so two buffers of room
+// are all it needs: a convex window of k edges adds at most k vertices.
+
+type P = (x: f64, y: f64)
+
+def room = 64
+
+data front = mut [P(0.0, 0.0); room]
+data back = mut [P(0.0, 0.0); room]
+
+func cross(o: P, a: P, b: P) -> f64 => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+
+// Where the segment from p to q crosses the line through a and b.
+func crossing(p: P, q: P, a: P, b: P) -> P {
+  let (dp, dq) = (cross(a, b, p), cross(a, b, q))
+  let t = dp / (dp - dq)
+  return (p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t)
+}
+
+// Clips the polygon src to the left side of the line from a to b, writing
+// the result to dst. Returns how many vertices it wrote.
+func clip_edge(src: []P, dst: *mut [room]P, a: P, b: P) -> (n: u32) {
+  n = 0
+  func put(p: P) {
+    if n < room {
+      dst[n] = p
+      n += 1
+    }
+  }
+  let prev = src[src.len - 1] ?? P(0.0, 0.0)
+  for cur in src {
+    let cur_in = cross(a, b, cur) >= 0.0
+    let prev_in = cross(a, b, prev) >= 0.0
+    if cur_in != prev_in { put(crossing(prev, cur, a, b)) }
+    if cur_in { put(cur) }
+    prev = cur
+  }
+}
+
+// Clips poly to the convex window, given counterclockwise. The result is in
+// one of the two buffers, until the next call. A vertex that would pass the
+// room of a buffer is dropped, so keep poly.len + window.len within it.
+func clip(poly: []P, window: []P) -> []P {
+  let n = min(poly.len, room)    // a u32#65: front[..n] needs no check
+  front[..n] = poly[..n] ?? poly[..0]
+  let (src, dst) = (front, back)
+  let a = window[window.len - 1] ?? P(0.0, 0.0)
+  for b in window {
+    n = clip_edge(src[..n] ?? src[..0], dst, a, b)
+    (src, dst) = (dst, src)
+    a = b
+    break when n == 0
+  }
+  return src[..n] ?? src[..0]
+}
+
+// Clips to an axis-aligned rectangle, the common case of a viewport.
+func clip_rect(poly: []P, lo: P, hi: P) -> []P {
+  let window = &[lo, P(hi.x, lo.y), hi, P(lo.x, hi.y)]
+  return clip(poly, window)
+}
+
+func area(ps: []P) -> (sum: f64) {
+  sum = 0.0
+  let prev = ps[ps.len - 1] ?? P(0.0, 0.0)
+  for p in ps {
+    sum += (prev.x * p.y - p.x * prev.y) / 2.0
+    prev = p
+  }
+}
+
+func has(ps: []P, x: f64, y: f64) -> bool {
+  for p in ps {
+    return true when abs(p.x - x) < 0.000001 && abs(p.y - y) < 0.000001
+  }
+  return false
+}
+
+data unit = [P(0.0, 0.0), P(1.0, 0.0), P(1.0, 1.0), P(0.0, 1.0)]
+
+test "a square over a corner of the window" {
+  let out = clip_rect(&[P(-1.0, -1.0), P(0.5, -1.0), P(0.5, 0.5), P(-1.0, 0.5)], P(0.0, 0.0), P(1.0, 1.0))
+  assert out.len == 4
+  assert area(out) == 0.25
+  assert has(out, 0.0, 0.0) && has(out, 0.5, 0.0) && has(out, 0.5, 0.5) && has(out, 0.0, 0.5)
+}
+
+test "inside stays, outside goes" {
+  let tri = &[P(0.2, 0.2), P(0.8, 0.2), P(0.5, 0.9)]
+  let kept = clip(tri, unit)
+  assert kept.len == 3
+  assert area(kept) == area(tri)
+  assert clip(&[P(2.0, 2.0), P(3.0, 2.0), P(3.0, 3.0)], unit).len == 0
+  assert clip(&[], unit).len == 0
+}
+
+test "a window inside the polygon is the window" {
+  let big = &[P(-5.0, -5.0), P(5.0, -5.0), P(5.0, 5.0), P(-5.0, 5.0)]
+  let out = clip(big, unit)
+  assert out.len == 4
+  assert area(out) == 1.0
+}
+
+test "a triangle through the window gains corners" {
+  // A triangle whose tip pokes out of each of three sides.
+  let tri = &[P(-0.5, 0.0), P(1.5, 0.0), P(0.5, 1.6)]
+  let out = clip_rect(tri, P(0.0, 0.0), P(1.0, 1.0))
+  assert out.len == 6
+  assert has(out, 0.0, 0.0) && has(out, 1.0, 0.0)
+  assert area(out) > 0.0 && area(out) < 1.0
+}
+
+test "a diamond around the window is cut to the window" {
+  // The window's corners lie on the diamond's edges: each crossing is a
+  // corner, found twice, once from each side.
+  let diamond = &[P(0.5, -0.5), P(1.5, 0.5), P(0.5, 1.5), P(-0.5, 0.5)]
+  let out = clip(diamond, unit)
+  assert out.len == 8
+  assert area(diamond) == 2.0
+  assert area(out) == 1.0
+  assert has(out, 0.0, 0.0) && has(out, 1.0, 1.0)
+}
+
+test "a concave polygon against a triangle window" {
+  let window = &[P(0.0, 0.0), P(4.0, 0.0), P(0.0, 4.0)]
+  // A U shape: the notch between x = 1 and x = 2 is open at the top.
+  let cup = &[P(0.0, 0.0), P(3.0, 0.0), P(3.0, 3.0), P(2.0, 3.0), P(2.0, 1.0), P(1.0, 1.0), P(1.0, 3.0), P(0.0, 3.0)]
+  let out = clip(cup, window)
+  // The window (area 8) less its two corners past the U's sides (0.5 each)
+  // and less the notch: x in [1, 2], y in [1, 4 - x], area 1.5.
+  assert area(out) == 8.0 - 1.0 - 1.5
+}

@@ -1,0 +1,217 @@
+// Unix file permissions: twelve flags packed in the low bits of a u16, read
+// and written as the nine letters `ls -l` shows ("rwxr-x---") and as the
+// octal digits chmod takes ("750"). The three special bits, setuid, setgid and
+// sticky, have no letters of their own: they take the place of an x, as `s`
+// or `t` over an x that is set and `S` or `T` over one that isn't.
+//
+// Each octal digit is three bits, read, write and execute, so the flags are
+// written in binary, a digit's three bits at a time.
+
+def other_x = 0b000000001:u16
+def other_w = 0b000000010:u16
+def other_r = 0b000000100:u16
+def group_x = 0b000001000:u16
+def group_w = 0b000010000:u16
+def group_r = 0b000100000:u16
+def owner_x = 0b001000000:u16
+def owner_w = 0b010000000:u16
+def owner_r = 0b100000000:u16
+def sticky = 0b001000000000:u16
+def setgid = 0b010000000000:u16
+def setuid = 0b100000000000:u16
+
+def specials = setuid | setgid | sticky
+def all_bits = 0xfff:u16
+
+// The bits of one class's digit.
+def may_read = 4:u16
+def may_write = 2:u16
+def may_exec = 1:u16
+
+// Who a permission is for: the owner's three bits are the top of the nine,
+// so each class is the same three bits shifted by its place.
+enum Class { Owner, Group, Other }
+
+data classes = [Owner, Group, Other]
+
+func shift_of(c: Class) -> u32 => if let Owner = c { 6 } elif let Group = c { 3 } elif let Other = c { 0 }
+
+// The special bit that shares a class's x: setuid the owner's, setgid the
+// group's, sticky the others'.
+func special_of(c: Class) -> u16 => if let Owner = c { setuid } elif let Group = c { setgid } elif let Other = c { sticky }
+
+// The rwx bits of one class, as 0 to 7.
+func digit(mode: u16, c: Class) -> u16 => (mode >> shift_of(c)) & 7
+
+// Whether a class may read, write or execute.
+func may(mode: u16, c: Class, what: u16) -> bool => digit(mode, c) & what != 0
+
+// Writes the nine letters of mode into out.
+func format(mode: u16, out: *mut [9]u8) {
+  for i, c in classes {
+    let d = digit(mode, c)
+    let at = i * 3
+    out[at] = if d & may_read != 0 { 'r' } else { '-' }
+    out[at + 1] = if d & may_write != 0 { 'w' } else { '-' }
+    let x = d & may_exec != 0
+    out[at + 2] = if mode & special_of(c) != 0 {
+      let lower: u8 = if i == 2 { 't' } else { 's' }
+      if x { lower } else { lower - 32 }      // 'S' and 'T' are 32 below
+    } elif x {
+      'x'
+    } else {
+      '-'
+    }
+  }
+}
+
+// What a parser makes of some text: a mode, or the index of the first
+// character it can't take. Text of the wrong length is invalid at the
+// character after the most it takes, or at its end.
+enum Parsed { Mode(u16), Invalid(at: u32) }
+
+// The mode nine letters say. A letter in the wrong place is an error:
+// "wr-------" has a w where only r or - may be.
+func parse(text: []u8) -> Parsed {
+  return Invalid(min(text.len, 9)) when text.len != 9
+  let mode: u16 = 0
+  for i, ch in text {
+    let place = i % 3
+    let bit = 1:u16 << (8 - i)
+    if ch == '-' {
+      continue
+    } elif place == 0 && ch == 'r' || place == 1 && ch == 'w' || place == 2 && ch == 'x' {
+      mode |= bit
+    } elif place == 2 && (ch == 's' || ch == 'S') && i < 6 || place == 2 && (ch == 't' || ch == 'T') && i == 8 {
+      mode |= if i == 2 { setuid } elif i == 5 { setgid } else { sticky }
+      if ch == 's' || ch == 't' { mode |= bit }
+    } else {
+      return Invalid(i)
+    }
+  }
+  return Mode(mode)
+}
+
+// The mode one to four octal digits say, as chmod reads them.
+func from_octal(text: []u8) -> Parsed {
+  return Invalid(0) when text.len == 0
+  let mode: u16 = 0
+  for i, ch in text {
+    return Invalid(i) when i == 4 || ch < '0' || ch > '7'
+    mode = mode << 3 | (ch - '0')
+  }
+  return Mode(mode)
+}
+
+// The mode written as octal digits: three, or four when a special bit is set.
+func to_octal(mode: u16, out: *mut [4]u8) -> []u8 {
+  let digits: u32#5 = if mode & specials != 0 { 4 } else { 3 }
+  for i in digits {
+    let shift = 3 * (digits - 1 - i)
+    out[i] = '0' + ((mode >> shift) & 7) as u8
+  }
+  return out[..digits]
+}
+
+// What a new file gets, given the mode asked for and the umask: 022 keeps
+// the group and the others from writing.
+func apply_umask(requested: u16, umask: u16) -> u16 => requested & ~umask & all_bits
+
+// The permissions one class has that another lacks.
+func extra(mode: u16, has: Class, lacks: Class) -> u16 => digit(mode, has) & ~digit(mode, lacks) & 7
+
+test "file modes" {
+  data out = mut [0:u8; 9]
+  data digits = mut [0:u8; 4]
+
+  func letters(mode: u16) -> *[9]u8 {
+    format(mode, out)
+    return out
+  }
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, x in a {
+      return false when x != b.ptr[i]
+    }
+    return true
+  }
+
+  // What a parse gives: its mode, or 0x10000, which no mode is.
+  func mode_of(p: Parsed) -> u32 => if let Mode(m) = p { m as u32 } else { 0x10000 }
+
+  // Where a parse failed, or 10 where it didn't.
+  func error_at(p: Parsed) -> u32 => if let Invalid(at) = p { at } else { 10 }
+
+  // The mode octal digits say, for tests that know they are good.
+  func octal(text: []u8) -> u16 => mode_of(from_octal(text)) as u16
+
+  test "octal digits" {
+    assert octal("755") == owner_r | owner_w | owner_x | group_r | group_x | other_r | other_x
+    assert octal("4000") == setuid && octal("1") == other_x
+    assert error_at(from_octal("")) == 0
+    assert error_at(from_octal("758")) == 2
+    assert error_at(from_octal("07555")) == 4
+    assert same(to_octal(octal("755"), digits), "755")
+    assert same(to_octal(octal("4755"), digits), "4755")
+    assert same(to_octal(octal("7"), digits), "007")
+    assert same(to_octal(octal("1000"), digits), "1000")
+  }
+
+  test "formatting" {
+    assert same(letters(octal("755")), "rwxr-xr-x")
+    assert same(letters(octal("640")), "rw-r-----")
+    assert same(letters(0), "---------")
+    assert same(letters(octal("777")), "rwxrwxrwx")
+    assert same(letters(octal("4755")), "rwsr-xr-x")
+    assert same(letters(octal("4644")), "rwSr--r--")
+    assert same(letters(octal("2750")), "rwxr-s---")
+    assert same(letters(octal("1777")), "rwxrwxrwt")
+    assert same(letters(octal("1776")), "rwxrwxrwT")
+  }
+
+  test "parsing" {
+    assert mode_of(parse("rwxr-xr-x")) == octal("755")
+    assert mode_of(parse("rwsr-xr-x")) == octal("4755")
+    assert mode_of(parse("rwSr--r--")) == octal("4644")
+    assert mode_of(parse("rwxrwxrwT")) == octal("1776")
+    assert mode_of(parse("---------")) == 0
+  }
+
+  test "parsing says where the text goes wrong" {
+    assert error_at(parse("rwxr-xr-x")) == 10
+    assert error_at(parse("rwxr-xr-")) == 8
+    assert error_at(parse("rwxr-xr-xr")) == 9
+    assert error_at(parse("")) == 0
+    assert error_at(parse("wr-------")) == 0
+    assert error_at(parse("rwtr-xr-x")) == 2      // t only in the others' place
+    assert error_at(parse("rwxr-xr-s")) == 8      // s only in the owner's or group's
+    assert error_at(parse("rwxr-xr-?")) == 8
+  }
+
+  test "every mode survives formatting and parsing, both ways" {
+    for m in 0x1000 {
+      let mode = m as u16
+      assert mode_of(parse(letters(mode))) == m
+      assert mode_of(from_octal(to_octal(mode, digits))) == m
+    }
+  }
+
+  test "questions of one class" {
+    let mode = octal("754")
+    assert may(mode, Owner, may_write) && may(mode, Group, may_exec) && !may(mode, Other, may_exec)
+    assert may(mode, Other, may_read)
+    assert extra(mode, Owner, Group) == may_write
+    assert extra(mode, Other, Owner) == 0
+    assert digit(mode, Group) == 5
+    assert mode & (owner_r | group_r | other_r) == owner_r | group_r | other_r
+    assert mode & (owner_w | group_w | other_w) == owner_w
+  }
+
+  test "umask" {
+    assert apply_umask(octal("666"), octal("022")) == octal("644")
+    assert apply_umask(octal("777"), octal("077")) == octal("700")
+    assert apply_umask(octal("4777"), octal("002")) == octal("4775")
+    assert apply_umask(0xffff, 0) == all_bits
+  }
+}

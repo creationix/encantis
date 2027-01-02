@@ -1,0 +1,131 @@
+// Affine transforms of the plane: translation, rotation, scaling and shear,
+// as 2×3 matrices that compose.
+//
+// A transform maps (x, y) to (a·x + c·y + e, b·x + d·y + f): the same six
+// numbers, in the same order, as a canvas's setTransform and SVG's
+// matrix(a b c d e f), so a transform built here can be handed to either.
+// It is six f64s in registers. Composing two is one multiplication of 3×3
+// matrices whose last row is 0 0 1, written out.
+
+type P = (x: f64, y: f64)
+type Affine = (a: f64, b: f64, c: f64, d: f64, e: f64, f: f64)
+
+func identity() -> Affine => (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+func translation(dx: f64, dy: f64) -> Affine => (1.0, 0.0, 0.0, 1.0, dx, dy)
+func scaling(sx: f64, sy: f64) -> Affine => (sx, 0.0, 0.0, sy, 0.0, 0.0)
+
+// A turn counterclockwise by the angle with cosine cs and sine sn.
+func rotation(cs: f64, sn: f64) -> Affine => (cs, sn, -sn, cs, 0.0, 0.0)
+
+// x moves by k times y: a square leans into a parallelogram.
+func shear_x(k: f64) -> Affine => (1.0, 0.0, k, 1.0, 0.0, 0.0)
+
+func apply(m: Affine, p: P) -> P => (m.a * p.x + m.c * p.y + m.e, m.b * p.x + m.d * p.y + m.f)
+
+// A direction is moved by the linear part only: translation doesn't move it.
+func apply_vector(m: Affine, v: P) -> P => (m.a * v.x + m.c * v.y, m.b * v.x + m.d * v.y)
+
+// The transform that does n first, then m.
+func then(n: Affine, m: Affine) -> Affine => (
+  m.a * n.a + m.c * n.b,
+  m.b * n.a + m.d * n.b,
+  m.a * n.c + m.c * n.d,
+  m.b * n.c + m.d * n.d,
+  m.a * n.e + m.c * n.f + m.e,
+  m.b * n.e + m.d * n.f + m.f
+)
+
+// How much the transform scales areas; negative when it mirrors.
+func det(m: Affine) -> f64 => m.a * m.d - m.b * m.c
+
+enum Inverse {
+  Found(m: Affine)
+  Singular
+}
+
+// The transform that undoes m, or Singular when m flattens the plane onto a
+// line or a point and nothing can undo it.
+func invert(m: Affine) -> Inverse {
+  let dt = m.det()
+  return Singular when dt == 0.0
+  let (a, b, c, d) = (m.d / dt, -m.b / dt, -m.c / dt, m.a / dt)
+  return Found((a, b, c, d, -(a * m.e + c * m.f), -(b * m.e + d * m.f)))
+}
+
+// Turning by an angle about a point that stays where it is, such as a
+// sprite's centre: move the point to the origin, turn, move it back.
+func rotation_about(p: P, cs: f64, sn: f64) -> Affine =>
+  translation(-p.x, -p.y).then(rotation(cs, sn)).then(translation(p.x, p.y))
+
+func near(a: P, x: f64, y: f64) -> bool => abs(a.x - x) < 0.000000001 && abs(a.y - y) < 0.000000001
+
+test "the basic transforms" {
+  let p = P(2.0, 3.0)
+  assert near(identity().apply(p), 2.0, 3.0)
+  assert near(translation(1.0, -1.0).apply(p), 3.0, 2.0)
+  assert near(scaling(2.0, 0.5).apply(p), 4.0, 1.5)
+  assert near(rotation(0.0, 1.0).apply(p), -3.0, 2.0)    // a quarter turn
+  assert near(shear_x(1.0).apply(p), 5.0, 3.0)
+}
+
+test "order matters" {
+  let p = P(1.0, 0.0)
+  let move_then_turn = translation(1.0, 0.0).then(rotation(0.0, 1.0))
+  let turn_then_move = rotation(0.0, 1.0).then(translation(1.0, 0.0))
+  assert near(move_then_turn.apply(p), 0.0, 2.0)
+  assert near(turn_then_move.apply(p), 1.0, 1.0)
+}
+
+test "a vector ignores translation" {
+  let m = translation(10.0, 20.0).then(scaling(2.0, 2.0))
+  assert near(m.apply_vector(P(1.0, 1.0)), 2.0, 2.0)
+  assert near(m.apply(P(1.0, 1.0)), 22.0, 42.0)
+}
+
+test "turning about a point keeps it in place" {
+  let centre = P(5.0, 5.0)
+  let m = rotation_about(centre, 0.0, 1.0)
+  assert near(m.apply(centre), 5.0, 5.0)
+  assert near(m.apply(P(6.0, 5.0)), 5.0, 6.0)
+  // Four quarter turns are no turn.
+  let full = m.then(m).then(m).then(m)
+  assert near(full.apply(P(1.0, 2.0)), 1.0, 2.0)
+}
+
+test "the determinant" {
+  assert scaling(2.0, 3.0).det() == 6.0
+  assert rotation(0.6, 0.8).det() == 1.0
+  assert shear_x(5.0).det() == 1.0       // a shear keeps areas
+  assert scaling(-1.0, 1.0).det() == -1.0
+  let m = scaling(2.0, 3.0).then(rotation(0.6, 0.8))
+  assert abs(m.det() - 6.0) < 0.000000001
+}
+
+test "an inverse undoes" {
+  let m = rotation(0.6, 0.8).then(scaling(2.0, 0.5)).then(translation(3.0, -7.0)).then(shear_x(0.25))
+  if let Found(inv) = m.invert() {
+    let p = P(1.5, -2.5)
+    assert near(inv.apply(m.apply(p)), 1.5, -2.5)
+    assert near(m.apply(inv.apply(p)), 1.5, -2.5)
+    let i = m.then(inv)
+    assert abs(i.a - 1.0) < 0.000000001 && abs(i.b) < 0.000000001 && abs(i.e) < 0.000000001
+  } else {
+    assert false
+  }
+}
+
+func singular(m: Affine) -> bool {
+  if let Singular = m.invert() { return true }
+  return false
+}
+
+test "a flattening transform has no inverse" {
+  assert singular(scaling(1.0, 0.0))
+  assert singular(Affine(1.0, 2.0, 2.0, 4.0, 0.0, 0.0))    // its columns are parallel
+  assert !singular(shear_x(3.0))
+  if let Found(m) = translation(4.0, 4.0).invert() {
+    assert near(m.apply(P(4.0, 4.0)), 0.0, 0.0)
+  } else {
+    assert false
+  }
+}

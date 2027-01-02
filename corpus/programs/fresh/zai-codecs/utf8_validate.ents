@@ -1,0 +1,269 @@
+// A UTF-8 validator as a table-driven machine, which is how a browser or a
+// database accepts a whole buffer in one tight loop: one load and one store a
+// byte, nothing else.
+//
+// The machine has a state for the start of a code point and one for each
+// step inside a multi-byte sequence that has a rule of its own. E0 is
+// followed by A0..BF so that the code point is not overlong, ED by 80..9F so
+// that it is no surrogate, F0 by 90..BF and F4 by 80..8F so that it is
+// neither overlong nor past U+10FFFF; the other leads take any continuation
+// byte. Anything else leads to the rejecting state, and stays there.
+//
+//   validate(bytes)             Valid, or Invalid at the byte that broke it
+//   feed(v, chunk)              a piece of a stream at a time
+//   whole(v)                    the pieces so far end at a code point
+//
+// The table is filled in from those rules once, at first use: it is the
+// state after each byte in each state, typed below states so that it can
+// index the table again without a check. The state is kept between pieces,
+// so a code point may be split between two of them.
+
+def states = 12                      // the start, ten steps inside, and reject
+def start = 0
+def two = 1                          // after C2..DF: one more byte
+def e0 = 2                           // after E0: A0..BF
+def three_a = 3                      // after E1..EC or EE..EF: any continuation
+def ed = 4                           // after ED: 80..9F
+def three_b = 5                      // after that: one more byte
+def f0 = 6                           // after F0: 90..BF
+def four_a = 7                       // after F1..F3: any continuation
+def f4 = 8                           // after F4: 80..8F
+def four_b = 9                       // two more bytes
+def four_c = 10                      // one more byte
+def reject = 11
+
+data table: *mut [states][256]u8#states = mut [[0; 256]; states]
+global ready = false
+
+// The bytes from..last of state s lead to next.
+func allow(s: u32#states, from: u8, last: u8, next: u32#states) {
+  for k in (last as u32) - (from as u32) + 1 {
+    table[s][from + k as u8] = next          // from + k is at most last: a byte
+  }
+}
+
+func init() {
+  return when ready
+  for s in states {
+    for b in 256 {
+      table[s][b] = reject
+    }
+  }
+  allow(start, 0x00, 0x7f, start)            // ASCII
+  allow(start, 0xc2, 0xdf, two)
+  allow(start, 0xe0, 0xe0, e0)
+  allow(start, 0xe1, 0xec, three_a)
+  allow(start, 0xed, 0xed, ed)
+  allow(start, 0xee, 0xef, three_a)
+  allow(start, 0xf0, 0xf0, f0)
+  allow(start, 0xf1, 0xf3, four_a)
+  allow(start, 0xf4, 0xf4, f4)
+  allow(two, 0x80, 0xbf, start)
+  allow(e0, 0xa0, 0xbf, three_b)
+  allow(three_a, 0x80, 0xbf, three_b)
+  allow(ed, 0x80, 0x9f, three_b)
+  allow(three_b, 0x80, 0xbf, start)
+  allow(f0, 0x90, 0xbf, four_b)
+  allow(four_a, 0x80, 0xbf, four_b)
+  allow(f4, 0x80, 0x8f, four_b)
+  allow(four_b, 0x80, 0xbf, four_c)
+  allow(four_c, 0x80, 0xbf, start)
+  ready = true
+}
+
+// What validate says of a byte string.
+enum Verdict {
+  Valid
+  Invalid(at: u32)                  // the byte at which it stops being UTF-8
+}
+
+// Whether bytes is UTF-8, and where it stops being so: at its end, when it
+// ends inside a sequence.
+func validate(bytes: []u8) -> Verdict {
+  init()
+  let state: u32#states = start
+  for i, b in bytes {
+    state = table[state][b]
+    return Invalid(i) when state == reject
+  }
+  return Valid when state == start
+  return Invalid(bytes.len)
+}
+
+// A validator fed a byte string in pieces.
+type Utf8 = (state: u32#states)
+
+func utf8() -> Utf8 => (state: start)
+
+// Feeds chunk to v: v after it, and Valid, or Invalid at the byte of chunk
+// where it stopped being UTF-8. Once it has, every later piece is bad at its
+// first byte. A code point split between two pieces is no fault: whole says
+// whether the pieces so far end at the edge of one.
+func feed(v: Utf8, chunk: []u8) -> (Utf8, Verdict) {
+  init()
+  let state: u32#states = v.state
+  for i, b in chunk {
+    state = table[state][b]
+    return ((state: reject), Invalid(i)) when state == reject
+  }
+  return ((state:), Valid)
+}
+
+// Whether the pieces so far end at the edge of a code point.
+func whole(v: Utf8) -> bool => v.state == start
+
+test "UTF-8 validation" {
+  // Whether two verdicts are the same
+  func same(a: Verdict, b: Verdict) -> bool => if let Valid = a { if let Valid = b { true } else { false } } elif let Invalid(x) = a { if let Invalid(y) = b { x == y } else { false } }
+  func invalid_at(v: Verdict, at: u32) -> bool => if let Invalid(x) = v { x == at } else { false }
+
+  test "good strings are good" {
+    assert same(validate(""), Valid)
+    assert same(validate("hello"), Valid)
+    assert same(validate("é€😀"), Valid)
+    assert same(validate(x"7f c280 dfbf e0a080 efbfbf f0908080 f48fbfbf"), Valid)
+    assert same(validate("the quick brown fox — a völgyben 日本語テキスト és 😀"), Valid)
+    assert same(validate(x"efbfbd"), Valid)             // the replacement character itself
+  }
+
+  test "every kind of broken byte is found where it is" {
+    assert invalid_at(validate(x"80"), 0)                // a continuation with no lead
+    assert invalid_at(validate(x"41 bf 42"), 1)
+    assert invalid_at(validate(x"c0 80"), 0)             // overlong leads
+    assert invalid_at(validate(x"c1 bf"), 0)
+    assert invalid_at(validate(x"f5 80 80 80"), 0)       // past U+10FFFF
+    assert invalid_at(validate(x"ff"), 0)
+    assert invalid_at(validate(x"e0 80 80"), 1)          // overlong below U+0800
+    assert invalid_at(validate(x"ed a0 80"), 1)          // a surrogate
+    assert invalid_at(validate(x"ed bf bf"), 1)
+    assert invalid_at(validate(x"f0 80 80 80"), 1)       // overlong below U+10000
+    assert invalid_at(validate(x"f4 90 80 80"), 1)       // past U+10FFFF
+    assert invalid_at(validate(x"e2 41"), 1)             // no continuation where one must be
+    assert invalid_at(validate(x"f0 9f 41"), 2)
+  }
+
+  test "a sequence cut off at the end is bad at the end" {
+    assert invalid_at(validate(x"c3"), 1)
+    assert invalid_at(validate(x"e2 82"), 2)
+    assert invalid_at(validate(x"f0 9f 98"), 3)
+    assert invalid_at(validate(x"41 61 c3"), 3)
+    assert invalid_at(validate(x"e0"), 1)                // even before its bounded byte
+    assert invalid_at(validate(x"f4"), 1)
+  }
+
+  test "every two-byte string, by what its bytes are" {
+    data pair = mut [0:u8; 2]
+    let good: u32 = 0
+    for lead in 256 {
+      for cont in 256 {
+        pair[0] = lead as u8
+        pair[1] = cont as u8
+        let expected: Verdict = if lead < 0x80 {
+          // ASCII, then anything: ASCII again, a lead cut short, or a stray byte
+          if cont < 0x80 { Valid } elif cont >= 0xc2 && cont <= 0xf4 { Invalid(2) } else { Invalid(1) }
+        } elif lead < 0xc2 {
+          Invalid(0)                                  // a continuation, or C0 and C1
+        } elif lead < 0xe0 {
+          if cont >= 0x80 && cont <= 0xbf { Valid } else { Invalid(1) }
+        } elif lead > 0xf4 {
+          Invalid(0)
+        } else {
+          // A 3 or 4 byte sequence: its second byte is checked at once, and
+          // a good one is then cut short by the end
+          let low: u8 = if lead == 0xe0 { 0xa0 } elif lead == 0xf0 { 0x90 } else { 0x80 }
+          let high: u8 = if lead == 0xed { 0x9f } elif lead == 0xf4 { 0x8f } else { 0xbf }
+          if cont >= low && cont <= high { Invalid(2) } else { Invalid(1) }
+        }
+        let got = validate(pair)
+        assert same(got, expected)
+        if let Valid = got {
+          good += 1
+        }
+      }
+    }
+    assert good == 128 * 128 + 30 * 64               // ASCII pairs, and C2..DF then 80..BF
+  }
+
+  test "three-byte strings at the edges of their ranges" {
+    data triple = mut [0:u8; 3]
+    // A lead, its first continuation and a last one: good exactly when the
+    // first is in the lead's range
+    for lead in &[0xe0:u8, 0xe1, 0xec, 0xed, 0xee, 0xef] {
+      for second in 256 {
+        triple[0] = lead
+        triple[1] = second as u8
+        triple[2] = 0x80
+        let low: u8 = if lead == 0xe0 { 0xa0 } else { 0x80 }
+        let high: u8 = if lead == 0xed { 0x9f } else { 0xbf }
+        let ok = second >= low && second <= high
+        let got = validate(triple)
+        assert if ok { same(got, Valid) } else { invalid_at(got, 1) }
+        if ok {
+          triple[2] = 0xc0
+          assert invalid_at(validate(triple), 2)       // the last byte is no continuation
+        }
+      }
+    }
+  }
+
+  test "four-byte strings at the edges of their ranges" {
+    data quad = mut [0:u8; 4]
+    for lead in &[0xf0:u8, 0xf1, 0xf3, 0xf4] {
+      for second in 256 {
+        quad[0] = lead
+        quad[1] = second as u8
+        quad[2] = 0x80
+        quad[3] = 0x80
+        let low: u8 = if lead == 0xf0 { 0x90 } else { 0x80 }
+        let high: u8 = if lead == 0xf4 { 0x8f } else { 0xbf }
+        let ok = second >= low && second <= high
+        let got = validate(quad)
+        assert if ok { same(got, Valid) } else { invalid_at(got, 1) }
+        if ok {
+          quad[2] = 0x41
+          assert invalid_at(validate(quad), 2)
+        }
+      }
+    }
+  }
+
+  test "a stream is validated a piece at a time" {
+    let v0 = utf8()
+    assert whole(v0)
+    let (v1, a) = feed(v0, "aé")
+    let (v2, b) = feed(v1, x"e282")             // the first two bytes of a three-byte one
+    assert same(a, Valid) && same(b, Valid) && whole(v1) && !whole(v2)
+    let (v3, c) = feed(v2, x"ac")               // the rest of it: U+20AC
+    assert same(c, Valid) && whole(v3)
+    let (v4, d) = feed(v3, "😀!")
+    let (v5, e) = feed(v4, "b")
+    assert same(d, Valid) && same(e, Valid) && whole(v5)
+    // A byte split from its lead is still one code point
+    let (w1, f) = feed(utf8(), x"f0")
+    let (w2, g) = feed(w1, x"9f")
+    let (w3, h) = feed(w2, x"98")
+    let (w4, i) = feed(w3, x"80")
+    assert same(f, Valid) && same(g, Valid) && same(h, Valid) && same(i, Valid) && whole(w4)
+    // A piece with nothing in it
+    let (v6, j) = feed(v5, "")
+    assert same(j, Valid) && whole(v6)
+  }
+
+  test "a bad byte is where it is in its piece, and the stream is bad from there on" {
+    let (v1, a) = feed(utf8(), "ab")
+    assert same(a, Valid)
+    let (v2, b) = feed(v1, x"63 80 64")
+    assert same(b, Invalid(1))                  // the 80, the second byte of this piece
+    assert !whole(v2)
+    let (v3, c) = feed(v2, "def")
+    assert same(c, Invalid(0))                  // a bad stream stays bad
+    // An end inside a sequence is not a fault yet: whole sees it
+    let (v4, d) = feed(utf8(), x"e2 82")
+    assert same(d, Valid) && !whole(v4)
+    let (v5, e) = feed(v4, x"41")
+    assert same(e, Invalid(0))                  // but the next byte shows it was one
+    let (v6, f) = feed(utf8(), x"e2 82")
+    let (v7, g) = feed(v6, x"ac 41 c0")
+    assert same(g, Invalid(2))
+  }
+}

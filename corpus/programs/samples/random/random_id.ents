@@ -1,0 +1,110 @@
+// Random identifiers from an alphabet, with no bias toward any letter.
+//
+// Taking a random byte modulo the alphabet's size favours the first letters
+// whenever 256 is not a multiple of it: with 62 letters, the first 8 come
+// 5 times in 256 and the rest 4. Instead each byte is masked down to the
+// smallest power of two that covers the alphabet, and a byte that lands past
+// its end is thrown away and another drawn. At most half are thrown away.
+
+data url_safe = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+data alphanumeric = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+// The smallest 2^k - 1 that is at least n - 1: a mask under which every
+// index of an alphabet of n letters can come up.
+func mask_for(n: u32) -> u32 => if n <= 1 { 0 } else { 0xffffffff:u32 >> clz(n - 1) }
+
+// xorshift64*, eight bytes at a time.
+type Bytes = (state: u64, buffered: u64, left: u32)
+
+func byte(b: *mut Bytes) -> u8 {
+  if b.left == 0 {
+    b.state ^= b.state >> 12
+    b.state ^= b.state << 25
+    b.state ^= b.state >> 27
+    b.buffered = b.state * 0x2545f4914f6cdd1d
+    b.left = 8
+  }
+  let out = b.buffered to u8
+  b.buffered >>= 8
+  b.left -= 1
+  return out
+}
+
+// Fills out with letters of alphabet, which has 1 to 256 letters.
+func random_id(out: []mut u8, alphabet: []u8, source: *mut Bytes) {
+  let mask = mask_for(alphabet.len)
+  for &c in out {
+    loop {
+      if let letter = alphabet[source.byte() & mask] {
+        c.* = letter
+        break
+      }
+    }
+  }
+}
+
+test "random identifiers" {
+  data source = mut Bytes(0x9e3779b97f4a7c15, 0, 0)
+  data id = mut [0:u8; 21]
+
+  func contains(s: []u8, c: u8) -> bool {
+    for x in s {
+      return true when x == c
+    }
+    return false
+  }
+
+  test "the mask covers the alphabet and no more" {
+    assert mask_for(1) == 0
+    assert mask_for(2) == 1
+    assert mask_for(3) == 3
+    assert mask_for(62) == 63
+    assert mask_for(64) == 63
+    assert mask_for(65) == 127
+    assert mask_for(256) == 255
+  }
+
+  test "every letter is from the alphabet" {
+    for _ in 100 {
+      random_id(id, alphanumeric, source)
+      for c in id {
+        assert contains(alphanumeric, c)
+      }
+    }
+  }
+
+  test "a one-letter alphabet spells one word" {
+    random_id(id, "z", source)
+    for c in id { assert c == 'z' }
+  }
+
+  test "the letters come equally often, past the modulo's bias" {
+    // With 62 letters, a remainder would give '0' to '7' a quarter more
+    // often than the rest. Here each comes about 1000 times in 62000.
+    data counts = mut [0:u32; 256]
+    data long = mut [0:u8; 62000]
+    random_id(long, alphanumeric, source)
+    for c in long { counts[c] += 1 }
+    for c in alphanumeric {
+      assert counts[c] > 880 && counts[c] < 1120
+    }
+  }
+
+  test "two identifiers differ" {
+    data other = mut [0:u8; 21]
+    random_id(id, url_safe, source)
+    random_id(other, url_safe, source)
+    let same: u32 = 0
+    for i in 21 {
+      if id[i] == other[i] { same += 1 }
+    }
+    assert same < 21
+  }
+
+  test "an empty identifier draws nothing" {
+    let before = source.state
+    let left = source.left
+    random_id(id[..0], url_safe, source)
+    assert source.state == before && source.left == left
+  }
+}

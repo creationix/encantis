@@ -1,0 +1,148 @@
+// Shamir's secret sharing: a secret is split into n shares so that any k of
+// them give it back and fewer give nothing away. The shares are points on a
+// random polynomial of degree k - 1 whose value at 0 is the secret; k points
+// fix the polynomial, by Lagrange interpolation.
+//
+// The arithmetic is in the field of integers modulo the Mersenne prime
+// p = 2^61 - 1. Since 2^61 = 1 mod p, a 122-bit product reduces with a
+// shift, a mask and an add: no division. The product itself is a u128.
+
+def p = 0x1FFFFFFFFFFFFFFF             // 2^61 - 1
+
+func reduce(x: u128) -> u64 {
+  // x = hi * 2^61 + lo = hi + lo (mod p), twice to bring it below 2^62,
+  // then one subtraction.
+  let folded = (x & p) + (x >> 61)
+  let r = ((folded & p) + (folded >> 61)) to u64
+  return if r >= p { r - p } else { r }
+}
+
+func mul(a: u64, b: u64) -> u64 => reduce(a as u128 * b)
+func add(a: u64, b: u64) -> u64 => if a + b >= p { a + b - p } else { a + b }
+func sub(a: u64, b: u64) -> u64 => if a >= b { a - b } else { a + p - b }
+
+func pow(base: u64, e: u64) -> (r: u64) {
+  r = 1
+  while e != 0 {
+    if e & 1 == 1 { r = mul(r, base) }
+    base = mul(base, base)
+    e >>= 1
+  }
+}
+
+// a^(p - 2) = a^-1 for a not 0, by Fermat's little theorem.
+func inv(a: u64) -> u64 {
+  assert a != 0
+  return pow(a, p - 2)
+}
+
+// The polynomial with these coefficients, lowest first, at x, by Horner's
+// rule from the highest coefficient down.
+func eval(coeffs: []u64, x: u64) -> (y: u64) {
+  y = 0
+  let i = coeffs.len
+  while i > 0 {
+    i -= 1
+    y = add(mul(y, x), coeffs[i] ?? 0)
+  }
+}
+
+type Share = (x: u64, y: u64)
+
+// Splits secret into out.len shares, any k of which recover it, with
+// k - 1 = random.len. The random coefficients must be secret and uniform
+// below p; the caller draws them, as this module has no source of chance.
+func split(secret: u64, random: []u64, out: []mut Share) {
+  assert secret < p && out.len > random.len
+  for i, &share in out {
+    let x = i as u64 + 1                 // never 0, which is the secret
+    // secret + r1 x + r2 x^2 + ...: the random part first, then the secret.
+    let y = mul(eval(random, x), x)
+    share.* = Share(x, add(y, secret))
+  }
+}
+
+// The value at 0 of the polynomial through the shares' points:
+// the sum of y_i * prod over j != i of x_j / (x_j - x_i).
+func combine(shares: []Share) -> (secret: u64) {
+  secret = 0
+  for i, si in shares {
+    let num: u64 = 1
+    let den: u64 = 1
+    for j, sj in shares {
+      continue when i == j
+      assert sj.x != si.x               // two shares of one point
+      num = mul(num, sj.x)
+      den = mul(den, sub(sj.x, si.x))
+    }
+    secret = add(secret, mul(si.y, mul(num, inv(den))))
+  }
+}
+
+// A splitmix64 stream, for the tests' "random" coefficients.
+global seed: u64 = 0x9E3779B97F4A7C15
+
+func next_coeff() -> u64 {
+  seed += 0x9E3779B97F4A7C15
+  let z = seed
+  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
+  z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+  return (z ^ (z >> 31)) % p
+}
+
+test "field arithmetic" {
+  assert mul(p - 1, p - 1) == 1                       // (-1)^2
+  assert mul(1 << 60, 2) == 1                         // 2^61 = 1
+  assert mul(1 << 60, 4) == 2
+  assert add(p - 1, 5) == 4 && sub(3, 5) == p - 2
+  assert mul(inv(123456789), 123456789) == 1
+  assert pow(3, p - 1) == 1
+}
+
+test "polynomial evaluation" {
+  // 7 + 2x + 3x^2 at 2 is 23.
+  assert eval(&[7, 2, 3], 2) == 23
+  assert eval(&[], 9) == 0
+  assert eval(&[5], 1000) == 5
+}
+
+test "any k shares recover the secret" {
+  data random = mut [0:u64; 2]                     // k = 3
+  for &r in random { r.* = next_coeff() }
+  data shares = mut [Share(0, 0); 5]
+  let secret: u64 = 0x0123456789ABCDE
+  split(secret, random, shares)
+  // Every choice of three of the five.
+  data pick = mut [Share(0, 0); 3]
+  for a in 5 {
+    for b in 5 {
+      for c in 5 {
+        if a < b && b < c {
+          pick[0] = shares[a]
+          pick[1] = shares[b]
+          pick[2] = shares[c]
+          assert combine(pick) == secret
+        }
+      }
+    }
+  }
+  // All five, in any order, give it too.
+  assert combine(shares) == secret
+}
+
+test "fewer than k shares do not" {
+  data random = mut [0:u64; 3]                     // k = 4
+  for &r in random { r.* = next_coeff() }
+  data shares = mut [Share(0, 0); 4]
+  split(42, random, shares)
+  assert combine(shares) == 42
+  assert combine(shares[..3]) != 42
+  assert combine(shares[1..]) != 42
+}
+
+test "one share is the secret when k is 1" {
+  data shares = mut [Share(0, 0); 3]
+  split(99, &[], shares)
+  for s in shares { assert s.y == 99 }
+  assert combine(shares[2..]) == 99
+}

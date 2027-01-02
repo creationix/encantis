@@ -1,0 +1,131 @@
+// Roman numerals, from 1 to 3999, written and read.
+//
+// Writing takes the largest numeral that fits, over and over, from a table
+// that includes the subtractive pairs (CM, XC, IV...), so no case needs code
+// of its own. Reading accepts only the canonical spelling: it adds up the
+// symbols, then checks that writing the sum gives the same text back, which
+// turns away IIII, VV, IC and MMMM without a rule for each.
+
+type Numeral = (value: u32, symbol: []u8)
+
+data numerals = [
+  Numeral(1000, "M"),
+  Numeral(900, "CM"),
+  Numeral(500, "D"),
+  Numeral(400, "CD"),
+  Numeral(100, "C"),
+  Numeral(90, "XC"),
+  Numeral(50, "L"),
+  Numeral(40, "XL"),
+  Numeral(10, "X"),
+  Numeral(9, "IX"),
+  Numeral(5, "V"),
+  Numeral(4, "IV"),
+  Numeral(1, "I"),
+]
+
+// The longest numeral is 3888, MMMDCCCLXXXVIII.
+def longest = 15
+
+// n as a numeral in out, or none outside 1 to 3999, which have none.
+export func to_roman(n: u32, out: *mut [longest]u8) -> ?[]u8 {
+  return none when n == 0 || n > 3999
+  let len: u32 = 0
+  for &numeral in numerals {
+    while n >= numeral.value {
+      for c in numeral.symbol {
+        if let slot = &out[len] { slot.* = c }
+        len += 1
+      }
+      n -= numeral.value
+    }
+  }
+  return out[..len]
+}
+
+// The value of one symbol, 0 for a byte that is none.
+func symbol_value(c: u8) -> u32 {
+  for &numeral in numerals {
+    if numeral.symbol.len == 1 && (numeral.symbol[0] ?? 0) == c {
+      return numeral.value
+    }
+  }
+  return 0
+}
+
+data check = mut [0:u8; longest]
+
+// The value of a canonical numeral, or 0 for text that isn't one.
+export func from_roman(s: []u8) -> u32 {
+  return 0 when s.len == 0 || s.len > longest
+  let total: u32 = 0
+  for i, c in s {
+    let v = symbol_value(c)
+    return 0 when v == 0
+    // A symbol before a larger one is subtracted from it: the I of IV.
+    let next = symbol_value(s[i + 1] ?? 0)
+    if v < next { total -= v } else { total += v }
+  }
+  let canonical = to_roman(total, check) ?? ""
+  return 0 when canonical.len != s.len
+  for i, c in s {
+    return 0 when c != (canonical[i] ?? 0)
+  }
+  return total
+}
+
+test "roman" {
+  data buf = mut [0:u8; longest]
+
+  func same(a: ?[]u8, b: []u8) -> bool {
+    let s = a ?? "<none>"
+    return false when s.len != b.len
+    for i, c in s {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  test "writing" {
+    assert same(to_roman(1, buf), "I")
+    assert same(to_roman(4, buf), "IV")
+    assert same(to_roman(9, buf), "IX")
+    assert same(to_roman(14, buf), "XIV")
+    assert same(to_roman(40, buf), "XL")
+    assert same(to_roman(1994, buf), "MCMXCIV")
+    assert same(to_roman(2024, buf), "MMXXIV")
+    assert same(to_roman(3888, buf), "MMMDCCCLXXXVIII")
+    assert same(to_roman(3999, buf), "MMMCMXCIX")
+  }
+
+  test "numbers with no numeral" {
+    assert to_roman(0, buf) == none
+    assert to_roman(4000, buf) == none
+  }
+
+  test "reading" {
+    assert from_roman("I") == 1
+    assert from_roman("MCMXCIV") == 1994
+    assert from_roman("MMMCMXCIX") == 3999
+    assert from_roman("XLII") == 42
+  }
+
+  test "every number reads back as itself" {
+    for k in 3999 {
+      let n = k + 1
+      assert from_roman(to_roman(n, buf) ?? "") == n
+    }
+  }
+
+  test "what isn't canonical is refused" {
+    assert from_roman("") == 0
+    assert from_roman("IIII") == 0
+    assert from_roman("VV") == 0
+    assert from_roman("IC") == 0
+    assert from_roman("MMMM") == 0
+    assert from_roman("XM") == 0
+    assert from_roman("iv") == 0
+    assert from_roman("X1") == 0
+    assert from_roman("MMMDCCCLXXXVIIII") == 0
+  }
+}

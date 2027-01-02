@@ -1,0 +1,182 @@
+// Rasterizing with whole numbers: Bresenham's line and the midpoint circle,
+// marking cells of a small grid. No float, no multiplication in the line's
+// loop, and no bounds check on a write: the grid's two sizes are in the
+// types of its indexes.
+//
+//   grid.line(0, 0, 11, 8)              // the cells on the segment
+//   grid.circle(6, 4, 3)                // the cells of the ring
+//   clear()                             // every cell off again: one memory.fill
+//
+// An X is a brand of u32#w and a Y a brand of u32#h, and the grid is a table
+// of rows claimed by them, *mut [Y][X]u8: grid[y][x] is proven for an X and
+// a Y, and nothing else can index it. The algorithms compute in i32, where
+// signs and steps are wanted, and make an X or a Y only where a cell is
+// marked, after checking that both ends of the line, or the circle's box,
+// lie in the grid: every cell they mark lies in that box.
+
+def w = 12
+def h = 9
+
+// A column, and a row, of the grid: indexes proven by their types.
+type X = brand u32#w
+type Y = brand u32#h
+
+// The grid itself: h rows of w cells, 1 for a marked cell.
+data grid: *mut [Y][X]u8 = mut [[0:u8; w]; h]
+
+// Whether a cell is in the grid.
+func in_range(x: i32, y: i32) -> bool => x >= 0 && x < w && y >= 0 && y < h
+
+// Clears every cell: the grid seen as its bytes and filled, one instruction.
+func clear() {
+  let bytes = view(u8, grid)
+  bytes[..] = 0
+}
+
+// How many cells are marked.
+func count() -> (cells: u32) {
+  cells = 0
+  for &row in grid {
+    for cell in row {
+      cells += cell as u32
+    }
+  }
+}
+
+// Marks the cell (x, y): whether it was clear before, so that a caller can
+// count the cells a shape covers and not the times it covers them.
+func put(g: *mut [Y][X]u8, x: X, y: Y) -> bool {
+  let was = g[y][x]
+  g[y][x] = 1
+  return was == 0
+}
+
+// Marks the cells on the segment from (x0, y0) to (x1, y1), ends included,
+// and returns how many there are. Bresenham's error term is the distance
+// from the exact line to the cell's centre, scaled: each step takes the
+// column, the row or both that keep it smallest. Traps for an end off the grid.
+func line(g: *mut [Y][X]u8, x0: i32, y0: i32, x1: i32, y1: i32) -> (marked: u32) {
+  assert in_range(x0, y0) && in_range(x1, y1)
+  let dx = abs(x1 - x0)
+  let dy = -abs(y1 - y0)
+  let sx = if x0 < x1 { 1 } else { -1 }
+  let sy = if y0 < y1 { 1 } else { -1 }
+  let err = dx + dy
+  let x = x0
+  let y = y0
+  marked = 0
+  loop {
+    marked += g.put(x as X, y as Y) as u32
+    break when x == x1 && y == y1
+    let e2 = 2 * err
+    if e2 >= dy {
+      err += dy
+      x += sx
+    }
+    if e2 <= dx {
+      err += dx
+      y += sy
+    }
+  }
+}
+
+// Marks the eight cells a point (x, y) of the first octant stands for, by
+// the circle's eightfold symmetry about its centre.
+func octants(g: *mut [Y][X]u8, cx: i32, cy: i32, x: i32, y: i32) -> (marked: u32) {
+  marked = 0
+  marked += g.put((cx + x) as X, (cy + y) as Y) as u32
+  marked += g.put((cx - x) as X, (cy + y) as Y) as u32
+  marked += g.put((cx + x) as X, (cy - y) as Y) as u32
+  marked += g.put((cx - x) as X, (cy - y) as Y) as u32
+  marked += g.put((cx + y) as X, (cy + x) as Y) as u32
+  marked += g.put((cx - y) as X, (cy + x) as Y) as u32
+  marked += g.put((cx + y) as X, (cy - x) as Y) as u32
+  marked += g.put((cx - y) as X, (cy - x) as Y) as u32
+}
+
+// Marks the ring of the circle of radius r about (cx, cy), and returns how
+// many cells it covers. From the top of the first octant, (r, 0), each step
+// takes the row below and decides by the error at its midpoint whether the
+// ring has moved a column in. Traps for a circle whose box leaves the grid.
+func circle(g: *mut [Y][X]u8, cx: i32, cy: i32, r: i32) -> (marked: u32) {
+  assert r >= 0 && in_range(cx - r, cy - r) && in_range(cx + r, cy + r)
+  marked = 0
+  let x = r
+  let y = 0
+  let err = 1 - r
+  while x >= y {
+    marked += g.octants(cx, cy, x, y)
+    y += 1
+    if err < 0 {
+      err += 2 * y + 1
+    } else {
+      x -= 1
+      err += 2 * (y - x) + 1
+    }
+  }
+}
+
+test "a line marks the cells on it, one per column or row it crosses" {
+  clear()
+  assert grid.line(0, 0, 5, 0) == 6
+  for x, cell in grid[0] {
+    assert cell == (if x < 6 { 1 } else { 0 })
+  }
+  for byte in view(u8, grid)[w..] {
+    assert byte == 0
+  }
+  clear()
+  assert grid.line(3, 1, 3, 6) == 6
+  assert grid[6][3] == 1 && grid[0][3] == 0 && grid[8][3] == 0
+  clear()
+  assert grid.line(0, 0, 3, 3) == 4
+  assert grid[2][2] == 1 && grid[2][1] == 0 && grid[1][2] == 0
+  // A shallow line: two columns per row where it runs flattest.
+  clear()
+  assert grid.line(0, 0, 5, 2) == 6
+  assert grid[0][1] == 1 && grid[1][2] == 1 && grid[1][3] == 1 && grid[2][4] == 1
+  assert grid[0][2] == 0 && grid[1][0] == 0 && grid[2][3] == 0
+  // The same segment the other way: as many cells, from the other end.
+  clear()
+  assert grid.line(5, 2, 0, 0) == 6
+  assert grid[2][5] == 1 && grid[0][0] == 1
+  // A single cell.
+  clear()
+  assert grid.line(4, 5, 4, 5) == 1
+  assert grid[5][4] == 1 && count() == 1
+}
+
+test "a frame of four lines, counted once each" {
+  clear()
+  assert grid.line(0, 0, w - 1, 0) == w
+  assert grid.line(w - 1, 0, w - 1, h - 1) == h - 1
+  assert grid.line(w - 1, h - 1, 0, h - 1) == w - 1
+  assert grid.line(0, h - 1, 0, 0) == h - 2
+  assert count() == 2 * w + 2 * h - 4
+  // The corners are shared by two lines, and counted once.
+  assert grid[0][0] == 1 && grid[8][11] == 1
+}
+
+test "a circle marks its ring, and a dot its centre" {
+  clear()
+  assert grid.circle(6, 4, 2) == 12
+  assert grid[4][8] == 1 && grid[4][4] == 1 && grid[6][6] == 1 && grid[2][6] == 1
+  assert grid[5][8] == 1 && grid[3][8] == 1 && grid[6][7] == 1 && grid[2][5] == 1
+  assert grid[5][7] == 0 && grid[4][6] == 0 && grid[4][7] == 0
+  clear()
+  assert grid.circle(6, 4, 3) == 16
+  assert grid[4][9] == 1 && grid[5][9] == 1 && grid[7][7] == 1 && grid[6][8] == 1
+  assert grid[1][5] == 1 && grid[6][6] == 0 && grid[5][6] == 0
+  clear()
+  assert grid.circle(6, 4, 1) == 4
+  assert grid[4][7] == 1 && grid[4][5] == 1 && grid[5][6] == 1 && grid[3][6] == 1
+  clear()
+  assert grid.circle(6, 4, 0) == 1
+  assert grid[4][6] == 1 && count() == 1
+  // A ring of radius 4 round the ring of radius 3: no cell in common, so
+  // the second adds all of its own.
+  clear()
+  assert grid.circle(6, 4, 3) == 16
+  assert grid.circle(6, 4, 4) == 24
+  assert count() == 40
+}

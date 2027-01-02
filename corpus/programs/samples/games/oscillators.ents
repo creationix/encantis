@@ -1,0 +1,154 @@
+// A pendulum and a spring, integrated step by step: the physics of a swinging
+// rope bridge, a wobbling jelly, or a camera that springs back into place.
+//
+// Each system is its phase, position and velocity, a struct of two f64s
+// held in registers, and a function giving how fast the phase changes. The
+// integrators take that function as a comptime parameter, so each is
+// compiled once per system and calls it directly.
+//
+// Two integrators, to compare: semi-implicit Euler, one evaluation a step,
+// which a game uses for its speed and because it keeps energy bounded; and
+// classical Runge-Kutta, four evaluations a step and far more accurate.
+
+type Phase = (x: f64, v: f64)
+
+func plus(a: Phase, b: Phase) -> Phase => Phase(a.x + b.x, a.v + b.v)
+func times(a: Phase, k: f64) -> Phase => Phase(a.x * k, a.v * k)
+
+func rk4(comptime deriv: (Phase) -> Phase, s: Phase, dt: f64) -> Phase {
+  let k1 = deriv(s)
+  let k2 = deriv(s.plus(k1.times(dt / 2.0)))
+  let k3 = deriv(s.plus(k2.times(dt / 2.0)))
+  let k4 = deriv(s.plus(k3.times(dt)))
+  let sum = k1.plus(k2.times(2.0)).plus(k3.times(2.0)).plus(k4)
+  return s.plus(sum.times(dt / 6.0))
+}
+
+// The velocity first, then the position from the new velocity.
+func symplectic_euler(comptime deriv: (Phase) -> Phase, s: Phase, dt: f64) -> Phase {
+  let v = s.v + deriv(s).v * dt
+  return Phase(s.x + v * dt, v)
+}
+
+def pi = 3.141592653589793
+
+// sin by its Taylor series, after bringing x into [-pi/2, pi/2], where
+// eleven terms are accurate to about 1e-16. The module needs no imports.
+func sin(x: f64) -> f64 {
+  let t = x - floor(x / (2.0 * pi) + 0.5) * 2.0 * pi     // [-pi, pi]
+  if t > pi / 2.0 { t = pi - t } elif t < -pi / 2.0 { t = -pi - t }
+  let term = t
+  let sum = t
+  let t2 = t * t
+  for k in 11 {
+    let n = (2 * k + 2) to f64
+    term *= -t2 / (n * (n + 1.0))
+    sum += term
+  }
+  return sum
+}
+
+func cos(x: f64) -> f64 => sin(x + pi / 2.0)
+
+// A pendulum of length 1 m: x is the angle from straight down.
+def gravity = 9.81
+func pendulum(s: Phase) -> Phase => Phase(s.v, -gravity * sin(s.x))
+func pendulum_energy(s: Phase) -> f64 => 0.5 * s.v * s.v + gravity * (1.0 - cos(s.x))
+
+// A mass of 1 kg on a spring of stiffness 4 N/m: it swings at 2 radians a
+// second. `damped` adds friction of 1 N per m/s, and `critical` of 4, the
+// least that stops it swinging past the rest point at all.
+def stiffness = 4.0
+func spring(s: Phase) -> Phase => Phase(s.v, -stiffness * s.x)
+func damped(s: Phase) -> Phase => Phase(s.v, -stiffness * s.x - 1.0 * s.v)
+func critical(s: Phase) -> Phase => Phase(s.v, -stiffness * s.x - 4.0 * s.v)
+func spring_energy(s: Phase) -> f64 => 0.5 * s.v * s.v + 0.5 * stiffness * s.x * s.x
+
+// The period of a pendulum let go at rest from `amplitude`: the time from
+// release to the first time it is still again on the far side, twice.
+func pendulum_period(amplitude: f64, dt: f64) -> (period: f64) {
+  let s = Phase(amplitude, 0.0)
+  let steps: u32 = 0
+  loop {
+    let next = rk4(pendulum, s, dt)
+    steps += 1
+    if next.v >= 0.0 && steps > 1 {
+      // The velocity changed sign within this step: put the turn where a
+      // straight line between the two velocities crosses zero.
+      let frac = s.v / (s.v - next.v)
+      return 2.0 * ((steps - 1) to f64 + frac) * dt
+    }
+    s = next
+  }
+}
+
+func near(a: f64, b: f64, tolerance: f64) -> bool => abs(a - b) <= tolerance
+
+test "sin and cos" {
+  assert near(sin(0.0), 0.0, 1.0e-15)
+  assert near(sin(pi / 6.0), 0.5, 1.0e-15)
+  assert near(sin(pi / 2.0), 1.0, 1.0e-15)
+  assert near(sin(-3.0 * pi / 4.0), -0.7071067811865476, 1.0e-15)
+  assert near(cos(pi), -1.0, 1.0e-15)
+  assert near(sin(100.0), -0.5063656411097588, 1.0e-12)
+}
+
+test "a spring comes back after one period" {
+  // The period is 2 pi / 2 = pi seconds: a thousand steps of pi / 1000.
+  let dt = pi / 1000.0
+  let s = Phase(1.0, 0.0)
+  for _ in 1000 { s = rk4(spring, s, dt) }
+  assert near(s.x, 1.0, 1.0e-9) && near(s.v, 0.0, 1.0e-9)
+  // Half a period on, it is at the other end.
+  for _ in 500 { s = rk4(spring, s, dt) }
+  assert near(s.x, -1.0, 1.0e-9)
+}
+
+test "Runge-Kutta keeps the energy far better than Euler" {
+  let dt = 0.01
+  let a = Phase(1.0, 0.0)
+  let b = a
+  let start = spring_energy(a)
+  for _ in 10000 {
+    a = rk4(spring, a, dt)
+    b = symplectic_euler(spring, b, dt)
+  }
+  let drift_rk4 = abs(spring_energy(a) - start)
+  let drift_euler = abs(spring_energy(b) - start)
+  assert drift_rk4 < 1.0e-6
+  // Symplectic Euler wobbles, but stays within a few percent: it neither
+  // gains nor loses energy over time.
+  assert drift_euler < 0.05 * start
+  assert drift_rk4 < drift_euler
+}
+
+test "friction takes the energy, and enough of it stops the swing" {
+  let dt = 0.001
+  let d = Phase(1.0, 0.0)
+  let c = d
+  let crossed_damped = false
+  let crossed_critical = false
+  let last = spring_energy(d)
+  for _ in 10000 {
+    d = rk4(damped, d, dt)
+    c = rk4(critical, c, dt)
+    assert spring_energy(d) <= last
+    last = spring_energy(d)
+    if d.x < 0.0 { crossed_damped = true }
+    if c.x < 0.0 { crossed_critical = true }
+  }
+  assert crossed_damped && !crossed_critical
+  assert spring_energy(d) < 1.0e-3 && c.x > 0.0 && c.x < 1.0e-3
+}
+
+test "a pendulum swings slower the higher it starts" {
+  let small = 2.0 * pi / sqrt(gravity)          // the small-angle period
+  assert near(pendulum_period(0.01, 0.0005), small, 1.0e-4)
+  // From level, 90 degrees, it takes 1.18034 times as long.
+  assert near(pendulum_period(pi / 2.0, 0.0005) / small, 1.18034, 1.0e-4)
+  // And the energy holds through a hundred swings.
+  let s = Phase(pi / 2.0, 0.0)
+  let start = pendulum_energy(s)
+  for _ in 200000 { s = rk4(pendulum, s, 0.001) }
+  assert near(pendulum_energy(s), start, 1.0e-6)
+}

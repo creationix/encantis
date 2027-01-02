@@ -1,0 +1,158 @@
+// How alike two strings are: edit distance and longest common subsequence,
+// two dynamic programs over the same grid.
+//
+// Cell (i, j) of the grid answers the question for the first i bytes of a and
+// the first j bytes of b, from the three cells above and to the left of it.
+//
+// The edit distance (Levenshtein's) is the fewest insertions, deletions and
+// substitutions that turn a into b. Each row of its grid needs only the row
+// above, so it keeps one row and the one cell of the row above that the
+// update overwrites: memory for b alone, whatever the length of a.
+//
+// The longest common subsequence keeps its whole grid instead, since the
+// subsequence itself is read back from it by walking from the far corner to
+// the near one: a diagonal step where the bytes match, otherwise towards
+// the neighbour that holds the larger length.
+
+def most = 64                    // the longest string the grids take
+
+data row = mut [0:u32; most + 1]
+data grid = mut [[0:u8; most + 1]; most + 1]
+
+// The edit distance between a and b. b is at most `most` bytes.
+func edit_distance(a: []u8, b: []u8) -> u32 {
+  let n = b.len
+  assert n <= most
+  // The row for the empty prefix of a: j insertions make b[..j].
+  for j in n + 1 {
+    row[j] = j
+  }
+  for i, ca in a {
+    // diag is the cell above and to the left, which row[j] has overwritten
+    // by the time it is wanted.
+    let diag = row[0]
+    row[0] = i + 1
+    for j in n {
+      let up = row[j + 1]
+      let change: u32 = if ca == b[j] { 0 } else { 1 }
+      row[j + 1] = min(min(up, row[j]) + 1, diag + change)
+      diag = up
+    }
+  }
+  return row[n]
+}
+
+// Fills the grid for a and b, both at most `most` bytes: grid[i][j] is the
+// length of the longest common subsequence of a[..i] and b[..j]. Gives the
+// far corner.
+func fill(a: []u8, b: []u8) -> (rows: u32#(most + 1), cols: u32#(most + 1)) {
+  let height = a.len
+  let width = b.len
+  assert height <= most && width <= most
+  grid[0][..] = 0
+  for i in height {
+    let ca = a[i]
+    grid[i + 1][0] = 0
+    for j in width {
+      grid[i + 1][j + 1] = if ca == b[j] {
+        grid[i][j] + 1
+      } else {
+        max(grid[i][j + 1], grid[i + 1][j])
+      }
+    }
+  }
+  return (height, width)
+}
+
+// The length of the longest common subsequence of a and b.
+func lcs_length(a: []u8, b: []u8) -> u32 {
+  let (rows, cols) = fill(a, b)
+  return grid[rows][cols]
+}
+
+// A longest common subsequence of a and b, written into out, which needs
+// room for it: the shorter of a and b is always enough.
+func lcs(a: []u8, b: []u8, out: []mut u8) -> []u8 {
+  let (rows, cols) = fill(a, b)
+  // Typed, so that they keep their range as the walk steps them back.
+  let i: u32#(most + 1) = rows
+  let j: u32#(most + 1) = cols
+  let k: u32 = grid[i][j]
+  assert k <= out.len
+  let result = out[..k]
+  // Walk back from the far corner; each match is the next byte from the
+  // end. i and j never pass a.len and b.len, so the bytes before them are
+  // in the strings.
+  let (pa, pb) = (a.ptr, b.ptr)
+  while i > 0 && j > 0 {
+    let c = pa[i - 1]
+    if c == pb[j - 1] {
+      k -= 1
+      if let slot = &result[k] { slot.* = c }
+      i -= 1
+      j -= 1
+    } elif grid[i - 1][j] >= grid[i][j - 1] {
+      i -= 1
+    } else {
+      j -= 1
+    }
+  }
+  return result
+}
+
+// Whether two byte strings are the same.
+func same(a: []u8, b: []u8) -> bool {
+  return false when b.len != a.len
+  let other = b[..a.len]           // proven: the lengths are equal
+  for i, c in a {
+    return false when c != other[i]
+  }
+  return true
+}
+
+test "edit distances" {
+  assert edit_distance("kitten", "sitting") == 3
+  assert edit_distance("flaw", "lawn") == 2
+  assert edit_distance("intention", "execution") == 5
+  assert edit_distance("same", "same") == 0
+}
+
+test "edit distance from and to nothing" {
+  assert edit_distance("", "") == 0
+  assert edit_distance("abc", "") == 3
+  assert edit_distance("", "abcd") == 4
+}
+
+test "edit distance is symmetric" {
+  assert edit_distance("sunday", "saturday") == 3
+  assert edit_distance("saturday", "sunday") == 3
+}
+
+test "the length of a longest common subsequence" {
+  assert lcs_length("ABCBDAB", "BDCABA") == 4
+  assert lcs_length("AGGTAB", "GXTXAYB") == 4
+  assert lcs_length("abc", "xyz") == 0
+  assert lcs_length("", "abc") == 0
+}
+
+test "a longest common subsequence, read back" {
+  data out = mut [0:u8; most]
+  assert same(lcs("AGGTAB", "GXTXAYB", out), "GTAB")
+  assert same(lcs("abcdef", "acf", out), "acf")
+  assert same(lcs("abc", "xyz", out), "")
+  let s = lcs("ABCBDAB", "BDCABA", out)
+  assert s.len == 4
+}
+
+test "strings of the greatest length" {
+  data a = mut [0:u8; most]
+  data b = mut [0:u8; most]
+  for i in most {
+    a[i] = 'a' + (i % 26) as u8
+    b[i] = 'a' + ((i + 1) % 26) as u8
+  }
+  // b is a moved along by one, with a new byte at the end: drop a's first
+  // byte and add that one.
+  assert lcs_length(a, b) == most - 1
+  assert edit_distance(a, b) == 2
+}

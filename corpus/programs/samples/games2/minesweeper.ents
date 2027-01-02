@@ -1,0 +1,281 @@
+// Minesweeper: the whole game's rules, with none of its drawing.
+//
+// The mines are placed after the first click, away from it, so the first
+// click never loses and always opens a space (the rule every modern
+// version keeps). Opening a cell with no mines around it opens its
+// neighbours too, spreading until numbered cells border the space; that
+// spread uses an explicit stack, as a recursive one could go deep on a big
+// empty board.
+//
+// A cell is one byte: the low four bits its count of neighbouring mines
+// (9 for a mine itself), then a bit for opened and a bit for flagged. The
+// whole board is then one block of bytes, for the host to draw from.
+
+def board_w = 9
+def board_h = 9
+def cells = board_w * board_h
+
+def mine = 9
+def opened = 0x10
+def flagged = 0x20
+
+data board = mut [0:u8; cells]
+
+enum State { Ready, Playing, Won, Lost }
+
+type Game = (state: State, mines: u32, opened: u32)
+data game: *mut Game = mut (Ready, 10, 0)
+
+// Scratch for the cells being worked on: the neighbours of one cell, and
+// the stack of the spread, which holds each cell at most once.
+data near: *mut [8]u32#cells = mut [0; 8]
+data stack: *mut [cells]u32#cells = mut [0; cells]
+
+func cell(x: u32#board_w, y: u32#board_h) -> u32#cells => y * board_w + x
+
+func count_of(c: u8) -> u8 => c & 0x0f
+
+// The neighbours of i, into out: up to eight cells, fewer at the edges.
+// Gives how many.
+func neighbours(i: u32#cells, out: *mut [8]u32#cells) -> (n: u32#9) {
+  let x = i % board_w
+  let y = i / board_w
+  n = 0
+  for dy in 3 {
+    for dx in 3 {
+      continue when dx == 1 && dy == 1
+      continue when (x == 0 && dx == 0) || (y == 0 && dy == 0)
+      let nx = x + dx - 1
+      let ny = y + dy - 1
+      if nx < board_w && ny < board_h && n < 8 {
+        out[n] = cell(nx, ny)
+        n += 1
+      }
+    }
+  }
+}
+
+global rng: u32 = 1
+
+func random() -> u32 {
+  rng ^= rng << 13
+  rng ^= rng >> 17
+  rng ^= rng << 5
+  return rng
+}
+
+// Lays the mines anywhere but the first click and its neighbours, and
+// works out every cell's count.
+func lay_mines(first: u32#cells) {
+  board[..] = 0
+  // Mark the clicked cell and its neighbours taken while placing.
+  let k = neighbours(first, near)
+  board[first] = opened
+  for i in k {
+    board[near[i]] = opened
+  }
+  let placed: u32 = 0
+  while placed < game.mines {
+    let i = random() % cells
+    continue when board[i] != 0
+    board[i] = mine
+    placed += 1
+  }
+  board[first] = 0
+  for i in k {
+    board[near[i]] = 0
+  }
+  // Count each safe cell's mines.
+  for i in cells {
+    continue when board[i] == mine
+    let n = neighbours(i, near)
+    let around: u8 = 0
+    for j in n {
+      if board[near[j]] == mine { around += 1 }
+    }
+    board[i] = around
+  }
+}
+
+// Starts a new game with `mines` mines (at most the cells that aren't the
+// first click's 3 by 3), and the seed that places them.
+export func new_game(mines: u32, seed: u32) {
+  assert mines <= cells - 9
+  board[..] = 0
+  game.* = Game(Ready, mines, 0)
+  rng = if seed == 0 { 1 } else { seed }     // xorshift never leaves 0
+}
+
+// Opens a cell, and the space around it where it has no mines near.
+export func open(x: u32#board_w, y: u32#board_h) -> State {
+  let first = cell(x, y)
+  if game.state == Ready {
+    lay_mines(first)
+    game.state = Playing
+  }
+  return game.state when game.state != Playing
+  let c = board[first]
+  return Playing when c & (opened | flagged) != 0
+  board[first] = c | opened
+  if count_of(c) == mine {
+    game.state = Lost
+    return Lost
+  }
+  game.opened += 1
+  // Spread from the cell: each cell pushed is opened as it's pushed, so
+  // none is pushed twice.
+  stack[0] = first
+  let top: u32#(cells + 1) = 1
+  while top > 0 {
+    let t = top - 1
+    top = t
+    let i = stack[t]
+    continue when count_of(board[i]) != 0
+    let n = neighbours(i, near)
+    for j in n {
+      let k = near[j]
+      let nc = board[k]
+      continue when nc & (opened | flagged) != 0
+      board[k] = nc | opened
+      game.opened += 1
+      assert top < cells
+      stack[top] = k
+      top += 1
+    }
+  }
+  if game.opened == cells - game.mines { game.state = Won }
+  return game.state
+}
+
+// Puts or takes a flag on a closed cell.
+export func toggle_flag(x: u32#board_w, y: u32#board_h) {
+  let i = cell(x, y)
+  if board[i] & opened == 0 { board[i] ^= flagged }
+}
+
+// The mines not yet flagged, for the counter in the corner. Negative where
+// the player has flagged too many.
+export func mines_left() -> i32 {
+  let flags: u32 = 0
+  for c in board {
+    if c & flagged != 0 { flags += 1 }
+  }
+  return game.mines as i32 - flags as i32
+}
+
+func mines_on_board() -> (n: u32) {
+  n = 0
+  for c in board {
+    if count_of(c) == mine { n += 1 }
+  }
+}
+
+test "the first click is always safe and opens a space" {
+  for seed in 50 {
+    new_game(10, seed + 1)
+    assert open(4, 4) != Lost
+    assert count_of(board[cell(4, 4)]) == 0
+    assert mines_on_board() == 10
+    assert game.opened >= 9
+  }
+  new_game(10, 1)
+  assert open(0, 0) != Lost          // in a corner too
+  assert count_of(board[cell(0, 0)]) == 0
+}
+
+test "counts match the mines around" {
+  new_game(20, 7)
+  open(0, 0)
+  for i in cells {
+    let c = count_of(board[i])
+    continue when c == mine
+    let n = neighbours(i, near)
+    let around: u8 = 0
+    for j in n {
+      if count_of(board[near[j]]) == mine { around += 1 }
+    }
+    assert c == around
+  }
+}
+
+test "neighbours at the corners, edges and middle" {
+  assert neighbours(cell(0, 0), near) == 3
+  assert neighbours(cell(8, 8), near) == 3
+  assert neighbours(cell(4, 0), near) == 5
+  assert neighbours(cell(0, 4), near) == 5
+  assert neighbours(cell(4, 4), near) == 8
+  assert near[0] == cell(3, 3) && near[7] == cell(5, 5)
+}
+
+test "the spread stops at numbered cells" {
+  new_game(10, 3)
+  open(4, 4)
+  for i in cells {
+    let c = board[i]
+    continue when c & opened == 0 || count_of(c) != 0
+    // An opened empty cell has every neighbour opened.
+    let n = neighbours(i, near)
+    for j in n {
+      assert board[near[j]] & opened != 0
+    }
+  }
+}
+
+test "opening every safe cell wins" {
+  new_game(10, 3)
+  open(4, 4)
+  for i in cells {
+    let (x, y) = (i % board_w, i / board_w)
+    if count_of(board[i]) != mine { open(x, y) }
+  }
+  assert game.state == Won
+  assert game.opened == cells - 10
+  // A finished game takes no more moves.
+  assert open(0, 0) == Won
+}
+
+test "opening a mine loses" {
+  new_game(10, 5)
+  open(4, 4)
+  let hit = false
+  for i in cells {
+    if count_of(board[i]) == mine {
+      assert open(i % board_w, i / board_w) == Lost
+      hit = true
+      break
+    }
+  }
+  assert hit && game.state == Lost
+}
+
+test "a flag stops a cell opening, and counts down" {
+  new_game(10, 9)
+  open(4, 4)
+  assert mines_left() == 10
+  for i in cells {
+    if board[i] & opened == 0 {
+      let (x, y) = (i % board_w, i / board_w)
+      toggle_flag(x, y)
+      assert mines_left() == 9
+      let before = game.opened
+      assert open(x, y) == Playing
+      assert game.opened == before
+      toggle_flag(x, y)
+      assert mines_left() == 10
+      break
+    }
+  }
+}
+
+test "flags go only on closed cells" {
+  new_game(10, 11)
+  open(4, 4)
+  toggle_flag(4, 4)
+  assert board[cell(4, 4)] & flagged == 0
+}
+
+test "a board with no mines is won in one click" {
+  new_game(0, 1)
+  assert open(2, 7) == Won
+  assert game.opened == cells
+}

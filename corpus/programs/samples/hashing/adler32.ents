@@ -1,0 +1,184 @@
+// Adler-32, zlib's checksum, and the rolling form of it that rsync-style
+// tools use to find a block of one file inside another.
+//
+// Adler-32 is Fletcher's idea with a prime modulus: a is 1 plus the sum of
+// the bytes, b the sum of a after each byte, both modulo 65521, the largest
+// prime below 2^16. Because a and b are sums, the checksum of a window can be
+// slid along by a byte: the byte that leaves is taken out and the one that
+// enters is put in, in a few operations whatever the window's size.
+
+export memory
+
+def modulus = 65521
+
+// The most bytes that can be summed before b can pass 2^32: zlib's NMAX
+def nmax = 5552
+
+// The sums of the bytes after the checksum so far
+func sums(a: u32, b: u32, bytes: []u8) -> (u32, u32) {
+  let left = bytes.len
+  let at = bytes.ptr
+  while left > 0 {
+    let n = min(left, nmax)
+    for i in n {
+      a += at[i]
+      b += a
+    }
+    a %= modulus
+    b %= modulus
+    at += n
+    left -= n
+  }
+  return (a, b)
+}
+
+func pack(a: u32, b: u32) -> u32 => b << 16 | a
+
+// Goes on from the Adler-32 of the bytes before, to that of them and these
+export func adler32_more(adler: u32, bytes: []u8) -> u32 {
+  let (a, b) = sums(adler & 0xffff, adler >> 16, bytes)
+  return pack(a, b)
+}
+
+export func adler32(bytes: []u8) -> u32 => adler32_more(1, bytes)
+
+// The checksum of a window of a fixed size, held in registers while it
+// slides
+export type Window = (a: u32, b: u32, size: u32)
+
+// The window over the first bytes of s: its size is s.len
+export func window(s: []u8) -> Window {
+  let (a, b) = sums(1, 0, s)
+  return Window(a, b, s.len)
+}
+
+// The window moved on by one byte: leaving goes out at its start, entering
+// comes in at its end. With n the size, a gains entering less leaving, and
+// b loses n times leaving and gains the new a less the 1 it starts from. A
+// multiple of the modulus is added where a difference could go below zero.
+export func roll(w: Window, leaving: u8, entering: u8) -> Window {
+  let a = (w.a + modulus - leaving + entering) % modulus
+  let less = (w.size % modulus) * leaving % modulus
+  let b = (w.b + a + 2 * modulus - 1 - less) % modulus
+  return Window(a, b, w.size)
+}
+
+export func digest(w: Window) -> u32 => pack(w.a, w.b)
+
+// Whether the bytes at p are those of s
+func same(p: [*]u8, s: []u8) -> bool {
+  for i, c in s {
+    return false when p[i] != c
+  }
+  return true
+}
+
+// The first place block occurs in bytes, as the slice of bytes that holds
+// it, or none. The rolling checksum finds the places it may be; each is then
+// confirmed byte by byte, as checksums that match don't prove bytes do.
+export func find(bytes: []u8, block: []u8) -> ?[]u8 {
+  let n = block.len
+  let w: Window
+  if let head = bytes[..n] {
+    w = window(head)
+  } else {
+    return none    // the block is longer than the bytes
+  }
+  let target = window(block)
+  let p = bytes.ptr
+  for start in bytes.len - n + 1 {
+    if w.a == target.a && w.b == target.b && same(p + start, block) {
+      return (p + start)[..n]
+    }
+    break when start + n == bytes.len
+    w = roll(w, p[start], p[start + n])
+  }
+  return none
+}
+
+test "adler32" {
+  test "the known checksums" {
+    assert adler32("") == 1
+    assert adler32("a") == 0x00620062
+    assert adler32("abc") == 0x024d0127
+    assert adler32("Wikipedia") == 0x11e60398
+    assert adler32("The quick brown fox jumps over the lazy dog") == 0x5bdc0fda
+  }
+
+  test "in pieces as the whole" {
+    let h = adler32_more(adler32("Wiki"), "pedia")
+    assert h == 0x11e60398
+  }
+
+  test "past NMAX the sums are reduced in time" {
+    data big = mut [0xff:u8; 12000]
+    // Reducing every byte gives the same as reducing every 5552
+    let a: u32 = 1
+    let b: u32 = 0
+    for x in big {
+      a = (a + x) % modulus
+      b = (b + a) % modulus
+    }
+    assert adler32(big) == pack(a, b)
+  }
+
+  data text = "the rain in spain falls mainly on the plain"
+
+  test "a rolled window sums as the window computed afresh" {
+    for size in 12 {
+      let n = size + 1
+      let w = window(text[..n])
+      for start in text.len - n {
+        w = roll(w, text[start], text[start + n] ?? 0)
+        let fresh = text[start + 1..start + 1 + n] ?? ""
+        assert digest(w) == adler32(fresh)
+      }
+    }
+  }
+
+  test "a window of high bytes rolls without going below zero" {
+    data highs = mut [0xff:u8; 6000]
+    highs[0] = 0
+    highs[3000] = 1
+    let n: u32 = 5999
+    let w = window(highs[..n])
+    w = roll(w, highs[0], highs[n])
+    assert digest(w) == adler32(highs[1..])
+  }
+
+  // The offset of a match in the text, or the text's length for none
+  func offset(block: []u8) -> u32 {
+    if let found = find(text, block) {
+      assert same(found.ptr, block)
+      return found.ptr as u32 - text as u32
+    }
+    return text.len
+  }
+
+  test "find gives the first place a block occurs" {
+    assert offset("the") == 0
+    assert offset("ain") == 5
+    assert offset("plain") == 38
+    assert offset("in s") == 9
+    assert offset(text) == 0
+  }
+
+  test "find gives none where the block isn't there" {
+    assert offset("rainy") == text.len
+    assert offset("the plains") == text.len
+    assert find("ab", "abc") == none
+    assert find("", "a") == none
+  }
+
+  test "the empty block is at the start" {
+    assert offset("") == 0
+  }
+
+  test "a checksum that matches is not taken for a match" {
+    // Adding 1, -2 and 1 to three bytes in a row leaves a, their sum, and
+    // b, which weighs them 3, 2 and 1, as they were: "abc" and "b`d" collide
+    assert adler32("abc") == adler32("b`d")
+    assert find("xxb`dxx", "abc") == none
+    assert offset("b`d") == text.len
+  }
+}

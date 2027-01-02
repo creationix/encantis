@@ -1,0 +1,259 @@
+// Knuth-Morris-Pratt search over byte slices, and the prefix function it runs
+// on.
+//
+// The prefix function pi of a pattern records, for each prefix pat[..i + 1],
+// the length pi[i] of the longest proper prefix of it that is also a suffix
+// of it. A search keeps k, the length of the pattern prefix that matches the
+// text ending at the byte just read. When the next byte disagrees, k drops to
+// pi[k - 1], the longest shorter prefix that can still be matching, and the
+// text is never read again: the search is linear in text and pattern alike.
+//
+// The table lives on the bump arena of this file, in the scope that asked for
+// it, and is gone when that scope ends:
+//
+//   let scope = mark()
+//   defer release(scope)
+//   let pi = pat.prefix_function()
+//
+// The prefix function also describes the pattern on its own: n - pi[n - 1] is
+// the length of its root, the shortest word whose repetition starts with the
+// pattern, and the pattern is a power of that root when the length divides.
+
+data arena = mut [0:u8; 16384]
+global top: u32 = 0          // bytes of the arena in use
+
+func mark() -> u32 => top
+
+// Frees everything allocated since m was marked.
+func release(m: u32) {
+  top = m
+}
+
+// Room for n values of T on the arena, zeroed and 8-byte aligned. Traps when
+// they do not fit. Take a slice of it, p[0..n], to work with its length.
+func alloc(comptime T: type, n: u32) -> [*]mut T {
+  let pad = (8 - top % 8) % 8
+  assert n <= 0xFFFFFFFF / sizeof(T)
+  assert pad + n * sizeof(T) <= arena.len - top
+  top += pad
+  let p = (arena.ptr + top) as [*]mut T
+  top += n * sizeof(T)
+  let bytes = p as [*]mut u8
+  bytes[0..n * sizeof(T)] = 0
+  return p
+}
+
+// The prefix function of pat, in the caller's scope. pi[0] is 0: a prefix of
+// one byte has no proper prefix.
+func prefix_function(pat: []u8) -> []u32 {
+  let pi = alloc(u32, pat.len)[0..pat.len]
+  let k: u32 = 0
+  for i, c in pat {
+    continue when i == 0
+    while k > 0 && pat.ptr[k] != c {
+      k = pi.ptr[k - 1]           // the longest prefix that may still match
+    }
+    if pat.ptr[k] == c { k += 1 }  // k is at most i here, so pat[k] is in pat
+    pi[i] = k
+  }
+  return pi
+}
+
+enum Hit { Miss, At(pos: u32) }
+
+// The first occurrence of pat in text at or after from. An empty pattern is
+// found at from itself.
+func find(text: []u8, pat: []u8, from: u32) -> Hit {
+  assert from <= text.len
+  return At(from) when pat.len == 0
+  let scope = mark()
+  defer release(scope)
+  let pi = pat.prefix_function()
+  let k: u32 = 0
+  let i = from
+  while i < text.len {
+    let c = text[i]
+    while k > 0 && pat.ptr[k] != c {
+      k = pi.ptr[k - 1]
+    }
+    if pat.ptr[k] == c { k += 1 }
+    return At(i + 1 - pat.len) when k == pat.len
+    i += 1
+  }
+  return Miss
+}
+
+// The starts of the occurrences of pat in text, overlapping ones included,
+// written into out while it has room; found counts them all. An empty pattern
+// occurs at every place text has, its end included.
+func starts(text: []u8, pat: []u8, out: []mut u32) -> (found: u32) {
+  found = 0
+  if pat.len == 0 {
+    for i in text.len + 1 {
+      if found < out.len { out[found] = i }
+      found += 1
+    }
+    return
+  }
+  let scope = mark()
+  defer release(scope)
+  let pi = pat.prefix_function()
+  let k: u32 = 0
+  for i, c in text {
+    while k > 0 && pat.ptr[k] != c {
+      k = pi.ptr[k - 1]
+    }
+    continue when pat.ptr[k] != c
+    k += 1
+    if k == pat.len {
+      if found < out.len { out[found] = i + 1 - pat.len }
+      found += 1
+      k = pi.ptr[k - 1]            // an occurrence may begin where this one ends
+    }
+  }
+}
+
+// The shortest word whose repetition starts with pat: a range of pat, so it
+// outlives any scope.
+func root(pat: []u8) -> []u8 {
+  let n = pat.len
+  return pat when n == 0
+  let scope = mark()
+  defer release(scope)
+  let pi = pat.prefix_function()
+  let len = pat.len - pi.ptr[pat.len - 1]
+  assert len >= 1 && len <= pat.len  // a proper prefix: the root has a byte and is shorter
+  return pat[..len]
+}
+
+// Whether pat is a whole number of copies of its root.
+func is_power(pat: []u8) -> bool {
+  return true when pat.len == 0
+  return pat.len % pat.root().len == 0
+}
+
+test "the prefix function" {
+  func same(a: []u32, b: []u32) -> bool {
+    return false when a.len != b.len
+    let other = b[..a.len]
+    for i, x in a {
+      return false when x != other[i]
+    }
+    return true
+  }
+  let scope = mark()
+  defer release(scope)
+  assert same("abacaba".prefix_function(), &[0:u32, 0, 1, 0, 1, 2, 3])
+  assert same("aaaa".prefix_function(), &[0:u32, 1, 2, 3])
+  assert same("abcd".prefix_function(), &[0:u32, 0, 0, 0])
+  assert same("aabaaab".prefix_function(), &[0:u32, 1, 0, 1, 2, 2, 3])
+  assert same("abababcaabababc".prefix_function(), &[0:u32, 0, 1, 2, 3, 4, 0, 1, 1, 2, 3, 4, 5, 6, 7])
+  assert "".prefix_function().len == 0
+}
+
+test "find gives the first occurrence" {
+  func is_at(h: Hit, pos: u32) -> bool => if let At(p) = h { p == pos } else { false }
+  func is_miss(h: Hit) -> bool => if let Miss = h { true } else { false }
+  assert is_at("abababab".find("abab", 0), 0)
+  assert is_at("hello".find("ll", 0), 2)
+  assert is_at("aabaab".find("aab", 1), 3)
+  assert is_at("aaaa".find("aa", 1), 1)
+  assert is_at("abc".find("abc", 0), 0)
+  assert is_at("abc".find("", 2), 2)
+  assert is_at("abc".find("", 3), 3)
+  assert is_miss("abc".find("x", 0))
+  assert is_miss("abc".find("abcd", 0))
+  assert is_miss("".find("a", 0))
+  assert is_at("".find("", 0), 0)
+  assert is_at("xayayx".find("ay", 2), 3)
+}
+
+test "starts lists every occurrence, overlaps included" {
+  let scope = mark()
+  defer release(scope)
+  data at = mut [0:u32; 8]
+  assert "ababab".starts("ab", at) == 3
+  assert at[0] == 0 && at[1] == 2 && at[2] == 4
+  assert "abababa".starts("aba", at) == 3
+  assert at[0] == 0 && at[1] == 2 && at[2] == 4
+  assert "aaaa".starts("aa", at) == 3
+  assert "abc".starts("", at) == 4
+  assert at[0] == 0 && at[3] == 3
+  assert "abcabc".starts("x", at) == 0
+  // More occurrences than room: all are counted, as many as fit are written,
+  // and the rest of out is left as it was.
+  at[..] = 9
+  assert "aaaaaa".starts("a", at[0..2]) == 6
+  assert at[0] == 0 && at[1] == 1 && at[2] == 9
+  assert "".starts("", at) == 1 && at[0] == 0
+}
+
+test "the root of a pattern" {
+  assert "abab".root().len == 2 && "abababab".root().len == 2
+  assert "ababa".root().len == 2
+  assert "abc".root().len == 3
+  assert "aaaa".root().len == 1
+  assert "abcdabcdabc".root().len == 4
+  assert "".root().len == 0
+  assert "abab".is_power() && "aaaa".is_power() && "abc".is_power() && "".is_power()
+  assert !"ababa".is_power() && !"abcdabcdabc".is_power()
+  let scope = mark()
+  defer release(scope)
+  let r = "abababa".root()
+  assert top == scope              // the result is part of the pattern, not of the arena
+  assert r.len == 2 && r[0] == 'a' && r[1] == 'b'
+}
+
+test "the search agrees with trying every place" {
+  // Every place pat could start, compared byte by byte: the obvious way.
+  func naive(text: []u8, pat: []u8) -> (first: u32, hits: u32) {
+    first = text.len
+    hits = 0
+    for i in text.len + 1 {
+      if pat.len <= text.len - i {
+        let fits = true
+        for j, c in pat {
+          if text.ptr[i + j] != c { fits = false }
+        }
+        if fits {
+          first = min(first, i)
+          hits += 1
+        }
+      }
+    }
+    return (first, hits)
+  }
+  let scope = mark()
+  defer release(scope)
+  data text = mut [0:u8; 24]
+  data pat = mut [0:u8; 6]
+  data at = mut [0:u32; 8]
+  let x: u32 = 2463534242            // xorshift32
+  for _ in 400 {
+    let tlen = x % 25
+    x ^= x << 13
+    x ^= x >> 17
+    x ^= x << 5
+    let plen = x % 7
+    x ^= x << 13
+    x ^= x >> 17
+    x ^= x << 5
+    for i in tlen {
+      text[i] = ('a' + (x >> i) % 3) as u8
+    }
+    for i in plen {
+      pat[i] = ('a' + (x >> i) % 3) as u8
+    }
+    let t = text[..tlen]
+    let p = pat[..plen]
+    let (first:, hits:) = naive(t, p)
+    assert t.starts(p, at) == hits
+    let hit = t.find(p, 0)
+    if hits == 0 {
+      assert if let Miss = hit { true } else { false }
+    } else {
+      assert if let At(q) = hit { q == first } else { false }
+    }
+    assert mark() == scope          // a search leaves nothing allocated
+  }
+}

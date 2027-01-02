@@ -1,0 +1,169 @@
+// Round-robin scheduling, simulated: each ready process runs for at most one
+// quantum, then goes to the back of the queue. It gives the schedule as a
+// timeline of slices and each process's finishing time, from which waiting
+// and turnaround times follow.
+//
+// The processes are given in order of arrival. A process that arrives while
+// another runs joins the queue before the one that is preempted, as in most
+// textbook and kernel schedulers.
+//
+// At most 256 processes, numbered by a u8: the ready queue is a ring of 256
+// u8s whose head and tail are u8s, so they wrap at the end by themselves and
+// index the ring with no check.
+
+type Proc = (arrival: u32, burst: u32)
+
+// A stretch of time one process ran without a break.
+type Slice = (pid: u8, start: u32, len: u32)
+
+data ready = mut [0:u8; 256]
+global head: u8 = 0
+global tail: u8 = 0
+global queued: u32 = 0
+
+data remaining = mut [0:u32; 256]
+
+func enqueue(pid: u8) {
+  ready[tail] = pid
+  tail += 1
+  queued += 1
+}
+
+func dequeue() -> u8 {
+  let pid = ready[head]
+  head += 1
+  queued -= 1
+  return pid
+}
+
+// Runs the processes to completion with the given quantum. Each process's
+// finishing time goes into `finish`, by its index, and the slices into
+// `timeline` as far as it has room; `slices` counts them all, so a caller
+// can see whether its room was enough. `end` is when the last one finished.
+func round_robin(procs: []Proc, quantum: u32, finish: []mut u32, timeline: []mut Slice) -> (slices: u32, end: u32) {
+  assert procs.len <= 256 && quantum > 0
+  (head, tail, queued) = (0, 0, 0)
+  for i, p in procs {
+    remaining[i % 256] = p.burst
+  }
+  let time: u32 = 0
+  let next: u32 = 0
+  slices = 0
+
+  // Queues every process that has arrived by now.
+  func admit() {
+    while let p = procs[next] {
+      break when p.arrival > time
+      enqueue(next as u8)
+      next += 1
+    }
+  }
+
+  // The process of the last slice, and when that slice ended.
+  let last_pid: u8 = 0
+  let last_end: u32 = 0
+
+  // Adds a slice to the timeline, joined to the last one where the same
+  // process simply goes on running.
+  func record(pid: u8, len: u32) {
+    if slices > 0 && pid == last_pid && time == last_end {
+      if let last = &timeline[slices - 1] { last.len += len }
+    } else {
+      if let s = &timeline[slices] { s.* = Slice(pid, time, len) }
+      slices += 1
+    }
+    last_pid = pid
+    last_end = time + len
+  }
+
+  loop {
+    admit()
+    if queued == 0 {
+      // Idle until the next arrival; done when there is none.
+      if let p = procs[next] {
+        time = p.arrival
+        continue
+      }
+      break
+    }
+    let pid = dequeue()
+    let run = min(remaining[pid], quantum)
+    record(pid, run)
+    time += run
+    remaining[pid] -= run
+    admit()
+    if remaining[pid] > 0 {
+      enqueue(pid)
+    } elif let f = &finish[pid] {
+      f.* = time
+    }
+  }
+  end = time
+}
+
+// The total time the processes spent ready but not running.
+func total_waiting(procs: []Proc, finish: []u32) -> (total: u32) {
+  total = 0
+  for i, p in procs {
+    total += (finish[i] ?? 0) - p.arrival - p.burst
+  }
+}
+
+test "the textbook example, quantum 2" {
+  data procs = [Proc(0, 5), Proc(1, 3), Proc(2, 1), Proc(3, 2), Proc(4, 3)]
+  data finish = mut [0:u32; 5]
+  data timeline = mut [Slice(0, 0, 0); 16]
+  let (slices:, end:) = round_robin(procs, 2, finish, timeline)
+  assert end == 14 && slices == 9
+  let order = "\x00\x01\x02\x00\x03\x04\x01\x00\x04"
+  for i, pid in order {
+    assert timeline[i % 16].pid == pid
+  }
+  assert finish[0] == 13 && finish[1] == 12 && finish[2] == 5
+  assert finish[3] == 9 && finish[4] == 14
+  assert total_waiting(procs, finish) == 29
+}
+
+test "a quantum longer than every burst is first come, first served" {
+  data procs = [Proc(0, 4), Proc(1, 3), Proc(2, 2)]
+  data finish = mut [0:u32; 3]
+  data timeline = mut [Slice(0, 0, 0); 4]
+  let r = round_robin(procs, 100, finish, timeline)
+  assert r.slices == 3 && r.end == 9
+  assert finish[0] == 4 && finish[1] == 7 && finish[2] == 9
+  assert timeline[1].start == 4 && timeline[1].len == 3
+}
+
+test "a process alone runs in one slice, however many quanta" {
+  data procs = [Proc(3, 7)]
+  data finish = mut [0:u32; 1]
+  data timeline = mut [Slice(9, 9, 9); 2]
+  let r = round_robin(procs, 2, finish, timeline)
+  assert r.slices == 1 && r.end == 10
+  assert timeline[0].pid == 0 && timeline[0].start == 3 && timeline[0].len == 7
+}
+
+test "the CPU idles between arrivals" {
+  data procs = [Proc(0, 2), Proc(10, 3)]
+  data finish = mut [0:u32; 2]
+  data timeline = mut [Slice(0, 0, 0); 4]
+  let r = round_robin(procs, 4, finish, timeline)
+  assert r.slices == 2 && r.end == 13
+  assert timeline[1].start == 10
+  assert total_waiting(procs, finish) == 0
+}
+
+test "a timeline with too little room still counts every slice" {
+  data procs = [Proc(0, 3), Proc(0, 3)]
+  data finish = mut [0:u32; 2]
+  data timeline = mut [Slice(0, 0, 0); 2]
+  let r = round_robin(procs, 1, finish, timeline)
+  assert r.slices == 6 && r.end == 6
+  assert timeline[0].pid == 0 && timeline[1].pid == 1
+  assert finish[0] == 5 && finish[1] == 6
+}
+
+test "no processes" {
+  let r = round_robin(&[], 3, &[], &[])
+  assert r.slices == 0 && r.end == 0
+}

@@ -1,0 +1,161 @@
+// ISO 8601 week dates: 2026-W53-4 for Thursday 31 December 2026.
+//
+// An ISO week runs Monday to Sunday, and belongs to the year its Thursday
+// is in. So week 1 is the week with the year's first Thursday (the week of
+// 4 January), a year has 52 or 53 weeks, and the first days of January can
+// be in the last week of the year before, the last days of December in
+// week 1 of the next. Payroll, manufacturing and many European calendars
+// number their weeks this way.
+//
+// Years run from 1 to 9999. A day is counted from 0001-01-01, which in the
+// proleptic Gregorian calendar is a Monday, so the ISO weekday of a day is
+// its count modulo 7.
+
+type IsoWeek = (year: u32, week: u32, weekday: u32)
+
+// The days before each month of a common year
+data days_before = [0:u32, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
+
+func is_leap(year: u32) -> bool => year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+
+// The day of the year, from 1
+export func ordinal(year: u32, month: u32, day: u32) -> u32 {
+  assert month >= 1 && month <= 12
+  let leap_day: u32 = if month > 2 && is_leap(year) { 1 } else { 0 }
+  return days_before[month - 1] + leap_day + day
+}
+
+// Days from 0001-01-01 to 1 January of year
+func days_to_year(year: u32) -> u32 {
+  let y = year - 1
+  return 365 * y + y / 4 - y / 100 + y / 400
+}
+
+// The ISO weekday of 1 January, 1 for Monday to 7 for Sunday
+func jan1_weekday(year: u32) -> u32 => days_to_year(year) % 7 + 1
+
+// 53 when the year starts on a Thursday, or is a leap year that starts on a
+// Wednesday: then it has 53 Thursdays
+export func weeks_in_year(year: u32) -> u32 {
+  let first = jan1_weekday(year)
+  return 53 when first == 4 || (first == 3 && is_leap(year))
+  return 52
+}
+
+export func iso_week(year: u32, month: u32, day: u32) -> IsoWeek {
+  let n = ordinal(year, month, day)
+  let weekday = (days_to_year(year) + n - 1) % 7 + 1
+  // The week of the Thursday of this date's week, counted in this year.
+  // + 10 - weekday keeps it from going below zero, and moves it by 3 days.
+  let week = (n + 10 - weekday) / 7
+  return IsoWeek(year - 1, weeks_in_year(year - 1), weekday) when week == 0
+  return IsoWeek(year + 1, 1, weekday) when week > weeks_in_year(year)
+  return IsoWeek(year, week, weekday)
+}
+
+// The calendar date of a week date: its year, month and day
+export func from_iso_week(w: IsoWeek) -> (year: u32, month: u32, day: u32) {
+  // The Monday of week 1 is 4 January less the days it is past Monday
+  let jan4 = days_to_year(w.year) + 3
+  let monday = jan4 - jan4 % 7
+  let days = monday + (w.week - 1) * 7 + w.weekday - 1
+  // Back to a date: the year from a first guess, then the month
+  year = w.year
+  if days < days_to_year(year) {
+    year -= 1
+  } elif days >= days_to_year(year + 1) {
+    year += 1
+  }
+  let n = days - days_to_year(year) + 1
+  let leap_day: u32 = if is_leap(year) { 1 } else { 0 }
+  // The last month that starts before day n of the year
+  month = 1
+  day = n
+  for m, before in days_before {
+    let start = before + if m >= 2 { leap_day } else { 0 }
+    break when start >= n
+    month = m + 1
+    day = n - start
+  }
+}
+
+// Writes w as YYYY-Www-D, as ISO 8601 writes a week date
+export func format_iso_week(w: IsoWeek, out: *mut [10]u8) {
+  out[0] = '0' + (w.year / 1000 % 10) as u8
+  out[1] = '0' + (w.year / 100 % 10) as u8
+  out[2] = '0' + (w.year / 10 % 10) as u8
+  out[3] = '0' + (w.year % 10) as u8
+  out[4] = '-'
+  out[5] = 'W'
+  out[6] = '0' + (w.week / 10 % 10) as u8
+  out[7] = '0' + (w.week % 10) as u8
+  out[8] = '-'
+  out[9] = '0' + (w.weekday % 10) as u8
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+func is(w: IsoWeek, year: u32, week: u32, weekday: u32) -> bool => w.year == year && w.week == week && w.weekday == weekday
+
+test "weeks in a year" {
+  assert weeks_in_year(2026) == 53        // starts on a Thursday
+  assert weeks_in_year(2020) == 53        // a leap year starting on a Wednesday
+  assert weeks_in_year(2025) == 52
+  assert weeks_in_year(2024) == 52        // a leap year starting on a Monday
+  assert weeks_in_year(2015) == 53
+  assert weeks_in_year(1) == 52           // 0001-01-01 is a Monday
+}
+
+test "dates in the middle of a year" {
+  assert is(iso_week(2026, 12, 31), 2026, 53, 4)
+  assert is(iso_week(2026, 6, 15), 2026, 25, 1)
+  assert is(iso_week(2024, 2, 29), 2024, 9, 4)
+}
+
+test "dates that belong to the next or the last year's weeks" {
+  assert is(iso_week(2027, 1, 1), 2026, 53, 5)
+  assert is(iso_week(2027, 1, 3), 2026, 53, 7)
+  assert is(iso_week(2027, 1, 4), 2027, 1, 1)
+  assert is(iso_week(2024, 12, 30), 2025, 1, 1)
+  assert is(iso_week(2008, 12, 29), 2009, 1, 1)
+  assert is(iso_week(2010, 1, 3), 2009, 53, 7)
+  assert is(iso_week(2005, 1, 1), 2004, 53, 6)
+}
+
+test "a week date comes back as its date" {
+  // The date of a day count, by counting up whole years and months
+  func date_of(n: u32) -> (year: u32, month: u32, day: u32) {
+    year = n / 366 + 1
+    while days_to_year(year + 1) <= n { year += 1 }
+    let left = n - days_to_year(year) + 1
+    month = 1
+    while month < 12 && ordinal(year, month + 1, 1) <= left { month += 1 }
+    day = left - ordinal(year, month, 1) + 1
+  }
+
+  for k in 3000 {
+    // Eight years of days from 2019-12-24, the year ends of 2020 to 2027
+    let n = 737416 + k                     // days since 0001-01-01
+    let (year:, month:, day:) = date_of(n)
+    let w = iso_week(year, month, day)
+    assert w.weekday == n % 7 + 1
+    let back = from_iso_week(w)
+    assert back.year == year && back.month == month && back.day == day
+  }
+}
+
+test "formatting" {
+  data out = mut [0:u8; 10]
+  format_iso_week(iso_week(2026, 12, 31), out)
+  assert same(out, "2026-W53-4")
+  format_iso_week(iso_week(2027, 1, 4), out)
+  assert same(out, "2027-W01-1")
+  format_iso_week(IsoWeek(812, 7, 2), out)
+  assert same(out, "0812-W07-2")
+}

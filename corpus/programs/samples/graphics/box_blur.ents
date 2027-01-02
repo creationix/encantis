@@ -1,0 +1,153 @@
+// A box blur of any radius at a constant cost per pixel.
+//
+// Each output pixel is the mean of the (2r + 1)² pixels around it. The box
+// splits into a blur along rows and then one along columns, and each keeps
+// a running sum: moving one pixel on adds the pixel entering the window and
+// takes away the one leaving it. So a radius of 50 costs what a radius of 1
+// does. Three box blurs in a row are close to a Gaussian blur, as the
+// central limit theorem promises, which is how many image editors do theirs.
+//
+// The column pass goes down the image a row at a time, with a running sum
+// for every column at once, so both passes read memory in order. Pixels past
+// the edges repeat the edge pixel.
+//
+// The caller gives the scratch memory: an image-sized buffer for the result
+// of the first pass and a row of column sums.
+
+// Position p, which may be past either end, held to 0 up to n - 1.
+func clamp(comptime n: u32, p: i32) -> u32#n => min(max(p, 0) as u32, n - 1)
+
+// The mean of `count` pixels whose sum is `sum`, rounded.
+func mean(sum: u32, count: u32) -> u8 => ((sum + count / 2) / count) as u8
+
+export func box_blur(comptime w: u32, comptime h: u32, img: *mut [h][w]u8, tmp: *mut [h][w]u8, sums: *mut [w]u32, r: u32) {
+  let d = 2 * r + 1
+  let ri = r as i32
+
+  // Along each row, from img into tmp.
+  for y, &row in img {
+    let out = &tmp[y]
+    let sum: u32 = 0
+    for k in d {
+      sum += row[clamp(w, k as i32 - ri)]
+    }
+    for x in w {
+      out[x] = mean(sum, d)
+      sum += row[clamp(w, x as i32 + ri + 1)]
+      sum -= row[clamp(w, x as i32 - ri)]
+    }
+  }
+
+  // Down each column, from tmp back into img: sums holds every column's
+  // window for the row being written.
+  sums[..] = 0
+  for k in d {
+    let src = &tmp[clamp(h, k as i32 - ri)]
+    for x, &s in sums { s.* += src[x] }
+  }
+  for y, &row in img {
+    let (entering, leaving) = (&tmp[clamp(h, y as i32 + ri + 1)], &tmp[clamp(h, y as i32 - ri)])
+    for x, &s in sums {
+      row[x] = mean(s.*, d)
+      s.* += entering[x]
+      s.* -= leaving[x]
+    }
+  }
+}
+
+test "box blur" {
+  data img = mut [[0:u8; 20]; 14]
+  data tmp = mut [[0:u8; 20]; 14]
+  data sums = mut [0:u32; 20]
+  data want = mut [[0:u8; 20]; 14]
+
+  // The same blur done the slow way, every window summed afresh, with the
+  // same rounding after each pass.
+  func slow_blur(r: u32) {
+    let d = 2 * r + 1
+    let ri = r as i32
+    for y, &row in img {
+      for x in 20 {
+        let sum: u32 = 0
+        for k in d { sum += row[clamp(20, x as i32 + k as i32 - ri)] }
+        tmp[y][x] = mean(sum, d)
+      }
+    }
+    for y in 14 {
+      for x in 20 {
+        let sum: u32 = 0
+        for k in d { sum += tmp[clamp(14, y as i32 + k as i32 - ri)][x] }
+        want[y][x] = mean(sum, d)
+      }
+    }
+  }
+
+  func pattern() {
+    for y, &row in img {
+      for x, &p in row { p.* = ((x * 37 + y * 101 + x * y * 7) % 256) as u8 }
+    }
+  }
+
+  func same() -> bool {
+    for y, &row in img {
+      for x, p in row {
+        return false when want[y][x] != p
+      }
+    }
+    return true
+  }
+
+  test "the running sums agree with summing each window" {
+    for r in 12 {
+      pattern()
+      slow_blur(r)
+      box_blur(img, tmp, sums, r)
+      assert same()
+    }
+  }
+
+  test "radius 0 changes nothing, and a flat image stays flat" {
+    pattern()
+    want[..] = img.*
+    box_blur(img, tmp, sums, 0)
+    assert same()
+    img[..] = [93; 20]
+    box_blur(img, tmp, sums, 5)
+    for &row in img {
+      for p in row { assert p == 93 }
+    }
+  }
+
+  test "a bright square spreads into a box" {
+    img[..] = [0; 20]
+    img[7][10] = 225
+    box_blur(img, tmp, sums, 1)
+    // 225 / 3 is 75 along the row, then 75 / 3 is 25 down the columns
+    for y in 14 {
+      for x in 20 {
+        let near = y >= 6 && y <= 8 && x >= 9 && x <= 11
+        assert img[y][x] == if near { 25 } else { 0 }
+      }
+    }
+  }
+
+  test "a radius far past the image's size" {
+    for y, &row in img {
+      for x, &p in row { p.* = if x < 10 { 0 } else { 200 } }
+    }
+    box_blur(img, tmp, sums, 100)
+    // The window of 201 holds 110 - x copies of the black half and 91 + x
+    // of the white: 91 at the left edge, rising to 109 at the right, and
+    // mirrored pixels make 200 between them.
+    for &row in img {
+      assert row[0] == 91 && row[19] == 109
+      for x in 19 {
+        assert row[x] <= row[x + 1]
+      }
+      for x in 10 {
+        let pair = row[x] as u32 + row[19 - x]
+        assert pair >= 199 && pair <= 201
+      }
+    }
+  }
+}

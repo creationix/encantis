@@ -1,0 +1,176 @@
+// A sudoku solver: fill a 9 by 9 grid with the digits 1 to 9 so that each
+// row, column and 3 by 3 box holds each digit once.
+//
+// The board keeps, beside its cells, the digits already used in each row,
+// column and box as bit sets (bit d for digit d). The candidates of a cell are
+// then the digits none of its three sets has. The search fills the empty cell
+// with the fewest candidates first, which solves the usual newspaper puzzles
+// with no guessing at all and keeps the hard ones to a few thousand steps.
+
+def all_digits = 0x3fe:u16   // bits 1 to 9
+
+type Board = (cells: [81]u8, rows: [9]u16, cols: [9]u16, boxes: [9]u16)
+
+func clear(b: *mut Board) {
+  b.cells[..] = 0
+  b.rows[..] = 0
+  b.cols[..] = 0
+  b.boxes[..] = 0
+}
+
+inline func row_of(i: u32#81) -> u32#9 => i / 9
+inline func col_of(i: u32#81) -> u32#9 => i % 9
+inline func box_of(i: u32#81) -> u32#9 => row_of(i) / 3 * 3 + col_of(i) / 3
+
+// The digits cell i could still take.
+func candidates(b: *Board, i: u32#81) -> u16 =>
+  all_digits & ~(b.rows[row_of(i)] | b.cols[col_of(i)] | b.boxes[box_of(i)])
+
+func put(b: *mut Board, i: u32#81, d: u8) {
+  let bit = 1:u16 << d
+  b.cells[i] = d
+  b.rows[row_of(i)] |= bit
+  b.cols[col_of(i)] |= bit
+  b.boxes[box_of(i)] |= bit
+}
+
+func take(b: *mut Board, i: u32#81) {
+  let bit = ~(1:u16 << b.cells[i])
+  b.cells[i] = 0
+  b.rows[row_of(i)] &= bit
+  b.cols[col_of(i)] &= bit
+  b.boxes[box_of(i)] &= bit
+}
+
+// Reads 81 cells from text: '1' to '9' are givens, '.' and '0' are empty, and
+// any other byte is skipped, so a puzzle can be written in rows with spaces
+// or line breaks. False when there are not 81 cells, or two givens clash.
+export func load(b: *mut Board, text: []u8) -> bool {
+  clear(b)
+  let i: u32 = 0
+  for c in text {
+    continue when c != '.' && (c < '0' || c > '9')
+    return false when i >= 81
+    if c != '.' && c != '0' {
+      let d = c - '0'
+      return false when candidates(b, i) & (1:u16 << d) == 0
+      put(b, i, d)
+    }
+    i += 1
+  }
+  return i == 81
+}
+
+// Solves b in place. False, with b as it was, when there is no solution.
+// steps counts the digits tried, to compare puzzles by difficulty.
+export func solve(b: *mut Board) -> (solved: bool, steps: u32) {
+  steps = 0
+  func search() -> bool {
+    // The empty cell with the fewest candidates.
+    let best: u32#81 = 0
+    let best_count: u8 = 10
+    let found = false
+    for i in 81 {
+      continue when b.cells[i] != 0
+      let n = popcnt(candidates(b, i))
+      if n < best_count {
+        (best, best_count, found) = (i, n, true)
+        break when n <= 1
+      }
+    }
+    return true when !found
+    let options = candidates(b, best)
+    while options != 0 {
+      let d = ctz(options)
+      options &= options - 1
+      steps += 1
+      put(b, best, d)
+      return true when search()
+      take(b, best)
+    }
+    return false
+  }
+  solved = search()
+}
+
+// A board to check against, refilled from the cells alone, so that complete
+// trusts none of the sets of the board it checks.
+data seen = mut Board([0; 81], [0; 9], [0; 9], [0; 9])
+
+// Whether every cell holds a digit and no row, column or box repeats one.
+export func complete(b: *Board) -> bool {
+  clear(seen)
+  for i, d in b.cells {
+    return false when d == 0 || d > 9
+    return false when candidates(seen, i) & (1:u16 << d) == 0
+    put(seen, i, d)
+  }
+  return true
+}
+
+// The solution's cells as the digits '1' to '9', into out.
+export func write(b: *Board, out: *mut [81]u8) {
+  for i, d in b.cells {
+    out[i] = '0' + d
+  }
+}
+
+data board = mut Board([0; 81], [0; 9], [0; 9], [0; 9])
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+test "an easy puzzle needs no guessing" {
+  assert load(board, "53..7....6..195....98....6.8...6...34..8.3..17...2...6.6....28....419..5....8..79")
+  let (solved, steps) = solve(board)
+  assert solved && complete(board)
+  assert steps == 51       // one digit for each empty cell
+  data out = mut [0:u8; 81]
+  write(board, out)
+  assert same(out, "534678912672195348198342567859761423426853791713924856961537284287419635345286179")
+}
+
+test "a hard puzzle is solved by search" {
+  // Arto Inkala's puzzle, said to be among the hardest for people.
+  assert load(board, "
+    8........ ..36..... .7..9.2..
+    .5...7... ....457.. ...1...3.
+    ..1....68 ..85...1. .9....4..
+  ")
+  let (solved, steps) = solve(board)
+  assert solved && complete(board)
+  assert steps > 60
+  assert board.cells[1] == 1 && board.cells[2] == 2 && board.cells[80] == 2
+}
+
+test "an empty grid has a solution" {
+  data zeros = mut [0:u8; 81]
+  zeros[..] = '0'
+  assert load(board, zeros)
+  assert solve(board).solved && complete(board)
+}
+
+test "bad puzzles are refused" {
+  assert !load(board, "55..")                           // a clash in a row
+  assert !load(board, "123")                            // too short
+  data long = mut [0:u8; 82]
+  long[..] = '.'
+  assert !load(board, long)                             // too long
+  // Each row, column and box fine, but the top-left cell has no digit left.
+  assert load(board, ".23456789 1........ ......... ......... ......... ......... ......... ......... .........")
+  assert !solve(board).solved
+  assert board.cells[1] == 2 && board.cells[0] == 0     // left as it was
+}
+
+test "complete checks every rule" {
+  assert load(board, "53..7....6..195....98....6.8...6...34..8.3..17...2...6.6....28....419..5....8..79")
+  assert !complete(board)                                // cells still empty
+  assert solve(board).solved
+  board.cells[0] = board.cells[1]                        // the row now repeats
+  assert !complete(board)
+}

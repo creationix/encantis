@@ -1,0 +1,108 @@
+// A token bucket: a rate limiter that allows bursts. The bucket holds up to
+// `capacity` tokens and refills at `rate` tokens a second; a request that
+// takes tokens goes ahead, one that finds too few waits or is refused.
+//
+// Time is in microseconds. Fractions of a token are kept exactly: the level
+// is counted in micro-tokens (a millionth of a token), so a refill of
+// `elapsed * rate` micro-tokens loses nothing to rounding, however often the
+// bucket is looked at.
+
+def micro = 1000000:u64
+
+type Bucket = (capacity: u32, rate: u32, level: u64, last: u64)
+
+// A full bucket, as of `now`.
+func bucket(capacity: u32, rate: u32, now: u64) -> Bucket => Bucket(capacity, rate, capacity * micro, now)
+
+// The bucket as it is at `now`: refilled for the time since it was last
+// looked at, up to its capacity. A `now` before `last` (a clock that stepped
+// back) refills nothing.
+func refilled(b: Bucket, now: u64) -> Bucket {
+  return b when now <= b.last
+  let full = b.capacity * micro
+  // Once the bucket would be full, the rest of the gap doesn't matter: cap
+  // the gap first, so elapsed * rate can't overflow after a long idle.
+  let elapsed = min(now - b.last, full)
+  let level = min(b.level + elapsed * b.rate, full)
+  return Bucket(b.capacity, b.rate, level, now)
+}
+
+// Takes n tokens if the bucket has them at `now`. Either way the bucket is
+// brought up to date.
+func try_take(b: *mut Bucket, now: u64, n: u32) -> bool {
+  let r = b.*.refilled(now)
+  let need = n * micro
+  let ok = r.level >= need
+  if ok { r.level -= need }
+  b.* = r
+  return ok
+}
+
+// How long from `now` until n tokens are there: 0 when they are already.
+// Not possible for more than the bucket holds, or for more than it has when
+// it doesn't refill: no wait gives those.
+func wait_for(b: Bucket, now: u64, n: u32) -> (micros: u64, possible: bool) {
+  return (0, false) when n > b.capacity
+  let r = b.refilled(now)
+  let need = n * micro
+  return (0, true) when r.level >= need
+  return (0, false) when b.rate == 0
+  // Round up: after the wait, the tokens are there.
+  return ((need - r.level + b.rate - 1) / b.rate, true)
+}
+
+// The whole tokens there at `now`.
+func available(b: Bucket, now: u64) -> u32 => (b.refilled(now).level / micro) to u32
+
+test "a full bucket allows a burst, then the rate" {
+  data lim = mut Bucket(5, 2, 0, 0)            // 5 at once, then 2 a second
+  lim.* = bucket(5, 2, 0)                      // full, at time 0
+  for _ in 5 {
+    assert lim.try_take(0, 1)
+  }
+  assert !lim.try_take(0, 1)
+  assert !lim.try_take(499999, 1)              // half a token short of one
+  assert lim.try_take(500000, 1)               // half a second: one token
+  assert !lim.try_take(500000, 1)
+  assert lim.try_take(1500000, 2)              // a second more: two
+}
+
+test "refill stops at the capacity, even after a long idle" {
+  let (level:, last:) = bucket(3, 1000, 0)
+  assert level == 3 * micro && last == 0
+  let drained = Bucket(3, 1000, 0, 0)
+  assert available(drained, 1000) == 1
+  assert available(drained, 10000000) == 3
+  assert available(drained, 0xffffffffffff) == 3     // no overflow
+}
+
+test "fractions of a token add up exactly" {
+  data lim = mut Bucket(10, 3, 0, 0)           // empty, 3 a second
+  // Look every 1 µs for one second: 3 tokens, not 0 from rounding each
+  // look down, and not more from rounding up.
+  let t: u64 = 0
+  for _ in 1000000 {
+    t += 1
+    lim.try_take(t, 0)
+  }
+  assert available(lim.*, t) == 3
+  assert lim.level == 3 * micro
+}
+
+test "how long to wait" {
+  let empty = Bucket(4, 3, 0, 0)               // 3 tokens a second
+  let w = empty.wait_for(0, 1)
+  assert w.possible && w.micros == 333334      // a third of a second, rounded up
+  assert empty.wait_for(333334, 1).micros == 0
+  assert empty.wait_for(0, 3).micros == 1000000
+  assert !empty.wait_for(0, 5).possible        // more than it holds
+  let stopped = Bucket(4, 0, 2 * micro, 0)     // no refill at all
+  assert stopped.wait_for(9, 2).possible && stopped.wait_for(9, 2).micros == 0
+  assert !stopped.wait_for(9, 3).possible
+}
+
+test "a clock that steps back refills nothing" {
+  let b = Bucket(5, 1, 2 * micro, 1000000)
+  let r = b.refilled(500)
+  assert r.level == 2 * micro && r.last == 1000000
+}

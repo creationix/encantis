@@ -1,0 +1,140 @@
+// Simplifying a polyline, by Ramer, Douglas and Peucker: fewer points, the
+// same shape to within a tolerance. It is how a GPS track or a hand-drawn
+// stroke is thinned before it is stored or drawn.
+//
+// Keep the two ends. Find the point between them farthest from the line
+// that joins them. If it is within the tolerance, every point between can
+// go; if not, keep it, and do the same on each side of it. The recursion is
+// written as a loop over a stack of spans still to look at, so a long line
+// can't exhaust wasm's call stack, and the stack has room for every span
+// that can be waiting at once: one fewer than the points.
+
+type P = (x: f64, y: f64)
+type Span = (first: u32, last: u32)
+
+def most = 256
+
+data keep = mut [false; most]
+data pending = mut [Span(0, 0); most]
+
+// The distance from p to the segment from a to b: to the nearest point of
+// the segment, which is an end when p is beyond it.
+func segment_distance(p: P, a: P, b: P) -> f64 {
+  let (dx, dy) = (b.x - a.x, b.y - a.y)
+  let len2 = dx * dx + dy * dy
+  let t = if len2 == 0.0 { 0.0 } else { min(max(((p.x - a.x) * dx + (p.y - a.y) * dy) / len2, 0.0), 1.0) }
+  let (ex, ey) = (a.x + dx * t - p.x, a.y + dy * t - p.y)
+  return sqrt(ex * ex + ey * ey)
+}
+
+// Marks in keep the points of line to keep, and returns how many. The line
+// has at most most points.
+func simplify(line: []P, tolerance: f64) -> (kept: u32) {
+  let n = min(line.len, most)
+  kept = 0
+  return when n == 0
+  let p = line.ptr
+  keep[..n] = false
+  keep[0] = true
+  keep[n - 1] = true
+  kept = min(n, 2)
+
+  let top: u32 = 0
+  func push(s: Span) {
+    if let slot = &pending[top] {
+      slot.* = s
+      top += 1
+    }
+  }
+  push(Span(0, n - 1))
+  while top > 0 {
+    top -= 1
+    let s = pending[top] ?? Span(0, 0)
+    continue when s.last < s.first + 2    // no point between the ends
+    // The point farthest from the chord of this span.
+    let (far, far_d) = (s.first, 0.0:f64)
+    for k in s.last - s.first - 1 {
+      let i = s.first + 1 + k
+      let d = segment_distance(p[i], p[s.first], p[s.last])
+      if d > far_d { (far, far_d) = (i, d) }
+    }
+    if far_d > tolerance {
+      if let mark = &keep[far] {
+        mark.* = true
+        kept += 1
+      }
+      push(Span(s.first, far))
+      push(Span(far, s.last))
+    }
+  }
+}
+
+// Copies the kept points to out, in order, and returns them.
+func kept_points(line: []P, out: []mut P) -> []P {
+  let n: u32 = 0
+  for i, p in line {
+    if keep[i] ?? false {
+      if let slot = &out[n] {
+        slot.* = p
+        n += 1
+      }
+    }
+  }
+  return out[..n] ?? out[..0]
+}
+
+data out = mut [P(0.0, 0.0); most]
+
+test "the distance to a segment" {
+  let (a, b) = (P(0.0, 0.0), P(4.0, 0.0))
+  assert segment_distance(P(2.0, 3.0), a, b) == 3.0
+  assert segment_distance(P(7.0, 4.0), a, b) == 5.0       // past the end: to b
+  assert segment_distance(P(-3.0, 0.0), a, b) == 3.0
+  assert segment_distance(P(1.0, 1.0), a, a) == sqrt(2.0)  // a segment that is a point
+}
+
+test "a straight line keeps its ends" {
+  let line = &[P(0.0, 0.0), P(1.0, 1.0), P(2.0, 2.0), P(3.0, 3.0), P(4.0, 4.0)]
+  assert simplify(line, 0.01) == 2
+  let s = kept_points(line, out)
+  assert s.len == 2
+  assert (s[1] ?? P(0.0, 0.0)).x == 4.0
+}
+
+test "a corner is kept, noise is not" {
+  let line = &[
+    P(0.0, 0.0), P(1.0, 0.1), P(2.0, -0.1), P(3.0, 0.05), P(4.0, 0.0),
+    P(4.1, 1.0), P(3.9, 2.0), P(4.0, 3.0),
+  ]
+  assert simplify(line, 0.5) == 3
+  let s = kept_points(line, out)
+  let corner = s[1] ?? P(0.0, 0.0)
+  assert corner.x == 4.0 && corner.y == 0.0
+  // With no tolerance every bend stays.
+  assert simplify(line, 0.0) == line.len
+}
+
+test "the tolerance decides" {
+  let zigzag = &[P(0.0, 0.0), P(1.0, 1.0), P(2.0, 0.0), P(3.0, 1.0), P(4.0, 0.0)]
+  assert simplify(zigzag, 2.0) == 2
+  assert simplify(zigzag, 0.5) == 5
+}
+
+test "short lines" {
+  assert simplify(&[], 1.0) == 0
+  assert simplify(&[P(5.0, 5.0)], 1.0) == 1
+  assert simplify(&[P(0.0, 0.0), P(9.0, 9.0)], 1.0) == 2
+}
+
+test "a long wave keeps its peaks" {
+  data wave = mut [P(0.0, 0.0); most]
+  // A triangle wave: up for 8 points, down for 8, with peaks at 8, 24, ...
+  for i, &w in wave {
+    let phase = i % 16
+    let y = if phase < 8 { phase } else { 16 - phase }
+    w.* = P(i to f64, y to f64)
+  }
+  let n = simplify(wave, 0.25)
+  // The ends, and a peak or a trough every 8 points between them.
+  assert n == 2 + (most - 1) / 8
+}

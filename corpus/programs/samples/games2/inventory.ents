@@ -1,0 +1,187 @@
+// A backpack of fixed slots, as in most survival and adventure games.
+//
+// Items are kinds from a table compiled into the module: each kind says how
+// many fit in one slot and what one weighs. A slot holds one kind and a
+// count; an empty slot has a count of 0, whatever its kind. Adding fills the
+// partial stacks of that kind first, then empty slots, and stops at the
+// pack's weight limit, returning what didn't fit so the game can leave it on
+// the ground.
+
+type Kind = (name: []u8, stack: u16, weight: u16)
+
+def kind_count = 6
+data kinds: *[kind_count]Kind = [
+  Kind("arrow", 99, 1),
+  Kind("potion", 10, 5),
+  Kind("sword", 1, 80),
+  Kind("gold coin", 999, 0),
+  Kind("rope", 5, 20),
+  Kind("torch", 20, 8),
+]
+
+def arrow = 0
+def potion = 1
+def sword = 2
+def gold = 3
+def rope = 4
+def torch = 5
+
+type Slot = (kind: u32#kind_count, count: u16)
+
+def slot_count = 8
+type Pack = (slots: [slot_count]Slot, limit: u32)
+
+// The total weight of what the pack holds.
+export func weight(p: *Pack) -> (total: u32) {
+  total = 0
+  for s in p.slots {
+    total += s.count as u32 * kinds[s.kind].weight
+  }
+}
+
+// How many of `kind` the pack holds, across every slot.
+export func count(p: *Pack, kind: u32#kind_count) -> (n: u32) {
+  n = 0
+  for s in p.slots {
+    if s.kind == kind { n += s.count }
+  }
+}
+
+// Adds up to n of `kind`, and returns how many didn't fit, by room or by
+// weight.
+export func add(p: *mut Pack, kind: u32#kind_count, n: u32) -> u32 {
+  let k = &kinds[kind]
+  let todo = n
+  if k.weight > 0 {
+    let spare = p.limit - min(weight(p), p.limit)
+    todo = min(todo, spare / k.weight)
+  }
+  let left = todo
+  // Two passes: stacks already of this kind, then empty slots.
+  for pass in 2 {
+    for &s in p.slots {
+      break when left == 0
+      let fits = if pass == 0 { s.count > 0 && s.kind == kind } else { s.count == 0 }
+      continue when !fits
+      s.kind = kind
+      let put = min(left, (k.stack - s.count) as u32)
+      s.count += put as u16
+      left -= put
+    }
+  }
+  return n - todo + left
+}
+
+// Takes up to n of `kind` out, from the last slots first, so the stacks
+// that fill first stay full longest. Returns how many it took.
+export func take(p: *mut Pack, kind: u32#kind_count, n: u32) -> (taken: u32) {
+  taken = 0
+  for i in slot_count {
+    return when taken == n
+    let s = &p.slots[slot_count - 1 - i]
+    continue when s.kind != kind || s.count == 0
+    let t = min(n - taken, s.count as u32)
+    s.count -= t as u16
+    taken += t
+  }
+}
+
+// Sorts the slots by kind, merges stacks of one kind, and moves the empty
+// slots to the end: the "tidy" button. Merging never needs more slots than
+// the items used before, so nothing is lost.
+data totals = mut [0:u32; kind_count]
+
+export func tidy(p: *mut Pack) {
+  totals[..] = 0
+  for s in p.slots {
+    totals[s.kind] += s.count
+  }
+  p.slots[..] = Slot(0, 0)
+  let at: u32 = 0
+  for kind, held in totals {
+    let stack: u32 = kinds[kind].stack
+    let total = held
+    while total > 0 {
+      assert at < slot_count    // never more stacks than before the tidy
+      let put = min(total, stack)
+      p.slots[at] = Slot(kind, put as u16)
+      total -= put
+      at += 1
+    }
+  }
+}
+
+// The number of empty slots.
+export func free_slots(p: *Pack) -> (n: u32) {
+  n = 0
+  for s in p.slots {
+    if s.count == 0 { n += 1 }
+  }
+}
+
+test "a pack" {
+  data pack: *mut Pack = mut ([Slot(0, 0); slot_count], 1000)
+
+  test "stacks fill before empty slots" {
+    assert pack.add(arrow, 150) == 0
+    assert pack.slots[0].count == 99 && pack.slots[1].count == 51
+    assert pack.add(arrow, 60) == 0
+    assert pack.slots[1].count == 99 && pack.slots[2].count == 12
+    assert pack.count(arrow) == 210
+    assert pack.weight() == 210
+  }
+
+  test "items of no weight ignore the limit" {
+    assert pack.add(gold, 2500) == 0
+    assert pack.count(gold) == 2500
+    assert pack.free_slots() == 2
+  }
+
+  test "the weight limit stops an add part way" {
+    // 1000 - 210 = 790 left: 9 swords would be 720, but 2 slots are left
+    assert pack.add(sword, 9) == 7
+    assert pack.weight() == 210 + 160
+    assert pack.free_slots() == 0
+  }
+
+  test "a full pack takes no more of a new kind" {
+    assert pack.add(torch, 3) == 3
+    assert pack.count(torch) == 0
+  }
+
+  test "taking empties the last stacks first" {
+    assert pack.take(arrow, 20) == 20
+    assert pack.slots[2].count == 0
+    assert pack.slots[1].count == 91
+    assert pack.take(sword, 5) == 2
+    assert pack.free_slots() == 3
+  }
+
+  test "a freed slot takes a new kind" {
+    assert pack.add(rope, 7) == 0
+    assert pack.count(rope) == 7
+    assert pack.free_slots() == 1
+  }
+
+  test "tidy merges and sorts" {
+    assert pack.take(gold, 1500) == 1500
+    pack.tidy()
+    assert pack.slots[0].kind == arrow && pack.slots[0].count == 99
+    assert pack.slots[1].kind == arrow && pack.slots[1].count == 91
+    assert pack.slots[2].kind == gold && pack.slots[2].count == 999
+    assert pack.slots[3].kind == gold && pack.slots[3].count == 1
+    assert pack.slots[4].kind == rope && pack.slots[4].count == 5
+    assert pack.slots[5].kind == rope && pack.slots[5].count == 2
+    assert pack.free_slots() == 2
+    assert pack.count(arrow) == 190
+  }
+}
+
+test "a pack at its weight limit takes nothing heavy" {
+  data full: *mut Pack = mut ([Slot(0, 0); slot_count], 10)
+  assert full.add(potion, 3) == 1
+  assert full.weight() == 10
+  assert full.add(arrow, 1) == 1
+  assert full.add(gold, 1) == 0
+  assert kinds[full.slots[0].kind].name.len == 6
+}

@@ -1,0 +1,179 @@
+// Binary search over sorted slices, and over the answers to a question.
+//
+// Every search here keeps a half-open window [lo, hi) and halves it until it
+// is empty, so there is one loop shape to get right and no off-by-one at the
+// ends. lo <= mid < hi <= xs.len throughout, so xs.ptr[mid] is always in the
+// slice and needs no check. The window's middle is lo + (hi - lo) / 2, never (lo + hi) / 2, which
+// can wrap for slices past 2 GiB of elements.
+
+// The first index whose element is not below x: where x would be inserted to
+// keep xs sorted, ahead of any equal elements. xs.len when every element is
+// below x.
+func lower_bound(comptime T: ord, xs: []T, x: T) -> u32 {
+  let lo: u32 = 0
+  let hi = xs.len
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    if xs.ptr[mid] < x {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  return lo
+}
+
+// The first index whose element is above x: where x would be inserted after
+// any equal elements.
+func upper_bound(comptime T: ord, xs: []T, x: T) -> u32 {
+  let lo: u32 = 0
+  let hi = xs.len
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    if xs.ptr[mid] <= x {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  return lo
+}
+
+// The index of an element equal to x, or -1 when there is none.
+func index_of(comptime T: ord, xs: []T, x: T) -> i32 {
+  let i = lower_bound(xs, x)
+  if let found = xs[i] {
+    return i as i32 when found == x
+  }
+  return -1
+}
+
+// How many elements equal x: the width of the run between the two bounds.
+func count_of(comptime T: ord, xs: []T, x: T) -> u32 => upper_bound(xs, x) - lower_bound(xs, x)
+
+// The first n in [lo, hi) for which ok(n) holds, where ok is false up to some
+// point and true from there on; hi when it never holds. This is the same
+// search with the slice taken away: the "array" is the predicate itself.
+func first_true(lo: u32, hi: u32, comptime ok: (u32) -> bool) -> u32 {
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    if ok(mid) {
+      hi = mid
+    } else {
+      lo = mid + 1
+    }
+  }
+  return lo
+}
+
+// The square root of n, rounded down, found as the last r with r * r <= n.
+// The products are taken in u64 so that r * r cannot wrap.
+func isqrt(n: u32) -> u32 {
+  // The first r whose square passes n, less one. 65536 squared passes any
+  // u32, so the search is over [0, 65536).
+  let lo: u32 = 0
+  let hi: u32 = 65536
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    if mid as u64 * mid > n {
+      hi = mid
+    } else {
+      lo = mid + 1
+    }
+  }
+  return lo - 1
+}
+
+// Shipping weights in order on days: the least capacity a ship needs to carry
+// them all within the given days, loading each day greedily. Whether a
+// capacity is enough only gets truer as it grows, so it is searched for.
+func ship_capacity(weights: []u32, days: u32) -> u32 {
+  func days_needed(cap: u32) -> u32 {
+    let used: u32 = 1
+    let load: u32 = 0
+    for w in weights {
+      if load + w > cap {
+        used += 1
+        load = 0
+      }
+      load += w
+    }
+    return used
+  }
+  let lo: u32 = 0
+  let hi: u32 = 0
+  for w in weights {
+    lo = max(lo, w)
+    hi += w
+  }
+  // Within [heaviest, total] there is always an answer: total fits in one day.
+  hi += 1
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    if days_needed(mid) <= days {
+      hi = mid
+    } else {
+      lo = mid + 1
+    }
+  }
+  return lo
+}
+
+func at_least_37(n: u32) -> bool => n >= 37
+
+data primes = [2:u32, 3, 5, 7, 11, 13, 17, 19, 23, 29]
+data runs = [1:i32, 2, 2, 2, 5, 5, 9]
+
+test "lower and upper bounds" {
+  assert lower_bound(primes, 2) == 0
+  assert lower_bound(primes, 12) == 5
+  assert lower_bound(primes, 13) == 5
+  assert lower_bound(primes, 30) == primes.len
+  assert upper_bound(primes, 13) == 6
+  assert upper_bound(primes, 1) == 0
+  assert lower_bound(runs, 2) == 1
+  assert upper_bound(runs, 2) == 4
+  assert lower_bound(runs, -5) == 0
+}
+
+test "finding an element" {
+  assert index_of(primes, 19) == 7
+  assert index_of(primes, 2) == 0
+  assert index_of(primes, 29) == 9
+  assert index_of(primes, 20) == -1
+  assert index_of(primes, 100) == -1
+  assert count_of(runs, 2) == 3
+  assert count_of(runs, 5) == 2
+  assert count_of(runs, 4) == 0
+}
+
+test "an empty slice has nowhere to look" {
+  let none_here: []u32 = &[]
+  assert lower_bound(none_here, 7) == 0
+  assert upper_bound(none_here, 7) == 0
+  assert index_of(none_here, 7) == -1
+}
+
+test "searching a predicate" {
+  assert first_true(0, 100, at_least_37) == 37
+  assert first_true(40, 100, at_least_37) == 40
+  assert first_true(0, 10, at_least_37) == 10
+  assert first_true(5, 5, at_least_37) == 5
+}
+
+test "integer square roots" {
+  assert isqrt(0) == 0
+  assert isqrt(1) == 1
+  assert isqrt(15) == 3
+  assert isqrt(16) == 4
+  assert isqrt(17) == 4
+  assert isqrt(4294967295) == 65535
+}
+
+test "the least capacity that ships in time" {
+  data loads = [1:u32, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+  assert ship_capacity(loads, 5) == 15
+  assert ship_capacity(loads, 1) == 55
+  assert ship_capacity(loads, 10) == 10
+  assert ship_capacity(&[3, 2, 2, 4, 1, 4], 3) == 6
+}

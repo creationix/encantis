@@ -1,0 +1,145 @@
+// Padding and alignment of text in a field of a given width.
+//
+// Width is counted in characters, not bytes: a UTF-8 continuation byte
+// (10xxxxxx) takes no column of its own, so "héllo" is five wide though it is
+// six bytes. Text too wide for its field either overflows it, as printf does,
+// or is clipped to fit with an ellipsis, as a table cell is.
+
+enum Align { Left, Right, Center }
+
+// What to do with text wider than the field.
+enum Overflow { Spill, Clip }
+
+type Field = (width: u32, align: Align, fill: u8, overflow: Overflow)
+
+// The columns s takes: its bytes, less the continuation bytes.
+export func columns(s: []u8) -> (n: u32) {
+  n = 0
+  for b in s {
+    if b & 0xC0 != 0x80 { n += 1 }
+  }
+}
+
+// The first cols characters of s, as bytes: where the character after them
+// starts, or s.len.
+func prefix_bytes(s: []u8, cols: u32) -> u32 {
+  let seen: u32 = 0
+  for i, b in s {
+    if b & 0xC0 != 0x80 {
+      return i when seen == cols
+      seen += 1
+    }
+  }
+  return s.len
+}
+
+// How the room the text leaves in its field is split into fill before it and
+// fill after it.
+func split(align: Align, room: u32) -> (before: u32, after: u32) {
+  if let Left = align {
+    return (0, room)
+  } elif let Right = align {
+    return (room, 0)
+  } elif let Center = align {
+    // An odd space left over goes after, so centered text leans left.
+    return (room / 2, room - room / 2)
+  }
+}
+
+// Writes s into out in the field, and returns the bytes written. out must hold
+// the result: the width plus the bytes s has beyond its columns, or all of s
+// when it spills. What doesn't fit in out is dropped.
+export func pad(s: []u8, field: Field, out: []mut u8) -> []u8 {
+  let n: u32 = 0
+  func put(b: u8) {
+    if let slot = &out[n] { slot.* = b }
+    n += 1
+  }
+  func put_all(t: []u8) {
+    for b in t { put(b) }
+  }
+
+  let used = columns(s)
+  if used > field.width {
+    if let Clip = field.overflow {
+      if field.width == 0 { return out[..0] }
+      // Keep width - 1 characters and end with an ellipsis, U+2026.
+      put_all(s[..prefix_bytes(s, field.width - 1)] ?? s)
+      put_all("…")
+    } else {
+      put_all(s)
+    }
+    return out[..n] ?? out
+  }
+
+  let (before:, after:) = split(field.align, field.width - used)
+  for _ in before { put(field.fill) }
+  put_all(s)
+  for _ in after { put(field.fill) }
+  return out[..n] ?? out
+}
+
+// The common cases, with spaces and spilling.
+export func left(s: []u8, width: u32, out: []mut u8) -> []u8 => pad(s, Field(width, Left, ' ', Spill), out)
+export func right(s: []u8, width: u32, out: []mut u8) -> []u8 => pad(s, Field(width, Right, ' ', Spill), out)
+export func center(s: []u8, width: u32, out: []mut u8) -> []u8 => pad(s, Field(width, Center, ' ', Spill), out)
+
+test "align" {
+  data buf = mut [0:u8; 64]
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  test "columns count characters, not bytes" {
+    assert columns("") == 0
+    assert columns("abc") == 3
+    assert columns("héllo") == 5
+    assert columns("日本") == 2
+    assert columns("…") == 1
+  }
+
+  test "left, right and center" {
+    assert same(left("ab", 5, buf), "ab   ")
+    assert same(right("ab", 5, buf), "   ab")
+    assert same(center("ab", 6, buf), "  ab  ")
+    assert same(center("ab", 5, buf), " ab  ")
+    assert same(center("", 3, buf), "   ")
+  }
+
+  test "a field exactly as wide as the text" {
+    assert same(right("abc", 3, buf), "abc")
+    assert same(center("abc", 3, buf), "abc")
+  }
+
+  test "other fill characters" {
+    assert same(pad("42", Field(6, Right, '0', Spill), buf), "000042")
+    assert same(pad("menu", Field(10, Center, '*', Spill), buf), "***menu***")
+    assert same(pad("tea", Field(8, Left, '.', Spill), buf), "tea.....")
+  }
+
+  test "multibyte text pads by its columns" {
+    assert same(right("héllo", 7, buf), "  héllo")
+    assert same(center("日本", 4, buf), " 日本 ")
+  }
+
+  test "spilling keeps all of the text" {
+    assert same(right("overflowing", 4, buf), "overflowing")
+    assert same(left("abc", 0, buf), "abc")
+  }
+
+  test "clipping ends with an ellipsis" {
+    let clip = Field(5, Left, ' ', Clip)
+    assert same(pad("overflowing", clip, buf), "over…")
+    assert columns(pad("overflowing", clip, buf)) == 5
+    assert same(pad("short", clip, buf), "short")
+    assert same(pad("héllo wörld", clip, buf), "héll…")
+    assert same(pad("日本語です", Field(3, Right, ' ', Clip), buf), "日本…")
+    assert same(pad("ab", Field(1, Left, ' ', Clip), buf), "…")
+    assert pad("ab", Field(0, Left, ' ', Clip), buf).len == 0
+  }
+}

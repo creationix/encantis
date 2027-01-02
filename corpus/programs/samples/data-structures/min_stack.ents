@@ -1,0 +1,65 @@
+// A stack that also knows its smallest element, in constant time: each entry
+// keeps the minimum of itself and everything below it, so a pop gives the
+// old minimum back with no search. For any ordered type T.
+
+export func MinStack(comptime n: u32, comptime T: ord) -> type =>
+  (len: u32#(n + 1), items: *mut [n](value: T, least: T))
+
+// False, with nothing changed, when it is full.
+export func push(comptime n: u32, comptime T: ord, s: *mut MinStack(n, T), x: T) -> bool {
+  let len = s.len
+  return false when len >= n
+  let least = x
+  if len > 0 {
+    let below = s.items[len - 1].least
+    if below < x { least = below }
+  }
+  s.items[len] = (value: x, least: least)
+  s.len = len + 1
+  return true
+}
+
+// Traps when it is empty.
+export func pop(comptime n: u32, comptime T: ord, s: *mut MinStack(n, T)) -> T {
+  let len = s.len
+  assert len > 0
+  s.len = len - 1
+  return s.items[len - 1].value
+}
+
+// The smallest element. Traps when it is empty.
+export func least(comptime n: u32, comptime T: ord, s: *MinStack(n, T)) -> T {
+  let len = s.len
+  assert len > 0
+  return s.items[len - 1].least
+}
+
+test "the minimum follows pushes and pops" {
+  data cells = mut [(value: 0:i32, least: 0:i32); 8]
+  data s: *mut MinStack(8, i32) = mut (0, cells)
+  s.push(5)
+  assert s.least() == 5
+  s.push(7)
+  assert s.least() == 5
+  s.push(2)
+  s.push(2)
+  s.push(-4)
+  assert s.least() == -4
+  assert s.pop() == -4
+  assert s.least() == 2
+  assert s.pop() == 2
+  assert s.least() == 2            // the other 2 is still there
+  s.pop()
+  assert s.least() == 5
+  assert s.pop() == 7 && s.pop() == 5
+  assert s.len == 0
+}
+
+test "floats, and a full stack" {
+  data cells = mut [(value: 0.0:f64, least: 0.0:f64); 2]
+  data s: *mut MinStack(2, f64) = mut (0, cells)
+  assert s.push(1.5)
+  assert s.push(0.25)
+  assert !s.push(-9.0)
+  assert s.least() == 0.25
+}

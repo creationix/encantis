@@ -1,0 +1,82 @@
+// Topologically sort up to 32 build steps into parallel waves. Each
+// prerequisite mask names earlier or later steps by position in the input.
+// The caller may run the complete waves even if the rest are blocked.
+enum Plan {
+  Ready(waves: []u32)
+  Stalled(waves: []u32, blocked: u32)
+  Unknown(step: u32, missing: u32)
+  TooMany
+}
+
+export func schedule(needs: []u32, out: *mut [32]u32) -> Plan {
+  return TooMany when needs.len > 32
+  // A shift by 32 would wrap to zero in wasm.
+  let all = if needs.len == 32 { 0xffffffff:u32 } else { (1:u32 << needs.len) - 1 }
+  for i, deps in needs {
+    let missing = deps & ~all
+    return Unknown(i, missing) when missing != 0
+  }
+
+  let pending = all
+  for k in 32 {
+    return Ready(out[..k]) when pending == 0
+    let wave: u32 = 0
+    for i, deps in needs {
+      if deps & pending == 0 { wave |= pending & (1:u32 << i) }
+    }
+    return Stalled(out[..k], pending) when wave == 0
+    out[k] = wave
+    pending ^= wave
+  }
+  return Ready(out[..])
+}
+
+// Number of barriers before completion, or a distinct error for each
+// reason the build cannot complete.
+func depth(plan: Plan) -> i32 => if let Ready(waves) = plan {
+  waves.len as i32
+} elif let Stalled(_, _) = plan {
+  -1
+} elif let Unknown(_, _) = plan {
+  -2
+} elif let TooMany = plan {
+  -3
+}
+
+test "build" {
+  data out = mut [0:u32; 32]
+
+  test "a diamond listed in reverse dependency order" {
+    let result = schedule(&[6, 8, 8, 0], out)
+    assert result.depth() == 3
+    assert out[0] == 8 && out[1] == 6 && out[2] == 1
+    assert schedule(&[], out).depth() == 0
+  }
+
+  test "a cycle blocks its consumers too" {
+    let result = schedule(&[0, 4, 2, 2], out)
+    assert result.depth() == -1
+    if let Stalled(done, stuck) = result {
+      assert done.len == 1 && (done[0] ?? 0) == 1
+      assert stuck == 14
+    } else { assert false }
+    assert schedule(&[1], out).depth() == -1
+  }
+
+  test "an unknown prerequisite leaves output alone" {
+    out[0] = 77
+    let result = schedule(&[0, 9], out)
+    if let Unknown(i, mask) = result {
+      assert i == 1 && mask == 8
+    } else { assert false }
+    assert out[0] == 77
+    assert schedule(&[0; 33], out).depth() == -3
+  }
+
+  test "a chain can occupy the entire buffer" {
+    data chain = mut [0:u32; 32]
+    for i in 31 { chain[i + 1] = 1:u32 << i }
+    assert schedule(chain, out).depth() == 32
+    for i, wave in out { assert wave == 1:u32 << i }
+  }
+}

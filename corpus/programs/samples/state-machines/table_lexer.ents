@@ -1,0 +1,183 @@
+// The tokenizer of a little calculator language, driven entirely by two
+// tables, the way lexer generators build them:
+//
+//   classes   each byte's class: letter, digit, =, operator, #, ...
+//   moves     for each state and class, the next state
+//
+// A token ends where the table says `stop`: the byte that stopped it is
+// then read again from the start state, as the first byte of the next
+// token. So `x==12#note` is the name x, ==, the number 12 and a comment,
+// and nothing in the code below knows what a name or a number is.
+//
+// The class table is 256 entries, one per byte, filled once by `init` with
+// a range fill per class; a byte indexes it with no check.
+
+type State = brand u32#9
+type Class = brand u32#8
+
+def start = 0 as State
+def stop = 8 as State
+
+// 0 blank, 1 letter or _, 2 digit, 3 =, 4 + - * / ( ), 5 #, 6 newline,
+// 7 anything else
+def blank = 0 as Class
+def letter = 1 as Class
+def digit = 2 as Class
+def equals = 3 as Class
+def operator = 4 as Class
+def hash = 5 as Class
+def newline = 6 as Class
+def other = 7 as Class
+
+data classes = mut [other; 256]
+
+export func init() {
+  classes[' '] = blank
+  classes['\t'] = blank
+  classes['\r'] = blank
+  classes['\n'] = newline
+  classes['a'..'z' + 1] = letter
+  classes['A'..'Z' + 1] = letter
+  classes['_'] = letter
+  classes['0'..'9' + 1] = digit
+  classes['='] = equals
+  for c in "+-*/()" { classes[c] = operator }
+  classes['#'] = hash
+}
+
+// The states: 0 start, 1 name, 2 number, 3 =, 4 ==, 5 operator,
+// 6 comment, 7 a byte no token has, 8 stop.
+data moves: *[State][Class]State = [
+  //  blank  letter  digit  =  op  #  newline  other
+  [0, 1, 2, 3, 5, 6, 0, 7],
+  [8, 1, 1, 8, 8, 8, 8, 8],
+  [8, 8, 2, 8, 8, 8, 8, 8],
+  [8, 8, 8, 4, 8, 8, 8, 8],
+  [8, 8, 8, 8, 8, 8, 8, 8],
+  [8, 8, 8, 8, 8, 8, 8, 8],
+  [6, 6, 6, 6, 6, 6, 8, 6],
+  [8, 8, 8, 8, 8, 8, 8, 8],
+  [8, 8, 8, 8, 8, 8, 8, 8],
+]
+
+enum Kind { NoToken, Name, Number, Assign, Same, Operator, Comment, Stray }
+
+// The token a state ends, where it ends.
+data kinds: *[State]Kind = [NoToken, Name, Number, Assign, Same, Operator, Comment, Stray, NoToken]
+
+type Token = (kind: Kind, at: u32, len: u32)
+
+def most = 32
+
+data tokens = mut [(NoToken, 0, 0):Token; most]
+
+// Splits src into tokens, leaving out the comments. The number written
+// into `tokens`, and whether they all fit.
+export func lex(src: []u8) -> (count: u32#(most + 1), fits: bool) {
+  count = 0
+  fits = true
+  let state = start
+  let begin: u32 = 0
+
+  func emit(end: u32) {
+    let kind = kinds[state]
+    return when kind == Comment
+    if count >= most {
+      fits = false
+      return
+    }
+    tokens[count] = Token(kind, begin, end - begin)
+    count += 1
+  }
+
+  for i, c in src {
+    let class = classes[c]
+    let next = moves[state][class]
+    if next == stop {
+      emit(i)
+      // the byte that stopped the token begins the next one
+      next = moves[start][class]
+      begin = i
+    }
+    // blanks and newlines between tokens are passed over
+    if next == start { begin = i + 1 }
+    state = next
+  }
+  if state != start { emit(src.len) }
+}
+
+test "the table lexer" {
+  // Whether token i is of the kind, and spells `text` in src.
+  func is(src: []u8, i: u32, kind: Kind, text: []u8) -> bool {
+    if let t = tokens[i] {
+      let word = src[t.at..t.at + t.len] ?? ""
+      if t.kind != kind || word.len != text.len { return false }
+      for k, c in word {
+        return false when c != (text[k] ?? 0)
+      }
+      return true
+    }
+    return false
+  }
+
+  test "init gives every byte its class" {
+    assert classes['a'] == other
+    init()
+    assert classes['q'] == letter && classes['Q'] == letter && classes['_'] == letter
+    assert classes['0'] == digit && classes['9'] == digit
+    assert classes['/'] == operator && classes['\n'] == newline
+    assert classes[0x80] == other && classes['@'] == other && classes['['] == other
+  }
+
+  test "a line of the language" {
+    let src = "total = price * 12 + tax_2"
+    let (count:, fits:) = lex(src)
+    assert fits && count == 7
+    assert is(src, 0, Name, "total")
+    assert is(src, 1, Assign, "=")
+    assert is(src, 2, Name, "price")
+    assert is(src, 3, Operator, "*")
+    assert is(src, 4, Number, "12")
+    assert is(src, 5, Operator, "+")
+    assert is(src, 6, Name, "tax_2")
+  }
+
+  test "tokens with nothing between them" {
+    let src = "x==12#note\n(y)"
+    assert lex(src).count == 6
+    assert is(src, 0, Name, "x")
+    assert is(src, 1, Same, "==")
+    assert is(src, 2, Number, "12")
+    assert is(src, 3, Operator, "(")
+    assert is(src, 4, Name, "y")
+    assert is(src, 5, Operator, ")")
+  }
+
+  test "=== is == then =" {
+    let src = "a===b"
+    assert lex(src).count == 4
+    assert is(src, 1, Same, "==") && is(src, 2, Assign, "=")
+  }
+
+  test "a number then a name, and a stray byte" {
+    let src = "9lives $"
+    assert lex(src).count == 3
+    assert is(src, 0, Number, "9")
+    assert is(src, 1, Name, "lives")
+    assert is(src, 2, Stray, "$")
+  }
+
+  test "blanks, comments and nothing at all" {
+    assert lex("").count == 0
+    assert lex("   \n\t  ").count == 0
+    assert lex("# only a comment").count == 0
+    let src = "  # first\n  last  "
+    assert lex(src).count == 1
+    assert is(src, 0, Name, "last")
+  }
+
+  test "more tokens than room" {
+    let (count:, fits:) = lex("a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a a")
+    assert count == most && !fits
+  }
+}

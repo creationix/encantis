@@ -1,0 +1,64 @@
+// Conway's Life on a torus 64 cells wide. Add eight shifted copies of
+// the neighbourhood in bit planes, one population count per column.
+type Count = (ones: u64, twos: u64, fours: u64)
+
+inline func add(n: Count, cells: u64) -> Count {
+  let carry = n.ones & cells
+  return Count(n.ones ^ cells, n.twos ^ carry, n.fours ^ (n.twos & carry))
+}
+
+func add_three(n: Count, row: u64) -> Count => n.add(row >>> 1).add(row).add(row <<< 1)
+
+export func evolve(above: u64, row: u64, below: u64) -> u64 {
+  let n = Count(0, 0, 0).add_three(above).add_three(below)
+  n = n.add(row >>> 1).add(row <<< 1)
+  // Three planes suffice. Eight neighbours look like zero and both die.
+  return ~n.fours & n.twos & (n.ones | row)
+}
+
+// Keep just the previous row and the first row across overwrites.
+// With height one or two, repeated neighbours count once per direction.
+export func tick(comptime height: u32, rows: *mut [height]u64) -> (population: u64) {
+  let above = rows[height - 1]
+  let first = rows[0]
+  population = 0
+  for i, row in rows {
+    let below = if i + 1 < height { rows[i + 1] } else { first }
+    let next = evolve(above, row, below)
+    rows[i] = next
+    population += popcnt(next)
+    above = row
+  }
+}
+
+test "all 512 neighbourhoods at the middle bit" {
+  for bits in 512 {
+    let center = bits & 16 != 0
+    let around = popcnt(bits & 0x1ef)
+    let expected = around == 3 || (center && around == 2)
+    let next = evolve(bits & 7, (bits >> 3) & 7, bits >> 6)
+    assert (next & 2 != 0) == expected
+  }
+}
+
+test "a blinker crosses both seams" {
+  data rows = mut [0x8000000000000003:u64, 0, 0, 0, 0]
+  assert rows.tick() == 3
+  assert rows[4] == 1 && rows[0] == 1 && rows[1] == 1
+  assert rows.tick() == 3
+  assert rows[0] == 0x8000000000000003
+}
+
+test "a glider moves down and right in four ticks" {
+  data rows = mut [2:u64, 4, 7, 0, 0, 0, 0, 0]
+  for _ in 4 { assert rows.tick() == 5 }
+  assert rows[1] == 4 && rows[2] == 8 && rows[3] == 14
+}
+
+test "one row shares both vertical neighbours" {
+  data row = mut [1:u64]
+  assert row.tick() == 3
+  assert row[0] == 0x8000000000000003
+  row[0] = ~0:u64
+  assert row.tick() == 0
+}

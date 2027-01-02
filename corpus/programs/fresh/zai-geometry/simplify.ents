@@ -1,0 +1,221 @@
+// The few points that trace a polyline to within a tolerance, by
+// Ramer-Douglas-Peucker: the stretch between the first and the last point is
+// replaced by the segment between them unless some point of it lies too far
+// from that segment, in which case the farthest one is kept and each of the
+// two stretches it makes is treated the same way.
+//
+//   data room = mut [Point(0, 0); 32]
+//   let n = path.simplify(25, room)          // within 5 units: room[..n] traces it
+//
+// The tolerance is given squared, and every distance is compared as its
+// square: the distance from a segment is a fraction, so the test is whether
+// its numerator exceeds the tolerance times its denominator, a comparison of
+// products with no root and no rounding. The kept points are marked during
+// the recursion in a scratch array from the bump stack at the bottom, then
+// copied in order into the caller's room, which traps when they do not fit.
+// The first and last points are always kept, and must differ: the stretch
+// between them is the first segment tried, and a segment of no length has no
+// distance.
+
+type Point = (x: i32, y: i32)
+
+// A fraction in lowest terms, its denominator above 0.
+type Part = (num: i64, den: i64)
+
+// Twice the signed area of the triangle o-a-b: positive when o, a, b turn left.
+func cross(o: Point, a: Point, b: Point) -> i64 =>
+  (a.x as i64 - o.x) * (b.y as i64 - o.y) - (a.y as i64 - o.y) * (b.x as i64 - o.x)
+
+// The square of the distance from p to q.
+func dist2(p: Point, q: Point) -> i64 =>
+  ((p.x as i64) - q.x) * ((p.x as i64) - q.x) + ((p.y as i64) - q.y) * ((p.y as i64) - q.y)
+
+func same(a: Point, b: Point) -> bool => a.x == b.x && a.y == b.y
+
+// The square of the distance from p to the segment a-b, as a fraction: whole
+// when the nearest point is an end, the height over the line otherwise.
+func segment_dist2(a: Point, b: Point, p: Point) -> Part {
+  let length2 = a.dist2(b)
+  let ab = Point(b.x - a.x, b.y - a.y)
+  let ap = Point(p.x - a.x, p.y - a.y)
+  let along = (ab.x as i64) * (ap.x as i64) + (ab.y as i64) * (ap.y as i64)
+  return Part(p.dist2(a), 1) when along <= 0
+  return Part(p.dist2(b), 1) when along >= length2
+  let height = a.cross(b, p)
+  return Part(height * height, length2)
+}
+
+// Whether the squared distance u exceeds the squared distance v: with both
+// denominators positive, the products decide.
+func exceeds(u: Part, v: Part) -> bool => u.num * v.den > v.num * u.den
+
+// The point of points[lo..hi] farthest from the segment between its ends,
+// and the square of its distance. The ends are not candidates; a stretch of
+// two points has none, and gives the first of them and no distance.
+func farthest(points: [*]Point, lo: u32, hi: u32) -> (at: u32, d2: Part) {
+  at = lo
+  d2 = Part(0, 1)
+  return when lo + 1 >= hi
+  let a = points[lo]
+  let b = points[hi]
+  let i = lo + 1
+  while i < hi {
+    let d = a.segment_dist2(b, points[i])
+    if d.exceeds(d2) {
+      (at, d2) = (i, d)
+    }
+    i += 1
+  }
+}
+
+// Marks the points strictly between lo and hi that must stay, so that the
+// line through the kept points stays within tolerance2 of the original.
+func mark(points: [*]Point, keep: [*]mut bool, lo: u32, hi: u32, tolerance2: i64) {
+  return when lo + 1 >= hi
+  let (at, d2) = farthest(points, lo, hi)
+  return when !d2.exceeds(Part(tolerance2, 1))
+  keep[at] = true
+  mark(points, keep, lo, at, tolerance2)
+  mark(points, keep, at, hi, tolerance2)
+}
+
+// Whether every point of path is within tolerance2 of the line through
+// simplified: the test a caller can hold the simplifier to.
+func traces(path: []Point, simplified: []Point, tolerance2: i64) -> bool {
+  assert simplified.len > 0
+  let limit = Part(tolerance2, 1)
+  for p in path {
+    // The least squared distance, from the first point and from each segment.
+    let nearest = Part(p.dist2(simplified.ptr[0]), 1)
+    for j, s in simplified {
+      if j + 1 < simplified.len {
+        let d = s.segment_dist2(simplified.ptr[j + 1], p)
+        if nearest.exceeds(d) {
+          nearest = d
+        }
+      }
+    }
+    return false when nearest.exceeds(limit)
+  }
+  return true
+}
+
+data scratch = mut [0:u8; 8192]
+global top: u32 = 0
+
+// n bytes of scratch, 8-byte aligned. Traps when scratch has no room, and
+// leaves top as it was.
+func alloc(n: u32) -> u32 {
+  let at = (top + 7) & ~7:u32
+  assert n <= scratch.len - at
+  top = at + n
+  return (scratch as u32) + at
+}
+
+// Gives back everything taken since scope.
+func release(scope: u32) {
+  top = scope
+}
+
+// The points of the path that trace it to within the square root of
+// tolerance2, copied into out: how many of its slots they filled. A path of
+// two points or fewer is copied as it is.
+func simplify(comptime cap: u32, path: []Point, tolerance2: i64, out: *mut [cap]Point) -> u32#(cap + 1) {
+  let n = path.len
+  return 0 when n == 0
+  assert n <= cap && n <= 1024
+  assert n < 3 || !path.ptr[0].same(path.ptr[n - 1])
+  let scope = top
+  defer release(scope)
+  let keep = alloc(n) as [*]mut bool
+  keep[..n] = false
+  if n >= 3 {
+    path.ptr.mark(keep, 0, n - 1, tolerance2)
+  }
+  keep[0] = true
+  keep[n - 1] = true
+  let count: u32 = 0
+  for i in n {
+    if keep[i] {
+      out.ptr[count] = path.ptr[i]
+      count += 1
+    }
+  }
+  return count as u32#(cap + 1)
+}
+
+data room = mut [Point(0, 0); 32]
+
+test "a straight path is its two ends, and a corner stays when it is sharp enough" {
+  let line = &[Point(0, 0), Point(1, 1), Point(2, 2), Point(3, 3), Point(4, 4)]
+  assert line.simplify(0, room) == 2
+  assert room[0].x == 0 && room[1].x == 4
+  assert line.simplify(25, room) == 2
+  // A rise of one over a run of eight: within one of the segment, so gone;
+  // exactly on the line is the only thing a tolerance of nothing keeps.
+  let gentle = &[Point(0, 0), Point(4, 1), Point(8, 0)]
+  assert gentle.simplify(1, room) == 2
+  assert gentle.simplify(0, room) == 3
+  assert room[1].x == 4 && room[1].y == 1
+  // Peaks nine high over a run of four: each is eighty-one from the base,
+  // and under twenty-four from the line through the first peak.
+  let sharp = &[Point(0, 0), Point(4, 9), Point(8, 0), Point(12, 9), Point(16, 0)]
+  assert sharp.simplify(1, room) == 5
+  assert sharp.simplify(81, room) == 2
+  assert sharp.simplify(80, room) == 3
+  assert room[1].x == 4 && room[2].x == 16
+  assert top == 0
+}
+
+test "a curve keeps its bend and loses its samples" {
+  // A quarter circle of radius 10, sampled at five points.
+  data arc = [Point(0, 10), Point(4, 9), Point(7, 7), Point(9, 4), Point(10, 0)]
+  assert arc.simplify(0, room) == 5
+  let n = arc.simplify(1, room)
+  assert n == 3
+  assert room[0].x == 0 && room[0].y == 10
+  assert room[1].x == 7 && room[1].y == 7
+  assert room[2].x == 10 && room[2].y == 0
+  assert arc.traces(room[..n], 1)
+  let coarse = arc.simplify(9, room)
+  assert coarse == 2
+  assert arc.traces(room[..coarse], 9)
+  assert top == 0
+}
+
+test "every point of the path is within the tolerance of the result" {
+  // A staircase with landings: at no tolerance at all, only its corners are
+  // left, as the points on its flights lie on the segments between them.
+  data stair = [
+    Point(0, 0), Point(0, 1), Point(0, 2), Point(0, 3), Point(1, 3), Point(2, 3), Point(3, 3),
+    Point(3, 2), Point(3, 1), Point(4, 1), Point(5, 1), Point(5, 0), Point(6, 0), Point(7, 0),
+  ]
+  let tight = stair.simplify(0, room)
+  assert tight == 7
+  assert stair.traces(room[..tight], 0)
+  let loose = stair.simplify(4, room)
+  assert loose < tight
+  assert stair.traces(room[..loose], 4)
+  let coarse = stair.simplify(100, room)
+  assert coarse == 2 && stair.traces(room[..coarse], 100)
+  // A zigzag of peaks five high: the first peak and the last point trace it
+  // to within three, as every other peak is within three of that line.
+  data zig = [Point(0, 0), Point(1, 5), Point(2, 0), Point(3, 5), Point(4, 0), Point(5, 5), Point(6, 0)]
+  let z = zig.simplify(9, room)
+  assert z == 3 && room[1].x == 1 && room[1].y == 5
+  assert zig.traces(room[..z], 9)
+  let all = zig.simplify(25, room)
+  assert all == 2 && zig.traces(room[..all], 25)
+  assert top == 0
+}
+
+test "the smallest paths are copied as they are" {
+  let empty: []Point = &[]
+  assert empty.simplify(0, room) == 0
+  let one = &[Point(7, 7)]
+  assert one.simplify(0, room) == 1 && room[0].x == 7
+  let two = &[Point(0, 0), Point(5, 5)]
+  assert two.simplify(0, room) == 2 && room[1].y == 5
+  // A closed path, whose first and last points are the same, is refused:
+  // that traps, so it is not tried here.
+}

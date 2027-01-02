@@ -1,0 +1,171 @@
+// Operations on slices in place, for any element type: the moves that
+// containers are built from. None allocates. Each is a copy of itself for
+// each element type it's used with, so a reverse of u8s moves bytes and a
+// reverse of 12-byte records moves records.
+//
+// Shifting elements left or right is a range assigned from an overlapping
+// range of the same slice: one memory.copy, which handles the overlap.
+
+// Reverses xs in place.
+func reverse(comptime T: type, xs: []mut T) {
+  let p = xs.ptr
+  let i: u32 = 0
+  let j = xs.len
+  while i + 1 < j {
+    j -= 1
+    let t = p[i]
+    p[i] = p[j]
+    p[j] = t
+    i += 1
+  }
+}
+
+// Rotates xs left by k: the element at k comes first, and the first k go to
+// the end. Three reversals, no scratch memory.
+func rotate_left(comptime T: type, xs: []mut T, k: u32) {
+  return when xs.len == 0
+  let s = k % xs.len
+  if let front = xs[..s] { front.reverse() }
+  if let back = xs[s..] { back.reverse() }
+  xs.reverse()
+}
+
+// Inserts x at i in the first len elements of buf, moving those after it up
+// by one. The new length, or len when buf is full or i is past len.
+func insert_at(comptime T: type, buf: []mut T, len: u32, i: u32, x: T) -> u32 {
+  return len when len >= buf.len || i > len
+  buf[i + 1..len + 1] = buf[i..len]
+  buf.ptr[i] = x
+  return len + 1
+}
+
+// Removes the element at i of the first len of buf, moving those after it
+// down by one. The new length, or len when i is past the end.
+func remove_at(comptime T: type, buf: []mut T, len: u32, i: u32) -> u32 {
+  return len when i >= len || len > buf.len
+  buf[i..len - 1] = buf[i + 1..len]
+  return len - 1
+}
+
+// Keeps the first of each run of equal elements, at the front of xs. The
+// kept elements: in a sorted slice, the distinct ones.
+func dedup(comptime T: eq, xs: []mut T) -> []mut T {
+  return xs when xs.len == 0
+  let p = xs.ptr
+  let kept: u32 = 1
+  for i in xs.len - 1 {
+    let x = p[i + 1]
+    if x != p[kept - 1] {
+      p[kept] = x
+      kept += 1
+    }
+  }
+  return p[..kept]
+}
+
+// Moves the elements that pass keep to the front, in their order, and gives
+// how many did. The rest end up behind them, in some order.
+func partition(comptime T: type, xs: []mut T, comptime keep: (T) -> bool) -> (n: u32) {
+  n = 0
+  let p = xs.ptr
+  for i in xs.len {
+    let x = p[i]
+    if keep(x) {
+      p[i] = p[n]
+      p[n] = x
+      n += 1
+    }
+  }
+}
+
+// The halves of xs before and from i, which is clamped to its length.
+func split_at(comptime T: type, xs: []T, i: u32) -> (head: []T, tail: []T) {
+  let at = min(i, xs.len)
+  // at is within xs, so ranges of its many-pointer, which check nothing, fit
+  head = xs.ptr[..at]
+  tail = (xs.ptr + at)[..xs.len - at]
+}
+
+func same(a: []i32, b: []i32) -> bool {
+  return false when a.len != b.len
+  for i, x in a {
+    return false when x != (b[i] ?? 0)
+  }
+  return true
+}
+
+func is_even(x: i32) -> bool => x % 2 == 0
+
+type Rec = (id: u16, w: f32, tag: u8)
+
+test "reverse, of numbers and of records" {
+  data xs = mut [1:i32, 2, 3, 4, 5]
+  xs.reverse()
+  assert same(xs, &[5, 4, 3, 2, 1])
+  xs[..4].reverse()
+  assert same(xs, &[2, 3, 4, 5, 1])
+  data recs = mut [Rec(1, 0.5, 'a'), Rec(2, 1.5, 'b'), Rec(3, 2.5, 'c')]
+  recs.reverse()
+  assert recs[0].id == 3 && recs[0].tag == 'c' && recs[2].w == 0.5
+  let none_at_all: []mut i32 = xs[..0]
+  none_at_all.reverse()
+}
+
+test "rotate by any amount" {
+  data xs = mut [1:i32, 2, 3, 4, 5]
+  xs.rotate_left(2)
+  assert same(xs, &[3, 4, 5, 1, 2])
+  xs.rotate_left(5)                           // a whole turn
+  assert same(xs, &[3, 4, 5, 1, 2])
+  xs.rotate_left(13)                          // 13 % 5 == 3
+  assert same(xs, &[1, 2, 3, 4, 5])
+  xs[..0].rotate_left(3)
+}
+
+test "insert and remove shift the rest" {
+  data buf = mut [0:i32; 6]
+  let n: u32 = 0
+  n = buf.insert_at(n, 0, 10)
+  n = buf.insert_at(n, 1, 30)
+  n = buf.insert_at(n, 1, 20)
+  n = buf.insert_at(n, 0, 5)
+  assert same(buf[..n] ?? buf, &[5, 10, 20, 30])
+  n = buf.remove_at(n, 1)
+  assert same(buf[..n] ?? buf, &[5, 20, 30])
+  n = buf.remove_at(n, 2)
+  assert same(buf[..n] ?? buf, &[5, 20])
+  assert buf.remove_at(n, 2) == n             // past the end
+  assert buf.insert_at(n, 3, 1) == n          // past the end
+  n = buf.insert_at(n, 2, 7)
+  n = buf.insert_at(n, 2, 7)
+  n = buf.insert_at(n, 2, 7)
+  n = buf.insert_at(n, 2, 7)
+  assert n == 6
+  assert buf.insert_at(n, 0, 1) == n          // full
+}
+
+test "dedup keeps one of each run" {
+  data xs = mut [1:i32, 1, 2, 3, 3, 3, 7, 7, 9]
+  let kept = xs.dedup()
+  assert same(kept, &[1, 2, 3, 7, 9])
+  data one = mut [4:i32]
+  assert one.dedup().len == 1
+  assert xs[..0].dedup().len == 0
+}
+
+test "partition puts the kept ones first, in order" {
+  data xs = mut [1:i32, 2, 3, 4, 5, 6, 7]
+  let n = xs.partition(is_even)
+  assert n == 3
+  assert same(xs[..3], &[2, 4, 6])
+  data odd = mut [1:i32, 3]
+  assert odd.partition(is_even) == 0
+}
+
+test "split_at clamps" {
+  let xs: []i32 = &[1, 2, 3]
+  let (h, t) = xs.split_at(1)
+  assert same(h, &[1]) && same(t, &[2, 3])
+  let (all, rest) = xs.split_at(9)
+  assert all.len == 3 && rest.len == 0
+}

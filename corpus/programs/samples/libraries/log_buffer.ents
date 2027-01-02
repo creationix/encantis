@@ -1,0 +1,321 @@
+// A logger that writes to a buffer in memory instead of a file, for a module
+// with no console of its own: the host reads the text out when it wants it,
+// through log_text, or a test reads it to see what happened.
+//
+// Each entry is one line, its level, its message and any fields:
+//
+//   WARN disk low free=12 path=/tmp
+//
+// When the buffer is full, the oldest whole lines make room for the new one,
+// so what is kept is always the most recent lines, each of them complete, and
+// `dropped` counts the ones that went. A line longer than line_max is cut
+// short and ends in "~" so a reader can tell.
+
+export enum Level { Debug, Info, Warn, Error }
+
+export enum Val {
+  Text([]u8)
+  Int(i64)
+  Flag(bool)
+}
+
+export type Field = (key: []u8, value: Val)
+
+export type Logger = (buf: []mut u8, len: u32, threshold: Level, written: u32, dropped: u32)
+
+def line_max = 96
+
+// The line being formatted, before it is added to a log.
+data line = mut [0:u8; line_max]
+
+// An enum is no number and has no order, so the order of the levels is
+// written out here; a level added later stops this compiling until it has a
+// place.
+func rank(level: Level) -> u32 => if let Debug = level {
+  0
+} elif let Info = level {
+  1
+} elif let Warn = level {
+  2
+} elif let Error = level {
+  3
+}
+
+func label(level: Level) -> []u8 => if let Debug = level {
+  "DEBUG"
+} elif let Info = level {
+  "INFO"
+} elif let Warn = level {
+  "WARN"
+} elif let Error = level {
+  "ERROR"
+}
+
+// Whether an entry at this level would be kept: a caller can skip the work
+// of gathering fields for one that would not.
+export func enabled(lg: *Logger, level: Level) -> bool => rank(level) >= rank(lg.threshold)
+
+// The text of the lines kept, oldest first, each ending in "\n".
+export func log_text(lg: *Logger) -> []u8 => lg.buf[..lg.len] ?? ""
+
+export func log_clear(lg: *mut Logger) {
+  lg.len = 0
+  lg.written = 0
+  lg.dropped = 0
+}
+
+// Formatting a line into `line`. Each put adds what fits and leaves `used`
+// at most line_max, so a line too long is cut, not lost.
+
+func put(used: u32, s: []u8) -> u32 {
+  let n = min(s.len, line_max - min(used, line_max))
+  if let dst = line[used..used + n] {
+    dst[..] = s[..n] ?? ""
+  }
+  return used + n
+}
+
+func put_byte(used: u32, c: u8) -> u32 {
+  if used < line_max {
+    line[used] = c
+    return used + 1
+  }
+  return used
+}
+
+func put_int(used: u32, n: i64) -> u32 {
+  if n < 0 { used = put_byte(used, '-') }
+  let m = if n < 0 { 0 - n as u64 } else { n as u64 }
+  // The digits, last first, then put in order.
+  let digits: u32 = 1
+  let scale: u64 = 1
+  while m / scale >= 10 {
+    scale *= 10
+    digits += 1
+  }
+  for _ in digits {
+    used = put_byte(used, '0' + (m / scale % 10) to u8)
+    scale /= 10
+  }
+  return used
+}
+
+// Whether a text value has to be quoted: when it is empty or holds a space,
+// a quote or an equals sign, any of which would make the line ambiguous.
+func needs_quotes(s: []u8) -> bool {
+  return true when s.len == 0
+  for c in s {
+    return true when c == ' ' || c == '"' || c == '='
+  }
+  return false
+}
+
+func put_value(used: u32, v: Val) -> u32 {
+  if let Text(s) = v {
+    if !needs_quotes(s) { return put(used, s) }
+    used = put_byte(used, '"')
+    for c in s {
+      if c == '"' || c == '\\' { used = put_byte(used, '\\') }
+      used = put_byte(used, c)
+    }
+    return put_byte(used, '"')
+  } elif let Int(n) = v {
+    return put_int(used, n)
+  } elif let Flag(b) = v {
+    return put(used, if b { "true" } else { "false" })
+  }
+}
+
+// The whole line for an entry, "\n" included, in `line`.
+func format(level: Level, msg: []u8, fields: []Field) -> []u8 {
+  let used = put(0, label(level))
+  used = put_byte(used, ' ')
+  used = put(used, msg)
+  for f in fields {
+    used = put_byte(used, ' ')
+    used = put(used, f.key)
+    used = put_byte(used, '=')
+    used = put_value(used, f.value)
+  }
+  // Room for the newline: a line that filled up ends in ~ instead of its
+  // last byte.
+  if used >= line_max {
+    line[line_max - 2] = '~'
+    used = line_max - 1
+  }
+  used = put_byte(used, '\n')
+  return line[..used] ?? ""
+}
+
+// Drops the oldest lines of the log until n more bytes fit.
+func make_room(lg: *mut Logger, n: u32) {
+  let keep = lg.buf[..lg.len] ?? []
+  let cut: u32 = 0
+  for i, c in keep {
+    break when lg.buf.len - (lg.len - cut) >= n
+    if c == '\n' {
+      cut = i + 1
+      lg.dropped += 1
+    }
+  }
+  if let rest = keep[cut..] {
+    lg.buf[..rest.len] = rest      // an overlapping copy, toward the start
+    lg.len = rest.len
+  }
+}
+
+// Logs msg with its fields at this level, if the level is enabled.
+export func log_fields(lg: *mut Logger, level: Level, msg: []u8, fields: []Field) {
+  return when !lg.enabled(level)
+  let text = format(level, msg, fields)
+  // A buffer smaller than one line keeps nothing.
+  return when text.len > lg.buf.len
+  if text.len > lg.buf.len - lg.len { lg.make_room(text.len) }
+  if let dst = lg.buf[lg.len..lg.len + text.len] {
+    dst[..] = text
+    lg.len += text.len
+    lg.written += 1
+  }
+}
+
+export func log(lg: *mut Logger, level: Level, msg: []u8) {
+  lg.log_fields(level, msg, &[])
+}
+
+// How many of the kept lines are at this level.
+export func count_level(lg: *Logger, level: Level) -> (n: u32) {
+  n = 0
+  let name = label(level)
+  let text = lg.log_text()
+  let at_start = true
+  for i, c in text {
+    if at_start {
+      let rest = text[i..]
+      if begins(rest, name) && (rest[name.len] ?? 0) == ' ' { n += 1 }
+    }
+    at_start = c == '\n'
+  }
+}
+
+func begins(s: []u8, prefix: []u8) -> bool {
+  return false when prefix.len > s.len
+  for i, c in prefix {
+    return false when c != (s[i] ?? 0)
+  }
+  return true
+}
+
+func same(a: []u8, b: []u8) -> bool => a.len == b.len && begins(a, b)
+
+// The last line kept, without its "\n", or "" when there is none.
+export func last_line(lg: *Logger) -> []u8 {
+  let text = lg.log_text()
+  return "" when text.len == 0
+  let end = text.len - 1
+  let start = end
+  while start > 0 && (text[start - 1] ?? '\n') != '\n' {
+    start -= 1
+  }
+  return text[start..end] ?? ""
+}
+
+test "the logger" {
+  data bytes = mut [0:u8; 128]
+  data lg: *mut Logger = mut (bytes, 0, Info, 0, 0)
+
+  test "a line per entry, with its level" {
+    lg.log_clear()
+    lg.log(Info, "started")
+    lg.log(Error, "it broke")
+    assert same(lg.log_text(), "INFO started\nERROR it broke\n")
+    assert same(lg.last_line(), "ERROR it broke")
+    assert lg.written == 2
+  }
+
+  test "entries below the threshold are not kept" {
+    lg.log_clear()
+    assert !lg.enabled(Debug) && lg.enabled(Info) && lg.enabled(Error)
+    lg.log(Debug, "noise")
+    assert lg.log_text().len == 0 && lg.written == 0
+    lg.threshold = Debug
+    lg.log(Debug, "detail")
+    assert same(lg.last_line(), "DEBUG detail")
+    lg.threshold = Warn
+    lg.log(Info, "hidden")
+    assert same(lg.last_line(), "DEBUG detail")
+    lg.threshold = Info
+  }
+
+  test "fields of each kind" {
+    lg.log_clear()
+    lg.log_fields(Warn, "disk low", &[Field("free", Int(12)), Field("path", Text("/tmp")), Field("ro", Flag(false))])
+    assert same(lg.last_line(), "WARN disk low free=12 path=/tmp ro=false")
+    lg.log_fields(Info, "n", &[Field("min", Int(-9223372036854775807 - 1)), Field("zero", Int(0))])
+    assert same(lg.last_line(), "INFO n min=-9223372036854775808 zero=0")
+  }
+
+  test "text that would be ambiguous is quoted and escaped" {
+    lg.log_clear()
+    lg.log_fields(Info, "q", &[Field("a", Text("two words")), Field("b", Text("")), Field("c", Text("say \"hi\"")), Field("d", Text("x=y"))])
+    assert same(lg.last_line(), "INFO q a=\"two words\" b=\"\" c=\"say \\\"hi\\\"\" d=\"x=y\"")
+  }
+
+  test "a long line is cut to line_max, marked and still ends the line" {
+    lg.log_clear()
+    lg.log_fields(Error, "overflow", &[Field("text", Text("abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"))])
+    let text = lg.log_text()
+    assert text.len == line_max
+    assert text[line_max - 1] == '\n'
+    assert text[line_max - 2] == '~'
+    assert begins(text, "ERROR overflow text=abcd")
+  }
+
+  test "when full, the oldest whole lines make room" {
+    lg.log_clear()
+    for i in 12 {
+      lg.log_fields(Info, "tick", &[Field("i", Int(i))])
+    }
+    // Each line is "INFO tick i=N\n", 14 bytes, 15 from i=10: the last
+    // nine, i=3 to i=11, are 7 * 14 + 2 * 15 = 128 bytes, exactly full.
+    assert lg.written == 12
+    assert lg.dropped == 3
+    assert same(lg.last_line(), "INFO tick i=11")
+    let text = lg.log_text()
+    assert begins(text, "INFO tick i=3\n")
+    assert text.len == 128
+    assert lg.count_level(Info) == 9
+    // One more drops exactly the one oldest line it needs room from.
+    lg.log(Info, "x")
+    assert lg.dropped == 4
+    assert begins(lg.log_text(), "INFO tick i=4\n")
+  }
+
+  test "count_level counts the starts of lines only" {
+    lg.log_clear()
+    lg.log(Warn, "one")
+    lg.log(Info, "WARN inside a message")
+    lg.log(Warn, "two")
+    lg.log(Error, "three")
+    assert lg.count_level(Warn) == 2
+    assert lg.count_level(Info) == 1
+    assert lg.count_level(Error) == 1
+    assert lg.count_level(Debug) == 0
+  }
+
+  test "an empty log has no last line" {
+    lg.log_clear()
+    assert lg.last_line().len == 0
+    lg.log(Info, "")
+    assert same(lg.last_line(), "INFO ")
+  }
+}
+
+test "a buffer smaller than a line keeps nothing" {
+  data tiny = mut [0:u8; 8]
+  data small: *mut Logger = mut (tiny, 0, Debug, 0, 0)
+  small.log(Info, "too long for eight")
+  assert small.log_text().len == 0
+  assert small.written == 0
+  small.log(Info, "ok")
+  assert same(small.log_text(), "INFO ok\n")
+}

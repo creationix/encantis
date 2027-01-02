@@ -1,0 +1,188 @@
+// A knight's tour: a knight visits every square of an n by n board once.
+//
+// The board is a "mailbox": 16 by 16 squares, with the n by n board in the
+// middle and a wall at least two squares thick around it, so that a jump from
+// any square of the board lands on the board or on the wall, never past the
+// edge. A square is then a u8, a jump is adding a u8 that wraps, and every
+// read of the 256 squares is in range with nothing to check.
+//
+// The search is Warnsdorff's rule, made complete with backtracking: from each
+// square try first the jump to the square with the fewest onward jumps. The
+// rule alone finds a tour from almost every start with no backtracking at all.
+
+def side = 16
+def max_n = 12
+def wall = 255:u8
+def free = 0:u8
+
+// board[sq] is the wall, free, or the number of the move that reached sq,
+// from 1.
+data board = mut [wall; 256]
+
+// The eight jumps, as what to add to a square: two rows and one column, one
+// row and two columns, each way. Adding 223 to a u8 subtracts 33.
+data jumps: *[8]u8 = [33, 31, 18, 14, 223, 225, 238, 242]
+
+// The squares of the tour found, in order.
+data path = mut [0:u8; max_n * max_n]
+
+global size: u32 = 0
+
+func square(row: u32, col: u32) -> u8 => ((row + 2) * side + col + 2) as u8
+
+func row_of(sq: u8) -> u32 => sq / side - 2
+
+func col_of(sq: u8) -> u32 => sq % side - 2
+
+// An empty n by n board inside its wall.
+func setup(n: u32) {
+  assert n >= 1 && n <= max_n
+  size = n
+  board[..] = wall
+  for r in n {
+    for c in n {
+      board[square(r, c)] = free
+    }
+  }
+}
+
+// The free squares one jump from sq.
+func degree(sq: u8) -> (count: u32) {
+  count = 0
+  for j in jumps {
+    if board[sq + j] == free { count += 1 }
+  }
+}
+
+// Finds a tour of the n by n board from (row, col). The board is left
+// numbered with the tour, and path holds its squares, when there is one.
+// tries counts the squares stepped onto, backtracking included.
+export func tour(n: u32, row: u32, col: u32) -> (found: bool, tries: u32) {
+  setup(n)
+  tries = 0
+  return (false, 0) when row >= n || col >= n
+  let total = n * n
+  func visit(sq: u8, move: u32) -> bool {
+    tries += 1
+    board[sq] = move as u8
+    if let p = &path[move - 1] { p.* = sq }
+    return true when move == total
+    // The jumps in order of (onward degree, jump number): each round takes
+    // the least key above the one tried last, so no list is kept.
+    let last: u32 = 0
+    loop {
+      let best: u32 = 0xffffffff
+      for k, j in jumps {
+        let next = sq + j
+        continue when board[next] != free
+        let key = degree(next) * 8 + k + 1
+        if key > last && key < best { best = key }
+      }
+      break when best == 0xffffffff
+      last = best
+      let step = jumps[(best - 1) % 8]
+      return true when visit(sq + step, move + 1)
+    }
+    board[sq] = free
+    return false
+  }
+  found = visit(square(row, col), 1)
+}
+
+// The number of the move that reached (row, col), from 1, after a tour.
+export func move_at(row: u32, col: u32) -> u32 {
+  return 0 when row >= size || col >= size
+  return board[square(row, col)]
+}
+
+func is_jump(a: u8, b: u8) -> bool {
+  let dr = abs(row_of(a) as i32 - row_of(b) as i32)
+  let dc = abs(col_of(a) as i32 - col_of(b) as i32)
+  return (dr == 1 && dc == 2) || (dr == 2 && dc == 1)
+}
+
+data seen = mut [false; 256]
+
+// Whether squares is a tour of the n by n board: n * n squares, each on the
+// board, none twice, each a knight's jump from the one before.
+export func is_tour(n: u32, squares: []u8) -> bool {
+  return false when squares.len != n * n
+  seen[..] = false
+  let before = wall        // no square yet: the wall is never on the board
+  for sq in squares {
+    return false when row_of(sq) >= n || col_of(sq) >= n || seen[sq]
+    return false when before != wall && !is_jump(before, sq)
+    seen[sq] = true
+    before = sq
+  }
+  return true
+}
+
+// Whether a tour ends a jump from where it began, so that it could go round
+// again.
+export func closed(squares: []u8) -> bool {
+  if let first = squares[0] {
+    if let last = squares[squares.len - 1] {
+      return squares.len > 1 && is_jump(first, last)
+    }
+  }
+  return false
+}
+
+test "the 8 by 8 board from a corner" {
+  let (found, tries) = tour(8, 0, 0)
+  assert found && is_tour(8, path[..64])
+  assert tries == 64               // Warnsdorff's rule never had to back up
+  assert move_at(0, 0) == 1
+  assert move_at(8, 0) == 0        // off the board
+}
+
+test "the 5 by 5 board" {
+  // A knight changes colour at each jump, and 25 squares hold 13 of the
+  // corners' colour: a tour starts on that colour, and can't be closed.
+  for r in 5 {
+    for c in 5 {
+      let found = tour(5, r, c).found
+      if (r + c) % 2 == 1 {
+        assert !found
+      } elif found {
+        assert is_tour(5, path[..25])
+        assert !closed(path[..25])
+      }
+    }
+  }
+  assert tour(5, 0, 0).found && tour(5, 2, 2).found
+}
+
+test "boards with no tour" {
+  assert !tour(2, 0, 0).found
+  assert !tour(3, 0, 0).found
+  assert !tour(4, 1, 1).found
+  assert !tour(8, 8, 0).found      // a start off the board
+}
+
+test "the smallest and largest boards" {
+  assert tour(1, 0, 0).found && is_tour(1, path[..1])
+  assert tour(max_n, 5, 7).found && is_tour(max_n, path)
+  assert move_at(5, 7) == 1
+}
+
+test "is_tour rejects a broken path" {
+  assert tour(6, 0, 0).found && is_tour(6, path[..36])
+  let kept = path[1]
+  path[1] = path[2]                // a square twice, and no jump between them
+  assert !is_tour(6, path[..36])
+  path[1] = kept
+  assert is_tour(6, path[..36])
+  assert !is_tour(6, path[..35])   // one short
+  assert !is_tour(5, path[..25])   // squares off the 5 by 5 board
+}
+
+test "closed" {
+  // a1, c2, a3, b1, c3, a2, c1, b3: a closed tour of the 3 by 3 ring.
+  data ring: *[8]u8 = [34, 52, 66, 35, 68, 50, 36, 67]
+  assert is_jump(ring[0], ring[1]) && closed(ring)
+  assert !closed(ring[..7])
+  assert !closed(ring[..1])
+  assert !closed(&[])
+}

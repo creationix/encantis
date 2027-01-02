@@ -44,7 +44,7 @@ This is a bun workspace with four packages:
 
 - **`crates/`** - The compiler in Rust, which grows beside the TypeScript one until it passes the whole spec and replaces it ([docs/design/rust-compiler.md](docs/design/rust-compiler.md)): `core` (the compiler; builds for wasm32), `cli` (the `ents` command), `tools` (the spec runner, the ratchet `passing.txt`, the comparison with the TypeScript compiler). `cargo test --release` runs its tests; `cargo run --release -p encantis-tools --bin spec` says how much of the spec it passes. A language change is made in both compilers, or listed in `crates/tools/differs.txt`.
 
-- **`corpus/`** - The games that use Encantis, pinned, built and tested with each compiler change (`bun run corpus`, [corpus/README.md](corpus/README.md))
+- **`corpus/`** - The games that use Encantis, pinned, and 677 programs with tests, built and tested with each compiler change (`bun run corpus`, `bun run corpus:programs`, [corpus/README.md](corpus/README.md))
 - **`examples/`** - Example programs
 - **`docs/`** - Language documentation
 

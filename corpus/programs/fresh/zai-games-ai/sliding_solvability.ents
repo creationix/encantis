@@ -1,0 +1,188 @@
+// Whether an n by n sliding puzzle can be solved.
+//
+// A move swaps the gap with a tile: a transposition of the n * n tiles, the
+// gap among them. So the permutation that takes a position to the goal has
+// the parity of the number of moves it takes, and the gap's moves have the
+// parity of its distance from its home cell: the two must agree. Written in
+// terms of the tiles alone, that is the classical rule: with n odd, the
+// inversions among the tiles must be even; with n even, they must have the
+// other parity from the gap's row counting from the bottom, which is to say
+// the two add up to an odd number.
+//
+// Both are here: the rule by inversions, which is what a program uses, and
+// the parity by cycles, which is what the rule comes from. The tests compare
+// them on every position of the 2 by 2 puzzle, all 24 of them.
+
+def gap = 0
+
+// For walking the cycles of a position.
+data seen = mut [false; 16]
+
+// How many pairs of tiles stand in the wrong order, the gap left out.
+func inversions(comptime n: u32, tiles: *[n * n]u8) -> (count: u32) {
+  count = 0
+  for i in n * n {
+    continue when tiles[i] == gap
+    for j in n * n {
+      if j > i && tiles[j] != gap && tiles[j] < tiles[i] { count += 1 }
+    }
+  }
+}
+
+// The gap's row, counting from the bottom and from 1.
+func gap_row(comptime n: u32, tiles: *[n * n]u8) -> u32 {
+  for i in n * n {
+    return n - i / n when tiles[i] == gap
+  }
+  return 0
+}
+
+// The gap's distance from the last cell, along rows and columns.
+func gap_distance(comptime n: u32, tiles: *[n * n]u8) -> u32 {
+  for i in n * n {
+    if tiles[i] == gap {
+      return (n - 1 - i / n) + (n - 1 - i % n)
+    }
+  }
+  return 0
+}
+
+// Whether the puzzle can be solved: the classical rule.
+func solvable(comptime n: u32, tiles: *[n * n]u8) -> bool {
+  let inv = inversions(n, tiles)
+  return if n % 2 == 1 { inv % 2 == 0 } else { (inv + gap_row(n, tiles)) % 2 == 1 }
+}
+
+// Whether the permutation that takes the tiles to the goal is odd: a cycle
+// of k tiles is k - 1 transpositions. Traps for a board of more than 16.
+func odd_permutation(comptime n: u32, tiles: *[n * n]u8) -> bool {
+  assert n * n <= seen.len
+  seen[..n * n] = false
+  let transpositions: u32 = 0
+  for i in n * n {
+    continue when seen[i]
+    let length: u32 = 0
+    let at: u32 = i
+    while !(seen[at] ?? false) {
+      if let mark = &seen[at] { mark.* = true }
+      length += 1
+      let t = tiles[at] ?? gap
+      at = if t == gap { n * n - 1 } else { t - 1 }   // where this tile belongs
+    }
+    transpositions += length - 1
+  }
+  return transpositions % 2 == 1
+}
+
+// Makes the position solvable, if it is not, by swapping the first two tiles
+// that are not the gap: one transposition turns the parity. True where it
+// changed anything.
+func make_solvable(comptime n: u32, tiles: *mut [n * n]u8) -> bool {
+  return false when solvable(n, tiles)
+  let a: u32 = n * n
+  let b: u32 = n * n
+  for i in n * n {
+    continue when tiles[i] == gap
+    if a == n * n {
+      a = i
+    } else {
+      b = i
+      break
+    }
+  }
+  assert a < n * n && b < n * n
+  let first = tiles[a]
+  tiles[a] = tiles[b]
+  tiles[b] = first
+  return true
+}
+
+export func solvable15(tiles: *[16]u8) -> bool => solvable(4, tiles)
+
+export func inversions15(tiles: *[16]u8) -> u32 => inversions(4, tiles)
+
+test "the goal, and the gap one row up" {
+  let goal: *[16]u8 = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0]
+  assert solvable(4, goal) && inversions(4, goal) == 0 && gap_row(4, goal) == 1
+  assert !odd_permutation(4, goal) && gap_distance(4, goal) == 0
+  // The gap moved up: 12 now stands after 13, 14 and 15.
+  let up: *[16]u8 = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 13, 14, 15, 12]
+  assert solvable(4, up) && inversions(4, up) == 3 && gap_row(4, up) == 2
+  assert odd_permutation(4, up) && gap_distance(4, up) == 1
+  assert solvable15(up) && inversions15(up) == 3
+  let goal3: *[9]u8 = &[1, 2, 3, 4, 5, 6, 7, 8, 0]
+  assert solvable(3, goal3) && inversions(3, goal3) == 0 && !odd_permutation(3, goal3)
+}
+
+test "two tiles swapped can never be put back" {
+  let swapped: *[16]u8 = &[2, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0]
+  assert !solvable(4, swapped) && inversions(4, swapped) == 1 && gap_row(4, swapped) == 1
+  assert odd_permutation(4, swapped) && gap_distance(4, swapped) == 0
+  let small: *[4]u8 = &[2, 1, 3, 0]
+  assert !solvable(2, small) && inversions(2, small) == 1
+  // The 31-move position of sliding_puzzle.ents: 24 inversions, even, as an
+  // odd board needs, and the gap a step from home.
+  let hard: *[9]u8 = &[8, 6, 7, 2, 5, 4, 3, 0, 1]
+  assert solvable(3, hard) && inversions(3, hard) == 24 && odd_permutation(3, hard) && gap_distance(3, hard) == 1
+  // Its scramble: twelve slides from the goal, so an even permutation, and
+  // the gap four steps from home.
+  let scramble: *[16]u8 = &[1, 3, 10, 4, 5, 0, 2, 8, 9, 7, 6, 11, 13, 14, 15, 12]
+  assert solvable(4, scramble) && inversions(4, scramble) == 18
+  assert !odd_permutation(4, scramble) && gap_distance(4, scramble) == 4
+}
+
+test "every position of the 2 by 2 puzzle: the rule and the parity agree" {
+  data tiles = mut [0:u8; 4]
+  let (tried, good):(u32, u32) = (0, 0)
+  for a in 4 {
+    for b in 4 {
+      for c in 4 {
+        for d in 4 {
+          if a != b && a != c && a != d && b != c && b != d && c != d {
+            tiles[0] = a
+            tiles[1] = b
+            tiles[2] = c
+            tiles[3] = d
+            tried += 1
+            let by_rule = solvable(2, tiles)
+            let by_parity = odd_permutation(2, tiles) == (gap_distance(2, tiles) % 2 == 1)
+            assert by_rule == by_parity
+            if by_rule { good += 1 }
+          }
+        }
+      }
+    }
+  }
+  assert tried == 24 && good == 12
+}
+
+test "a slide keeps a position solvable, and a swap does not" {
+  data board = mut [1:u8, 2, 3, 4, 5, 6, 7, 8, 0]
+  // The gap goes round the square in the middle: up, left, down, right.
+  func slide(d: u32#4) {
+    let hole: u32 = 8
+    for i in 9 {
+      if board[i] == gap { hole = i }
+    }
+    assert hole < 9
+    let dest: u32 = if d == 0 { hole - 3 } elif d == 1 { hole + 3 } elif d == 2 { hole - 1 } else { hole + 1 }
+    assert dest < 9
+    board[hole] = board[dest] ?? 0
+    board[dest] = gap
+  }
+  let moves: *[20]u32#4 = &[
+    0:u32#4, 2, 1, 3, 0, 2, 1, 3, 0, 2, 1, 3,
+    0, 2, 1, 3, 0, 2, 1, 3,
+  ]
+  for i in moves.len {
+    slide(moves[i])
+    assert solvable(3, board)
+  }
+  assert board[8] == 0 && board[0] == 1 && inversions(3, board) % 2 == 0
+  assert !make_solvable(3, board)
+  board[2] = 1
+  board[0] = 3
+  assert !solvable(3, board)
+  assert make_solvable(3, board) && solvable(3, board)
+  assert board[0] == 2 && board[1] == 3 && board[2] == 1
+}

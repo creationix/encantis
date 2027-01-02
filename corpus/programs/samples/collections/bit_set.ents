@@ -1,0 +1,102 @@
+// A set of the integers below 32w, one bit each in w words: membership in
+// one load, union and intersection a word at a time, and a walk of its
+// members that skips empty words whole and finds each member in a word with
+// ctz, so it costs what the members and the words do, not every bit.
+
+export func BitSet(comptime w: u32) -> type => [w]u32
+
+export func insert(comptime w: u32, s: *mut BitSet(w), x: u32#(w * 32)) {
+  s[x / 32] |= 1:u32 << (x % 32)
+}
+
+export func erase(comptime w: u32, s: *mut BitSet(w), x: u32#(w * 32)) {
+  s[x / 32] &= ~(1:u32 << (x % 32))
+}
+
+export func contains(comptime w: u32, s: *BitSet(w), x: u32#(w * 32)) -> bool => (s[x / 32] >> (x % 32)) & 1 == 1
+
+// The smallest member at or above from, or 32w where there is none.
+export func next_member(comptime w: u32, s: *BitSet(w), from: u32) -> u32 {
+  let i = from / 32
+  // The first word, without the bits below from.
+  let bits = (s[i] ?? 0) & (0xFFFFFFFF:u32 << (from % 32))
+  loop {
+    return i * 32 + ctz(bits) when bits != 0
+    i += 1
+    return w * 32 when i >= w
+    bits = s[i]
+  }
+}
+
+// Adds every member of other.
+export func union_with(comptime w: u32, s: *mut BitSet(w), other: *BitSet(w)) {
+  for i, x in other {
+    s[i] |= x
+  }
+}
+
+// Keeps only the members of other.
+export func intersect_with(comptime w: u32, s: *mut BitSet(w), other: *BitSet(w)) {
+  for i, x in other {
+    s[i] &= x
+  }
+}
+
+export func size(comptime w: u32, s: *BitSet(w)) -> (total: u32) {
+  total = 0
+  for x in s {
+    total += popcnt(x)
+  }
+}
+
+test "members in and out" {
+  data s = mut [0:u32; 4]
+  s.insert(0)
+  s.insert(31)
+  s.insert(32)
+  s.insert(127)
+  assert s.contains(31) && s.contains(32) && s.contains(127)
+  assert !s.contains(1) && !s.contains(33)
+  assert s.size() == 4
+  s.erase(31)
+  s.erase(31)
+  assert !s.contains(31) && s.size() == 3
+}
+
+test "walking the members" {
+  data s = mut [0:u32; 4]
+  for x in &[3:u32, 64, 65, 100] {
+    s.insert(x % 128)
+  }
+  let seen: u32 = 0
+  let sum: u32 = 0
+  let x = s.next_member(0)
+  while x < 128 {
+    seen += 1
+    sum += x
+    x = s.next_member(x + 1)
+  }
+  assert seen == 4 && sum == 3 + 64 + 65 + 100
+  assert s.next_member(4) == 64
+  assert s.next_member(101) == 128
+  assert s.next_member(500) == 128
+}
+
+test "union and intersection" {
+  data evens = mut [0:u32; 2]
+  data threes = mut [0:u32; 2]
+  for x in 64 {
+    if x % 2 == 0 { evens.insert(x) }
+    if x % 3 == 0 { threes.insert(x) }
+  }
+  data both = mut [0:u32; 2]
+  both.union_with(evens)
+  both.intersect_with(threes)
+  // The multiples of 6 below 64: 0, 6, ..., 60.
+  assert both.size() == 11
+  assert both.contains(36) && !both.contains(34)
+  // 32 even, 22 multiples of 3 (0 to 63), 11 of them both.
+  assert threes.size() == 22
+  evens.union_with(threes)
+  assert evens.size() == 32 + 22 - 11
+}

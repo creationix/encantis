@@ -1,0 +1,2686 @@
+// JSON (RFC 8259): a streaming parser, a document tree in an arena, a
+// printer, and two ways to find a value in a document: JSONPath's singular
+// queries (RFC 9535), $.store.book[2].title, and JSON Pointer (RFC 6901),
+// /store/book/2/title.
+//
+// The parser is pushed bytes, in chunks of any size: feed(p, chunk, sink)
+// as they come, then finish(p, sink). It is a state machine over one byte
+// at a time, so a chunk may end anywhere, inside a string, an escape, a
+// UTF-8 sequence or a number, and the result is the same as for one chunk.
+// It calls sink, a function given at compile time, with each event: the
+// start and end of an array or an object, a member's name, and each scalar.
+// build, the sink of the tree, puts the document in the arena; measure only
+// counts what it would take, so a document can be checked without keeping
+// it. The first error stops the parser, and says what is wrong and where:
+// the byte's offset, and its line and column, a column counting characters
+// rather than bytes.
+//
+// The arena is a table of nodes and a pool of bytes, of sizes fixed when
+// the program is compiled: a document is its nodes, linked, and its strings,
+// names and numbers in the pool, decoded. A number is kept as the text it
+// was written as, so printing it gives back exactly that text, and
+// number_value or integer reads it when its value is wanted. clear frees
+// every document at once.
+//
+// The printer writes a node as compact or indented text (the latter as
+// JavaScript's JSON.stringify(v, null, n) does), optionally with every
+// character outside ASCII escaped, into a buffer of any size: it gives the
+// length the text needs, and the text is whole when that fits.
+
+// ---- Limits ----
+
+def max_depth = 64       // arrays and objects open inside one another
+def max_token = 4096     // bytes of one string, once decoded, or one number
+def max_nodes = 8192     // values in the arena, of every document in it
+def pool_size = 131072   // bytes of the arena's strings, names and numbers
+
+// ---- Bytes and code points ----
+
+func is_space(c: u8) -> bool => c == ' ' || c == '\t' || c == '\n' || c == '\r'
+func is_digit(c: u8) -> bool => c >= '0' && c <= '9'
+
+// The value of a hex digit, or 16 for a byte that is none
+func hex_value(c: u8) -> u32 {
+  return c - '0' when is_digit(c)
+  return c - 'a' + 10 when c >= 'a' && c <= 'f'
+  return c - 'A' + 10 when c >= 'A' && c <= 'F'
+  return 16
+}
+
+// The byte a one-letter escape, \n or \", stands for; 0 for a letter that
+// is no escape. \u is read apart, as it takes four digits.
+func unescape(c: u8) -> u8 =>
+  if c == '"' || c == '\\' || c == '/' { c } elif c == 'b' { 8 } elif c == 'f' { 12 }
+  elif c == 'n' { '\n' } elif c == 'r' { '\r' } elif c == 't' { '\t' } else { 0 }
+
+func is_high(code: u32) -> bool => code >= 0xd800 && code <= 0xdbff
+func is_low(code: u32) -> bool => code >= 0xdc00 && code <= 0xdfff
+
+// How many continuation bytes follow a UTF-8 lead byte, and the range the
+// first of them must be in; need 0 for a byte no well-formed sequence
+// begins with. The ranges are RFC 3629's: they refuse overlong forms (after
+// E0 and F0), the surrogates (after ED) and code points past U+10FFFF (after
+// F4). Every continuation after the first is 80 to BF.
+func utf8_lead(c: u8) -> (need: u32, lo: u8, hi: u8) {
+  return (1, 0x80, 0xbf) when c >= 0xc2 && c <= 0xdf
+  return (2, 0xa0, 0xbf) when c == 0xe0
+  return (2, 0x80, 0x9f) when c == 0xed
+  return (2, 0x80, 0xbf) when c >= 0xe1 && c <= 0xef
+  return (3, 0x90, 0xbf) when c == 0xf0
+  return (3, 0x80, 0xbf) when c >= 0xf1 && c <= 0xf3
+  return (3, 0x80, 0x8f) when c == 0xf4
+  return (0, 0, 0)
+}
+
+// The UTF-8 bytes of a code point below 0x110000, packed in a word with
+// the first in its low byte, and how many there are. A word held in a
+// register, rather than a [4]u8, as an array held by value takes no index
+// known only when the program runs.
+func utf8(code: u32) -> (bytes: u32, len: u32#5) {
+  return (code, 1) when code < 0x80
+  let tail = 0x80 | (code & 0x3f)
+  return ((0xc0 | (code >> 6)) | tail << 8, 2) when code < 0x800
+  let mid = 0x80 | ((code >> 6) & 0x3f)
+  return ((0xe0 | (code >> 12)) | mid << 8 | tail << 16, 3) when code < 0x10000
+  let high = 0x80 | ((code >> 12) & 0x3f)
+  return ((0xf0 | (code >> 18)) | high << 8 | mid << 16 | tail << 24, 4)
+}
+
+// The code point of the UTF-8 sequence that begins at s[i], and its length
+// in bytes; U+FFFD and 1 where no well-formed sequence begins there
+func decode(s: []u8, i: u32) -> (code: u32, len: u32) {
+  let lead = s[i] ?? 0
+  return (lead, 1) when lead < 0x80
+  let (need:, lo:, hi:) = utf8_lead(lead)
+  return (0xfffd, 1) when need == 0
+  code = lead & (0x3f:u32 >> need)
+  for k in need {
+    let b = s[i + 1 + k] ?? 0
+    return (0xfffd, 1) when b < lo || b > hi
+    code = (code << 6) | (b & 0x3f)
+    (lo, hi) = (0x80, 0xbf)
+  }
+  len = need + 1
+}
+
+// Whether a and b hold the same bytes
+func same_bytes(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+// Where the run of bytes from s[i] that keep says yes to ends
+func span(s: []u8, i: u32, comptime keep: (u8) -> bool) -> u32 {
+  while i < s.len && keep(s[i]) { i += 1 }
+  return i
+}
+
+// ---- The document tree ----
+
+// An array's items or an object's members, linked through their next
+export type List = (first: ?*mut Node, last: ?*mut Node, count: u32)
+
+// A JSON value. A number is the text it was written as, and a string its
+// bytes decoded: UTF-8, escapes replaced.
+export enum Value {
+  Null
+  Bool(bool)
+  Number([]u8)
+  Str([]u8)
+  Array(List)
+  Object(List)
+}
+
+// A value in the arena. key is its name when it is an object's member, and
+// next the item or member after it in the same array or object.
+export type Node = (value: Value, key: []u8, next: ?*mut Node)
+
+// A node's place in the arena's table, which the table's length proves
+type Slot = brand u32#max_nodes
+
+data cells: *mut [Slot]Node = mut [Node(Null, "", none); max_nodes]
+global used: u32#(max_nodes + 1) = 0
+data pool = mut [0:u8; pool_size]
+global pool_used: u32 = 0
+
+// Frees every node and every byte of the arena: every document in it
+export func clear() {
+  used = 0
+  pool_used = 0
+}
+
+// How many nodes, and bytes of the pool, the documents in the arena take
+export func arena_use() -> (nodes: u32, bytes: u32) => (used, pool_used)
+
+// A new node holding v, in no list; none when the arena's nodes are all used
+export func new_node(v: Value) -> ?*mut Node {
+  let n = used
+  return none when n >= max_nodes
+  used = n + 1
+  let cell = &cells[n as Slot]
+  cell.* = Node(v, "", none)
+  return cell
+}
+
+// A copy of s in the pool; none when the pool has no room for it
+export func keep(s: []u8) -> ?[]u8 {
+  let start = pool_used
+  if let room = pool[start..] {
+    if let copy = room[..s.len] {
+      copy[..] = s
+      pool_used = start + s.len
+      return copy
+    }
+  }
+  return none
+}
+
+// l with child after its last: child leaves whatever list it was in
+func linked(l: List, child: *mut Node) -> List {
+  child.next = none
+  if let last = l.last {
+    last.next = child
+    return List(l.first, child, l.count + 1)
+  }
+  return List(child, child, 1)
+}
+
+// Adds child at the end of parent, an array or an object. A Value is
+// taken apart and put back whole: an enum has no fields to assign.
+func append(parent: *mut Node, child: *mut Node) {
+  let v = parent.value
+  if let Array(l) = v {
+    parent.value = Array(l.linked(child))
+  } elif let Object(l) = v {
+    parent.value = Object(l.linked(child))
+  }
+}
+
+func is_array(n: *Node) -> bool => if let Array(_) = n.value { true } else { false }
+func is_object(n: *Node) -> bool => if let Object(_) = n.value { true } else { false }
+
+// ---- Building documents by hand ----
+
+export func new_null() -> ?*mut Node => new_node(Null)
+export func new_bool(b: bool) -> ?*mut Node => new_node(Bool(b))
+export func new_array() -> ?*mut Node => new_node(Array(List(none, none, 0)))
+export func new_object() -> ?*mut Node => new_node(Object(List(none, none, 0)))
+
+// A string of the bytes of s, which should be UTF-8, as a parsed one is
+export func new_string(s: []u8) -> ?*mut Node {
+  if let t = keep(s) { return new_node(Str(t)) }
+  return none
+}
+
+// A number of the value n, written in decimal
+export func new_int(n: i64) -> ?*mut Node {
+  let start = pool_used
+  if let room = pool[start..] {
+    let o = Out(room, 0).signed(n)
+    if o.fits() {
+      pool_used = start + o.len
+      return new_node(Number(o.written()))
+    }
+  }
+  return none
+}
+
+// Adds v at the end of the array arr; false when arr is no array. A node
+// is in one array or object at a time.
+export func push(arr: *mut Node, v: *mut Node) -> bool {
+  return false when !is_array(arr)
+  v.key = ""
+  append(arr, v)
+  return true
+}
+
+// Adds v to the object obj as the member called name; false when obj is no
+// object, or the pool has no room for the name
+export func put(obj: *mut Node, name: []u8, v: *mut Node) -> bool {
+  return false when !is_object(obj)
+  if let kept = keep(name) {
+    v.key = kept
+    append(obj, v)
+    return true
+  }
+  return false
+}
+
+// ---- Reading a document ----
+
+// How many items an array has, or members an object has; 0 for a scalar
+export func count(n: *Node) -> u32 =>
+  if let Array(l) = n.value { l.count } elif let Object(l) = n.value { l.count } else { 0 }
+
+// The last member of obj called name: JSON lets an object repeat a name,
+// and the last is the one JavaScript's JSON.parse keeps. none when obj is
+// no object or has no such member.
+export func member(obj: *Node, name: []u8) -> (found: ?*mut Node) {
+  found = none
+  if let Object(l) = obj.value {
+    let at = l.first
+    while let n = at {
+      if same_bytes(n.key, name) { found = n }
+      at = n.next
+    }
+  }
+}
+
+// The item of arr at index i, from 0; none past its end, or when arr is no
+// array. It walks the items before it.
+export func item(arr: *Node, i: u32) -> ?*mut Node {
+  if let Array(l) = arr.value {
+    let at = l.first
+    let k: u32 = 0
+    while let n = at {
+      return n when k == i
+      k += 1
+      at = n.next
+    }
+  }
+  return none
+}
+
+// Whether two values are equal as JSON values: numbers by their value
+// (1, 1.0 and 1e0 are one number), strings by their bytes, arrays item by
+// item, and objects by their names, in any order, each with an equal value.
+// Where an object repeats a name, its last member of that name is the one
+// it has, as member says.
+export func same(a: *Node, b: *Node) -> bool {
+  let (x, y) = (a.value, b.value)
+  return if let Null = x {
+    if let Null = y { true } else { false }
+  } elif let Bool(p) = x {
+    if let Bool(q) = y { p == q } else { false }
+  } elif let Number(s) = x {
+    if let Number(t) = y { number_value(s) == number_value(t) } else { false }
+  } elif let Str(s) = x {
+    if let Str(t) = y { same_bytes(s, t) } else { false }
+  } elif let Array(l) = x {
+    if let Array(m) = y { same_items(l, m) } else { false }
+  } elif let Object(_) = x {
+    if let Object(_) = y { covers(a, b) && covers(b, a) } else { false }
+  }
+}
+
+// Whether two lists of as many items have equal items, in order
+func same_items(l: List, m: List) -> bool {
+  return false when l.count != m.count
+  let (at:, other:) = (at: l.first, other: m.first)
+  while let x = at {
+    if let y = other {
+      return false when !same(x, y)
+      other = y.next
+    }
+    at = x.next
+  }
+  return true
+}
+
+// Whether each name obj has, with the value it keeps for it, is a name of
+// other with the same value
+func covers(obj: *Node, other: *Node) -> bool {
+  if let Object(l) = obj.value {
+    let at = l.first
+    while let x = at {
+      if member(obj, x.key) == x {
+        if let y = member(other, x.key) {
+          return false when !same(x, y)
+        } else {
+          return false
+        }
+      }
+      at = x.next
+    }
+  }
+  return true
+}
+
+// ---- Numbers ----
+
+// The powers of ten an f64 holds exactly
+data tens: *[23]f64 = [
+  1.0, 10.0, 100.0, 1.0e3, 1.0e4, 1.0e5, 1.0e6, 1.0e7, 1.0e8, 1.0e9, 1.0e10, 1.0e11,
+  1.0e12, 1.0e13, 1.0e14, 1.0e15, 1.0e16, 1.0e17, 1.0e18, 1.0e19, 1.0e20, 1.0e21, 1.0e22,
+]
+
+def exact_limit = 9007199254740992:u64   // 2^53: every integer below it is an f64
+
+// The value of a number's text, as the parser accepts it. Where its
+// significant digits make an integer below 2^53 and its power of ten is at
+// most 22 either way, both are exact as f64s and one multiplication or
+// division rounds them once: that is the nearest f64, correctly rounded
+// (Clinger's fast path). So is a larger power that the integer can take
+// some of exactly. Past that it scales by exact powers of ten in steps,
+// each rounding, and may be an ulp or so from the nearest. Digits past the
+// 19th are dropped, and a power past 10^308 gives infinity.
+export func number_value(text: []u8) -> f64 {
+  let negative = (text[0] ?? 0) == '-'
+  let mantissa: u64 = 0
+  let kept: u32 = 0           // significant digits in mantissa
+  let scale: i32 = 0          // the power of ten mantissa is multiplied by
+  let (point:, in_exp:, exp_negative:) = (point: false, in_exp: false, exp_negative: false)
+  let exp: i32 = 0
+  for c in text {
+    if in_exp {
+      if c == '-' {
+        exp_negative = true
+      } elif is_digit(c) {
+        exp = min(exp * 10 + (c - '0') as i32, 100000)
+      }
+    } elif c == '.' {
+      point = true
+    } elif c == 'e' || c == 'E' {
+      in_exp = true
+    } elif is_digit(c) {
+      if mantissa == 0 && c == '0' {
+        if point { scale -= 1 }        // a zero before the first significant digit
+      } elif kept < 19 {
+        mantissa = mantissa * 10 + (c - '0')
+        kept += 1
+        if point { scale -= 1 }
+      } elif !point {
+        scale += 1                     // a digit dropped from the integer part
+      }
+    }
+  }
+  let magnitude = if mantissa == 0 { 0.0 } else { scaled(mantissa, scale + if exp_negative { -exp } else { exp }) }
+  return if negative { -magnitude } else { magnitude }
+}
+
+// m times ten to the e
+func scaled(m: u64, e: i32) -> f64 {
+  if m < exact_limit {
+    let up = e as u32
+    if up <= 22 { return m to f64 * tens[up] }
+    let down = (0 - e) as u32
+    if down <= 22 { return m to f64 / tens[down] }
+    // 10^e is past 10^22: the integer takes what it can of it exactly
+    if up <= 22 + 15 {
+      let extra = tens[up - 22]
+      let bigger = m to f64 * extra
+      if bigger < exact_limit to f64 { return bigger * tens[22] }
+    }
+  }
+  let f = m to f64
+  while e > 0 {
+    let k = min(e as u32, 22)
+    f *= tens[k]
+    e -= k as i32
+  }
+  while e < 0 {
+    let k = min((0 - e) as u32, 22)
+    f /= tens[k]
+    e += k as i32
+  }
+  return f
+}
+
+// The value of a number's text when it is an integer, with no fraction or
+// exponent, that an i64 holds; ok false otherwise
+export func integer(text: []u8) -> (value: i64, ok: bool) {
+  let negative = (text[0] ?? 0) == '-'
+  let digits = if negative { text[1..] ?? "" } else { text }
+  return (0, false) when digits.len == 0 || span(digits, 0, is_digit) != digits.len
+  let limit: u64 = if negative { 0x8000000000000000 } else { 0x7fffffffffffffff }
+  let n: u64 = 0
+  for c in digits {
+    let d: u64 = c - '0'
+    return (0, false) when n > (limit - d) / 10
+    n = n * 10 + d
+  }
+  return (if negative { (0 - n) as i64 } else { n as i64 }, true)
+}
+
+// ---- Where an error is ----
+
+// Where a byte is: its offset from the start of the input, and the line
+// and column it is at, both from 1. A column counts characters: the
+// continuation bytes of a UTF-8 sequence are at their lead byte's column,
+// and a tab is one column. A line ends at a line feed.
+export type Pos = (offset: u32, line: u32, column: u32)
+
+// What is wrong with a document
+export enum Fault {
+  Unexpected(u8)       // a byte that cannot be where it is
+  Trailing(u8)         // a byte after the document's one value
+  Truncated            // the input ends before the document does
+  ControlChar(u8)      // a byte below 0x20 in a string, unescaped
+  BadEscape(u8)        // a backslash before a byte that is no escape
+  BadHex(u8)           // a byte that is no hex digit in \u's four
+  LoneSurrogate        // half of a surrogate pair, escaped alone
+  BadUtf8(u8)          // a byte that is no part of well-formed UTF-8 there
+  LeadingZero          // a digit after a number's leading 0
+  TooDeep              // arrays and objects nested past max_depth
+  TooLong              // a string or number of more than max_token bytes
+  Full                 // the sink had no room: build's arena is full
+}
+
+// A fault, and where it is: at the byte that shows it, or just past the
+// last character for an input that ends too soon
+export type Error = (fault: Fault, at: Pos)
+
+// ---- The parser ----
+
+// What an array or an object is opened with
+export enum Container { Brackets, Braces }
+
+// What the parser hands its sink. A Key or a Scalar's string or number is
+// in the parser's buffer, valid only during the call: a sink keeps a copy.
+// A Scalar is never an Array or an Object, which are Begin and End.
+export enum Event {
+  Begin(Container)
+  End(Container)
+  Key([]u8)
+  Scalar(Value)
+}
+
+// What the parser is in the middle of, or what it wants next
+enum Mode {
+  WantValue            // a value: at the start, after a ':' or an array's ','
+  WantItem             // after '[': a value or ']'
+  WantKey              // after '{': a name or '}'
+  WantName             // after an object's ',': a name
+  WantColon            // after a name
+  WantComma            // after an item or a member: ',' or the close
+  Done                 // after the document: only whitespace
+  InString             // in a string, or a name
+  InEscape             // after a backslash in one
+  InHex                // in the four hex digits of \u
+  WantLowSlash         // after a high surrogate's \uXXXX: the \ of its low half
+  WantLowU             // and then the u
+  InWord               // in true, false or null
+  Minus                // in a number: after its '-'
+  Zero                 // after a leading 0
+  IntDigits            // in its integer digits
+  Point                // after its '.'
+  FracDigits           // in its fraction's digits
+  ExpMark              // after its 'e'
+  ExpSign              // after the exponent's sign
+  ExpDigits            // in the exponent's digits
+  Stopped              // at an error, which error holds
+}
+
+export type Parser = (
+  mode: Mode,
+  depth: u32#(max_depth + 1),
+  stack: [max_depth]Container,   // what each open array or object is
+  at: Pos,                       // where the byte being read is
+  key: bool,                     // the string being read is a member's name
+  word: []u8,                    // true, false or null, being matched
+  matched: u32,                  // how many bytes of it have been
+  literal: Value,                // what it stands for
+  need: u32,                     // UTF-8 continuation bytes still to come
+  lo: u8,                        // the range the next one must be in
+  hi: u8,
+  code: u32,                     // what \u's digits make so far
+  digits: u32,                   // how many of its digits are left
+  high: u32,                     // a high surrogate waiting for its low half
+  error: Error,
+  tok_len: u32#(max_token + 1),
+  tok: [max_token]u8             // the string or number being read
+)
+
+data the_parser = mut [0:u8; sizeof(Parser)]
+
+// The parser parse uses; a program may have others, each in memory of its
+// own of sizeof(Parser) bytes
+export func parser() -> *mut Parser => the_parser as *mut Parser
+
+// Makes p ready for a new document
+export func start(p: *mut Parser) {
+  p.mode = WantValue
+  p.depth = 0
+  p.at = Pos(0, 1, 0)
+  p.tok_len = 0
+  p.need = 0
+  p.high = 0
+}
+
+// Stops p at fault, at the byte being read
+func fail(p: *mut Parser, fault: Fault) -> bool {
+  p.error = Error(fault, p.at)
+  p.mode = Stopped
+  return false
+}
+
+// Hands sink e; a sink that has no room for it stops the parser
+func emit(p: *mut Parser, e: Event, comptime sink: (Event) -> bool) -> bool {
+  return fail(p, Full) when !sink(e)
+  return true
+}
+
+// After a value: what may follow it is a ',' or a close, or nothing
+func value_done(p: *mut Parser) -> bool {
+  p.mode = if p.depth == 0 { Done } else { WantComma }
+  return true
+}
+
+// Adds c to the string or number being read
+func add_byte(p: *mut Parser, c: u8) -> bool {
+  let n = p.tok_len
+  return fail(p, TooLong) when n >= max_token
+  p.tok[n] = c
+  p.tok_len = n + 1
+  return true
+}
+
+func add_code(p: *mut Parser, code: u32) -> bool {
+  let (bytes:, len:) = utf8(code)
+  for i in len {
+    return false when !add_byte(p, (bytes >> (i * 8)) as u8)
+  }
+  return true
+}
+
+// The string or number read so far
+func token(p: *Parser) -> []u8 => p.tok[..p.tok_len]
+
+// Feeds p the bytes of chunk, the next part of its document, handing sink
+// what they complete. It gives p's error when there is one, now or from
+// before, and none while the document may still be good.
+export func feed(p: *mut Parser, chunk: []u8, comptime sink: (Event) -> bool) -> ?*Error {
+  return &p.error when p.mode == Stopped
+  for c in chunk {
+    return &p.error when !step(p, c, sink)
+  }
+  return none
+}
+
+// Ends p's document: the input has no more bytes. A number at its very end
+// ends here. It gives the error when the document is not whole and good,
+// and none when it is.
+export func finish(p: *mut Parser, comptime sink: (Event) -> bool) -> ?*Error {
+  return &p.error when p.mode == Stopped
+  p.at.column += 1                   // just past the last character
+  if is_number_end(p.mode) {
+    return &p.error when !end_number(p, sink)
+  }
+  return none when p.mode == Done
+  fail(p, Truncated)
+  return &p.error
+}
+
+// Reads the byte c: where it is, then what it does. Each byte begins a
+// character, and a column, but a continuation byte of a UTF-8 sequence
+// being read in a string, which is in its lead's.
+func step(p: *mut Parser, c: u8, comptime sink: (Event) -> bool) -> bool {
+  if p.need == 0 || c & 0xc0 != 0x80 { p.at.column += 1 }
+  return false when !consume(p, c, sink)
+  p.at.offset += 1
+  if c == '\n' {
+    p.at.line += 1
+    p.at.column = 0
+  }
+  return true
+}
+
+func consume(p: *mut Parser, c: u8, comptime sink: (Event) -> bool) -> bool {
+  let m = p.mode
+  return if m == InString {
+    in_string(p, c, sink)
+  } elif m == InEscape {
+    escape(p, c)
+  } elif m == InHex || m == WantLowSlash || m == WantLowU {
+    unicode(p, c)
+  } elif m == InWord {
+    in_word(p, c, sink)
+  } elif is_number_mode(m) {
+    number(p, c, sink)
+  } else {
+    between(p, c, sink)
+  }
+}
+
+// A byte between tokens: whitespace, punctuation, or the start of a value
+func between(p: *mut Parser, c: u8, comptime sink: (Event) -> bool) -> bool {
+  return true when is_space(c)
+  let m = p.mode
+  if m == Done { return fail(p, Trailing(c)) }
+  if m == WantColon {
+    return fail(p, Unexpected(c)) when c != ':'
+    p.mode = WantValue
+    return true
+  }
+  if m == WantComma {
+    if c == ',' {
+      p.mode = if innermost(p) == Braces { WantName } else { WantValue }
+      return true
+    }
+    return close(p, c, sink)
+  }
+  if m == WantItem && c == ']' || m == WantKey && c == '}' { return close(p, c, sink) }
+  if m == WantKey || m == WantName {
+    return fail(p, Unexpected(c)) when c != '"'
+    return begin_string(p, true)
+  }
+  return begin_value(p, c, sink)
+}
+
+// What the innermost open array or object is. One is open.
+func innermost(p: *Parser) -> Container {
+  let d = p.depth
+  assert d > 0
+  return p.stack[d - 1]
+}
+
+func begin_value(p: *mut Parser, c: u8, comptime sink: (Event) -> bool) -> bool {
+  if c == '[' { return open(p, Brackets, sink) }
+  if c == '{' { return open(p, Braces, sink) }
+  if c == '"' { return begin_string(p, false) }
+  if c == 't' { return begin_word(p, "true", Bool(true)) }
+  if c == 'f' { return begin_word(p, "false", Bool(false)) }
+  if c == 'n' { return begin_word(p, "null", Null) }
+  if c == '-' || is_digit(c) {
+    p.tok_len = 0
+    p.mode = if c == '-' { Minus } elif c == '0' { Zero } else { IntDigits }
+    return add_byte(p, c)
+  }
+  return fail(p, Unexpected(c))
+}
+
+func open(p: *mut Parser, kind: Container, comptime sink: (Event) -> bool) -> bool {
+  let d = p.depth
+  return fail(p, TooDeep) when d >= max_depth
+  p.stack[d] = kind
+  p.depth = d + 1
+  p.mode = if kind == Braces { WantKey } else { WantItem }
+  return emit(p, Begin(kind), sink)
+}
+
+// c closes the innermost array or object, if it is the byte that closes it
+func close(p: *mut Parser, c: u8, comptime sink: (Event) -> bool) -> bool {
+  let d = p.depth
+  assert d > 0
+  let kind = p.stack[d - 1]
+  let closer: u8 = if kind == Braces { '}' } else { ']' }
+  return fail(p, Unexpected(c)) when c != closer
+  p.depth = d - 1
+  return emit(p, End(kind), sink) && value_done(p)
+}
+
+// ---- Literals ----
+
+func begin_word(p: *mut Parser, word: []u8, v: Value) -> bool {
+  p.word = word
+  p.matched = 1
+  p.literal = v
+  p.mode = InWord
+  return true
+}
+
+func in_word(p: *mut Parser, c: u8, comptime sink: (Event) -> bool) -> bool {
+  let w = p.word
+  let i = p.matched
+  return fail(p, Unexpected(c)) when c != (w[i] ?? 0)
+  p.matched = i + 1
+  return true when i + 1 < w.len
+  return emit(p, Scalar(p.literal), sink) && value_done(p)
+}
+
+// ---- Strings ----
+
+func begin_string(p: *mut Parser, key: bool) -> bool {
+  p.key = key
+  p.tok_len = 0
+  p.need = 0
+  p.high = 0
+  p.mode = InString
+  return true
+}
+
+func in_string(p: *mut Parser, c: u8, comptime sink: (Event) -> bool) -> bool {
+  if p.need > 0 {
+    return fail(p, BadUtf8(c)) when c < p.lo || c > p.hi
+    p.need -= 1
+    p.lo = 0x80
+    p.hi = 0xbf
+    return add_byte(p, c)
+  }
+  if c == '"' { return end_string(p, sink) }
+  if c == '\\' {
+    p.mode = InEscape
+    return true
+  }
+  return fail(p, ControlChar(c)) when c < 0x20
+  if c >= 0x80 {
+    let (need:, lo:, hi:) = utf8_lead(c)
+    return fail(p, BadUtf8(c)) when need == 0
+    p.need = need
+    p.lo = lo
+    p.hi = hi
+  }
+  return add_byte(p, c)
+}
+
+func end_string(p: *mut Parser, comptime sink: (Event) -> bool) -> bool {
+  if p.key {
+    p.mode = WantColon
+    return emit(p, Key(token(p)), sink)
+  }
+  return emit(p, Scalar(Str(token(p))), sink) && value_done(p)
+}
+
+func escape(p: *mut Parser, c: u8) -> bool {
+  if c == 'u' { return begin_hex(p) }
+  let b = unescape(c)
+  return fail(p, BadEscape(c)) when b == 0
+  p.mode = InString
+  return add_byte(p, b)
+}
+
+func begin_hex(p: *mut Parser) -> bool {
+  p.mode = InHex
+  p.code = 0
+  p.digits = 4
+  return true
+}
+
+// A byte of a \u escape, or of the \u that must follow a high surrogate's
+func unicode(p: *mut Parser, c: u8) -> bool {
+  let m = p.mode
+  if m == WantLowSlash {
+    return fail(p, LoneSurrogate) when c != '\\'
+    p.mode = WantLowU
+    return true
+  }
+  if m == WantLowU {
+    return fail(p, LoneSurrogate) when c != 'u'
+    return begin_hex(p)
+  }
+  let v = hex_value(c)
+  return fail(p, BadHex(c)) when v > 15
+  p.code = p.code * 16 + v
+  p.digits -= 1
+  return true when p.digits > 0
+  return escaped(p, p.code)
+}
+
+// The code a \u escape ends with: a character, or half of one
+func escaped(p: *mut Parser, code: u32) -> bool {
+  let high = p.high
+  if high != 0 {
+    return fail(p, LoneSurrogate) when !is_low(code)
+    p.high = 0
+    p.mode = InString
+    return add_code(p, 0x10000 + ((high - 0xd800) << 10) + (code - 0xdc00))
+  }
+  if is_high(code) {
+    p.high = code
+    p.mode = WantLowSlash
+    return true
+  }
+  return fail(p, LoneSurrogate) when is_low(code)
+  p.mode = InString
+  return add_code(p, code)
+}
+
+// ---- Numbers ----
+
+func is_number_mode(m: Mode) -> bool =>
+  m == Minus || m == Zero || m == IntDigits || m == Point || m == FracDigits || m == ExpMark || m == ExpSign || m == ExpDigits
+
+// Whether a number may end in mode m: after a digit
+func is_number_end(m: Mode) -> bool => m == Zero || m == IntDigits || m == FracDigits || m == ExpDigits
+
+// A byte after a number's first: more of it, or what follows it. RFC 8259's
+// grammar is -? (0 | [1-9][0-9]*) (. [0-9]+)? ([eE] [+-]? [0-9]+)?
+func number(p: *mut Parser, c: u8, comptime sink: (Event) -> bool) -> bool {
+  let m = p.mode
+  let next: Mode
+  if is_digit(c) {
+    return fail(p, LeadingZero) when m == Zero
+    next = if m == Minus { if c == '0' { Zero } else { IntDigits } }
+    elif m == Point { FracDigits }
+    elif m == ExpMark || m == ExpSign { ExpDigits }
+    else { m }
+  } elif c == '.' && (m == Zero || m == IntDigits) {
+    next = Point
+  } elif (c == 'e' || c == 'E') && (m == Zero || m == IntDigits || m == FracDigits) {
+    next = ExpMark
+  } elif (c == '+' || c == '-') && m == ExpMark {
+    next = ExpSign
+  } elif is_number_end(m) {
+    // c is no part of the number: it ends it, and is read as what follows
+    return end_number(p, sink) && between(p, c, sink)
+  } else {
+    return fail(p, Unexpected(c))
+  }
+  p.mode = next
+  return add_byte(p, c)
+}
+
+func end_number(p: *mut Parser, comptime sink: (Event) -> bool) -> bool =>
+  emit(p, Scalar(Number(token(p))), sink) && value_done(p)
+
+// ---- The tree's sink ----
+
+global top: ?*mut Node = none                  // the document's value, once begun
+global open_depth: u32#(max_depth + 1) = 0
+data open_nodes: *mut [max_depth]?*mut Node = mut [none; max_depth]
+global member_name: []u8 = ""                  // the name the next value takes
+global mark_nodes: u32#(max_nodes + 1) = 0     // the arena before the document
+global mark_bytes: u32 = 0
+
+// What parsing a document gives
+export enum Outcome {
+  Parsed(*mut Node)
+  Invalid(Error)
+}
+
+// Makes p ready for a document that build puts in the arena
+export func start_tree(p: *mut Parser) {
+  start(p)
+  top = none
+  open_depth = 0
+  member_name = ""
+  mark_nodes = used
+  mark_bytes = pool_used
+}
+
+// The sink that builds the document in the arena: it copies each name,
+// string and number into the pool
+export func build(e: Event) -> bool {
+  if let Key(k) = e {
+    if let kept = keep(k) {
+      member_name = kept
+      return true
+    }
+    return false
+  } elif let Begin(kind) = e {
+    let d = open_depth
+    assert d < max_depth               // the parser opens no more than that
+    let empty = List(none, none, 0)
+    if let n = add(if kind == Braces { Object(empty) } else { Array(empty) }) {
+      open_nodes[d] = n
+      open_depth = d + 1
+      return true
+    }
+    return false
+  } elif let End(_) = e {
+    let d = open_depth
+    assert d > 0
+    open_depth = d - 1
+    return true
+  } elif let Scalar(v) = e {
+    let stored = if let Str(t) = v { keep(t) } elif let Number(t) = v { keep(t) } else { "" }
+    if let s = stored {
+      let n = add(if let Str(_) = v { Str(s) } elif let Number(_) = v { Number(s) } else { v })
+      return n != none
+    }
+    return false
+  }
+}
+
+// A new node of v, put where the document is at: its root, or the next
+// item or member of the innermost open array or object
+func add(v: Value) -> ?*mut Node {
+  if let n = new_node(v) {
+    let d = open_depth
+    if d == 0 {
+      top = n
+    } elif let parent = open_nodes[d - 1] {
+      if is_object(parent) { n.key = member_name }
+      append(parent, n)
+    }
+    return n
+  }
+  return none
+}
+
+// Ends the document p has been fed with build: its tree, or its error. A
+// document that fails leaves the arena as it was before it.
+export func finish_tree(p: *mut Parser) -> Outcome {
+  if let e = finish(p, build) {
+    used = mark_nodes
+    pool_used = mark_bytes
+    return Invalid(e.*)
+  }
+  let r = top
+  assert r != none
+  return Parsed(r)
+}
+
+// Parses a whole document into the arena
+export func parse(text: []u8) -> Outcome {
+  let p = parser()
+  start_tree(p)
+  feed(p, text, build)
+  return finish_tree(p)
+}
+
+// ---- Checking without building ----
+
+// What a document takes in the arena: nodes, and bytes of the pool
+export type Needs = (nodes: u32, bytes: u32)
+
+global tally: Needs = (0, 0)
+
+// The sink that only counts what build would take
+export func measure(e: Event) -> bool {
+  if let Key(k) = e {
+    tally.bytes += k.len
+  } elif let Begin(_) = e {
+    tally.nodes += 1
+  } elif let Scalar(v) = e {
+    tally.nodes += 1
+    if let Number(t) = v {
+      tally.bytes += t.len
+    } elif let Str(t) = v {
+      tally.bytes += t.len
+    }
+  }
+  return true
+}
+
+// Checks a whole document, keeping nothing: what building it would take,
+// and its error, if it has one
+export func check(text: []u8) -> (needs: Needs, error: ?*Error) {
+  tally = Needs(0, 0)
+  let p = parser()
+  start(p)
+  feed(p, text, measure)
+  let e = finish(p, measure)
+  return (tally, e)
+}
+
+// ---- Writing text ----
+
+// Text being written into buf: len is how long it is, which may be more
+// than buf holds. What does not fit is not written, and len goes on
+// counting, so a writer that runs out of room learns how much it needs.
+export type Out = (buf: []mut u8, len: u32)
+
+// Whether all the text is in the buffer
+func fits(o: Out) -> bool => o.len <= o.buf.len
+
+// The text, when it fits
+func written(o: Out) -> []u8 => o.buf[..o.len] ?? o.buf
+
+func byte(o: Out, c: u8) -> Out {
+  if let slot = &o.buf[o.len] { slot.* = c }
+  return Out(o.buf, o.len + 1)
+}
+
+func bytes(o: Out, s: []u8) -> Out {
+  if let room = o.buf[o.len..] {
+    if let part = room[..s.len] { part[..] = s }
+  }
+  return Out(o.buf, o.len + s.len)
+}
+
+// n in decimal
+func decimal(o: Out, n: u64) -> Out {
+  if n >= 10 { o = o.decimal(n / 10) }
+  return o.byte('0' + (n % 10) to u8)
+}
+
+func signed(o: Out, n: i64) -> Out =>
+  if n < 0 { o.byte('-').decimal((0 - n) as u64) } else { o.decimal(n as u64) }
+
+data hex_digits = "0123456789abcdef"
+
+// The four hex digits of a UTF-16 code unit
+func hex4(o: Out, v: u32) -> Out =>
+  o.byte(hex_digits[(v >> 12) & 15]).byte(hex_digits[(v >> 8) & 15]).byte(hex_digits[(v >> 4) & 15]).byte(hex_digits[v & 15])
+
+// A code point as \u escapes: two of them, a surrogate pair, past U+FFFF
+func code_escape(o: Out, code: u32) -> Out {
+  if code >= 0x10000 {
+    let v = code - 0x10000
+    return o.bytes("\\u").hex4(0xd800 + (v >> 10)).bytes("\\u").hex4(0xdc00 + (v & 0x3ff))
+  }
+  return o.bytes("\\u").hex4(code)
+}
+
+// The letter of a control character's short escape, \n for 10; 0 for one
+// that has none, and is written \u00XX
+data short_escapes: *[32]u8 = [
+  0, 0, 0, 0, 0, 0, 0, 0, 'b', 't', 'n', 0, 'f', 'r', 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+]
+
+// s as a JSON string: quoted, with '"', '\' and the control characters
+// escaped, and when ascii, each character past ASCII too. A string should
+// be UTF-8; a byte of one that is no part of a well-formed sequence is
+// written as it is, or as U+FFFD when ascii.
+func quoted(o: Out, s: []u8, ascii: bool) -> Out {
+  o = o.byte('"')
+  let i: u32 = 0
+  while i < s.len {
+    let c = s[i]
+    if c == '"' || c == '\\' {
+      o = o.byte('\\').byte(c)
+    } elif c < 0x20 {
+      let letter = short_escapes[c]
+      o = if letter != 0 { o.byte('\\').byte(letter) } else { o.code_escape(c) }
+    } elif c < 0x80 || !ascii {
+      o = o.byte(c)
+    } else {
+      let (code:, len:) = decode(s, i)
+      o = o.code_escape(code)
+      i += len - 1
+    }
+    i += 1
+  }
+  return o.byte('"')
+}
+
+// How a value is written: indent spaces for each level it is in, or with
+// indent 0 all on one line with no space; and with ascii, every character
+// past ASCII escaped. An indent is at most 10, as JSON.stringify's is.
+export type Style = (indent: u32#11, ascii: bool)
+
+// Writes n into buf: the length of its text, which is all there when that
+// is at most buf.len
+export func print(buf: []mut u8, n: *Node, style: Style) -> u32 => Out(buf, 0).json(n, style, 0).len
+
+func json(o: Out, n: *Node, style: Style, depth: u32) -> Out {
+  let v = n.value
+  return if let Null = v {
+    o.bytes("null")
+  } elif let Bool(b) = v {
+    if b { o.bytes("true") } else { o.bytes("false") }
+  } elif let Number(t) = v {
+    o.bytes(t)
+  } elif let Str(t) = v {
+    o.quoted(t, style.ascii)
+  } elif let Array(l) = v {
+    o.list(l, style, depth, false)
+  } elif let Object(l) = v {
+    o.list(l, style, depth, true)
+  }
+}
+
+// An array's items, or an object's members with their names
+func list(o: Out, l: List, style: Style, depth: u32, named: bool) -> Out {
+  let open: u8 = if named { '{' } else { '[' }
+  let close: u8 = if named { '}' } else { ']' }
+  o = o.byte(open)
+  return o.byte(close) when l.count == 0
+  let at = l.first
+  while let n = at {
+    if n != l.first { o = o.byte(',') }
+    o = o.newline(style, depth + 1)
+    if named {
+      o = o.quoted(n.key, style.ascii).byte(':')
+      if style.indent > 0 { o = o.byte(' ') }
+    }
+    o = o.json(n, style, depth + 1)
+    at = n.next
+  }
+  return o.newline(style, depth).byte(close)
+}
+
+// A new line, indented to depth, where there are lines
+func newline(o: Out, style: Style, depth: u32) -> Out {
+  return o when style.indent == 0
+  o = o.byte('\n')
+  for _ in depth * style.indent { o = o.byte(' ') }
+  return o
+}
+
+// ---- Saying what is wrong ----
+
+// A byte as a message shows it: 'x' when it is printable, else 0x1f
+func shown(o: Out, c: u8) -> Out {
+  return o.byte('\'').byte(c).byte('\'') when c > 0x20 && c < 0x7f
+  return o.bytes("0x").byte(hex_digits[c >> 4]).byte(hex_digits[c & 15])
+}
+
+// What an error says, for a person: "line 2, column 5: unexpected ']'"
+export func message(o: Out, e: Error) -> Out {
+  o = o.bytes("line ").decimal(e.at.line).bytes(", column ").decimal(e.at.column).bytes(": ")
+  let f = e.fault
+  return if let Unexpected(c) = f {
+    o.bytes("unexpected ").shown(c)
+  } elif let Trailing(c) = f {
+    o.bytes("unexpected ").shown(c).bytes(" after the document")
+  } elif let Truncated = f {
+    o.bytes("unexpected end of input")
+  } elif let ControlChar(c) = f {
+    o.bytes("control character ").shown(c).bytes(" in a string")
+  } elif let BadEscape(c) = f {
+    o.bytes("no escape begins with ").shown(c)
+  } elif let BadHex(c) = f {
+    o.shown(c).bytes(" is no hex digit")
+  } elif let LoneSurrogate = f {
+    o.bytes("half of a surrogate pair")
+  } elif let BadUtf8(c) = f {
+    o.shown(c).bytes(" is no part of UTF-8 here")
+  } elif let LeadingZero = f {
+    o.bytes("a digit after a leading 0")
+  } elif let TooDeep = f {
+    o.bytes("nested more than ").decimal(max_depth).bytes(" deep")
+  } elif let TooLong = f {
+    o.bytes("a string or number of more than ").decimal(max_token).bytes(" bytes")
+  } elif let Full = f {
+    o.bytes("no room left for the document")
+  }
+}
+
+// ---- Finding a value ----
+
+// What a query finds
+export enum Lookup {
+  Found(*mut Node)
+  Missing(at: u32)         // the step at this offset of the query names nothing
+  Malformed(at: u32)       // the query is no query, from this offset
+}
+
+// RFC 9535's name-first and name-char: what a name after a '.' is made of
+func name_first(c: u8) -> bool => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c >= 0x80
+func name_char(c: u8) -> bool => name_first(c) || is_digit(c)
+
+// Where a name in quotes is decoded
+data name_buf = mut [0:u8; max_token]
+
+// The value that a singular JSONPath query (RFC 9535) names in doc. A query
+// is $ and then steps, each a name, .name or ['name'] or ["name"], or an
+// index, [2], with [-1] the last item. A name in quotes has the escapes of
+// a JSON string, and \' for ' in single quotes; blanks may stand inside
+// the brackets.
+export func query(doc: *mut Node, path: []u8) -> Lookup {
+  return Malformed(0) when (path[0] ?? 0) != '$'
+  let at = doc
+  let i: u32 = 1
+  while i < path.len {
+    let c = path[i]
+    if c == '.' {
+      let end = span(path, i + 1, name_char)
+      return Malformed(i + 1) when end == i + 1 || !name_first(path[i + 1] ?? 0)
+      if let m = member(at, path[i + 1..end] ?? "") {
+        at = m
+      } else {
+        return Missing(i)
+      }
+      i = end
+    } elif c == '[' {
+      let (found:, end:) = bracket(at, path, i)
+      if let Found(n) = found { at = n } else { return found }
+      i = end
+    } else {
+      return Malformed(i)
+    }
+  }
+  return Found(at)
+}
+
+// The step in brackets whose [ is at path[open]: what it finds, and where
+// the query goes on after it
+func bracket(at: *mut Node, path: []u8, open: u32) -> (found: Lookup, end: u32) {
+  let i = span(path, open + 1, is_space)
+  let c = path[i] ?? 0
+  let next: ?*mut Node
+  if c == '\'' || c == '"' {
+    let (name:, end: after, ok:) = quoted_name(path, i)
+    return (Malformed(after), after) when !ok
+    next = member(at, name)
+    i = after
+  } elif c == '-' || is_digit(c) {
+    let (index:, end: after, ok:) = index_at(path, i)
+    return (Malformed(after), after) when !ok
+    next = element(at, index)
+    i = after
+  } else {
+    return (Malformed(i), i)
+  }
+  i = span(path, i, is_space)
+  return (Malformed(i), i) when (path[i] ?? 0) != ']'
+  if let n = next { return (Found(n), i + 1) }
+  return (Missing(open), i + 1)
+}
+
+// The name in quotes at path[start], decoded: the name, and where the
+// query goes on after it; ok false, with end where it goes wrong, when it
+// is no name in quotes
+func quoted_name(path: []u8, start: u32) -> (name: []u8, end: u32, ok: bool) {
+  let quote = path[start] ?? 0
+  let o = Out(name_buf, 0)
+  let i = start + 1
+  while i < path.len {
+    let c = path[i]
+    if c == quote {
+      return (o.written(), i + 1, o.fits())
+    } elif c == '\\' {
+      let e = path[i + 1] ?? 0
+      if e == 'u' {
+        let (code:, end: after, ok: good) = code_at(path, i)
+        return ("", after, false) when !good
+        let (bytes:, len:) = utf8(code)
+        for k in len { o = o.byte((bytes >> (k * 8)) as u8) }
+        i = after
+      } else {
+        // the other quote is no escape: it stands for itself unescaped
+        let b = if e == quote { quote } elif e == '"' || e == '\'' { 0 } else { unescape(e) }
+        return ("", i + 1, false) when b == 0
+        o = o.byte(b)
+        i += 2
+      }
+    } elif c < 0x20 {
+      return ("", i, false)
+    } else {
+      o = o.byte(c)
+      i += 1
+    }
+  }
+  return ("", path.len, false)
+}
+
+// The four hex digits at s[i]
+func hex_at(s: []u8, i: u32) -> (v: u32, ok: bool) {
+  v = 0
+  for k in 4 {
+    let d = hex_value(s[i + k] ?? 0)
+    return (0, false) when d > 15
+    v = v * 16 + d
+  }
+  ok = true
+}
+
+// The code point of the \u escape at s[i], with the low half of a
+// surrogate pair after a high half: it, and the end of the escape; ok
+// false, with end where it goes wrong, when it is none
+func code_at(s: []u8, i: u32) -> (code: u32, end: u32, ok: bool) {
+  let (v: high, ok: good) = hex_at(s, i + 2)
+  return (0, i + 2, false) when !good || is_low(high)
+  return (high, i + 6, true) when !is_high(high)
+  return (0, i + 6, false) when (s[i + 6] ?? 0) != '\\' || (s[i + 7] ?? 0) != 'u'
+  let (v: low, ok: paired) = hex_at(s, i + 8)
+  return (0, i + 8, false) when !paired || !is_low(low)
+  return (0x10000 + ((high - 0xd800) << 10) + (low - 0xdc00), i + 12, true)
+}
+
+// The number decimal digits write, or 2^32 for any more than a u32 holds
+func digits_value(digits: []u8) -> (n: u64) {
+  n = 0
+  for c in digits {
+    n = min(n * 10 + (c - '0'), 0x100000000)
+  }
+}
+
+// The index at path[i], RFC 9535's -? (0 | [1-9][0-9]*): it, and where the
+// query goes on; ok false, with end where it goes wrong, when it is none
+func index_at(path: []u8, i: u32) -> (index: i64, end: u32, ok: bool) {
+  let negative = (path[i] ?? 0) == '-'
+  let start = if negative { i + 1 } else { i }
+  let stop = span(path, start, is_digit)
+  return (0, start, false) when stop == start
+  return (0, start + 1, false) when (path[start] ?? 0) == '0' && (negative || stop > start + 1)
+  let n = digits_value(path[start..stop] ?? "") as i64
+  return (if negative { 0 - n } else { n }, stop, true)
+}
+
+// The item of arr at index, counted back from its end when index is below 0
+func element(arr: *Node, index: i64) -> ?*mut Node {
+  let i = if index < 0 { index + count(arr) } else { index }
+  return none when i < 0 || i > 0xffffffff
+  return item(arr, i to u32)
+}
+
+// The value a JSON Pointer (RFC 6901) names in doc: "" for doc itself, and
+// then steps, each a '/' and a member's name or an item's index, with ~1
+// for a '/' in a name and ~0 for a '~'
+export func pointer(doc: *mut Node, ptr: []u8) -> Lookup {
+  let at = doc
+  let i: u32 = 0
+  while i < ptr.len {
+    return Malformed(i) when ptr[i] != '/'
+    let end = span(ptr, i + 1, is_token_byte)
+    let token = ptr[i + 1..end] ?? ""
+    let bad = bad_tilde(token)
+    return Malformed(i + 1 + bad) when bad < token.len
+    if let n = reference(at, token) {
+      at = n
+    } else {
+      return Missing(i)
+    }
+    i = end
+  }
+  return Found(at)
+}
+
+func is_token_byte(c: u8) -> bool => c != '/'
+
+// Where the first ~ of token that begins neither ~0 nor ~1 is; token.len
+// where there is none
+func bad_tilde(token: []u8) -> u32 {
+  for i, c in token {
+    if c == '~' {
+      let after = token[i + 1] ?? 0
+      return i when after != '0' && after != '1'
+    }
+  }
+  return token.len
+}
+
+// What a pointer's step names in at: an item of an array, by an index of
+// digits with no leading 0, or the last member of an object of the name
+func reference(at: *Node, token: []u8) -> (found: ?*mut Node) {
+  found = none
+  if let Array(_) = at.value {
+    return none when token.len == 0 || span(token, 0, is_digit) != token.len
+    return none when token.len > 1 && (token[0] ?? 0) == '0'
+    let n = digits_value(token)
+    return none when n > 0xffffffff
+    return item(at, n to u32)
+  } elif let Object(l) = at.value {
+    let walk = l.first
+    while let m = walk {
+      if token_names(token, m.key) { found = m }
+      walk = m.next
+    }
+  }
+}
+
+// Whether a pointer's token, its ~0 and ~1 read, is key
+func token_names(token: []u8, key: []u8) -> bool {
+  let j: u32 = 0
+  let i: u32 = 0
+  while i < token.len {
+    let c = token[i]
+    if c == '~' {
+      c = if (token[i + 1] ?? 0) == '1' { '/' } else { '~' }
+      i += 1
+    }
+    i += 1
+    if let k = key[j] {
+      return false when k != c
+    } else {
+      return false
+    }
+    j += 1
+  }
+  return j == key.len
+}
+
+// ---- Tests ----
+
+test "bytes and code points" {
+  test "utf8 writes one to four bytes, changing at each boundary" {
+    assert utf8(0x41).bytes == 0x41 && utf8(0x41).len == 1
+    assert utf8(0x7f).len == 1
+    assert utf8(0x80).bytes == 0x80c2 && utf8(0x80).len == 2
+    assert utf8(0xe9).bytes == 0xa9c3
+    assert utf8(0x7ff).bytes == 0xbfdf && utf8(0x7ff).len == 2
+    assert utf8(0x800).bytes == 0x80a0e0 && utf8(0x800).len == 3
+    assert utf8(0x20ac).bytes == 0xac82e2
+    assert utf8(0xffff).bytes == 0xbfbfef && utf8(0xffff).len == 3
+    assert utf8(0x10000).bytes == 0x808090f0 && utf8(0x10000).len == 4
+    assert utf8(0x1d11e).bytes == 0x9e849df0
+    assert utf8(0x10ffff).bytes == 0xbfbf8ff4 && utf8(0x10ffff).len == 4
+  }
+
+  test "decode reads back what utf8 writes, for code points across the range" {
+    data seq = mut [0:u8; 4]
+    let code: u32 = 0
+    while code < 0x110000 {
+      if !is_high(code) && !is_low(code) {
+        let (bytes:, len:) = utf8(code)
+        for i in 4 { seq[i] = (bytes >> (i * 8)) as u8 }
+        let back = decode(seq[..len], 0)
+        assert back.code == code && back.len == len
+      }
+      code += 97
+    }
+  }
+
+  test "a sequence is well-formed when it is the UTF-8 of a code point" {
+    // A reference for utf8_lead and decode. It reads a sequence's bits as
+    // its lead's pattern says, with no table of ranges, and calls it
+    // well-formed when its bytes are continuation bytes, and the code point
+    // they make is no surrogate, at most U+10FFFF, and written with the
+    // same bytes by utf8, which writes the shortest form. Every lead with
+    // every second byte.
+    data seq = mut [0:u8; 4]
+    seq[2] = 0x80
+    seq[3] = 0x80
+    for lead in 256 {
+      for second in 256 {
+        seq[0] = lead as u8
+        seq[1] = second as u8
+        let (code:, len:) = decode(seq, 0)
+        if lead < 0x80 {
+          assert code == lead && len == 1
+          continue
+        }
+        let k: u32 = if lead >= 0xf8 { 0 } elif lead >= 0xf0 { 4 } elif lead >= 0xe0 { 3 } elif lead >= 0xc0 { 2 } else { 0 }
+        let bits: u32 = lead & (0x7f:u32 >> k)
+        for j in 3 {
+          if j + 1 < k { bits = (bits << 6) | (seq[j + 1] & 0x3f) }
+        }
+        let mask: u32 = if k == 4 { 0xffffffff } else { (1:u32 << (k * 8)) - 1 }
+        let shortest = utf8(bits)
+        let formed = k > 0 && second & 0xc0 == 0x80 && bits <= 0x10ffff && !is_high(bits) && !is_low(bits) &&
+          shortest.len == k && shortest.bytes == seq.u32[0] & mask
+        assert (len > 1) == formed
+        if formed { assert code == bits && len == k }
+      }
+    }
+  }
+
+  test "decode refuses what is not well-formed" {
+    assert decode("\x80", 0).code == 0xfffd
+    assert decode("\xc0\xaf", 0).code == 0xfffd       // overlong /
+    assert decode("\xc3", 0).code == 0xfffd           // cut short
+    assert decode("\xe0\x80\x80", 0).code == 0xfffd   // overlong
+    assert decode("\xed\xa0\x80", 0).code == 0xfffd   // a surrogate
+    assert decode("\xf4\x90\x80\x80", 0).code == 0xfffd
+    assert decode("\xf5\x80\x80\x80", 0).code == 0xfffd
+    assert decode("a\xc3\xa9", 1).code == 0xe9 && decode("a\xc3\xa9", 1).len == 2
+    assert decode("", 0).code == 0
+  }
+
+  test "utf8_lead gives each lead's count and the range of the byte after it" {
+    assert utf8_lead(0xc1).need == 0 && utf8_lead(0xc2).need == 1
+    assert utf8_lead(0xdf).hi == 0xbf
+    assert utf8_lead(0xe0).lo == 0xa0 && utf8_lead(0xe1).lo == 0x80
+    assert utf8_lead(0xed).hi == 0x9f && utf8_lead(0xee).hi == 0xbf
+    assert utf8_lead(0xf0).lo == 0x90 && utf8_lead(0xf3).need == 3
+    assert utf8_lead(0xf4).hi == 0x8f && utf8_lead(0xf5).need == 0
+    assert utf8_lead(0x41).need == 0 && utf8_lead(0x80).need == 0
+  }
+
+  test "hex digits, escapes, surrogates and blanks" {
+    assert hex_value('0') == 0 && hex_value('9') == 9
+    assert hex_value('a') == 10 && hex_value('f') == 15
+    assert hex_value('A') == 10 && hex_value('F') == 15
+    assert hex_value('g') == 16 && hex_value('G') == 16 && hex_value('/') == 16 && hex_value(':') == 16
+    assert unescape('"') == '"' && unescape('\\') == '\\' && unescape('/') == '/'
+    assert unescape('b') == 8 && unescape('f') == 12 && unescape('n') == 10
+    assert unescape('r') == 13 && unescape('t') == 9
+    assert unescape('u') == 0 && unescape('x') == 0 && unescape('\'') == 0
+    assert !is_high(0xd7ff) && is_high(0xd800) && is_high(0xdbff) && !is_high(0xdc00)
+    assert !is_low(0xdbff) && is_low(0xdc00) && is_low(0xdfff) && !is_low(0xe000)
+    assert is_space(' ') && is_space('\t') && is_space('\n') && is_space('\r') && !is_space(12)
+    assert span("123ab", 0, is_digit) == 3 && span("123", 1, is_digit) == 3 && span("x", 5, is_digit) == 5
+    assert same_bytes("", "") && same_bytes("ab", "ab") && !same_bytes("ab", "ac") && !same_bytes("ab", "a")
+  }
+}
+
+test "the arena" {
+  test "nodes run out at max_nodes, and clear frees them all" {
+    clear()
+    for _ in max_nodes {
+      assert new_null() != none
+    }
+    assert arena_use().nodes == max_nodes
+    assert new_null() == none && new_array() == none && new_int(1) == none
+    clear()
+    assert arena_use().nodes == 0
+    assert new_bool(true) != none
+  }
+
+  test "the pool holds pool_size bytes, and a copy that fits exactly" {
+    data block = [0x5a:u8; 1000]
+    clear()
+    let obj = new_object() ?? &cells[0]
+    for _ in pool_size / 1000 {
+      assert keep(block) != none
+    }
+    assert keep(block) == none                        // 72 bytes are left
+    let rest = pool_size - arena_use().bytes
+    assert keep(block[..rest] ?? "") != none          // all of them
+    assert arena_use().bytes == pool_size
+    assert keep("x") == none && keep("") != none
+    assert new_string("x") == none && new_int(5) == none
+    assert !put(obj, "x", new_null() ?? obj) && count(obj) == 0
+    assert put(obj, "", new_null() ?? obj) && count(obj) == 1
+    clear()
+    let kept = keep("abc") ?? ""
+    assert same_bytes(kept, "abc") && kept.len == 3
+  }
+}
+
+test "documents" {
+  data out = mut [0:u8; 65536]
+  data spare = mut [Node(Null, "", none)]
+
+  // n written in a style
+  func styled(n: *Node, indent: u32#11, ascii: bool) -> []u8 => out[..print(out, n, Style(indent, ascii))] ?? "(no room)"
+  func compact(n: *Node) -> []u8 => styled(n, 0, false)
+
+  // The root of text, which is a good document
+  func tree(text: []u8) -> *mut Node {
+    if let Parsed(root) = parse(text) { return root }
+    assert false
+    return &spare[0]
+  }
+
+  // Whether text is a good document that reads back, compactly, as expected
+  func reads(text: []u8, expected: []u8) -> bool {
+    if let Parsed(root) = parse(text) { return same_bytes(compact(root), expected) }
+    return false
+  }
+
+  // Whether text fails with the message expected, leaving the arena as it
+  // was before it
+  func says(text: []u8, expected: []u8) -> bool {
+    let before = arena_use()
+    if let Invalid(e) = parse(text) {
+      let after = arena_use()
+      let said = Out(out, 0).message(e).written()
+      return same_bytes(said, expected) && before.nodes == after.nodes && before.bytes == after.bytes
+    }
+    return false
+  }
+
+  // Where text fails
+  func failure(text: []u8) -> Pos {
+    if let Invalid(e) = parse(text) { return e.at }
+    return Pos(0, 0, 0)
+  }
+
+  func string_of(n: *Node) -> []u8 => if let Str(t) = n.value { t } else { "(no string)" }
+  func number_of(n: *Node) -> f64 => if let Number(t) = n.value { number_value(t) } else { -1.0 }
+
+  func found(l: Lookup) -> *mut Node {
+    if let Found(n) = l { return n }
+    assert false
+    return &spare[0]
+  }
+  func missing_at(l: Lookup) -> u32 => if let Missing(at) = l { at } else { 0xffffffff }
+  func malformed_at(l: Lookup) -> u32 => if let Malformed(at) = l { at } else { 0xffffffff }
+
+  test "scalars" {
+    clear()
+    assert reads("null", "null") && reads("true", "true") && reads("false", "false")
+    assert reads(" \t\r\n 7 \n", "7")
+    assert reads("0", "0") && reads("-0", "-0") && reads("-12.50e+003", "-12.50e+003")
+    assert reads("1E5", "1E5") && reads("0.0", "0.0") && reads("0e0", "0e0")
+    assert reads("\"\"", "\"\"") && reads("\"plain\"", "\"plain\"")
+    assert string_of(tree("\"a\\\"b\"")).len == 3
+  }
+
+  test "every escape decodes, and prints back in its shortest form" {
+    clear()
+    let s = tree("\"\\\"\\\\\\/\\b\\f\\n\\r\\t\"")
+    assert same_bytes(string_of(s), "\"\\/\x08\x0c\n\r\t")
+    assert same_bytes(compact(s), "\"\\\"\\\\/\\b\\f\\n\\r\\t\"")
+    assert same_bytes(string_of(tree("\"\\u0041\\u00e9\\u20AC\"")), "Aé€")
+    assert same_bytes(string_of(tree("\"\\ud834\\uDD1E\"")), "𝄞")
+    assert same_bytes(string_of(tree("\"\\u0000\"")), "\x00")
+    assert reads("\"\\u0000\\u001f\\u007f\"", "\"\\u0000\\u001f\x7f\"")
+    assert reads("\"é€𝄞\"", "\"é€𝄞\"")
+  }
+
+  test "the examples of RFC 8259" {
+    data image = "{
+  \"Image\": {
+      \"Width\":  800,
+      \"Height\": 600,
+      \"Title\":  \"View from 15th Floor\",
+      \"Thumbnail\": {
+          \"Url\":    \"http://www.example.com/image/481989943\",
+          \"Height\": 125,
+          \"Width\":  100
+      },
+      \"Animated\" : false,
+      \"IDs\": [116, 943, 234, 38793]
+    }
+}"
+    // What JavaScript's JSON.stringify(value, null, 2) writes for it
+    data stringified = "{
+  \"Image\": {
+    \"Width\": 800,
+    \"Height\": 600,
+    \"Title\": \"View from 15th Floor\",
+    \"Thumbnail\": {
+      \"Url\": \"http://www.example.com/image/481989943\",
+      \"Height\": 125,
+      \"Width\": 100
+    },
+    \"Animated\": false,
+    \"IDs\": [
+      116,
+      943,
+      234,
+      38793
+    ]
+  }
+}"
+    data places = "[
+  {
+     \"precision\": \"zip\",
+     \"Latitude\":  37.7668,
+     \"Longitude\": -122.3959,
+     \"Address\":   \"\",
+     \"City\":      \"SAN FRANCISCO\",
+     \"State\":     \"CA\",
+     \"Zip\":       \"94107\",
+     \"Country\":   \"US\"
+  },
+  {
+     \"precision\": \"zip\",
+     \"Latitude\":  37.371991,
+     \"Longitude\": -122.026020,
+     \"Address\":   \"\",
+     \"City\":      \"SUNNYVALE\",
+     \"State\":     \"CA\",
+     \"Zip\":       \"94085\",
+     \"Country\":   \"US\"
+  }
+]"
+    clear()
+    let doc = tree(image)
+    assert same_bytes(styled(doc, 2, false), stringified)
+    assert number_of(found(query(doc, "$.Image.Width"))) == 800.0
+    assert number_of(found(query(doc, "$.Image.IDs[3]"))) == 38793.0
+    assert same_bytes(string_of(found(query(doc, "$.Image.Thumbnail.Url"))), "http://www.example.com/image/481989943")
+    assert if let Bool(b) = found(query(doc, "$.Image.Animated")).value { !b } else { false }
+    assert count(found(query(doc, "$.Image"))) == 6
+
+    let list = tree(places)
+    assert count(list) == 2
+    assert same_bytes(string_of(found(query(list, "$[1].City"))), "SUNNYVALE")
+    assert number_of(found(query(list, "$[1].Latitude"))) == 37.371991
+    assert number_of(found(query(list, "$[-1].Longitude"))) == -122.02602
+    assert same_bytes(string_of(found(query(list, "$[0].Address"))), "")
+    // A number prints as it was written, the trailing 0 of -122.026020 too,
+    // where JSON.stringify would write -122.02602
+    assert same_bytes(compact(list), "[{\"precision\":\"zip\",\"Latitude\":37.7668,\"Longitude\":-122.3959,\"Address\":\"\",\"City\":\"SAN FRANCISCO\",\"State\":\"CA\",\"Zip\":\"94107\",\"Country\":\"US\"},{\"precision\":\"zip\",\"Latitude\":37.371991,\"Longitude\":-122.026020,\"Address\":\"\",\"City\":\"SUNNYVALE\",\"State\":\"CA\",\"Zip\":\"94085\",\"Country\":\"US\"}]")
+
+    assert reads("\"Hello world!\"", "\"Hello world!\"") && reads("42", "42") && reads("true", "true")
+  }
+
+  test "each fault, with its message and position" {
+    clear()
+    assert says("", "line 1, column 1: unexpected end of input")
+    assert says("  \n ", "line 2, column 2: unexpected end of input")
+    assert says("[1,]", "line 1, column 4: unexpected ']'")
+    assert says("[1 2]", "line 1, column 4: unexpected '2'")
+    assert says("[}", "line 1, column 2: unexpected '}'")
+    assert says("[1}", "line 1, column 3: unexpected '}'")
+    assert says("{]", "line 1, column 2: unexpected ']'")
+    assert says("{,}", "line 1, column 2: unexpected ','")
+    assert says("{1:2}", "line 1, column 2: unexpected '1'")
+    assert says("{\"a\" 1}", "line 1, column 6: unexpected '1'")
+    assert says("{\"a\":1,}", "line 1, column 8: unexpected '}'")
+    assert says("{\"a\":1 \"b\":2}", "line 1, column 8: unexpected '\"'")
+    assert says("@", "line 1, column 1: unexpected '@'")
+    assert says("[\x01]", "line 1, column 2: unexpected 0x01")
+    assert says("1 2", "line 1, column 3: unexpected '2' after the document")
+    assert says("{} {}", "line 1, column 4: unexpected '{' after the document")
+    assert says("nulx", "line 1, column 4: unexpected 'x'")
+    assert says("trUe", "line 1, column 3: unexpected 'U'")
+    assert says("[tru", "line 1, column 5: unexpected end of input")
+    assert says("[", "line 1, column 2: unexpected end of input")
+    assert says("{\"a\":", "line 1, column 6: unexpected end of input")
+    assert says("\"abc", "line 1, column 5: unexpected end of input")
+    assert says("\"a\x01b\"", "line 1, column 3: control character 0x01 in a string")
+    assert says("\"a\nb\"", "line 1, column 3: control character 0x0a in a string")
+    assert says("\"\\q\"", "line 1, column 3: no escape begins with 'q'")
+    assert says("\"\\x41\"", "line 1, column 3: no escape begins with 'x'")
+    assert says("\"\\u12g4\"", "line 1, column 6: 'g' is no hex digit")
+    assert says("\"\\udc00\"", "line 1, column 7: half of a surrogate pair")
+    assert says("\"\\ud800\"", "line 1, column 8: half of a surrogate pair")
+    assert says("\"\\ud800\\n\"", "line 1, column 9: half of a surrogate pair")
+    assert says("\"\\ud800\\u0041\"", "line 1, column 13: half of a surrogate pair")
+    assert says("\"\\ud800\\ud800\"", "line 1, column 13: half of a surrogate pair")
+    assert says("\"\xff\"", "line 1, column 2: 0xff is no part of UTF-8 here")
+    assert says("\"\x80\"", "line 1, column 2: 0x80 is no part of UTF-8 here")
+    assert says("\"\xc3(\"", "line 1, column 3: '(' is no part of UTF-8 here")
+    assert says("\"\xc3\"", "line 1, column 3: '\"' is no part of UTF-8 here")
+    assert says("\"\xe0\x80\x80\"", "line 1, column 2: 0x80 is no part of UTF-8 here")
+    assert says("\"\xed\xa0\x80\"", "line 1, column 2: 0xa0 is no part of UTF-8 here")
+    assert says("\"\xf4\x90\x80\x80\"", "line 1, column 2: 0x90 is no part of UTF-8 here")
+    assert says("\"\xf0\x9d\x84\"", "line 1, column 3: '\"' is no part of UTF-8 here")
+    assert says("01", "line 1, column 2: a digit after a leading 0")
+    assert says("[-00]", "line 1, column 4: a digit after a leading 0")
+    assert says("-", "line 1, column 2: unexpected end of input")
+    assert says("-a", "line 1, column 2: unexpected 'a'")
+    assert says("1.", "line 1, column 3: unexpected end of input")
+    assert says("1.e5", "line 1, column 3: unexpected 'e'")
+    assert says("1e", "line 1, column 3: unexpected end of input")
+    assert says("1e+", "line 1, column 4: unexpected end of input")
+    assert says("1e+x", "line 1, column 4: unexpected 'x'")
+    assert says("[1.5.3]", "line 1, column 5: unexpected '.'")
+    assert says("+1", "line 1, column 1: unexpected '+'")
+    assert says(".5", "line 1, column 1: unexpected '.'")
+  }
+
+  test "a column counts characters, and lines count line feeds" {
+    clear()
+    let bad = "{\n  \"a\": [1,\n\t\"é𝄞\" 2]\n}"
+    let at = failure(bad)
+    assert at.line == 3 && at.column == 7 && at.offset == 23
+    assert (bad[at.offset] ?? 0) == '2'
+    let cr = failure("[1,\r\n2,\r\n]")
+    assert cr.line == 3 && cr.column == 1 && cr.offset == 9
+    // A continuation byte is at its lead's column, and any other byte, one
+    // that breaks a sequence or continues none, begins a column
+    let inside = failure("[\"\xe2\x82\x41\"]")
+    assert inside.column == 4 && inside.offset == 4
+    let broken = failure("[\"\xe2\x41\"]")
+    assert broken.column == 4 && broken.offset == 3
+    let stray = failure("[\"é\xa9\"]")
+    assert stray.column == 4 && stray.offset == 4
+  }
+
+  test "the limits, and the largest documents within them" {
+    data deep = mut [0:u8; 2 * max_depth + 2]
+    data long = mut [0:u8; max_token + 3]
+    clear()
+    // max_depth arrays, one inside another, and then one more
+    for i in max_depth {
+      deep[i] = '['
+      deep[max_depth + i] = ']'
+    }
+    assert reads(deep[..2 * max_depth], deep[..2 * max_depth])
+    deep[..max_depth + 1] = '['
+    deep[max_depth + 1..] = ']'
+    assert says(deep, "line 1, column 65: nested more than 64 deep")
+    let pos = failure(deep)
+    assert pos.offset == max_depth
+
+    // A string of max_token bytes, and one of one more
+    long[..] = 'a'
+    long[0] = '"'
+    long[max_token + 1] = '"'
+    assert string_of(tree(long[..max_token + 2])).len == max_token
+    long[max_token + 2] = '"'
+    long[max_token + 1] = 'a'
+    assert says(long, "line 1, column 4098: a string or number of more than 4096 bytes")
+    // The same of a number's digits
+    long[..] = '7'
+    assert number_of(tree(long[..max_token])) > 1.7976931348623157e308   // infinity
+    assert says(long[..max_token + 1], "line 1, column 4097: a string or number of more than 4096 bytes")
+  }
+
+  test "a document too large for the arena is refused whole" {
+    data zeros = mut [0:u8; 2 * max_nodes + 1]
+    clear()
+    // [0,0,...] of max_nodes - 1 items: with the array, every node
+    zeros[..] = ','
+    for i in max_nodes { zeros[2 * i + 1] = '0' }
+    zeros[0] = '['
+    zeros[2 * max_nodes - 2] = ']'
+    let full = tree(zeros[..2 * max_nodes - 1] ?? "")
+    assert count(full) == max_nodes - 1 && arena_use().nodes == max_nodes
+    // With no node left: an array is refused at its '[', and a number that
+    // the input's end ends, just past it
+    assert says("[1]", "line 1, column 1: no room left for the document")
+    assert says("5", "line 1, column 2: no room left for the document")
+    clear()
+    // one item more
+    zeros[2 * max_nodes - 2] = ','
+    zeros[2 * max_nodes - 1] = '0'
+    zeros[2 * max_nodes] = ']'
+    // the last number ends, and is refused, at the ']' after it
+    assert says(zeros, "line 1, column 16385: no room left for the document")
+    assert arena_use().nodes == 0
+    // The pool: 32 strings of max_token bytes fill it exactly
+    data strings = mut [0:u8; 33 * (max_token + 3) + 1]
+    let o = Out(strings, 0).byte('[')
+    for i in 33 {
+      if i > 0 { o = o.byte(',') }
+      o = o.byte('"')
+      for _ in max_token { o = o.byte('s') }
+      o = o.byte('"')
+    }
+    o = o.byte(']')
+    assert o.fits()
+    def cut = max_token + 3           // the bytes of each string and its comma
+    strings[32 * cut] = ']'
+    assert count(tree(strings[..32 * cut + 1])) == 32
+    assert arena_use().bytes == pool_size
+    // With no byte left: a member's name is refused at its closing quote
+    assert says("{\"k\": 1}", "line 1, column 4: no room left for the document")
+    clear()
+    strings[32 * cut] = ','
+    // at the 33rd string's closing quote: 1 + 32 * cut + max_token + 1
+    assert says(o.written(), "line 1, column 135267: no room left for the document")
+  }
+
+  test "numbers, by their values" {
+    assert number_value("0") == 0.0 && copysign(1.0, number_value("0")) == 1.0
+    assert number_value("-0") == 0.0 && copysign(1.0, number_value("-0")) == -1.0
+    assert number_value("1") == 1.0 && number_value("-1") == -1.0
+    assert number_value("0.1") == 0.1 && number_value("-0.5") == -0.5
+    assert number_value("3.14159") == 3.14159
+    assert number_value("1e3") == 1000.0 && number_value("1E+3") == 1000.0
+    assert number_value("1e-3") == 0.001 && number_value("0.000001") == 0.000001
+    assert number_value("12.50e+003") == 12500.0
+    assert number_value("37.371991") == 37.371991
+    assert number_value("1e22") == 1.0e22 && number_value("1e-22") == 1.0e-22
+    // Clinger's extension: 10^23 is 10 times 10^22, each exact
+    assert number_value("1e23") == 1.0e23 && number_value("12e30") == 1.2e31
+    // Past 2^53 the integer is rounded once, to even on a tie
+    assert number_value("9007199254740993") == 9007199254740992.0
+    assert number_value("123456789012345678") == 123456789012345680.0
+    // 10^28 is no f64: past the fast path, scaled in two steps
+    assert abs(number_value("0.0000000000000000000000000001") / 1.0e-28 - 1.0) < 1.0e-15
+    // Digits past the 19th are dropped
+    let many = number_value("1234567890123456789012345")
+    assert abs(many - 1.2345678901234568e24) < 1.0e9
+    let fraction = number_value("0.12345678901234567890123")
+    assert abs(fraction - 0.12345678901234568) < 1.0e-16
+    // Too large an integer for the rest of the power: scaled in steps
+    let past = number_value("9007199254740991e23")
+    assert abs(past / 9.007199254740991e38 - 1.0) < 1.0e-15
+    let huge = number_value("1.5e300")
+    assert abs(huge / 1.5e300 - 1.0) < 1.0e-15
+    let tiny = number_value("2.2250738585072014e-308")
+    assert abs(tiny / 2.2250738585072014e-308 - 1.0) < 1.0e-14
+    assert number_value("5e-324") > 0.0 && number_value("5e-324") < 1.0e-323
+    assert number_value("1e400") > 1.7976931348623157e308
+    assert number_value("-1e400") < -1.7976931348623157e308
+    assert number_value("1e-400") == 0.0
+    assert number_value("0e999999999") == 0.0
+  }
+
+  test "integers, where an i64 holds them" {
+    assert integer("0").value == 0 && integer("0").ok
+    assert integer("-0").ok && integer("-0").value == 0
+    assert integer("9223372036854775807").value == 9223372036854775807
+    assert !integer("9223372036854775808").ok
+    assert integer("-9223372036854775808").ok && integer("-9223372036854775808").value == -9223372036854775807 - 1
+    assert !integer("-9223372036854775809").ok
+    assert !integer("1.0").ok && !integer("1e3").ok && !integer("").ok && !integer("-").ok
+    assert integer("-42").value == -42
+  }
+
+  test "a document fed a byte at a time is the document fed whole" {
+    data copy = mut [0:u8; 1024]
+    // Each kind of token, to be split at each of its bytes
+    let text = "{\"k\\u00e9y\": [true, false, null, -12.5e-3, 0, \"\\ud834\\udd1e é€𝄞\\n\"], \"\": {}}"
+    clear()
+    let whole = compact(tree(text))
+    let len = whole.len
+    copy[..len] = whole
+    data one = mut [0:u8]
+    let p = parser()
+    start_tree(p)
+    for c in text {
+      one[0] = c
+      assert feed(p, one, build) == none
+    }
+    if let Parsed(root) = finish_tree(p) {
+      assert same_bytes(compact(root), copy[..len] ?? "")
+    } else {
+      assert false
+    }
+  }
+
+  test "a number at the very end is ended by finish" {
+    clear()
+    let p = parser()
+    start_tree(p)
+    assert feed(p, "12", build) == none
+    assert feed(p, "34", build) == none
+    if let Parsed(root) = finish_tree(p) {
+      assert same_bytes(compact(root), "1234")
+    } else {
+      assert false
+    }
+    start_tree(p)
+    assert feed(p, "-", build) == none
+    assert if let Invalid(e) = finish_tree(p) { e.at.column == 2 } else { false }
+  }
+
+  test "an error stops the parser, and it says the same error after" {
+    clear()
+    let p = parser()
+    start_tree(p)
+    assert feed(p, "[1, 2", build) == none
+    if let e = feed(p, "]]", build) {
+      assert e.at.offset == 6 && e.at.column == 7
+      assert if let Trailing(c) = e.fault { c == ']' } else { false }
+    } else {
+      assert false
+    }
+    if let again = feed(p, "[", build) {
+      assert again.at.offset == 6
+    } else {
+      assert false
+    }
+    assert if let Invalid(e) = finish_tree(p) { e.at.offset == 6 } else { false }
+    assert arena_use().nodes == 0
+  }
+
+  test "check counts what building takes, and keeps nothing" {
+    clear()
+    let text = "{\"ab\": [1, \"cde\", {\"f\": null}], \"g\": -1.5}"
+    let (needs:, error:) = check(text)
+    assert error == none
+    assert arena_use().nodes == 0 && arena_use().bytes == 0
+    tree(text)
+    assert needs.nodes == arena_use().nodes && needs.nodes == 7
+    assert needs.bytes == arena_use().bytes && needs.bytes == 2 + 1 + 3 + 1 + 1 + 4
+    let (error: bad) = check("[1, 2,")
+    if let e = bad {
+      assert e.at.offset == 6
+    } else {
+      assert false
+    }
+  }
+
+  test "the printer" {
+    data small = mut [0:u8; 8]
+    data controls = mut [0:u8; 32]
+    clear()
+    let doc = tree("{\"a\": [], \"b\": {}, \"c\": [1, {\"d\": \"e\"}], \"f\": \"\"}")
+    assert same_bytes(compact(doc), "{\"a\":[],\"b\":{},\"c\":[1,{\"d\":\"e\"}],\"f\":\"\"}")
+    assert same_bytes(styled(doc, 2, false), "{
+  \"a\": [],
+  \"b\": {},
+  \"c\": [
+    1,
+    {
+      \"d\": \"e\"
+    }
+  ],
+  \"f\": \"\"
+}")
+    assert same_bytes(styled(found(query(doc, "$.c")), 4, false), "[
+    1,
+    {
+        \"d\": \"e\"
+    }
+]")
+    assert same_bytes(styled(found(query(doc, "$.c[0]")), 10, false), "1")
+
+    // Every control character, against a plain table of their escapes
+    for i in 32 { controls[i] = i as u8 }
+    let s = new_string(controls) ?? tree("0")
+    func escape_of(c: u32) -> []u8 =>
+      if c == 8 { "\\b" } elif c == 9 { "\\t" } elif c == 10 { "\\n" } elif c == 12 { "\\f" } elif c == 13 { "\\r" } else { "" }
+    let want = Out(out[32768..], 0).byte('"')
+    for i in 32 {
+      let short = escape_of(i)
+      want = if short.len > 0 { want.bytes(short) } else { want.bytes("\\u00").byte(hex_digits[i >> 4]).byte(hex_digits[i & 15]) }
+    }
+    want = want.byte('"')
+    assert same_bytes(compact(s), want.written())
+    assert same_bytes(compact(tree("\"\x7f/\"")), "\"\x7f/\"")
+
+    // Past ASCII: as it is, or escaped, a pair for past U+FFFF
+    let wide = tree("[\"é€𝄞\", \"\\u00e9\"]")
+    assert same_bytes(compact(wide), "[\"é€𝄞\",\"é\"]")
+    assert same_bytes(styled(wide, 0, true), "[\"\\u00e9\\u20ac\\ud834\\udd1e\",\"\\u00e9\"]")
+    // Bytes that are no UTF-8, put there by hand
+    let raw = new_string("a\xffb\xc3") ?? tree("0")
+    assert same_bytes(styled(raw, 0, true), "\"a\\ufffdb\\ufffd\"")
+    assert same_bytes(compact(raw), "\"a\xffb\xc3\"")
+
+    // A buffer too small: the length the text needs, and none of it past
+    // the buffer
+    let needed = print(small, doc, Style(0, false))
+    assert needed == compact(doc).len
+    let exact = tree("[10,20]")
+    assert print(small[..7], exact, Style(0, false)) == 7
+    assert same_bytes(small[..7], "[10,20]")
+    assert print(small[..6], exact, Style(0, false)) == 7
+    assert print(small[..0], exact, Style(2, false)) == "[\n  10,\n  20\n]".len
+  }
+
+  test "integers written by hand" {
+    clear()
+    assert same_bytes(compact(new_int(0) ?? tree("1")), "0")
+    assert same_bytes(compact(new_int(-7) ?? tree("1")), "-7")
+    assert same_bytes(compact(new_int(9223372036854775807) ?? tree("1")), "9223372036854775807")
+    let least = new_int(-9223372036854775807 - 1) ?? tree("1")
+    assert same_bytes(compact(least), "-9223372036854775808")
+    assert if let Number(t) = least.value { integer(t).value == -9223372036854775807 - 1 } else { false }
+  }
+
+  test "documents built by hand" {
+    clear()
+    let doc = new_object() ?? tree("0")
+    let list = new_array() ?? tree("0")
+    assert put(doc, "name", new_string("Ada") ?? tree("0"))
+    assert put(doc, "tags", list)
+    assert push(list, new_int(1) ?? tree("0"))
+    assert push(list, new_bool(false) ?? tree("0"))
+    assert push(list, new_null() ?? tree("0"))
+    assert put(doc, "a/b", new_object() ?? tree("0"))
+    assert same_bytes(compact(doc), "{\"name\":\"Ada\",\"tags\":[1,false,null],\"a/b\":{}}")
+    assert count(doc) == 3 && count(list) == 3 && count(new_int(5) ?? tree("0")) == 0
+    // Each container takes only what it holds
+    assert !push(doc, new_null() ?? tree("0"))
+    assert !put(list, "x", new_null() ?? tree("0"))
+    assert !push(new_int(1) ?? tree("0"), list)
+    assert count(doc) == 3 && count(list) == 3
+    // What was built reads back the same
+    assert same(doc, tree(compact(doc)))
+    assert same(doc, tree("{\"a/b\": {}, \"tags\": [1.0, false, null], \"name\": \"Ada\"}"))
+  }
+
+  test "same compares values, not their text" {
+    clear()
+    func equal(a: []u8, b: []u8) -> bool => same(tree(a), tree(b))
+    assert equal("1", "1.0") && equal("100", "1e2") && equal("-0", "0")
+    assert !equal("1", "2") && !equal("1", "\"1\"")
+    assert equal("\"é\"", "\"\\u00e9\"") && !equal("\"a\"", "\"b\"")
+    assert equal("null", "null") && !equal("null", "false")
+    assert equal("true", "true") && !equal("true", "false") && !equal("true", "1")
+    assert equal("[1, [2]]", "[1,[2.0]]") && !equal("[1, [2]]", "[1, [3]]")
+    assert !equal("[1, 2]", "[1]") && !equal("[1]", "[1, 2]") && !equal("[]", "{}")
+    assert equal("{\"a\": 1, \"b\": 2}", "{\"b\": 2, \"a\": 1}")
+    assert !equal("{\"a\": 1}", "{\"a\": 1, \"b\": 2}") && !equal("{\"a\": 1, \"b\": 2}", "{\"a\": 1}")
+    assert !equal("{\"a\": 1}", "{\"b\": 1}") && !equal("{\"a\": 1}", "{\"a\": 2}") && !equal("{}", "[]")
+    // A repeated name: the last member of the name is the one the object has
+    assert equal("{\"a\": 1, \"a\": 2}", "{\"a\": 2}") && !equal("{\"a\": 1, \"a\": 2}", "{\"a\": 1}")
+  }
+
+  test "JSONPath queries of the bookstore of RFC 9535" {
+    data store = "{ \"store\": {
+    \"book\": [
+      { \"category\": \"reference\",
+        \"author\": \"Nigel Rees\",
+        \"title\": \"Sayings of the Century\",
+        \"price\": 8.95
+      },
+      { \"category\": \"fiction\",
+        \"author\": \"Evelyn Waugh\",
+        \"title\": \"Sword of Honour\",
+        \"price\": 12.99
+      },
+      { \"category\": \"fiction\",
+        \"author\": \"Herman Melville\",
+        \"title\": \"Moby Dick\",
+        \"isbn\": \"0-553-21311-3\",
+        \"price\": 8.99
+      },
+      { \"category\": \"fiction\",
+        \"author\": \"J. R. R. Tolkien\",
+        \"title\": \"The Lord of the Rings\",
+        \"isbn\": \"0-395-19395-8\",
+        \"price\": 22.99
+      }
+    ],
+    \"bicycle\": {
+      \"color\": \"red\",
+      \"price\": 399
+    }
+  }
+}"
+    clear()
+    let doc = tree(store)
+    func title(path: []u8) -> []u8 => string_of(found(query(doc, path)))
+    assert found(query(doc, "$")) == doc
+    assert same_bytes(title("$.store.book[0].title"), "Sayings of the Century")
+    assert same_bytes(title("$.store.book[2].title"), "Moby Dick")
+    assert same_bytes(title("$.store.book[-1].author"), "J. R. R. Tolkien")
+    assert same_bytes(title("$.store.book[-4].author"), "Nigel Rees")
+    assert same_bytes(title("$['store']['bicycle']['color']"), "red")
+    assert same_bytes(title("$[\"store\"].book[2][\"isbn\"]"), "0-553-21311-3")
+    assert same_bytes(title("$.store.book[ 1 ][ 'author' ]"), "Evelyn Waugh")
+    assert number_of(found(query(doc, "$.store.bicycle.price"))) == 399.0
+    assert number_of(found(query(doc, "$.store.book[3].price"))) == 22.99
+    assert count(found(query(doc, "$.store.book"))) == 4
+
+    // A step that names nothing, by the offset of its '.' or '['
+    assert missing_at(query(doc, "$.store.book[4]")) == 12
+    assert missing_at(query(doc, "$.store.book[-5]")) == 12
+    assert missing_at(query(doc, "$.store.magazine")) == 7
+    assert missing_at(query(doc, "$.store.book.title")) == 12
+    assert missing_at(query(doc, "$.store.bicycle[0]")) == 15
+    assert missing_at(query(doc, "$.store.book[0].title.x")) == 21
+    assert missing_at(query(doc, "$.store.book[4294967296]")) == 12
+    assert missing_at(query(doc, "$['nope']")) == 1
+
+    // A query that is none, by where it goes wrong
+    assert malformed_at(query(doc, "store")) == 0
+    assert malformed_at(query(doc, "")) == 0
+    assert malformed_at(query(doc, "$.")) == 2
+    assert malformed_at(query(doc, "$.1a")) == 2
+    assert malformed_at(query(doc, "$..book")) == 2
+    assert malformed_at(query(doc, "$store")) == 1
+    assert malformed_at(query(doc, "$[01]")) == 3
+    assert malformed_at(query(doc, "$[-0]")) == 4
+    assert malformed_at(query(doc, "$[-]")) == 3
+    assert malformed_at(query(doc, "$[x]")) == 2
+    assert malformed_at(query(doc, "$[*]")) == 2
+    assert malformed_at(query(doc, "$.store.book[0")) == 14
+    assert malformed_at(query(doc, "$.store['book'x]")) == 14
+    assert malformed_at(query(doc, "$['store")) == 8
+  }
+
+  test "JSONPath names in quotes, and their escapes" {
+    clear()
+    let doc = tree("{\"a'b\": 1, \"c\\\"d\": 2, \"é\": 3, \"𝄞\": 4, \"tab\\tx\": 5, \"\": 6, \"a\\\\b\": 7, \"_x9\": 8}")
+    func at(path: []u8) -> f64 => number_of(found(query(doc, path)))
+    assert at("$['a\\'b']") == 1.0 && at("$[\"a'b\"]") == 1.0
+    assert at("$[\"c\\\"d\"]") == 2.0 && at("$['c\"d']") == 2.0
+    assert at("$['\\u00e9']") == 3.0 && at("$.é") == 3.0 && at("$['é']") == 3.0
+    assert at("$['\\ud834\\udd1e']") == 4.0 && at("$.𝄞") == 4.0
+    assert at("$['tab\\tx']") == 5.0 && at("$['']") == 6.0
+    assert at("$['a\\\\b']") == 7.0 && at("$._x9") == 8.0 && at("$['\\u005fx9']") == 8.0
+    // The other quote is no escape, a control character no name, and a \u
+    // escape of half a surrogate pair none either
+    assert malformed_at(query(doc, "$['\\\"']")) == 4
+    assert malformed_at(query(doc, "$[\"\\'\"]")) == 4
+    assert malformed_at(query(doc, "$['a\\qb']")) == 5
+    assert malformed_at(query(doc, "$['\x01']")) == 3
+    assert malformed_at(query(doc, "$['\\u12']")) == 5
+    assert malformed_at(query(doc, "$['\\udc00']")) == 5
+    assert malformed_at(query(doc, "$['\\ud834']")) == 9
+    assert malformed_at(query(doc, "$['\\ud834\\u0041']")) == 11
+    // A name too long for name_buf can be no name of the document
+    data long_path = mut [0:u8; max_token + 6]
+    long_path[..] = 'a'
+    long_path[0..3] = "$['"
+    long_path[max_token + 4..] = "']"
+    assert malformed_at(query(doc, long_path)) == max_token + 5
+  }
+
+  test "JSON Pointers of RFC 6901, section 5" {
+    clear()
+    let doc = tree("{
+      \"foo\": [\"bar\", \"baz\"],
+      \"\": 0,
+      \"a/b\": 1,
+      \"c%d\": 2,
+      \"e^f\": 3,
+      \"g|h\": 4,
+      \"i\\\\j\": 5,
+      \"k\\\"l\": 6,
+      \" \": 7,
+      \"m~n\": 8
+   }")
+    func at(ptr: []u8) -> f64 => number_of(found(pointer(doc, ptr)))
+    assert found(pointer(doc, "")) == doc
+    assert count(found(pointer(doc, "/foo"))) == 2
+    assert same_bytes(string_of(found(pointer(doc, "/foo/0"))), "bar")
+    assert same_bytes(string_of(found(pointer(doc, "/foo/1"))), "baz")
+    assert at("/") == 0.0 && at("/a~1b") == 1.0 && at("/c%d") == 2.0 && at("/e^f") == 3.0
+    assert at("/g|h") == 4.0 && at("/i\\j") == 5.0 && at("/k\"l") == 6.0 && at("/ ") == 7.0
+    assert at("/m~0n") == 8.0
+    // A step that names nothing, by the offset of its '/'
+    assert missing_at(pointer(doc, "/foo/2")) == 4
+    assert missing_at(pointer(doc, "/foo/-")) == 4
+    assert missing_at(pointer(doc, "/foo/01")) == 4
+    assert missing_at(pointer(doc, "/foo/")) == 4
+    assert missing_at(pointer(doc, "/foo/99999999999")) == 4
+    assert missing_at(pointer(doc, "/nope")) == 0
+    assert missing_at(pointer(doc, "/foo/0/x")) == 6
+    assert missing_at(pointer(doc, "/m~1n")) == 0
+    assert missing_at(pointer(doc, "/a~1b/c")) == 5
+    // A pointer that is none
+    assert malformed_at(pointer(doc, "foo")) == 0
+    assert malformed_at(pointer(doc, "/m~2n")) == 2
+    assert malformed_at(pointer(doc, "/a~")) == 2
+    assert malformed_at(pointer(doc, "/foo/0~x")) == 6
+  }
+
+  test "a message for each fault" {
+    data words = mut [0:u8; 128]
+    func said(f: Fault) -> []u8 => Out(words, 0).message(Error(f, Pos(3, 2, 7))).written()
+    assert same_bytes(said(Unexpected('x')), "line 2, column 7: unexpected 'x'")
+    assert same_bytes(said(Unexpected(' ')), "line 2, column 7: unexpected 0x20")
+    assert same_bytes(said(Unexpected(0x7f)), "line 2, column 7: unexpected 0x7f")
+    assert same_bytes(said(Trailing('!')), "line 2, column 7: unexpected '!' after the document")
+    assert same_bytes(said(Truncated), "line 2, column 7: unexpected end of input")
+    assert same_bytes(said(ControlChar(9)), "line 2, column 7: control character 0x09 in a string")
+    assert same_bytes(said(BadEscape('v')), "line 2, column 7: no escape begins with 'v'")
+    assert same_bytes(said(BadHex('z')), "line 2, column 7: 'z' is no hex digit")
+    assert same_bytes(said(LoneSurrogate), "line 2, column 7: half of a surrogate pair")
+    assert same_bytes(said(BadUtf8(0xc0)), "line 2, column 7: 0xc0 is no part of UTF-8 here")
+    assert same_bytes(said(LeadingZero), "line 2, column 7: a digit after a leading 0")
+    assert same_bytes(said(TooDeep), "line 2, column 7: nested more than 64 deep")
+    assert same_bytes(said(TooLong), "line 2, column 7: a string or number of more than 4096 bytes")
+    assert same_bytes(said(Full), "line 2, column 7: no room left for the document")
+  }
+}
+
+test "the parser agrees with a reference on thousands of generated documents" {
+  // Documents are generated from the grammar, half of them then broken by
+  // one byte replaced, deleted, inserted, or cut off there. For each, the
+  // reference below, a plain recursive descent over the whole text as RFC
+  // 8259's grammar reads, says where its first error is; the parser must
+  // say the same offset, and the line and column the reference counts
+  // there. Fed in random chunks it must give the same tree, or the same
+  // error. A good document's tree, printed compact, indented or in ASCII,
+  // must parse back to the same compact text and the same value; where the
+  // generator wrote only the escapes the printer writes, the compact text
+  // must be the document with its blanks taken out.
+  data doc = mut [0:u8; 8192]
+  data mutant = mut [0:u8; 8192]
+  data first = mut [0:u8; 65536]
+  data second = mut [0:u8; 65536]
+  data said = mut [0:u8; 256]
+  data said_too = mut [0:u8; 256]
+  data blanks = " \t\n\r"
+  data short_letters = "\"\\bfnrt/"
+  data spice = "\"\\,:[]{}0123-.eE+u a\x01\x1f\x7f\x80\xbf\xc2\xe0\xed\xf0\xf4\xff"
+
+  let seed: u64 = 0x2545f4914f6cdd1d
+  let t: []u8 = ""           // what the reference reads
+  let r: u32 = 0             // where it is reading
+  let g = Out(doc, 0)        // what the generator writes
+  let canonical = false      // whether it writes only the printer's escapes
+  let good: u32 = 0          // how many documents were good
+
+  // xorshift64*: a number below n, the same sequence on every run
+  func rand(n: u32) -> u32 {
+    seed ^= seed >> 12
+    seed ^= seed << 25
+    seed ^= seed >> 27
+    return ((seed * 0x2545f4914f6cdd1d) >> 32) to u32 % n
+  }
+
+  // ---- The reference ----
+
+  func here() -> u32 => if let c = t[r] { c as u32 } else { 256 }
+  func skip_blanks() {
+    while here() == ' ' || here() == '\t' || here() == '\n' || here() == '\r' { r += 1 }
+  }
+
+  // Whether some code point of a sequence of its length begins with the
+  // bits read so far, left bits to come: at least least, at most U+10FFFF,
+  // and no surrogate
+  func possible(prefix: u32, left: u32, least: u32) -> bool {
+    let lo = prefix << left
+    let hi = lo | ((1:u32 << left) - 1)
+    return hi >= least && lo <= 0x10ffff && !(lo >= 0xd800 && hi <= 0xdfff)
+  }
+
+  // A UTF-8 sequence, its length from its lead's bits
+  func sequence() -> bool {
+    let lead = here()
+    let len: u32 = if lead >= 0xf8 { 0 } elif lead >= 0xf0 { 4 } elif lead >= 0xe0 { 3 } elif lead >= 0xc0 { 2 } else { 0 }
+    return false when len == 0
+    let least: u32 = if len == 2 { 0x80 } elif len == 3 { 0x800 } else { 0x10000 }
+    let code = lead & (0x7f:u32 >> len)
+    let left = 6 * (len - 1)
+    return false when !possible(code, left, least)
+    r += 1
+    for _ in len - 1 {
+      let c = here()
+      return false when c < 0x80 || c > 0xbf
+      code = (code << 6) | (c & 0x3f)
+      left -= 6
+      return false when !possible(code, left, least)
+      r += 1
+    }
+    return true
+  }
+
+  // The four hex digits after a \u, left at the last
+  func quad() -> (code: u32, ok: bool) {
+    code = 0
+    for _ in 4 {
+      r += 1
+      let c = here()
+      let d: u32 = if c >= '0' && c <= '9' { c - '0' } elif c >= 'a' && c <= 'f' { c - 'a' + 10 } elif c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 16 }
+      return (0, false) when d == 16
+      code = code * 16 + d
+    }
+    ok = true
+  }
+
+  func string() -> bool {
+    r += 1
+    loop {
+      let c = here()
+      return false when c == 256 || c < 0x20
+      if c == '"' {
+        r += 1
+        return true
+      } elif c == '\\' {
+        r += 1
+        let e = here()
+        if e == 'u' {
+          let (code:, ok:) = quad()
+          return false when !ok || code >= 0xdc00 && code <= 0xdfff
+          r += 1
+          if code >= 0xd800 && code <= 0xdbff {
+            return false when here() != '\\'
+            r += 1
+            return false when here() != 'u'
+            let (code: low, ok: paired) = quad()
+            return false when !paired || low < 0xdc00 || low > 0xdfff
+            r += 1
+          }
+        } else {
+          return false when e != '"' && e != '\\' && e != '/' && e != 'b' && e != 'f' && e != 'n' && e != 'r' && e != 't'
+          r += 1
+        }
+      } elif c >= 0x80 {
+        return false when !sequence()
+      } else {
+        r += 1
+      }
+    }
+  }
+
+  func digits() -> (n: u32) {
+    n = 0
+    while here() >= '0' && here() <= '9' {
+      r += 1
+      n += 1
+    }
+  }
+
+  func numeral() -> bool {
+    if here() == '-' { r += 1 }
+    if here() == '0' {
+      r += 1
+      return false when here() >= '0' && here() <= '9'
+    } elif digits() == 0 {
+      return false
+    }
+    if here() == '.' {
+      r += 1
+      return false when digits() == 0
+    }
+    if here() == 'e' || here() == 'E' {
+      r += 1
+      if here() == '+' || here() == '-' { r += 1 }
+      return false when digits() == 0
+    }
+    return true
+  }
+
+  func word(w: []u8) -> bool {
+    for c in w {
+      return false when here() != c
+      r += 1
+    }
+    return true
+  }
+
+  func value(depth: u32) -> bool {
+    skip_blanks()
+    let c = here()
+    if c == '[' || c == '{' {
+      return false when depth >= max_depth
+      let close: u32 = if c == '[' { ']' } else { '}' }
+      r += 1
+      skip_blanks()
+      if here() == close {
+        r += 1
+        return true
+      }
+      loop {
+        if c == '{' {
+          skip_blanks()
+          return false when here() != '"' || !string()
+          skip_blanks()
+          return false when here() != ':'
+          r += 1
+        }
+        return false when !value(depth + 1)
+        skip_blanks()
+        if here() == ',' {
+          r += 1
+        } elif here() == close {
+          r += 1
+          return true
+        } else {
+          return false
+        }
+      }
+    }
+    if c == '"' { return string() }
+    if c == 't' { return word("true") }
+    if c == 'f' { return word("false") }
+    if c == 'n' { return word("null") }
+    if c == '-' || c >= '0' && c <= '9' { return numeral() }
+    return false
+  }
+
+  // The offset of the first error in text, or text.len + 1 for none
+  func first_error(text: []u8) -> u32 {
+    t = text
+    r = 0
+    if value(0) {
+      skip_blanks()
+      return text.len + 1 when r == text.len
+    }
+    return r
+  }
+
+  // The line of offset off in text, and its column: each byte from the
+  // line's start to it begins a character, but a continuation byte that
+  // its lead's bits say is still to come
+  func place(text: []u8, off: u32) -> Pos {
+    let line: u32 = 1
+    let start: u32 = 0
+    for i, c in text {
+      break when i >= off
+      if c == '\n' {
+        line += 1
+        start = i + 1
+      }
+    }
+    let column: u32 = 0
+    let pending: u32 = 0
+    let i = start
+    while i <= off {
+      let c: u32 = if let b = text[i] { b } else { 0 }
+      if pending > 0 && c >= 0x80 && c <= 0xbf {
+        pending -= 1
+      } else {
+        column += 1
+        pending = if c >= 0xf0 && c < 0xf8 { 3 } elif c >= 0xe0 && c < 0xf0 { 2 } elif c >= 0xc0 && c < 0xe0 { 1 } else { 0 }
+      }
+      i += 1
+    }
+    return Pos(off, line, column)
+  }
+
+  // text with its blanks outside strings taken out
+  func minified(text: []u8) -> []u8 {
+    let o = Out(mutant, 0)
+    let (in_string:, escaped:) = (in_string: false, escaped: false)
+    for c in text {
+      if in_string {
+        o = o.byte(c)
+        if escaped {
+          escaped = false
+        } elif c == '\\' {
+          escaped = true
+        } elif c == '"' {
+          in_string = false
+        }
+      } elif c != ' ' && c != '\t' && c != '\n' && c != '\r' {
+        o = o.byte(c)
+        if c == '"' { in_string = true }
+      }
+    }
+    return o.written()
+  }
+
+  // ---- The generator ----
+
+  func w(c: u8) { g = g.byte(c) }
+  func ws() {
+    for _ in rand(3) { w(blanks[rand(4) & 3]) }
+  }
+  func digit() { w(('0' + rand(10)) as u8) }
+
+  func gen_string() {
+    w('"')
+    for _ in rand(7) {
+      let k = rand(12)
+      if k < 4 {
+        w((0x61 + rand(26)) as u8)
+      } elif k == 4 {
+        g = g.bytes("é")
+      } elif k == 5 {
+        g = g.bytes("€")
+      } elif k == 6 {
+        g = g.bytes("𝄞")
+      } elif k == 7 {
+        w('\\')
+        w(short_letters[rand(if canonical { 7 } else { 8 }) & 7])
+      } elif k == 8 {
+        // a control character with no short escape, as the printer writes it
+        let c = if rand(2) == 0 { rand(8) } else { 14 + rand(18) }
+        g = g.bytes("\\u00")
+        w(hex_digits[(c >> 4) & 15])
+        w(hex_digits[c & 15])
+      } elif k == 9 && !canonical {
+        g = g.bytes(if rand(2) == 0 { "\\u20AC" } else { "\\u0041" })
+      } elif k == 10 && !canonical {
+        g = g.bytes(if rand(2) == 0 { "\\ud834\\udd1e" } else { "\\uD83D\\uDE00" })
+      } else {
+        w(' ')
+      }
+    }
+    w('"')
+  }
+
+  func gen_number() {
+    if rand(2) == 0 { w('-') }
+    if rand(4) == 0 {
+      w('0')
+    } else {
+      w(('1' + rand(9)) as u8)
+      for _ in rand(5) { digit() }
+    }
+    if rand(3) == 0 {
+      w('.')
+      for _ in 1 + rand(3) { digit() }
+    }
+    if rand(3) == 0 {
+      w(if rand(2) == 0 { 'e' } else { 'E' })
+      let sign = rand(3)
+      if sign == 1 { w('+') } elif sign == 2 { w('-') }
+      for _ in 1 + rand(2) { digit() }
+    }
+  }
+
+  func gen(depth: u32) {
+    ws()
+    let k = rand(if depth < 4 { 9 } else { 6 })
+    if k == 0 {
+      g = g.bytes("null")
+    } elif k == 1 {
+      g = g.bytes("true")
+    } elif k == 2 {
+      g = g.bytes("false")
+    } elif k == 3 {
+      gen_number()
+    } elif k < 6 {
+      gen_string()
+    } elif k < 8 {
+      w('[')
+      for i in rand(5) {
+        if i > 0 { w(',') }
+        gen(depth + 1)
+      }
+      ws()
+      w(']')
+    } else {
+      w('{')
+      for i in rand(5) {
+        if i > 0 { w(',') }
+        ws()
+        gen_string()
+        ws()
+        w(':')
+        gen(depth + 1)
+      }
+      ws()
+      w('}')
+    }
+    ws()
+  }
+
+  // text with one byte replaced, deleted or inserted, or cut off there
+  func mutated(text: []u8) -> []u8 {
+    let o = Out(mutant, 0)
+    let at = rand(text.len + 1)
+    let how = rand(4)
+    let b = spice[rand(spice.len)] ?? ' '
+    for i, c in text {
+      if i == at {
+        break when how == 3
+        if how != 1 { o = o.byte(b) }
+        continue when how != 2
+      }
+      o = o.byte(c)
+    }
+    if at == text.len && how < 3 { o = o.byte(b) }
+    return o.written()
+  }
+
+  // ---- The comparison ----
+
+  func printed(buf: []mut u8, n: *Node, style: Style) -> []u8 => buf[..print(buf, n, style)] ?? "(no room)"
+
+  // text fed to the parser in chunks of 1 to 8 bytes
+  func chunked(text: []u8) -> Outcome {
+    let p = parser()
+    start_tree(p)
+    let i: u32 = 0
+    while i < text.len {
+      let n = 1 + rand(8)
+      feed(p, text[i..min(i + n, text.len)] ?? "", build)
+      i += n
+    }
+    return finish_tree(p)
+  }
+
+  func agree(text: []u8, plain: bool) {
+    clear()
+    let bad = first_error(text)
+    let whole = parse(text)
+    if let Parsed(root) = whole {
+      assert bad == text.len + 1
+      good += 1
+      let built = arena_use()
+      let a = printed(first, root, Style(0, false))
+      if plain { assert same_bytes(a, minified(text)) }
+      if let Parsed(other) = chunked(text) {
+        assert same_bytes(printed(second, other, Style(0, false)), a)
+      } else {
+        assert false
+      }
+      for k in 3 {
+        let style = if k == 0 { Style(0, false) } elif k == 1 { Style(rand(4) % 4 + 1, false) } else { Style(rand(3) % 3, true) }
+        if let Parsed(back) = parse(printed(second, root, style)) {
+          assert same_bytes(printed(second, back, Style(0, false)), a)
+          assert same(root, back) && same(back, root)
+        } else {
+          assert false
+        }
+      }
+      let (needs:, error:) = check(text)
+      assert error == none && needs.nodes == built.nodes && needs.bytes == built.bytes
+    } elif let Invalid(e) = whole {
+      assert e.at.offset == bad
+      let at = place(text, bad)
+      assert e.at.line == at.line && e.at.column == at.column
+      assert arena_use().nodes == 0 && arena_use().bytes == 0
+      let message_whole = Out(said, 0).message(e).written()
+      if let Invalid(f) = chunked(text) {
+        assert f.at.offset == e.at.offset && f.at.line == e.at.line && f.at.column == e.at.column
+        assert same_bytes(Out(said_too, 0).message(f).written(), message_whole)
+      } else {
+        assert false
+      }
+      let (error: checked) = check(text)
+      assert if let c = checked { c.at.offset == bad } else { false }
+    }
+  }
+
+  def cases = 4000
+  for _ in cases {
+    g = Out(doc, 0)
+    canonical = rand(2) == 0
+    if rand(12) == 0 {
+      // nested around 64 deep, past max_depth about half the time
+      let levels = 60 + rand(8)
+      for _ in levels { w('[') }
+      gen(4)
+      for _ in levels { w(']') }
+    } else {
+      gen(0)
+    }
+    continue when !g.fits()
+    if rand(2) == 0 {
+      agree(mutated(g.written()), false)
+    } else {
+      agree(g.written(), canonical)
+    }
+  }
+  // Both sides are well exercised: a mutation leaves some documents good
+  assert good > cases / 2 && good < cases * 9 / 10
+}

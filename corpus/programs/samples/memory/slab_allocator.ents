@@ -1,0 +1,154 @@
+// A slab allocator: small objects of four size classes, 16, 32, 64 and 128
+// bytes. Each class takes 512-byte slabs from a shared region as it needs
+// them and cuts each slab into slots of its size. A free slot holds the link
+// to the next free slot of its class in its own first bytes, so freeing and
+// allocating are a push and a pop on a list, with no header on any object.
+//
+// A slab never goes back to the region; a class reuses its own slots. Each
+// slab's class is recorded, so free needs only the address, as C's free
+// does.
+
+def slab_size = 512:u32
+def slab_count = 32
+def classes = 4
+
+type FreeSlot = (next: ?*mut FreeSlot)
+
+data region = mut [0:u8; 16384]
+data slab_class = mut [0xFF:u8; 32]                   // 0xFF: not handed out
+data free_slots: *mut [4]?*mut FreeSlot = mut [none; 4]
+global slabs_used: u32 = 0
+
+// The class for n bytes: the smallest that holds them, or classes when none does.
+func class_for(n: u32) -> u32 {
+  for c in classes {
+    return c when n <= slot_size(c)
+  }
+  return classes
+}
+
+func slot_size(c: u32#4) -> u32 => 16:u32 << c
+
+// Cuts a fresh slab into slots of class c and puts them on its list.
+// false when the region has no slab left.
+func grow(c: u32#4) -> bool {
+  let s = slabs_used
+  return false when s >= slab_count
+  slabs_used += 1
+  slab_class[s] = c as u8
+  let size = slot_size(c)
+  let base = (region as [*]mut u8) + s * slab_size
+  // Pushed from the last slot down, so the list hands them out in order
+  for k in slab_size / size {
+    let slot = (base + slab_size - (k + 1) * size) as *mut FreeSlot
+    slot.next = free_slots[c]
+    free_slots[c] = slot
+  }
+  return true
+}
+
+// n bytes, or none for more than 128 or when the region is used up.
+func alloc(n: u32) -> ?[*]mut u8 {
+  let c = class_for(n)
+  return none when c >= classes
+  if free_slots[c] == none && !grow(c) { return none }
+  if let slot = free_slots[c] {
+    free_slots[c] = slot.next
+    return slot as [*]mut u8
+  }
+  return none
+}
+
+// Gives back what alloc gave. Its slab says which class it is.
+func free(p: [*]mut u8) {
+  let offset = (p as u32) - (region as u32)
+  let s = offset / slab_size
+  assert s < slab_count                                // proves the index
+  assert s < slabs_used                                // a slab that was handed out
+  let c = slab_class[s] as u32
+  assert c < classes
+  assert offset % slot_size(c) == 0
+  let slot = p as *mut FreeSlot
+  slot.next = free_slots[c]
+  free_slots[c] = slot
+}
+
+// How many free slots class c has.
+func free_count(c: u32#4) -> (n: u32) {
+  n = 0
+  let at = free_slots[c]
+  while let s = at {
+    n += 1
+    at = s.next
+  }
+}
+
+test "sizes go to the smallest class that holds them" {
+  assert class_for(0) == 0 && class_for(16) == 0 && class_for(17) == 1
+  assert class_for(100) == 3 && class_for(128) == 3 && class_for(129) == classes
+}
+
+test "a class takes a slab when it first needs one" {
+  let a = alloc(10)
+  let b = alloc(12)
+  assert a != none && b != none
+  assert slabs_used == 1
+  assert (b as u32) - (a as u32) == 16                 // in order through the slab
+  assert free_count(0) == slab_size / 16 - 2
+  let c = alloc(100)
+  assert c != none && slabs_used == 2
+  assert (c as u32) - (region as u32) == slab_size     // the second slab
+  free(a)
+  free(b)
+  free(c)
+  assert free_count(0) == slab_size / 16
+  assert free_count(3) == slab_size / 128
+}
+
+test "a freed slot is reused first, and only by its own class" {
+  let a = alloc(30)
+  assert a != none
+  let slabs = slabs_used
+  free(a)
+  let b = alloc(20)                                    // class 1, as a was
+  assert b == a
+  let c = alloc(10)                                    // class 0: never a's slot
+  assert b != none && c != none
+  assert c != a
+  assert slabs_used == slabs
+  free(b)
+  free(c)
+}
+
+test "objects in one slab don't overlap" {
+  data held = mut [0:u32; 8]
+  for i in 8 {
+    let p = alloc(64)
+    assert p != none
+    p[..64] = i as u8
+    held[i] = p as u32
+  }
+  for i in 8 {
+    let p = held[i] as [*]mut u8
+    assert p[0] == i as u8 && p[63] == i as u8
+    free(p)
+  }
+}
+
+test "too large, and a used-up region" {
+  assert alloc(129) == none
+  // The tests above left one slab to each class, every slot free. Class 3
+  // uses its own four slots, then every slab left, four slots a slab.
+  assert slabs_used == classes
+  let n: u32 = 0
+  loop {
+    break when alloc(128) == none
+    n += 1
+  }
+  assert n == 4 + (slab_count - classes) * 4
+  assert slabs_used == slab_count
+  // The other classes still have their own slabs' slots, and no more
+  assert alloc(16) != none
+  for _ in free_count(2) { assert alloc(64) != none }
+  assert alloc(64) == none
+}

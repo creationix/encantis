@@ -1,0 +1,182 @@
+// Q16.16 fixed point: a signed 32-bit number with 16 bits after the binary
+// point, for code that wants fractions with exact, repeatable results on
+// every machine (game physics, audio, lockstep simulations).
+//
+// Fx is a brand of i32, so a raw integer is never taken for a fixed value
+// by accident: arithmetic happens here, on the i32 it is, and the result is
+// made an Fx again with `as`. Comparisons need no unwrapping.
+
+type Fx = brand i32
+
+def frac_bits = 16
+def one = 65536 as Fx
+def half = 32768 as Fx
+
+// The whole number n, which must lie in -32768 .. 32767.
+func fx(n: i32) -> Fx => (n << frac_bits) as Fx
+
+// The fixed value nearest num / den.
+func ratio(num: i32, den: i32) -> Fx => div(fx(num), fx(den))
+
+func raw(a: Fx) -> i32 => a as i32
+
+func add(a: Fx, b: Fx) -> Fx => (a.raw() + b.raw()) as Fx
+func sub(a: Fx, b: Fx) -> Fx => (a.raw() - b.raw()) as Fx
+func neg(a: Fx) -> Fx => (0 - a.raw()) as Fx
+
+// The product, rounded to the nearest: the 64-bit product has 32 fraction
+// bits, and half of the 16 dropped is added before the shift.
+func mul(a: Fx, b: Fx) -> Fx {
+  let p = a.raw() as i64 * b.raw()
+  return (((p + 0x8000) >> frac_bits) to i32) as Fx
+}
+
+// The quotient, rounded to the nearest; b must not be 0.
+func div(a: Fx, b: Fx) -> Fx {
+  let n = a.raw() as i64 << frac_bits
+  let d: i64 = b.raw()
+  // Division truncates toward zero: moving the dividend half a divisor
+  // further from zero first makes that a rounding to the nearest.
+  let bias = if n < 0 { -(abs(d) / 2) } else { abs(d) / 2 }
+  return (((n + bias) / d) to i32) as Fx
+}
+
+// The largest whole number at most a, and what is left over.
+func floor_fx(a: Fx) -> Fx => (a.raw() & ~0xFFFF:i32) as Fx
+func fract(a: Fx) -> Fx => (a.raw() & 0xFFFF) as Fx
+func whole(a: Fx) -> i32 => a.raw() >> frac_bits
+
+// The square root of a non-negative a, rounded down: sqrt(raw / 2^16) *
+// 2^16 is sqrt(raw * 2^16), an integer square root of a 48-bit number,
+// found a bit at a time from the top.
+func sqrt_fx(a: Fx) -> Fx {
+  assert a >= 0
+  let x = a.raw() as u64 << frac_bits
+  let root: u64 = 0
+  let bit: u64 = 1 << 46                // the largest power of 4 below 2^48
+  while bit > x { bit >>= 2 }
+  while bit != 0 {
+    if x >= root + bit {
+      x -= root + bit
+      root = (root >> 1) + bit
+    } else {
+      root >>= 1
+    }
+    bit >>= 2
+  }
+  return (root to i32) as Fx
+}
+
+// a + (b - a) * t, for t from 0 to one.
+func lerp(a: Fx, b: Fx, t: Fx) -> Fx => a.add(b.sub(a).mul(t))
+
+func to_f64(a: Fx) -> f64 => a.raw() to f64 / 65536.0
+
+// The fixed value nearest x, saturating at the ends of the range.
+func from_f64(x: f64) -> Fx => (nearest(x * 65536.0) within i32) as Fx
+
+// a in decimal with the given number of places after the point, truncated,
+// written into buf: at most a sign, five digits, a point and the places.
+func format(a: Fx, places: u32#11, buf: *mut [17]u8) -> []u8 {
+  let n: u32 = 0
+  func put(c: u8) {
+    buf[n % buf.len] = c
+    n += 1
+  }
+  // The magnitude as a u32, which holds even -32768's.
+  let m = a.raw() as u32
+  if a < 0 {
+    put('-')
+    m = 0 - m
+  }
+  let int_part = m >> frac_bits
+  // The digits of the whole part, most significant first.
+  let div: u32 = 10000
+  while div > 1 && int_part < div { div /= 10 }
+  while div > 0 {
+    put('0' + ((int_part / div) % 10) as u8)
+    div /= 10
+  }
+  if places > 0 {
+    put('.')
+    let f = m & 0xFFFF
+    for _ in places {
+      f *= 10
+      put('0' + (f >> frac_bits) as u8)
+      f &= 0xFFFF
+    }
+  }
+  return buf[..n] ?? ""
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when (b[i] ?? 0) != c
+  }
+  return true
+}
+
+test "whole numbers and fractions" {
+  assert fx(3).raw() == 196608
+  assert fx(-1).raw() == -65536
+  assert ratio(1, 2) == half
+  assert ratio(1, 4).raw() == 16384
+  assert ratio(-3, 4).raw() == -49152
+  assert ratio(1, 3).raw() == 21845
+  assert ratio(2, 3).raw() == 43691        // 43690.67, rounded up
+}
+
+test "arithmetic" {
+  assert fx(3).add(fx(4)) == fx(7)
+  assert fx(3).sub(fx(4)) == fx(-1)
+  assert fx(3).mul(fx(4)) == fx(12)
+  assert half.mul(half).raw() == 16384
+  assert fx(-3).mul(half).raw() == -98304
+  assert fx(12).div(fx(4)) == fx(3)
+  assert fx(1).div(fx(-4)).raw() == -16384
+  assert neg(one) == fx(-1)
+  // The smallest step, squared, rounds to 0; half a step and more rounds up.
+  assert mul(1 as Fx, 1 as Fx) == 0
+  assert mul(256 as Fx, 128 as Fx).raw() == 1     // 0.5 of the last bit
+}
+
+test "floor, fraction and whole part" {
+  let x = ratio(7, 2)                       // 3.5
+  assert floor_fx(x) == fx(3)
+  assert fract(x) == half
+  assert whole(x) == 3
+  let y = ratio(-7, 2)                      // -3.5: floor goes down
+  assert floor_fx(y) == fx(-4)
+  assert fract(y) == half
+  assert whole(y) == -4
+}
+
+test "square roots" {
+  assert sqrt_fx(fx(9)) == fx(3)
+  assert sqrt_fx(0) == 0
+  assert sqrt_fx(one) == one
+  assert sqrt_fx(fx(2)).raw() == 92681      // 1.41421 * 65536 = 92681.9
+  assert sqrt_fx(ratio(1, 4)) == half
+  assert sqrt_fx(fx(32767)).whole() == 181
+}
+
+test "interpolation and conversion" {
+  assert lerp(fx(10), fx(20), half) == fx(15)
+  assert lerp(fx(10), fx(20), 0) == fx(10)
+  assert lerp(fx(10), fx(20), one) == fx(20)
+  assert to_f64(ratio(5, 4)) == 1.25
+  assert from_f64(-2.75) == ratio(-11, 4)
+  assert from_f64(1.0e9).raw() == 2147483647
+  assert from_f64(-1.0e9).raw() == -2147483648
+}
+
+test "decimal formatting" {
+  data buf = mut [0:u8; 17]
+  assert same(format(ratio(13, 4), 2, buf), "3.25")
+  assert same(format(fx(-12), 0, buf), "-12")
+  assert same(format(0, 3, buf), "0.000")
+  assert same(format(ratio(1, 3), 4, buf), "0.3333")
+  assert same(format(fx(10000), 1, buf), "10000.0")
+  assert same(format(-2147483648 as Fx, 10, buf), "-32768.0000000000")
+}

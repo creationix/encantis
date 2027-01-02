@@ -1,0 +1,153 @@
+// An arena that grows a chunk at a time. Allocation bumps through the current
+// chunk; when it doesn't fit, a fresh chunk is taken from a pool and linked
+// to the one before it. A mark is a chunk and a place in it, so resetting to
+// a mark gives back every chunk taken since, whole, and rewinds the one the
+// mark is in. With defer, a scope frees everything it took however it ends,
+// across as many chunks as it used.
+
+def chunk_bytes = 248
+def pool_size = 8
+
+type Chunk = (prev: ?*mut Chunk, used: u32, bytes: [chunk_bytes]u8)
+type Mark = (chunk: ?*mut Chunk, used: u32)
+
+data pool = mut [Chunk(none, 0, [0; chunk_bytes]); pool_size]
+global spare: ?*mut Chunk = none               // free chunks, linked through prev
+global current: ?*mut Chunk = none
+global ready = false
+
+func init() {
+  return when ready
+  for &c in pool {
+    c.prev = spare
+    spare = c
+  }
+  ready = true
+}
+
+func chunks_spare() -> (n: u32) {
+  n = 0
+  let at = spare
+  while let c = at {
+    n += 1
+    at = c.prev
+  }
+}
+
+func mark() -> Mark {
+  init()
+  if let c = current { return Mark(c, c.used) }
+  return Mark(none, 0)
+}
+
+// Frees everything allocated since m: the chunks taken after it go back to
+// the pool, and the chunk it was taken in is rewound.
+func reset(m: Mark) {
+  while let c = current {
+    if c == m.chunk {
+      c.used = m.used
+      return
+    }
+    current = c.prev
+    c.prev = spare
+    spare = c
+  }
+}
+
+// n bytes, 8-byte aligned, or none for more than a chunk holds, or when the
+// current chunk is full and the pool is empty.
+func alloc(n: u32) -> ?[]mut u8 {
+  init()
+  return none when n > chunk_bytes
+  if let c = current {
+    let start = (c.used + 7) & ~7:u32
+    if start <= chunk_bytes && n <= chunk_bytes - start {
+      c.used = start + n
+      return c.bytes[start..start + n]
+    }
+  }
+  let fresh = spare
+  return none when fresh == none
+  spare = fresh.prev
+  fresh.prev = current
+  fresh.used = n
+  current = fresh
+  return fresh.bytes[..n]
+}
+
+// Builds the numbers 0 to n - 1 in pieces of 10, summing them: a scope that
+// takes several chunks and gives them all back. ok is false when the pool
+// ran out before the end.
+func sum_in_pieces(n: u32) -> (total: u32, ok: bool) {
+  let m = mark()
+  defer reset(m)
+  total = 0
+  ok = false
+  for i in (n + 9) / 10 {
+    let piece = alloc(40)
+    return when piece == none
+    let words = view(u32, piece)
+    for k in 10 {
+      if let w = &words[k] { w.* = i * 10 + k }
+    }
+    for w in words {
+      if w < n { total += w }
+    }
+  }
+  ok = true
+}
+
+test "allocations fill a chunk, then move to the next" {
+  reset(Mark(none, 0))
+  let a = alloc(100)
+  let b = alloc(100)
+  assert a != none && b != none
+  assert (b.ptr as u32) - (a.ptr as u32) == 104       // 100, aligned up to 8
+  assert chunks_spare() == pool_size - 1
+  let c = alloc(100)                                   // 208 + 100 > 248
+  assert c != none
+  assert chunks_spare() == pool_size - 2
+  assert (b.ptr as u32) % 8 == 0 && (c.ptr as u32) % 8 == 0
+}
+
+test "a reset gives back whole chunks and rewinds the marked one" {
+  reset(Mark(none, 0))
+  alloc(10)
+  let m = mark()
+  for _ in 5 { alloc(200) }                             // the first still fits after 10
+  assert chunks_spare() == pool_size - 5
+  reset(m)
+  assert chunks_spare() == pool_size - 1
+  assert mark().used == 10
+  let next = alloc(8)
+  assert next != none
+  assert mark().used == 24                             // 10, aligned to 16, plus 8
+}
+
+test "a scope frees every chunk it took, on every way out" {
+  reset(Mark(none, 0))
+  alloc(1)
+  let (small, done) = sum_in_pieces(100)              // 10 pieces of 40: two chunks
+  assert done && small == 4950
+  assert chunks_spare() == pool_size - 1
+  let (_, finished) = sum_in_pieces(1000)             // 100 pieces: the pool runs out
+  assert !finished
+  assert chunks_spare() == pool_size - 1
+}
+
+test "what fits nowhere" {
+  reset(Mark(none, 0))
+  assert alloc(chunk_bytes + 1) == none
+  let whole = alloc(chunk_bytes)
+  assert whole != none && whole.len == chunk_bytes
+  for _ in pool_size - 1 { assert alloc(chunk_bytes) != none }
+  assert alloc(1) == none
+  assert alloc(0) != none                             // a full chunk still holds nothing
+  reset(Mark(none, 0))
+  assert chunks_spare() == pool_size
+}
+
+test "chunks lie in memory as their type says" {
+  assert sizeof(Chunk) == 256
+  assert sizeof(Mark) == 8
+}

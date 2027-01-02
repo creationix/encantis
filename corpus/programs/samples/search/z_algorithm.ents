@@ -1,0 +1,112 @@
+// The Z algorithm.
+//
+// z[i] is the length of the longest common prefix of s and s[i..]. The
+// array is built in linear time by keeping the rightmost window [l, r) known
+// to equal a prefix of s: inside it, z[i] starts from the value already
+// found at i - l, and only the symbols past r are compared afresh.
+//
+// Searching with it is running it over the pattern, a separator and the
+// text: each place where z reaches the pattern's length is a match. The
+// separator must differ from every byte, so that string is made of u32s,
+// with 256 between the two; fill is generic, and runs on bytes as well.
+
+def most = 1024
+
+data z = mut [0:u32; most]
+
+// Fills z[..s.len] with the Z array of s, and gives it.
+func fill(comptime T: eq, s: []T) -> []u32 {
+  let n = s.len
+  assert n <= most
+  let (l, r) = (0:u32, 0:u32)
+  for i in n {
+    if i == 0 {
+      z[0] = n
+      continue
+    }
+    let k: u32 = 0
+    if i < r {
+      k = min(r - i, z[i - l] ?? 0)
+    }
+    // The loop's condition proves s[i + k]; k is below it, as i > 0, but
+    // that takes two facts, so s[k] is checked.
+    while i + k < n {
+      let there = if let t = s[k] { t } else { break }
+      break when s[i + k] != there
+      k += 1
+    }
+    z[i] = k
+    if i + k > r { (l, r) = (i, i + k) }
+  }
+  return z[..n]
+}
+
+// The Z array of s.
+export func z_of(s: []u8) -> []u32 => fill(s)
+
+data joined = mut [0:u32; most]
+
+// Writes the start of every occurrence of pattern in text to found, while it
+// has room, and gives how many there are. pattern is not empty, and pattern
+// and text together are shorter than `most`.
+export func find_all(pattern: []u8, text: []u8, found: []mut u32) -> (n: u32) {
+  let m = pattern.len
+  assert m > 0
+  let total = m + 1 + text.len
+  assert total <= most
+  for i, c in pattern { joined[i % most] = c }
+  joined[m % most] = 256
+  for i, c in text { joined[(m + 1 + i) % most] = c }
+  let zs = fill(joined[..total])
+  n = 0
+  for i, v in zs {
+    if i > m && v == m {
+      if let slot = &found[n] { slot.* = i - m - 1 }
+      n += 1
+    }
+  }
+}
+
+// How many places after the first a prefix of s occurs again: a quick
+// measure of how repetitive s is.
+export func echoes(s: []u8) -> (n: u32) {
+  n = 0
+  for i, v in z_of(s) {
+    if i > 0 && v > 0 { n += 1 }
+  }
+}
+
+test "the z array" {
+  let a = z_of("aabxaab")
+  let want: []u32 = &[7, 1, 0, 0, 3, 1, 0]
+  assert a.len == want.len
+  for i, v in want { assert (a[i] ?? 99) == v }
+  let b = z_of("aaaa")
+  assert (b[1] ?? 0) == 3 && (b[3] ?? 0) == 1
+  assert z_of("").len == 0
+}
+
+test "the z array of words" {
+  let words: []u32 = &[7, 8, 7, 8, 7]
+  let a = fill(words)
+  assert (a[2] ?? 0) == 3 && (a[1] ?? 9) == 0 && (a[4] ?? 0) == 1
+}
+
+test "find every occurrence" {
+  data found = mut [0:u32; 4]
+  assert find_all("ab", "abcabcab", found) == 3
+  assert found[0] == 0 && found[1] == 3 && found[2] == 6
+  assert find_all("aa", "aaaa", found) == 3
+  assert found[2] == 2
+  assert find_all("xyz", "abc", found) == 0
+  assert find_all("abc", "ab", found) == 0
+  assert find_all("a", "aaaaaa", found) == 6      // more than found holds
+  assert find_all("a", "", found) == 0
+}
+
+test "echoes" {
+  assert echoes("abcd") == 0
+  assert echoes("abab") == 1       // z is 4, 0, 2, 0
+  assert echoes("ababab") == 2     // z is 6, 0, 4, 0, 2, 0
+  assert echoes("aaaa") == 3
+}

@@ -1,0 +1,113 @@
+// A mass on a spring with a damper, the model under a car's suspension, a
+// door closer or a needle gauge:
+//
+//   m x'' = -k x - c x'
+//
+// How it settles depends on the damping ratio, c / (2 sqrt(k m)). Below 1 it
+// rings, overshooting with shrinking swings; at 1, critical damping, it comes
+// back fastest without overshooting, which is what a door closer is tuned
+// for; above 1 it creeps back. The tests show all three.
+
+type Spring = (mass: f64, stiffness: f64, damping: f64)
+type State = (x: f64, v: f64)
+
+enum Regime {
+  Under
+  Critical
+  Over
+}
+
+func ratio(s: Spring) -> f64 => s.damping / (2.0 * sqrt(s.stiffness * s.mass))
+
+func regime(s: Spring) -> Regime {
+  let z = ratio(s)
+  return if abs(z - 1.0) < 1.0e-9 { Critical } elif z < 1.0 { Under } else { Over }
+}
+
+// One step of dt, by semi-implicit Euler: the velocity first, then the
+// position with the new velocity.
+func step(s: Spring, p: State, dt: f64) -> State {
+  let force = -s.stiffness * p.x - s.damping * p.v
+  let v = p.v + force / s.mass * dt
+  return State(p.x + v * dt, v)
+}
+
+func energy(s: Spring, p: State) -> f64 => 0.5 * s.mass * p.v * p.v + 0.5 * s.stiffness * p.x * p.x
+
+// Releases the mass at rest from x0 and follows it for `time`. Gives how
+// often it crossed the rest point, how far past it it swung, and when it
+// first came within `band` of rest to stay.
+func release(s: Spring, x0: f64, time: f64, dt: f64, band: f64) -> (crossings: u32, overshoot: f64, settled: f64) {
+  let p = State(x0, 0.0)
+  crossings = 0
+  overshoot = 0.0
+  settled = 0.0
+  let steps = (time / dt) to u32
+  for n in steps {
+    let next = step(s, p, dt)
+    if (p.x > 0.0) != (next.x > 0.0) {
+      crossings += 1
+    }
+    if (next.x > 0.0) != (x0 > 0.0) {
+      overshoot = max(overshoot, abs(next.x))
+    }
+    if abs(next.x) > band {
+      settled = (n + 1) to f64 * dt
+    }
+    p = next
+  }
+}
+
+test "damped spring" {
+  def pi = 3.141592653589793
+
+  test "the ratio names the regime" {
+    assert regime(Spring(1.0, 4.0, 1.0)) == Under
+    assert regime(Spring(1.0, 4.0, 4.0)) == Critical
+    assert regime(Spring(1.0, 4.0, 9.0)) == Over
+  }
+
+  test "without damping it swings for ever at its natural period" {
+    // k / m = 1: a period of 2 pi, two crossings each
+    let s = Spring(1.0, 1.0, 0.0)
+    let (crossings:, overshoot:) = release(s, 1.0, 10.0 * pi, 0.001, 0.01)
+    assert crossings == 10
+    assert abs(overshoot - 1.0) < 0.01
+  }
+
+  test "the energy drains away, never growing by more than the method's wobble" {
+    let s = Spring(2.0, 8.0, 0.5)
+    let p = State(1.0, 0.0)
+    let last = energy(s, p)
+    for _ in 2000 {
+      p = step(s, p, 0.005)
+      let e = energy(s, p)
+      assert e <= last * 1.001
+      last = e
+    }
+    assert last < 0.1 * energy(s, State(1.0, 0.0))
+  }
+
+  test "an underdamped spring overshoots, a critical one doesn't" {
+    let under = release(Spring(1.0, 4.0, 1.0), 1.0, 20.0, 0.001, 0.01)
+    assert under.crossings > 2
+    assert under.overshoot > 0.3
+    let critical = release(Spring(1.0, 4.0, 4.0), 1.0, 20.0, 0.001, 0.01)
+    assert critical.crossings == 0
+    assert critical.overshoot == 0.0
+  }
+
+  test "critical damping settles faster than too much or too little" {
+    let under = release(Spring(1.0, 4.0, 1.0), 1.0, 30.0, 0.001, 0.01)
+    let critical = release(Spring(1.0, 4.0, 4.0), 1.0, 30.0, 0.001, 0.01)
+    let over = release(Spring(1.0, 4.0, 12.0), 1.0, 30.0, 0.001, 0.01)
+    assert over.crossings == 0
+    assert critical.settled < under.settled
+    assert critical.settled < over.settled
+  }
+
+  test "a mass at rest at the rest point stays there" {
+    let p = step(Spring(1.0, 1.0, 1.0), State(0.0, 0.0), 0.1)
+    assert p.x == 0.0 && p.v == 0.0
+  }
+}

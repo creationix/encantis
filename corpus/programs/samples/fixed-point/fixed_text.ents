@@ -1,0 +1,216 @@
+// Q16.16 numbers to decimal text and back, each correctly rounded: the
+// text written is the nearest decimal of that many digits to the number,
+// and the number read is the nearest Q16.16 to the decimal, however many
+// digits it has. A settings file that is saved and loaded again then gives
+// back the same bits.
+//
+// No floats are used: a float in the middle would round once more, and
+// the nearest of the nearest isn't always the nearest.
+
+def one = 0x10000
+
+data powers = [
+  1:u64, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000,
+  1000000000,
+]
+
+// x written with `places` digits after the point (none, and no point, for
+// 0), rounded to the nearest, a half away from zero, into buf. Returns the
+// text, cut off where buf is too short; 17 bytes are always enough.
+export func format(x: i32, places: u32#10, buf: []mut u8) -> []u8 {
+  let n: u32 = 0
+  func put(c: u8) {
+    if n < buf.len {
+      buf[n] = c
+    }
+    n += 1
+  }
+  // |x| * 10^places / 2^16, rounded: one division, so one rounding. |x| is
+  // at most 2^31 and 10^places at most 10^9, so the product fits a u64.
+  let magnitude: u64 = abs(x as i64) as u64
+  let scale = powers[places]
+  let scaled = (magnitude * scale + one / 2) >> 16
+  // A value that rounds to 0 is written without a sign
+  if x < 0 && scaled != 0 {
+    put('-')
+  }
+  let whole = scaled / scale
+  let frac = scaled % scale
+  // The whole part, first digit first, from the largest power of 10 in it
+  let p: u64 = 1
+  while p * 10 <= whole {
+    p *= 10
+  }
+  while p != 0 {
+    put('0' + (whole / p % 10) to u8)
+    p /= 10
+  }
+  if places > 0 {
+    put('.')
+    let q = scale / 10
+    while q != 0 {
+      put('0' + (frac / q % 10) to u8)
+      q /= 10
+    }
+  }
+  return buf[..n] ?? buf
+}
+
+// What reading a number gives: its value, or where the text went wrong
+export enum Parsed {
+  Value(q: i32)
+  Empty                    // no digits at all
+  Unexpected(at: u32)      // a byte that can't be part of a number
+  OutOfRange               // a number no Q16.16 holds
+}
+
+// The Q16.16 nearest to the decimal in text: an optional '-', digits, and
+// optionally a '.' and more digits. A half of the last bit goes to the even
+// value, as IEEE floats round.
+export func parse(text: []u8) -> Parsed {
+  let i: u32 = 0
+  let negative = (text[0] ?? 0) == '-'
+  if negative {
+    i = 1
+  }
+  // The whole part, stopped once it is too big to matter
+  let whole: u64 = 0
+  let digits: u32 = 0
+  while let c = text[i] {
+    break when c < '0' || c > '9'
+    whole = min(whole * 10 + (c - '0'), 1000000)
+    digits += 1
+    i += 1
+  }
+  // The fraction: its first 18 digits exactly, as num / 10^k. Past them
+  // only whether any is nonzero can matter: a tie between two Q16.16
+  // values is a multiple of 2^-17, which has 17 decimal digits.
+  let num: u64 = 0
+  let den: u64 = 1
+  let sticky = false
+  if (text[i] ?? 0) == '.' {
+    i += 1
+    while let c = text[i] {
+      break when c < '0' || c > '9'
+      if den < 1000000000000000000 {
+        num = num * 10 + (c - '0')
+        den *= 10
+      } elif c != '0' {
+        sticky = true
+      }
+      digits += 1
+      i += 1
+    }
+  }
+  // A stray byte is the better thing to report, even with no digits before it
+  return Unexpected(i) when i < text.len
+  return Empty when digits == 0
+  // The fraction in units of 2^-16, num * 2^16 / den, by long division a
+  // bit at a time: num * 2^16 passes 2^64, but the remainder stays below
+  // den, under 2^60, and twice it still fits.
+  let q: u64 = 0
+  let rest = num
+  for _ in 16 {
+    rest <<= 1
+    q <<= 1
+    if rest >= den {
+      rest -= den
+      q |= 1
+    }
+  }
+  // Against half of den: rest * 2 to den, with sticky digits past a tie
+  let twice = rest * 2
+  let up = twice > den || twice == den && (sticky || (q & 1) != 0)
+  let magnitude = (whole << 16) + q + (if up { 1 } else { 0 })
+  // -32768 fits, and 32768 doesn't
+  let limit: u64 = if negative { 0x80000000 } else { 0x7fffffff }
+  return OutOfRange when magnitude > limit
+  let v = magnitude as i64
+  return Value((if negative { -v } else { v }) to i32)
+}
+
+test "format and parse" {
+  data buf = mut [0:u8; 17]
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+  // The value parse gives, or a value no test expects
+  func value(text: []u8) -> i32 => if let Value(q) = parse(text) { q } else { 0x7eadbeef }
+
+  test "format" {
+    assert same(format(0x18000, 2, buf), "1.50")
+    assert same(format(-0x18000, 1, buf), "-1.5")
+    assert same(format(0, 3, buf), "0.000")
+    assert same(format(0, 0, buf), "0")
+    assert same(format(one / 3, 5, buf), "0.33333")
+    assert same(format(2 * one / 3, 5, buf), "0.66666")      // 43690 is 0.6666565
+    assert same(format(43691, 5, buf), "0.66667")             // 0.6666718
+    assert same(format(0x7fffffff, 5, buf), "32767.99998")
+    assert same(format(-0x80000000, 9, buf), "-32768.000000000")
+    assert same(format(-0x80000000, 0, buf), "-32768")
+    assert same(format(1, 9, buf), "0.000015259")       // 2^-16 = 0.0000152587890625
+    assert same(format(-1, 4, buf), "0.0000")           // rounds to 0: no sign
+    assert same(format(one - 1, 2, buf), "1.00")        // the carry reaches the whole part
+    assert same(format(12 * one + one / 2, 0, buf), "13")   // a half away from zero
+    assert same(format(-12 * one - one / 2, 0, buf), "-13")
+  }
+
+  test "a short buffer cuts the text off" {
+    data small = mut [0:u8; 4]
+    assert same(format(0x18000, 3, small), "1.50")
+    data none_at_all = mut [0:u8; 0]
+    assert format(one, 2, none_at_all).len == 0
+  }
+
+  test "parse" {
+    assert value("1.5") == 0x18000
+    assert value("-1.5") == -0x18000
+    assert value("0") == 0
+    assert value("-0") == 0
+    assert value("32767") == 0x7fff0000
+    assert value("-32768") == -0x80000000
+    assert value(".5") == 0x8000
+    assert value("7.") == 7 * one
+    assert value("0.1") == 6554                         // 6553.6
+    assert value("3.14159265358979") == 205887          // 205887.416
+    assert value("0000000000012.25") == 12 * one + one / 4
+  }
+
+  test "parse rounds a half to even, unless a digit is past it" {
+    // 2^-17 is 0.00000762939453125: half of the last bit
+    assert value("0.00000762939453125") == 0
+    assert value("0.00000762939453125000000000000") == 0
+    assert value("0.00000762939453125000000000001") == 1
+    assert value("0.00000762939453124999999999999") == 0
+    assert value("0.00002288818359375") == 2            // 1.5 of the last bit: to 2
+    assert value("-0.00002288818359375") == -2
+  }
+
+  test "parse refuses what isn't a Q16.16" {
+    assert if let Empty = parse("") { true } else { false }
+    assert if let Empty = parse("-") { true } else { false }
+    assert if let Empty = parse(".") { true } else { false }
+    assert if let Unexpected(at) = parse("1.5x") { at == 3 } else { false }
+    assert if let Unexpected(at) = parse("1,5") { at == 1 } else { false }
+    assert if let Unexpected(at) = parse("--1") { at == 1 } else { false }
+    assert if let Unexpected(at) = parse("x") { at == 0 } else { false }
+    assert if let OutOfRange = parse("32768") { true } else { false }
+    assert if let OutOfRange = parse("32767.99999999") { true } else { false }
+    assert if let OutOfRange = parse("99999999999999999999") { true } else { false }
+    assert value("-32767.99999999") == -0x80000000
+    assert value("32767.99999") == 0x7fffffff
+  }
+
+  test "what format writes, parse reads back" {
+    let x: i32 = -0x80000000
+    for _ in 5000 {
+      // Five places tell every Q16.16 apart: 10^-5 is below 2^-16
+      assert value(format(x, 5, buf)) == x
+      x += 858993 + 17
+    }
+  }
+}

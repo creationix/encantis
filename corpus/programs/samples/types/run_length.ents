@@ -1,0 +1,125 @@
+// Run-length coding of bytes, as (count, byte) pairs: a run of up to 255
+// equal bytes is two bytes. The decoder trusts nothing: a truncated input
+// or an output too small is reported as a Fault, not a trap and not a
+// short answer, so the caller knows which went wrong.
+
+type Run = (count: u8, byte: u8)
+
+enum Fault { OddLength, ZeroRun(at: u32), NoRoom(needed: u32) }
+
+enum Coded { Failed(Fault), Done([]u8) }
+
+// The run that starts at s[i]: as many copies of that byte as follow, at
+// most 255, and whether there was one: at the end of s there is none.
+func run_at(s: []u8, i: u32) -> (run: Run, more: bool) {
+  if let b = s[i] {
+    let n: u8 = 1
+    while n < 255 && (s[i + n] ?? ~b) == b { n += 1 }
+    return (Run(n, b), true)
+  }
+  return (Run(0, 0), false)
+}
+
+func encode(src: []u8, out: []mut u8) -> Coded {
+  let len: u32 = 0
+  let i: u32 = 0
+  loop {
+    let (r, more) = run_at(src, i)
+    break when !more
+    i += r.count
+    if let pair = out[len..len + 2] {
+      pair[..] = &[r.count, r.byte]
+    } else {
+      return Failed(NoRoom(len + 2))
+    }
+    len += 2
+  }
+  return Done(out[..len] ?? out)
+}
+
+enum Size { Invalid(Fault), Bytes(u32) }
+
+// The decoded length of `coded`, checked: the room decode needs.
+func decoded_len(coded: []u8) -> Size {
+  return Invalid(OddLength) when coded.len % 2 != 0
+  let total: u32 = 0
+  for k in coded.len / 2 {
+    let n = coded[2 * k] ?? 0
+    return Invalid(ZeroRun(2 * k)) when n == 0
+    total += n
+  }
+  return Bytes(total)
+}
+
+func decode(coded: []u8, out: []mut u8) -> Coded {
+  return Failed(OddLength) when coded.len % 2 != 0
+  let len: u32 = 0
+  for k in coded.len / 2 {
+    let n = coded[2 * k] ?? 0
+    let b = coded[2 * k + 1] ?? 0
+    return Failed(ZeroRun(2 * k)) when n == 0
+    if let dst = out[len..len + n] {
+      dst[..] = b
+    } else {
+      return Failed(NoRoom(len + n))
+    }
+    len += n
+  }
+  return Done(out[..len] ?? out)
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, x in a {
+    return false when x != (b[i] ?? 0)
+  }
+  return true
+}
+
+func done(c: Coded) -> []u8 => if let Done(s) = c { s } else { "<failed>" }
+
+data packed = mut [0:u8; 64]
+data plain = mut [0:u8; 600]
+
+test "runs of bytes, and back" {
+  let c = done(encode("aaabccdddd", packed))
+  assert same(c, &[3, 'a', 1, 'b', 2, 'c', 4, 'd'])
+  assert same(done(decode(c, plain)), "aaabccdddd")
+  assert done(encode("", packed)).len == 0
+  assert done(decode(&[], plain)).len == 0
+}
+
+test "a run longer than 255 is split" {
+  plain[..] = 0
+  let c = done(encode(plain, packed))
+  assert same(c, &[255, 0, 255, 0, 90, 0])
+  data back = mut [1:u8; 600]
+  let d = done(decode(c, back))
+  assert d.len == 600 && back[599] == 0
+}
+
+test "faults say what went wrong" {
+  assert if let Failed(f) = decode(&[3, 'a', 2], plain) {
+    if let OddLength = f { true } else { false }
+  } else { false }
+  assert if let Failed(f) = decode(&[1, 'a', 0, 'b'], plain) {
+    if let ZeroRun(at) = f { at == 2 } else { false }
+  } else { false }
+  assert if let Failed(f) = decode(&[3, 'a', 3, 'b'], plain[..5]) {
+    if let NoRoom(needed) = f { needed == 6 } else { false }
+  } else { false }
+  assert if let Failed(f) = encode("abc", packed[..5]) {
+    if let NoRoom(needed) = f { needed == 6 } else { false }
+  } else { false }
+}
+
+test "the decoded length is known before decoding" {
+  assert if let Bytes(n) = decoded_len(&[3, 'a', 255, 'b']) { n == 258 } else { false }
+  assert if let Bytes(n) = decoded_len(&[]) { n == 0 } else { false }
+  assert if let Invalid(f) = decoded_len(&[1]) {
+    if let OddLength = f { true } else { false }
+  } else { false }
+  assert if let Invalid(f) = decoded_len(&[1, 'a', 0, 'b']) {
+    if let ZeroRun(at) = f { at == 2 } else { false }
+  } else { false }
+}

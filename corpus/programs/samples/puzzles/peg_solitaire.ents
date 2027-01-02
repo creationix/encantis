@@ -1,0 +1,180 @@
+// Triangular peg solitaire, the 15-hole board of the restaurant tables: all
+// holes but one hold a peg, and a peg jumps over a neighbour into an empty
+// hole beyond, taking the peg it jumped. The aim is to leave one peg.
+//
+//         0
+//        1 2
+//       3 4 5
+//      6 7 8 9
+//    10 11 12 13 14
+//
+// A position is 15 bits, one a hole, so a jump is a test of three bits and
+// an xor. There are only 2^15 positions, so a search remembers the ones it
+// has finished with: dead ones, from which no jumps lead to one peg, and the
+// number of ways to finish from each, when counting.
+
+def holes = 15
+def all_pegs = 0x7fff:u32
+
+type Jump = (from: u8, over: u8, dest: u8)
+
+// The 36 jumps: along each of the three directions of the triangle, both
+// ways. Filled in by setup, from the shape of the board.
+data jumps = mut [Jump(0, 0, 0); 36]
+global jump_count: u32 = 0
+
+func hole(r: u32, c: u32) -> u8 => (r * (r + 1) / 2 + c) as u8
+
+// Two rows down, two down and across, and two across, in rows and columns.
+data directions: *[3](u32, u32) = [(2, 0), (2, 2), (0, 2)]
+
+func add_jump(j: Jump) {
+  if let slot = &jumps[jump_count] {
+    slot.* = j
+    jump_count += 1
+  }
+}
+
+func setup() {
+  return when jump_count > 0
+  for r in 5 {
+    for c in r + 1 {
+      for step in directions {
+        let (r2, c2) = (r + step.0, c + step.1)
+        continue when r2 >= 5 || c2 > r2
+        let (a, m, b) = (hole(r, c), hole(r + step.0 / 2, c + step.1 / 2), hole(r2, c2))
+        add_jump(Jump(a, m, b))
+        add_jump(Jump(b, m, a))
+      }
+    }
+  }
+}
+
+// Whether the jump can be made: pegs in from and over, and dest empty.
+func can(pegs: u32, j: Jump) -> bool => pegs >> j.from & 1 != 0 && pegs >> j.over & 1 != 0 && pegs >> j.dest & 1 == 0
+
+func make(pegs: u32, j: Jump) -> u32 => pegs ^ (1:u32 << j.from | 1:u32 << j.over | 1:u32 << j.dest)
+
+// Positions known to leave more than one peg, a bit each.
+data dead = mut [0:u8; 4096]
+
+// The jumps of a solution, in order.
+data path = mut [Jump(0, 0, 0); 13]
+
+// Finds jumps that leave one peg, from the board with only empty empty;
+// with last below 15 the peg must end there. steps is the number of jumps.
+export func solve(empty: u32, last: u32) -> (found: bool, steps: u32) {
+  setup()
+  dead[..] = 0
+  steps = 0
+  return (false, 0) when empty >= holes
+  func search(pegs: u32, depth: u32) -> bool {
+    if popcnt(pegs) == 1 {
+      return last >= holes || pegs == 1:u32 << last
+    }
+    let s = pegs & all_pegs
+    let cell = &dead[s >> 3]
+    let bit = 1:u8 << (s & 7)
+    return false when cell.* &bit != 0
+    for j in jumps {
+      continue when !can(pegs, j)
+      if let slot = &path[depth] { slot.* = j }
+      return true when search(make(pegs, j), depth + 1)
+    }
+    cell.* |= bit
+    return false
+  }
+  found = search(all_pegs & ~(1:u32 << empty), 0)
+  if found { steps = holes - 2 }
+}
+
+// For each position seen, one more than the number of ways to one peg.
+data ways = mut [0:u32; 32768]
+
+// The number of sequences of jumps from the board with only empty empty
+// to a single peg anywhere, counted once for each position and kept.
+export func count(empty: u32) -> u32 {
+  setup()
+  ways[..] = 0
+  func from(pegs: u32) -> (total: u32) {
+    return 1 when popcnt(pegs) == 1
+    let seen = &ways[pegs & all_pegs]
+    return seen.* -1 when seen.* != 0
+    total = 0
+    for j in jumps {
+      if can(pegs, j) { total += from(make(pegs, j)) }
+    }
+    seen.* = total + 1
+  }
+  return from(all_pegs & ~(1:u32 << empty))
+}
+
+// The same count by trying every sequence, remembering nothing: slower, but
+// it shares no table with count, so each checks the other.
+export func count_slowly(empty: u32) -> u32 {
+  setup()
+  func from(pegs: u32) -> (total: u32) {
+    return 1 when popcnt(pegs) == 1
+    total = 0
+    for j in jumps {
+      if can(pegs, j) { total += from(make(pegs, j)) }
+    }
+  }
+  return from(all_pegs & ~(1:u32 << empty))
+}
+
+test "the jumps" {
+  setup()
+  assert jump_count == 36
+  // From the top, a peg jumps down either side.
+  let (down_left, down_right) = (jumps[0], jumps[2])
+  assert down_left.from == 0 && down_left.over == 1 && down_left.dest == 3
+  assert down_right.from == 0 && down_right.over == 2 && down_right.dest == 5
+  assert can(all_pegs & ~(1:u32 << 3), down_left)
+  assert !can(all_pegs, down_left)
+}
+
+test "a solution, replayed" {
+  let (found, steps) = solve(0, holes)
+  assert found && steps == 13
+  assert popcnt(replay(0)) == 1
+}
+
+// The pegs left after the jumps of path, from the board with empty empty.
+func replay(empty: u32) -> (pegs: u32) {
+  pegs = all_pegs & ~(1:u32 << empty)
+  for j in path {
+    assert can(pegs, j)
+    pegs = make(pegs, j)
+  }
+}
+
+test "where the last peg can be" {
+  // Colour hole (r, c) by (r + c) % 3: three holes in a line have three
+  // colours, so a jump changes the count of each colour by one, and flips
+  // the parity of all three. From the top empty (4, 5 and 5 pegs of the
+  // colours) that leaves one peg only on a hole of the top's colour.
+  for r in 5 {
+    for c in r + 1 {
+      let h = hole(r, c)
+      let (found, _) = solve(0, h)
+      if (r + c) % 3 != 0 {
+        assert !found
+      } elif found {
+        assert replay(0) == 1:u32 << h
+      }
+    }
+  }
+  assert solve(0, 0).found && replay(0) == 1
+  assert solve(12, 0).found && replay(12) == 1
+  assert !solve(15, holes).found
+}
+
+test "counting the ways" {
+  let fast = count(0)
+  assert fast == count_slowly(0)
+  assert fast == 29760
+  // The board is the same turned a third, so each corner has as many.
+  assert count(10) == fast && count(14) == fast
+  assert count(4) == count_slowly(4)
+}

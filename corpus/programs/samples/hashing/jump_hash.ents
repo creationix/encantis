@@ -1,0 +1,116 @@
+// Jump consistent hash (Lamping and Veach, 2014): which of n buckets a key
+// belongs to, such that when n grows to n + 1 only the keys the new bucket
+// takes move, about 1 in n + 1 of them, and all the others stay where they
+// were. A cache or a store sharded over n servers grows a server without
+// reshuffling everything.
+//
+// It needs no memory and no table: a key seeds a linear congruential
+// generator, and the generator's outputs say how far the key's bucket jumps
+// each time it moves, as the buckets grow from 1 to n. The steps taken are
+// about ln n.
+
+export memory
+
+// The bucket of key among buckets buckets, from 0 to buckets - 1. There
+// must be at least one.
+export func jump(key: u64, buckets: u32) -> u32 {
+  assert buckets > 0
+  let b: i64 = -1
+  let j: i64 = 0
+  while j < buckets {
+    b = j
+    key = key * 2862933555777941757 + 1
+    // The next bucket the key jumps to, as b + 1 over a random number in
+    // (0, 1]: the 31 top bits of the generator's state, plus one
+    j = ((b + 1) to f64 * (2147483648.0 / ((key >> 33) + 1) to f64)) to i64
+  }
+  return b to u32
+}
+
+// A 64-bit hash of a name, to give jump: FNV-1a, mixed by MurmurHash3's
+// finalizer so that the generator's seed has no weak bits
+export func key_of(name: []u8) -> (h: u64) {
+  h = 0xcbf29ce484222325
+  for c in name {
+    h ^= c
+    h *= 0x100000001b3
+  }
+  h ^= h >> 33
+  h *= 0xff51afd7ed558ccd
+  h ^= h >> 33
+  h *= 0xc4ceb9fe1a85ec53
+  h ^= h >> 33
+}
+
+// The server of name, of servers servers
+export func shard(name: []u8, servers: u32) -> u32 => jump(key_of(name), servers)
+
+test "jump" {
+  test "one bucket holds every key" {
+    for k in 100 {
+      assert jump(k as u64 * 0x9e3779b97f4a7c15, 1) == 0
+    }
+  }
+
+  test "the key 0 stays in bucket 0" {
+    // Its first jump is to 2^31: past any count of buckets a u32 gives
+    assert jump(0, 1) == 0
+    assert jump(0, 1000) == 0
+    assert jump(0, 2147483647) == 0
+  }
+
+  test "every bucket is below the count" {
+    for n in 50 {
+      for k in 200 {
+        assert jump(k as u64 * 0x9e3779b97f4a7c15 + 7, n + 1) <= n
+      }
+    }
+  }
+
+  test "growing by one bucket moves keys only into it" {
+    for n in 40 {
+      let before = n + 1
+      for k in 500 {
+        let key = k as u64 * 0xbf58476d1ce4e5b9 + 1
+        let was = jump(key, before)
+        let now = jump(key, before + 1)
+        assert now == was || now == before
+      }
+    }
+  }
+
+  test "about one key in n + 1 moves" {
+    // From 9 buckets to 10: a tenth of 10000 keys, give or take
+    let moved: u32 = 0
+    for k in 10000 {
+      let key = key_of(&[k as u8, (k >> 8) as u8])
+      if jump(key, 9) != jump(key, 10) { moved += 1 }
+    }
+    assert moved > 900 && moved < 1100
+  }
+
+  test "the buckets fill evenly" {
+    data counts = mut [0:u32; 10]
+    for k in 20000 {
+      let b = jump(k as u64 * 0x94d049bb133111eb + 3, 10)
+      if let c = &counts[b] { c.* += 1 }
+    }
+    for c in counts {
+      assert c > 1800 && c < 2200
+    }
+  }
+
+  test "names shard the same way every time" {
+    assert shard("alice", 16) == shard("alice", 16)
+    assert shard("alice", 16) < 16
+    let changed: u32 = 0
+    data names: [][]u8 = ["alice", "bob", "carol", "dave", "erin", "frank", "grace", "heidi"]
+    for name in names {
+      let was = shard(name, 4)
+      let now = shard(name, 5)
+      assert now == was || now == 4
+      if now != was { changed += 1 }
+    }
+    assert changed < names.len
+  }
+}

@@ -1,0 +1,185 @@
+// Bit streams, least significant bit first: the order of deflate, gzip and
+// most hardware formats. A value of n bits goes into the stream low bit
+// first, and bytes fill from their low bit up.
+//
+// Both ends keep a 64-bit accumulator in a register so a field of up to 32
+// bits is a shift and an OR, and touch memory once per byte. The state is a
+// struct in memory, reached through a pointer, as several functions share
+// it and the caller decides where it lives.
+
+export memory
+
+type BitWriter = (out: []mut u8, pos: u32, acc: u64, count: u32, overflow: bool)
+
+type BitReader = (src: []u8, pos: u32, acc: u64, count: u32, overrun: bool)
+
+export func writer(w: *mut BitWriter, out: []mut u8) {
+  w.* = BitWriter(out, 0, 0, 0, false)
+}
+
+// Moves whole bytes from the accumulator to out. A byte with no room is
+// dropped, and overflow says so.
+func drain(w: *mut BitWriter) {
+  while w.count >= 8 {
+    if let at = &w.out[w.pos] {
+      at.* = w.acc to u8
+      w.pos += 1
+    } else {
+      w.overflow = true
+    }
+    w.acc >>= 8
+    w.count -= 8
+  }
+}
+
+// Appends the low n bits of value. Bits of value above n are ignored.
+export func put(w: *mut BitWriter, value: u32, n: u32#33) {
+  let bits: u64 = value
+  if n < 32 { bits &= (1:u64 << n) - 1 }
+  w.acc |= bits << w.count
+  w.count += n
+  drain(w)
+}
+
+// Pads the last partial byte with zero bits up to a byte boundary.
+export func align(w: *mut BitWriter) {
+  w.count = (w.count + 7) & ~7:u32
+  drain(w)
+}
+
+// Pads and gives the number of bytes written, or none when they did not fit.
+export func finish(w: *mut BitWriter) -> ?[]u8 {
+  align(w)
+  return none when w.overflow
+  return w.out[..w.pos]
+}
+
+export func reader(r: *mut BitReader, src: []u8) {
+  r.* = BitReader(src, 0, 0, 0, false)
+}
+
+// Takes n bits, the first read lowest. Past the end of the bytes it reads
+// zeros, and overrun says so: a decoder checks it once at the end rather
+// than after every field.
+export func take(r: *mut BitReader, n: u32#33) -> u32 {
+  while r.count < n {
+    if let b = r.src[r.pos] {
+      r.acc |= b as u64 << r.count
+      r.pos += 1
+    } else {
+      r.overrun = true
+    }
+    r.count += 8
+  }
+  let mask = if n < 32 { (1:u64 << n) - 1 } else { 0xFFFFFFFF }
+  let value = (r.acc & mask) to u32
+  r.acc >>= n
+  r.count -= n
+  return value
+}
+
+// Drops the bits left in the current byte, as deflate does before a stored
+// block.
+export func skip_to_byte(r: *mut BitReader) {
+  let partial = r.count & 7
+  r.acc >>= partial
+  r.count -= partial
+}
+
+test "bitio" {
+  data bytes = mut [0:u8; 128]
+  data w: *mut BitWriter = mut ([], 0, 0, 0, false)
+  data r: *mut BitReader = mut ("", 0, 0, 0, false)
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  test "fields pack from the low bit up" {
+    w.writer(bytes)
+    w.put(1, 1)          // a deflate block header: final,
+    w.put(1, 2)          // fixed Huffman codes
+    w.put(0b10110, 5)
+    let out = w.finish() ?? ""
+    assert same(out, x"b3")    // 1 | 1 << 1 | 0b10110 << 3
+  }
+
+  test "a field spans bytes" {
+    w.writer(bytes)
+    w.put(0x5, 4)
+    w.put(0xABC, 12)
+    assert same(w.finish() ?? "", x"c5 ab")
+  }
+
+  test "32 bit fields at every alignment" {
+    for shift in 8 {
+      w.writer(bytes)
+      w.put(0, shift)
+      w.put(0xDEADBEEF, 32)
+      w.put(0x7, 3)
+      r.reader(w.finish() ?? "")
+      assert r.take(shift) == 0
+      assert r.take(32) == 0xDEADBEEF
+      assert r.take(3) == 7
+      assert !r.overrun
+    }
+  }
+
+  test "bits of value above n are not written" {
+    w.writer(bytes)
+    w.put(0xFF, 3)
+    w.put(0, 5)
+    assert same(w.finish() ?? "", x"07")
+  }
+
+  test "nothing written is no bytes" {
+    w.writer(bytes)
+    w.put(0x1234, 0)
+    assert (w.finish() ?? "x").len == 0
+  }
+
+  test "a full output is none" {
+    w.writer(bytes[..2])
+    w.put(0xFFFF, 16)
+    assert w.finish() != none
+    w.writer(bytes[..2])
+    w.put(0xFFFF, 16)
+    w.put(1, 1)
+    assert w.finish() == none
+  }
+
+  test "reading past the end gives zeros and says so" {
+    r.reader(x"ff")
+    assert r.take(4) == 0xF
+    assert !r.overrun
+    assert r.take(8) == 0xF
+    assert r.overrun
+  }
+
+  test "skipping to a byte boundary" {
+    r.reader(x"ff 5a")
+    assert r.take(3) == 7
+    r.skip_to_byte()
+    assert r.take(8) == 0x5a
+    assert !r.overrun
+  }
+
+  test "many small fields round-trip" {
+    w.writer(bytes)
+    for i in 100 {
+      w.put(i * 37, i % 13)
+    }
+    let out = w.finish()
+    assert out != none
+    r.reader(out ?? "")
+    for i in 100 {
+      let n = i % 13
+      assert r.take(n) == (i * 37) & ((1:u32 << n) - 1)
+    }
+    assert !r.overrun
+  }
+}

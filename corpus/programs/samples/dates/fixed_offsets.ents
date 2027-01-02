@@ -1,0 +1,196 @@
+// Time zones as fixed offsets from UTC: "when it is 09:00 in New York, what
+// time is it in Kathmandu?"
+//
+// A zone here is a name and a number of minutes east of UTC. That is not
+// all a real zone is: daylight saving moves its offset twice a year, and
+// governments move it when they please, which takes the tz database to
+// follow. But within a season, and for zones with no daylight saving, a
+// fixed offset is the whole story, and it is what an RFC 3339 timestamp
+// carries. Offsets run from -12:00 (Baker Island) to +14:00 (the Line
+// Islands), and not all are whole hours: India is +05:30, Nepal +05:45.
+//
+// A name is looked up in a table of standard abbreviations, or read as an
+// offset written out: "UTC+5", "GMT-03:30", "+0545".
+
+type Zone = (name: []u8, offset: i16)
+
+data zones = [
+  Zone("UTC", 0), Zone("GMT", 0), Zone("WET", 0),
+  Zone("CET", 60), Zone("EET", 120), Zone("MSK", 180),
+  Zone("GST", 240), Zone("PKT", 300), Zone("IST", 330), Zone("NPT", 345),
+  Zone("ICT", 420), Zone("AWST", 480), Zone("JST", 540), Zone("ACST", 570),
+  Zone("AEST", 600), Zone("NZST", 720), Zone("CHAST", 765), Zone("LINT", 840),
+  Zone("AOE", -720), Zone("SST", -660), Zone("HST", -600), Zone("AKST", -540),
+  Zone("PST", -480), Zone("MST", -420), Zone("CST", -360), Zone("EST", -300),
+  Zone("AST", -240), Zone("NST", -210), Zone("BRT", -180), Zone("CVT", -60),
+]
+
+def minutes_per_day = 1440
+def earliest = -720
+def latest = 840
+
+// A wall-clock time: a day (since 1970-01-01) and a minute of that day
+type Local = (day: i64, minute: u32#minutes_per_day)
+
+func upper(c: u8) -> u8 => if c >= 'a' && c <= 'z' { c - 32 } else { c }
+
+// Whether a and b are the same letters, in either case
+func same_letters(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when upper(c) != upper(b[i] ?? 0)
+  }
+  return true
+}
+
+export func find_zone(name: []u8) -> ?*Zone {
+  for &zone in zones {
+    return zone when same_letters(zone.name, name)
+  }
+  return none
+}
+
+// The number of the one or two digits at the start of s, and the rest of s
+func read_number(s: []u8) -> (value: u32, count: u32, rest: []u8) {
+  value = 0
+  count = 0
+  for c in s {
+    break when c < '0' || c > '9' || count == 2
+    value = value * 10 + (c - '0')
+    count += 1
+  }
+  rest = s[count..] ?? ""
+}
+
+// An offset written out: a sign, the hours, and the minutes, with or
+// without a colon, after an optional "UTC" or "GMT". ok is false for
+// anything else, or an offset past the ones in use.
+export func parse_offset(text: []u8) -> (minutes: i32, ok: bool) {
+  let s = text
+  if let head = s[..3] {
+    if same_letters(head, "UTC") || same_letters(head, "GMT") { s = s[3..] ?? "" }
+  }
+  return (0, true) when s.len == 0 && text.len == 3    // "UTC" alone
+  let sign = s[0] ?? 0
+  return (0, false) when sign != '+' && sign != '-'
+  let (value: hours, count: n, rest: after_hours) = read_number(s[1..] ?? "")
+  return (0, false) when n == 0
+  let rest = after_hours
+  if (rest[0] ?? 0) == ':' { rest = rest[1..] ?? "" }
+  let (value: mins, count: m, rest: after) = read_number(rest)
+  return (0, false) when after.len != 0 || (m != 0 && m != 2) || mins > 59
+  minutes = (hours * 60 + mins) as i32
+  if sign == '-' { minutes = -minutes }
+  ok = minutes >= earliest && minutes <= latest
+}
+
+// The offset of a zone by name or written out
+export func resolve(name: []u8) -> (minutes: i32, ok: bool) {
+  if let zone = find_zone(name) { return (zone.offset, true) }
+  return parse_offset(name)
+}
+
+// The wall clock at offset, at a UTC instant given in minutes since the epoch
+export func local_at(utc_minutes: i64, offset: i32) -> Local {
+  let t = utc_minutes + offset
+  let r = t % minutes_per_day
+  let minute = if r < 0 { r + minutes_per_day } else { r }
+  return Local((t - minute) / minutes_per_day, minute to u32 % minutes_per_day)
+}
+
+// The UTC instant of a wall clock at offset, in minutes since the epoch
+export func utc_of(local: Local, offset: i32) -> i64 => local.day * minutes_per_day + local.minute - offset
+
+// The wall clock at offset into at the moment the one at offset from shows
+// local
+export func convert(local: Local, from: i32, into: i32) -> Local => local_at(utc_of(local, from), into)
+
+// Writes an offset as +HH:MM or -HH:MM
+export func format_offset(minutes: i32, out: *mut [6]u8) {
+  let away = abs(minutes) as u32
+  out[0] = if minutes < 0 { '-' } else { '+' }
+  out[1] = '0' + (away / 600 % 10) as u8
+  out[2] = '0' + (away / 60 % 10) as u8
+  out[3] = ':'
+  out[4] = '0' + (away % 60 / 10) as u8
+  out[5] = '0' + (away % 10) as u8
+}
+
+func at(hour: u32#24, minute: u32#60) -> u32#minutes_per_day => hour * 60 + minute
+
+test "zones by name" {
+  assert (find_zone("NPT") ?? &zones[0]).offset == 345
+  assert (find_zone("ist") ?? &zones[0]).offset == 330
+  assert (find_zone("Chast") ?? &zones[0]).offset == 765
+  assert find_zone("XYZ") == none
+  assert find_zone("") == none
+  assert find_zone("ESTX") == none
+}
+
+test "offsets written out" {
+  let (minutes:, ok:) = parse_offset("UTC+5")
+  assert ok && minutes == 300
+  let (minutes: a, ok: oa) = parse_offset("GMT-03:30")
+  assert oa && a == -210
+  let (minutes: b, ok: ob) = parse_offset("+0545")
+  assert ob && b == 345
+  let (minutes: c, ok: oc) = parse_offset("utc+14:00")
+  assert oc && c == 840
+  let (minutes: z, ok: oz) = parse_offset("UTC")
+  assert oz && z == 0
+  assert !parse_offset("UTC+15").ok
+  assert !parse_offset("-12:01").ok
+  assert !parse_offset("+5:7").ok
+  assert !parse_offset("+05:60").ok
+  assert !parse_offset("5").ok
+  assert !parse_offset("+").ok
+  assert !parse_offset("").ok
+  assert !parse_offset("+05:30x").ok
+}
+
+test "resolving" {
+  assert resolve("est").minutes == -300
+  assert resolve("UTC-2").minutes == -120
+  assert !resolve("Mars").ok
+}
+
+test "converting a wall clock" {
+  let est = resolve("EST").minutes
+  let npt = resolve("NPT").minutes
+  // 09:00 on 2026-12-31 in New York is 19:45 the same day in Kathmandu
+  let ny = Local(20818, at(9, 0))
+  let kathmandu = convert(ny, est, npt)
+  assert kathmandu.day == 20818 && kathmandu.minute == at(19, 45)
+  assert convert(kathmandu, npt, est).minute == ny.minute
+
+  // From the Line Islands to Baker Island is 26 hours: back across a day
+  let lint = Local(20818, at(1, 0))
+  let baker = convert(lint, latest, earliest)
+  assert baker.day == 20816 && baker.minute == at(23, 0)
+}
+
+test "the wall clock at an instant" {
+  assert local_at(0, 0).day == 0 && local_at(0, 0).minute == 0
+  let before = local_at(0, -300)          // 1970-01-01T00:00Z in New York
+  assert before.day == -1 && before.minute == at(19, 0)
+  let t: i64 = -100000
+  while t < 100000 {
+    for k in 5 {
+      let offset: i32 = earliest + k as i32 * 390
+      assert utc_of(local_at(t, offset), offset) == t
+    }
+    t += 997
+  }
+}
+
+test "writing an offset" {
+  data out = mut [0:u8; 6]
+  format_offset(345, out)
+  assert same_letters(out, "+05:45")
+  format_offset(-210, out)
+  assert same_letters(out, "-03:30")
+  format_offset(0, out)
+  assert same_letters(out, "+00:00")
+  format_offset(latest, out)
+  assert same_letters(out, "+14:00")
+}

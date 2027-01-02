@@ -1,0 +1,279 @@
+// A reader for INI-style configuration text:
+//
+//   # a comment, or ; a comment
+//   name = demo
+//   [server]
+//   host = 127.0.0.1
+//   port = 8080
+//   motd = "  spaces kept inside quotes  "
+//
+// Keys before any [section] are in the section "". Spaces around keys and
+// values are not part of them. A key given twice has its last value, as a
+// later line in a config file usually overrides an earlier one.
+//
+// Nothing is copied or allocated: the reader walks the text, and every name
+// and value it gives back is a slice of it. So a program can keep its config
+// in the data section, or read it from the host into a buffer, and look
+// things up without parsing it into a structure first.
+
+export enum Item {
+  Section(name: []u8)
+  Pair(key: []u8, value: []u8)
+  Bad(line: u32)      // a line that is none of the above, by its number
+  Done
+}
+
+// Where a walk through the text is: what is left of it, and the number of
+// the line that starts it (the first line is 1).
+export type Reader = (rest: []u8, line: u32)
+
+export func reader(text: []u8) -> Reader => Reader(text, 1)
+
+func is_space(c: u8) -> bool => c == ' ' || c == '\t' || c == '\r'
+
+func trim(s: []u8) -> []u8 {
+  let start: u32 = 0
+  let end = s.len
+  while start < end && is_space(s[start] ?? 0) { start += 1 }
+  while end > start && is_space(s[end - 1] ?? 0) { end -= 1 }
+  return s[start..end] ?? ""
+}
+
+func index_of(s: []u8, c: u8) -> u32 {
+  for i, x in s {
+    return i when x == c
+  }
+  return s.len
+}
+
+// A value without its quotes, if it is quoted: the quotes are how a value
+// keeps spaces at its ends, or starts with a # or a ;.
+func unquote(v: []u8) -> []u8 {
+  if v.len >= 2 && (v[0] ?? 0) == '"' && (v[v.len - 1] ?? 0) == '"' {
+    return v[1..v.len - 1] ?? v
+  }
+  return v
+}
+
+func is_name_byte(c: u8) -> bool => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.'
+
+func is_name(s: []u8) -> bool {
+  return false when s.len == 0
+  for c in s {
+    return false when !is_name_byte(c)
+  }
+  return true
+}
+
+// What one line, trimmed, is: an Item, or Done for a blank line or a
+// comment, which the walk passes over.
+func classify(text: []u8, line: u32) -> Item {
+  let first = text[0] ?? '#'
+  return Done when first == '#' || first == ';'
+  if first == '[' {
+    let name = trim(text[1..text.len - 1] ?? "")
+    let closed = (text[text.len - 1] ?? 0) == ']'
+    return if closed && text.len >= 2 && (name.len == 0 || is_name(name)) { Section(name) } else { Bad(line) }
+  }
+  let eq = index_of(text, '=')
+  let key = trim(text[..eq] ?? "")
+  let value = text[eq + 1..] ?? ""
+  return Bad(line) when eq == text.len || !is_name(key)
+  return Pair(key, unquote(trim(value)))
+}
+
+// The next section, pair or bad line, and the reader after it; Done at the
+// end of the text.
+export func next(r: Reader) -> (item: Item, after: Reader) {
+  while r.rest.len > 0 {
+    let nl = index_of(r.rest, '\n')
+    let text = trim(r.rest[..nl] ?? r.rest)
+    let line = r.line
+    r.rest = r.rest[nl + 1..] ?? ""
+    r.line += 1
+    let found = classify(text, line)
+    if let Done = found { continue }
+    return (found, r)
+  }
+  return (Done, r)
+}
+
+// The number of the first bad line, or 0 when every line is good.
+export func first_error(text: []u8) -> u32 {
+  let r = reader(text)
+  loop {
+    let (item:, after:) = r.next()
+    r = after
+    if let Bad(line) = item {
+      return line
+    } elif let Done = item {
+      return 0
+    }
+  }
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+// The value of key in section, the last one given, or none.
+export func lookup(text: []u8, section: []u8, key: []u8) -> ?[]u8 {
+  let found: ?[]u8 = none
+  let current: []u8 = ""
+  let r = reader(text)
+  loop {
+    let (item:, after:) = r.next()
+    r = after
+    if let Section(name) = item {
+      current = name
+    } elif let Pair(k, v) = item {
+      if same(current, section) && same(k, key) { found = v }
+    } elif let Done = item {
+      return found
+    }
+  }
+}
+
+export func text_or(text: []u8, section: []u8, key: []u8, fallback: []u8) -> []u8 => lookup(text, section, key) ?? fallback
+
+func lower(c: u8) -> u8 => if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+
+func same_folded(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when lower(c) != lower(b[i] ?? 0)
+  }
+  return true
+}
+
+// A boolean: true, yes, on or 1, and false, no, off or 0, in any case.
+// ok is false when the key is missing or its value is none of these.
+export func get_bool(text: []u8, section: []u8, key: []u8) -> (value: bool, ok: bool) {
+  if let v = lookup(text, section, key) {
+    for word in &["true", "yes", "on", "1"] {
+      return (true, true) when same_folded(v, word)
+    }
+    for word in &["false", "no", "off", "0"] {
+      return (false, true) when same_folded(v, word)
+    }
+  }
+  return (false, false)
+}
+
+// A signed decimal number that fits an i64; ok is false otherwise.
+export func get_int(text: []u8, section: []u8, key: []u8) -> (value: i64, ok: bool) {
+  if let v = lookup(text, section, key) {
+    let negative = (v[0] ?? 0) == '-'
+    let digits = if negative { v[1..] ?? "" } else { v }
+    return (0, false) when digits.len == 0
+    // Counted downward, so the most negative i64 fits too.
+    let n: i64 = 0
+    for c in digits {
+      return (0, false) when c < '0' || c > '9'
+      let d: i64 = c - '0'
+      return (0, false) when n < (-9223372036854775807 - 1 + d) / 10
+      n = n * 10 - d
+    }
+    if negative { return (n, true) }
+    return (0, false) when n == -9223372036854775807 - 1
+    return (-n, true)
+  }
+  return (0, false)
+}
+
+export func int_or(text: []u8, section: []u8, key: []u8, fallback: i64) -> i64 {
+  let (value:, ok:) = get_int(text, section, key)
+  return if ok { value } else { fallback }
+}
+
+data sample = "# The settings of a small server.
+name = demo
+debug = Yes
+
+[server]
+host = 127.0.0.1
+port = 8080
+  port = 8081
+motd = \"  welcome  \"
+
+; an empty value is a value
+[ paths ]
+root = /srv/www
+empty =
+hash = \"#not a comment\"
+"
+
+test "walking the items in order" {
+  let r = reader("a = 1\n\n[s]\n# c\nb=2")
+  let (item: first, after: r1) = r.next()
+  assert if let Pair(k, v) = first { same(k, "a") && same(v, "1") } else { false }
+  let (item: second, after: r2) = r1.next()
+  assert if let Section(name) = second { same(name, "s") } else { false }
+  let (item: third, after: r3) = r2.next()
+  assert if let Pair(k, v) = third { same(k, "b") && same(v, "2") } else { false }
+  let (item: fourth, after: r4) = r3.next()
+  assert if let Done = fourth { true } else { false }
+  assert if let Done = r4.next().item { true } else { false }
+}
+
+test "lookups in sections" {
+  assert same(text_or(sample, "", "name", "?"), "demo")
+  assert same(text_or(sample, "server", "host", "?"), "127.0.0.1")
+  assert same(text_or(sample, "paths", "root", "?"), "/srv/www")
+  assert same(text_or(sample, "server", "root", "none"), "none")
+  assert same(text_or(sample, "nowhere", "name", "none"), "none")
+  assert lookup(sample, "server", "nothing") == none
+}
+
+test "the last value given wins" {
+  assert int_or(sample, "server", "port", 0) == 8081
+}
+
+test "quotes keep spaces and hide comment signs; empty is a value" {
+  assert same(text_or(sample, "server", "motd", "?"), "  welcome  ")
+  assert same(text_or(sample, "paths", "hash", "?"), "#not a comment")
+  assert same(text_or(sample, "paths", "empty", "?"), "")
+  assert lookup(sample, "paths", "empty") != none
+}
+
+test "booleans in their several spellings" {
+  let (value: debug, ok: found) = get_bool(sample, "", "debug")
+  assert found && debug
+  assert get_bool("x = off", "", "x").ok && !get_bool("x = off", "", "x").value
+  assert get_bool("x = TRUE", "", "x").value
+  assert !get_bool("x = maybe", "", "x").ok
+  assert !get_bool("x = 1", "", "y").ok
+}
+
+test "integers, their limits and what is not one" {
+  assert get_int("n = -42", "", "n").value == -42
+  assert get_int("n = 0", "", "n").ok
+  assert get_int("n = 9223372036854775807", "", "n").value == 9223372036854775807
+  assert get_int("n = -9223372036854775808", "", "n").value == -9223372036854775807 - 1
+  assert !get_int("n = 9223372036854775808", "", "n").ok
+  assert !get_int("n = -9223372036854775809", "", "n").ok
+  assert !get_int("n = 12x", "", "n").ok
+  assert !get_int("n = -", "", "n").ok
+  assert !get_int("n =", "", "n").ok
+  assert int_or("n = lots", "", "n", 7) == 7
+}
+
+test "bad lines are found by number" {
+  assert first_error(sample) == 0
+  assert first_error("") == 0
+  assert first_error("a = 1\njust words\n") == 2
+  assert first_error("[open\n") == 1
+  assert first_error("ok = 1\n\n\n= no key\n") == 4
+  assert first_error("[]\n[a b]\n") == 2
+  assert first_error("x y = 1") == 1
+}
+
+test "windows line endings" {
+  let text = "[s]\r\nk = v\r\n"
+  assert first_error(text) == 0
+  assert same(text_or(text, "s", "k", "?"), "v")
+}

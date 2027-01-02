@@ -1,0 +1,84 @@
+// Streaming byte search with at most one substitution. Each bit says
+// that the prefix ending at that pattern position ends here in the text.
+// The two masks survive a chunk boundary, including overlapping matches.
+export type Pattern = (positions: [256]u64, last: u64)
+export type State = (exact: u64, near: u64)
+export type Hits = (exact: u32, changed: u32)
+
+export func prepare(p: *mut Pattern, needle: []u8) -> bool {
+  return false when needle.len == 0 || needle.len > 64
+  p.positions[..] = 0
+  for i, b in needle { p.positions[b] |= 1:u64 << i }
+  p.last = 1:u64 << (needle.len - 1)
+  return true
+}
+
+// near means exactly one substitution. A mismatch may spend the
+// allowance only on a prefix which was exact up to the previous byte.
+export func scan(p: *Pattern, state: State, text: []u8) -> (next: State, hits: Hits) {
+  next = state
+  hits = Hits(0, 0)
+  for b in text {
+    let accept = p.positions[b]
+    let candidates = (next.exact << 1) | 1
+    next = State(candidates & accept, (next.near << 1 & accept) | (candidates & ~accept))
+    hits.exact += (next.exact & p.last != 0) as u32
+    hits.changed += (next.near & p.last != 0) as u32
+  }
+}
+
+test "search" {
+  data p: *mut Pattern = mut ([0; 256], 0)
+  test "overlaps across chunks, including an empty chunk" {
+    assert p.prepare("aaa")
+    let (s, a) = p.scan(State(0, 0), "aa")
+    assert a.exact == 0 && a.changed == 0
+    let (t, b) = p.scan(s, "")
+    assert b.exact == 0 && b.changed == 0
+    let c = p.scan(t, "aabaa").hits
+    assert c.exact == 2 && c.changed == 3
+  }
+  test "a replacement anywhere, never two" {
+    assert p.prepare("cat")
+    for text in &["bat", "cut", "can"] {
+      let h = p.scan(State(0, 0), text).hits
+      assert h.exact == 0 && h.changed == 1
+    }
+    assert p.scan(State(0, 0), "bit").hits.changed == 0
+  }
+  test "bit 63 and a failed replacement of the pattern" {
+    data bytes = [0:u8; 65]
+    assert p.prepare(bytes[..64])
+    assert !p.prepare(bytes)
+    assert !p.prepare("")
+    assert p.scan(State(0, 0), bytes).hits.exact == 2
+    assert p.prepare("x")
+    let h = p.scan(State(0, 0), "xxz").hits
+    assert h.exact == 2 && h.changed == 1
+  }
+}
+
+test "all binary patterns of length four in every eight-byte stream" {
+  data pattern: *mut Pattern = mut ([0; 256], 0)
+  data needle = mut [0:u8; 4]
+  data text = mut [0:u8; 8]
+  for bits in 16 {
+    for i in 4 { needle[i] = (bits >> i) & 1 }
+    assert pattern.prepare(needle)
+    for stream in 256 {
+      for i in 8 { text[i] = (stream >> i) & 1 }
+      let exact: u32 = 0
+      let changed: u32 = 0
+      for start in 5 {
+        let errors: u32 = 0
+        for i in 4 {
+          if needle[i] != text[start + i] { errors += 1 }
+        }
+        if errors == 0 { exact += 1 }
+        if errors == 1 { changed += 1 }
+      }
+      let hits = pattern.scan(State(0, 0), text).hits
+      assert hits.exact == exact && hits.changed == changed
+    }
+  }
+}

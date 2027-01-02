@@ -1,0 +1,111 @@
+// The Internet checksum of IPv4, ICMP, UDP and TCP headers (RFC 1071): the
+// ones' complement of the ones' complement sum of the data as big-endian
+// 16-bit words.
+//
+// A ones' complement sum is an ordinary sum with every carry out of the top
+// added back in at the bottom. So it can be taken in a 32-bit register,
+// carries piling up in the high half, and folded once at the end. And as
+// RFC 1624 shows, when a router changes one field, such as the time to
+// live, it can update the checksum from the old and new field alone.
+
+export memory
+
+// Adds the words of bytes to sum, a pad byte of zero after an odd last one.
+// The carries collect above bit 15; fold them with fold.
+export func add_words(sum: u32, bytes: []u8) -> u32 {
+  let p = bytes.ptr
+  for _ in bytes.len / 2 {
+    sum += p[0]:u32 << 8 | p[1]
+    p += 2
+  }
+  if bytes.len % 2 == 1 {
+    sum += p[0]:u32 << 8
+  }
+  return sum
+}
+
+// Folds the carries back in until the sum fits 16 bits. Twice is always
+// enough: the first fold leaves at most 0xFFFF + 0xFFFF.
+export func fold(sum: u32) -> u16 {
+  sum = (sum & 0xFFFF) + (sum >> 16)
+  sum = (sum & 0xFFFF) + (sum >> 16)
+  return sum as u16
+}
+
+// The checksum to put in a header whose checksum field is zero.
+export func checksum(bytes: []u8) -> u16 => ~fold(add_words(0, bytes))
+
+// A header with its checksum in place sums to 0xFFFF: its checksum is 0.
+export func verify(bytes: []u8) -> bool => checksum(bytes) == 0
+
+// The checksum after one 16-bit word of the header changes from old to new
+// (RFC 1624, equation 3): HC' = ~(~HC + ~m + m').
+export func update(check: u16, old: u16, new: u16) -> u16 {
+  let sum: u32 = (~check as u32 & 0xFFFF) + (~old as u32 & 0xFFFF) + new
+  return ~fold(sum)
+}
+
+test "internet checksum" {
+  // The IPv4 header of Wikipedia's example, its checksum (bytes 10 and 11)
+  // set to zero
+  data header = mut x"45 00 00 73 00 00 40 00 40 11 00 00 c0 a8 00 01 c0 a8 00 c7"
+
+  test "the IPv4 header example" {
+    header[10] = 0
+    header[11] = 0
+    let c = checksum(header)
+    assert c == 0xB861
+    header[10] = (c >> 8) as u8
+    header[11] = c as u8
+    assert verify(header)
+  }
+
+  test "RFC 1071's example words" {
+    // 0001 f203 f4f5 f6f7 sum to 2ddf0, which folds to ddf2
+    assert add_words(0, x"00 01 f2 03 f4 f5 f6 f7") == 0x2DDF0
+    assert fold(0x2DDF0) == 0xDDF2
+    assert checksum(x"00 01 f2 03 f4 f5 f6 f7") == 0x220D
+  }
+
+  test "an odd length is padded with a zero byte" {
+    assert checksum(x"01") == checksum(x"01 00")
+    assert checksum(x"ab cd ef") == checksum(x"ab cd ef 00")
+  }
+
+  test "pieces of even length sum as the whole" {
+    let whole = add_words(0, header)
+    let parts = add_words(add_words(0, header[..8]), header[8..])
+    assert fold(whole) == fold(parts)
+  }
+
+  test "decrementing the TTL, incrementally" {
+    header[10] = 0
+    header[11] = 0
+    let c = checksum(header)
+    header[10] = (c >> 8) as u8
+    header[11] = c as u8
+    // The TTL is the high byte of the word at 8; the protocol, 0x11, the low
+    let old: u16 = (header[8]:u16 << 8) | header[9]
+    header[8] -= 1
+    let new: u16 = (header[8]:u16 << 8) | header[9]
+    let updated = update(c, old, new)
+    header[10] = 0
+    header[11] = 0
+    assert updated == checksum(header)
+  }
+
+  // A checksum of 0 is where RFC 1141's older update equation went wrong,
+  // as RFC 1624 explains: updating from it must still give the true value
+  test "an update from a checksum of zero" {
+    assert checksum(x"00 00 ff ff") == 0x0000
+    data g = mut x"00 01 ff fe"
+    let before = checksum(g)
+    let after = update(before, 0x0001, 0x0000)
+    g[1] = 0
+    assert after == checksum(g)
+  }
+
+  test "nothing checksums to all ones" {
+    assert checksum("") == 0xFFFF
+  }
+}

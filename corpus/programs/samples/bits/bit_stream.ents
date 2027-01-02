@@ -1,0 +1,190 @@
+// Writing and reading values of any width from 1 to 32 bits, packed with no
+// gaps into bytes, the first value in the lowest bits of the first byte: the
+// order DEFLATE and most codecs use. A value of 3 bits and one of 7 take two
+// bytes, not eight.
+//
+// The writer is a struct in registers: each put gives back the writer it
+// made, `w = w.put(5, 3)`, with the bits not yet a whole byte held in a u64
+// beside the buffer. Reading needs no state but a position, so the reader is
+// a function of the bytes and the bit to start at.
+//
+// On top of them, Elias gamma codes: a number of k bits written as k - 1
+// zeros and then its bits, so small numbers take few bits and no length is
+// stored anywhere.
+
+type Writer = (out: []mut u8, at: u32, acc: u64, pending: u32, overflow: bool)
+
+func writer(out: []mut u8) -> Writer => Writer(out, 0, 0, 0, false)
+
+// The low `bits` bits of v, for 0 to 32 bits.
+inline func low(v: u32, bits: u32) -> u64 => (v as u64) & ((1:u64 << bits) - 1)
+
+// Appends the low `bits` bits of v. Bits that find no room in out are lost,
+// and overflow says so.
+func put(w: Writer, v: u32, bits: u32) -> Writer {
+  assert bits <= 32
+  w.acc |= low(v, bits) << w.pending
+  w.pending += bits
+  while w.pending >= 8 {
+    w = w.emit()
+  }
+  return w
+}
+
+// Moves the lowest whole byte of the pending bits into out.
+func emit(w: Writer) -> Writer {
+  if let p = &w.out[w.at] {
+    p.* = w.acc to u8
+    w.at += 1
+  } else {
+    w.overflow = true
+  }
+  w.acc >>= 8
+  w.pending -= min(w.pending, 8)
+  return w
+}
+
+// Writes out the last partial byte, its unused high bits zero, and gives
+// the bytes written, or none when some didn't fit.
+func finish(w: Writer) -> ?[]mut u8 {
+  if w.pending > 0 {
+    w = w.emit()
+  }
+  return none when w.overflow
+  return w.out[..w.at]
+}
+
+// The number of bits written so far.
+func bit_length(w: Writer) -> u32 => w.at * 8 + w.pending
+
+// The `bits` bits of bytes starting at bit `pos`, as a number: 0 to 32 bits.
+// Bits past the end read as zero.
+func read(bytes: []u8, pos: u32, bits: u32) -> u32 {
+  assert bits <= 32
+  let first = pos / 8
+  let acc: u64 = 0
+  // Five bytes hold any 32 bits, wherever in a byte they start.
+  for k in 5 {
+    acc |= ((bytes[first + k] ?? 0) as u64) << (8 * k)
+  }
+  return ((acc >> (pos % 8)) & ((1:u64 << bits) - 1)) to u32
+}
+
+// Writes n, at least 1, as its Elias gamma code.
+func put_gamma(w: Writer, n: u32) -> Writer {
+  assert n != 0
+  let k: u32 = 32 - clz(n)
+  w = w.put(0, k - 1)
+  // The bits from the top down, so a reader meets the leading 1 first.
+  for i in k {
+    w = w.put(n >> (k - 1 - i), 1)
+  }
+  return w
+}
+
+// The gamma code at bit pos: the number, and the bit after it. A code with
+// more than 31 leading zeros is no code, and gives 0.
+func read_gamma(bytes: []u8, pos: u32) -> (n: u32, next: u32) {
+  let zeros: u32 = ctz(read(bytes, pos, 32))
+  return (0, pos) when zeros > 31
+  n = 0
+  next = pos + zeros
+  for _ in zeros + 1 {
+    n = n << 1 | read(bytes, next, 1)
+    next += 1
+  }
+}
+
+test "bit streams" {
+  data buf = mut [0:u8; 64]
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, x in a {
+      return false when x != b.ptr[i]
+    }
+    return true
+  }
+
+  // The bytes of a stream that fit.
+  func done(w: Writer) -> []u8 => w.finish() ?? "lost"
+
+  test "fields pack without gaps" {
+    buf[..] = 0
+    let w = writer(buf)
+    w = w.put(0b101, 3)
+    w = w.put(0b1111111, 7)
+    assert w.bit_length() == 10
+    let bytes = done(w)
+    // 101 in bits 0-2, then seven 1s in bits 3-9.
+    assert same(bytes, &[0b11111101, 0b11])
+    assert read(bytes, 0, 3) == 0b101
+    assert read(bytes, 3, 7) == 0b1111111
+  }
+
+  test "32-bit values at every offset" {
+    buf[..] = 0
+    let w = writer(buf)
+    for i in 8 {
+      w = w.put(1, i)        // shift the next value's start by i bits
+      w = w.put(0xdeadbeef, 32)
+    }
+    assert !w.overflow
+    let bytes = done(w)
+    assert bytes.len == (8 * 32 + 28 + 7) / 8
+    let pos: u32 = 0
+    for i in 8 {
+      assert read(bytes, pos, i) == (if i == 0 { 0 } else { 1 })
+      pos += i
+      assert read(bytes, pos, 32) == 0xdeadbeef
+      pos += 32
+    }
+  }
+
+  test "width 0 writes nothing, and reads 0" {
+    let w = writer(buf)
+    w = w.put(0xffffffff, 0)
+    assert w.bit_length() == 0
+    assert done(w).len == 0
+    assert read(buf, 5, 0) == 0
+  }
+
+  test "reads past the end are zero" {
+    let bytes: []u8 = &[0xff]
+    assert read(bytes, 4, 8) == 0x0f
+    assert read(bytes, 100, 32) == 0
+  }
+
+  test "a full buffer says so" {
+    data small = mut [0:u8; 2]
+    let w = writer(small)
+    w = w.put(0xabcd, 16)
+    assert !w.overflow
+    assert done(w).len == 2
+    // One more bit is a byte more than there is room for.
+    let more = w.put(1, 1)
+    assert !more.overflow          // not yet: the bit is still pending
+    assert more.finish() == none
+    assert writer(small).put(0xffffff, 24).overflow
+  }
+
+  test "gamma codes" {
+    buf[..] = 0
+    let w = writer(buf)
+    data numbers = [1:u32, 2, 3, 4, 17, 1000, 1, 0xffffffff, 5]
+    for n in numbers {
+      w = w.put_gamma(n)
+    }
+    // 1 is one bit, 2 and 3 three, 4 five, 17 nine, 1000 nineteen.
+    assert w.bit_length() == 1 + 3 + 3 + 5 + 9 + 19 + 1 + 63 + 5
+    let bytes = done(w)
+    let pos: u32 = 0
+    for n in numbers {
+      let (got, next) = read_gamma(bytes, pos)
+      assert got == n
+      pos = next
+    }
+    // What follows the last code is zeros, which is no code.
+    assert read_gamma(bytes, pos).n == 0
+  }
+}

@@ -1,0 +1,449 @@
+// A small Forth. Words are read one at a time from the text: a number is
+// pushed, a known word is run. `: name ... ;` defines a word, compiling its
+// body into threaded code, a list of operations the inner interpreter walks
+// with an instruction pointer and a return stack, as real Forths do.
+//
+//   : square dup * ;
+//   : cube dup square * ;
+//   3 cube .                 prints "27 "
+//
+// Inside a definition, `if ... else ... then` and `begin ... until` compile
+// to branches, patched once their targets are known. A word is found by its
+// newest definition, and is defined from its `:`, so a word may call itself.
+// Parentheses hold a comment.
+
+def code_size = 1024
+def max_defs = 64
+def stack_size = 64
+def rstack_size = 64
+def out_size = 256
+
+enum Op {
+  Lit(n: i32)
+  Prim(p: u8)
+  Call(at: u32)          // the first op of a definition
+  Jz(target: u32)        // pops, and branches when it was 0
+  Jmp(target: u32)
+  Exit
+}
+
+enum Fault {
+  Ok
+  Underflow
+  Overflow
+  DivideByZero
+  UnknownWord
+  NotInDefinition        // ; if else then begin until outside a : definition
+  Unfinished             // a : or an if or a begin with no end
+  Mismatched             // then without if, until without begin
+  Full                   // no room for more code or definitions
+  TooLong                // the return stack overflowed, or out of fuel
+}
+
+data prim_names: [][]u8 = ["+", "-", "*", "/", "mod", "dup", "drop", "swap", "over", "rot", "=", "<", ".", "emit", "cr"]
+
+def p_add = 0:u8
+def p_sub = 1:u8
+def p_mul = 2:u8
+def p_div = 3:u8
+def p_mod = 4:u8
+def p_dup = 5:u8
+def p_drop = 6:u8
+def p_swap = 7:u8
+def p_over = 8:u8
+def p_rot = 9:u8
+def p_eq = 10:u8
+def p_lt = 11:u8
+def p_dot = 12:u8
+def p_emit = 13:u8
+def p_cr = 14:u8
+
+type Def = (name: []u8, at: u32)
+
+data code = mut [Exit; code_size]
+global here: u32#(code_size + 1) = 0
+
+data defs: *mut [max_defs]Def = mut [Def("", 0); max_defs]
+global ndefs: u32#(max_defs + 1) = 0
+
+data stack = mut [0:i32; stack_size]
+global sp: u32#(stack_size + 1) = 0
+
+data out = mut [0:u8; out_size]
+global outn: u32 = 0
+
+// The unfinished ifs and begins of the definition being compiled
+data pending = mut [0:u32; 16]
+global npending: u32#17 = 0
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, x in a {
+    return false when x != (b[i] ?? 0)
+  }
+  return true
+}
+
+// ---- The data stack and the output ----
+
+func push(v: i32) -> Fault {
+  let i = sp
+  return Overflow when i >= stack_size
+  stack[i] = v
+  sp = i + 1
+  return Ok
+}
+
+func pop() -> (v: i32, f: Fault) {
+  let n = sp
+  return (0, Underflow) when n == 0
+  let i = n - 1
+  sp = i
+  return (stack[i], Ok)
+}
+
+func emit(c: u8) {
+  if let slot = &out[outn] {
+    slot.* = c
+    outn += 1
+  }
+}
+
+func emit_number(n: i32) {
+  let magnitude = if n < 0 { (-n) as u32 } else { n as u32 }
+  if n < 0 { emit('-') }
+  func digits(m: u32) {
+    if m >= 10 { digits(m / 10) }
+    emit('0' + (m % 10) as u8)
+  }
+  digits(magnitude)
+}
+
+// ---- The primitives ----
+
+func primitive(p: u8) -> Fault {
+  if p == p_cr {
+    emit('\n')
+    return Ok
+  }
+  // Every other primitive takes at least one value
+  let (a, fa) = pop()
+  return fa when fa != Ok
+  if p == p_dup {
+    push(a)
+    return push(a)
+  } elif p == p_drop {
+    return Ok
+  } elif p == p_dot {
+    emit_number(a)
+    emit(' ')
+    return Ok
+  } elif p == p_emit {
+    emit(a as u8)
+    return Ok
+  }
+  // ...and these two: b below a
+  let (b, fb) = pop()
+  return fb when fb != Ok
+  if p == p_swap {
+    push(a)
+    return push(b)
+  } elif p == p_over {
+    push(b)
+    push(a)
+    return push(b)
+  } elif p == p_rot {
+    // ( c b a -- b a c )
+    let (c, fc) = pop()
+    return fc when fc != Ok
+    push(b)
+    push(a)
+    return push(c)
+  } elif p == p_add {
+    return push(b + a)
+  } elif p == p_sub {
+    return push(b - a)
+  } elif p == p_mul {
+    return push(b * a)
+  } elif p == p_div || p == p_mod {
+    return DivideByZero when a == 0
+    // MIN / -1 wraps, where wasm's division would trap
+    if a == -1 { return push(if p == p_div { -b } else { 0 }) }
+    return push(if p == p_div { b / a } else { b % a })
+  } elif p == p_eq {
+    // Forth's true is all bits set
+    return push(if b == a { -1 } else { 0 })
+  }
+  assert p == p_lt
+  return push(if b < a { -1 } else { 0 })
+}
+
+// ---- The inner interpreter ----
+
+data rstack = mut [0:u32; rstack_size]
+
+// Runs the definition at `start` to its end, for at most fuel ops.
+func execute(start: u32, fuel: u32) -> Fault {
+  let rsp: u32#(rstack_size + 1) = 0
+  let ip = start
+  for _ in fuel {
+    let op = code[ip] ?? Exit
+    ip += 1
+    if let Lit(n) = op {
+      let f = push(n)
+      return f when f != Ok
+    } elif let Prim(p) = op {
+      let f = primitive(p)
+      return f when f != Ok
+    } elif let Call(at) = op {
+      return TooLong when rsp >= rstack_size
+      rstack[rsp] = ip
+      rsp += 1
+      ip = at
+    } elif let Jz(target) = op {
+      let (v, f) = pop()
+      return f when f != Ok
+      if v == 0 { ip = target }
+    } elif let Jmp(target) = op {
+      ip = target
+    } elif let Exit = op {
+      return Ok when rsp == 0
+      let top = rsp - 1
+      ip = rstack[top]
+      rsp = top
+    }
+  }
+  return TooLong
+}
+
+// ---- The outer interpreter ----
+
+func compile(op: Op) -> Fault {
+  let i = here
+  return Full when i >= code_size
+  code[i] = op
+  here = i + 1
+  return Ok
+}
+
+// The newest definition called name, if there is one.
+func find(name: []u8) -> (at: u32, found: bool) {
+  at = 0
+  found = false
+  for i in ndefs {
+    if same(defs[i].name, name) {
+      at = defs[i].at
+      found = true
+    }
+  }
+}
+
+func prim_of(name: []u8) -> (p: u8, found: bool) {
+  for i, known in prim_names {
+    return (i as u8, true) when same(known, name)
+  }
+  return (0, false)
+}
+
+// The number a word spells, if it spells one: digits, after an optional -.
+func number(word: []u8) -> (n: i32, ok: bool) {
+  let negative = word.len > 1 && (word[0] ?? 0) == '-'
+  let digits = if negative { word[1..] ?? "" } else { word }
+  n = 0
+  ok = digits.len > 0
+  for c in digits {
+    return (0, false) when c < '0' || c > '9'
+    n = n * 10 + (c - '0') as i32
+  }
+  if negative { n = -n }
+}
+
+func is_blank(c: u8) -> bool => c == ' ' || c == '\n' || c == '\t' || c == '\r'
+
+// Runs text, and gives the first fault, or Ok. The stack and the
+// definitions carry over to the next call; the output starts afresh.
+export func interpret(text: []u8) -> Fault {
+  outn = 0
+  let compiling = false
+  let rest = text
+
+  // The next word, or "" at the end
+  func next_word() -> []u8 {
+    while rest.len > 0 && is_blank(rest[0]) { rest = rest[1..] }
+    let n: u32 = 0
+    while n < rest.len && !is_blank(rest[n] ?? 0) { n += 1 }
+    let word = rest[..n] ?? ""
+    rest = rest[n..] ?? ""
+    return word
+  }
+
+  // Marks where a branch is to be patched, or where a loop begins
+  func mark() -> Fault {
+    let n = npending
+    return Full when n >= 16
+    pending[n] = here
+    npending = n + 1
+    return Ok
+  }
+  func unmark() -> (at: u32, ok: bool) {
+    let n = npending
+    return (0, false) when n == 0
+    let top = n - 1
+    npending = top
+    return (pending[top], true)
+  }
+
+  loop {
+    let word = next_word()
+    break when word.len == 0
+    let f: Fault = Ok
+    if same(word, "(") {
+      while rest.len > 0 && !same(next_word(), ")") {}
+    } elif same(word, ":") {
+      return NotInDefinition when compiling
+      let name = next_word()
+      return Unfinished when name.len == 0
+      let d = ndefs
+      return Full when d >= max_defs
+      defs[d] = Def(name, here)
+      ndefs = d + 1
+      compiling = true
+      npending = 0
+    } elif same(word, ";") {
+      return NotInDefinition when !compiling
+      return Unfinished when npending != 0
+      f = compile(Exit)
+      compiling = false
+    } elif same(word, "if") || same(word, "else") || same(word, "then") || same(word, "begin") || same(word, "until") {
+      return NotInDefinition when !compiling
+      if same(word, "if") {
+        f = mark()
+        if f == Ok { f = compile(Jz(0)) }
+      } elif same(word, "begin") {
+        f = mark()
+      } else {
+        let (at, ok) = unmark()
+        return Mismatched when !ok
+        if same(word, "until") {
+          f = compile(Jz(at))
+        } else {
+          if same(word, "else") {
+            f = mark()
+            if f == Ok { f = compile(Jmp(0)) }
+          }
+          // The branch at `at` goes to here: after the else's jump, or to then
+          let target = here
+          if let patched = &code[at] {
+            patched.* = if let Jz(_) = patched.* { Jz(target) } else { Jmp(target) }
+          }
+        }
+      }
+    } else {
+      let (n, is_number) = number(word)
+      let (p, is_prim) = prim_of(word)
+      let (at, is_def) = find(word)
+      if compiling {
+        if is_def {
+          f = compile(Call(at))
+        } elif is_prim {
+          f = compile(Prim(p))
+        } elif is_number {
+          f = compile(Lit(n))
+        } else {
+          f = UnknownWord
+        }
+      } elif is_def {
+        f = execute(at, 100000)
+      } elif is_prim {
+        f = primitive(p)
+      } elif is_number {
+        f = push(n)
+      } else {
+        f = UnknownWord
+      }
+    }
+    return f when f != Ok
+  }
+  return Unfinished when compiling
+  return Ok
+}
+
+// Forgets every definition and empties the stack.
+export func reset() {
+  here = 0
+  ndefs = 0
+  sp = 0
+  npending = 0
+}
+
+func printed() -> []u8 => out[..outn] ?? ""
+
+test "numbers, arithmetic and printing" {
+  reset()
+  assert interpret("2 3 + . 10 4 - . 6 7 * . 17 5 / . 17 5 mod .") == Ok
+  assert same(printed(), "5 6 42 3 2 ")
+  assert interpret("-5 . 0 .") == Ok
+  assert same(printed(), "-5 0 ")
+  assert sp == 0
+}
+
+test "the stack words" {
+  reset()
+  assert interpret("1 2 swap . . 1 2 over . . . 1 2 3 rot . . . 7 dup . . 8 9 drop .") == Ok
+  assert same(printed(), "1 2 1 2 1 1 3 2 7 7 8 ")
+}
+
+test "definitions, and words built of words" {
+  reset()
+  assert interpret(": square dup * ; : cube dup square * ;") == Ok
+  assert interpret("3 cube . 4 square .") == Ok
+  assert same(printed(), "27 16 ")
+  // A newer definition hides the old one for what is compiled after it
+  assert interpret(": square drop 0 ; 5 square . 2 cube .") == Ok
+  assert same(printed(), "0 8 ")
+}
+
+test "if else then, and comparisons" {
+  reset()
+  assert interpret(": sign dup 0 < if drop -1 else 0 = if 0 else 1 then then ;") == Ok
+  assert interpret("-7 sign . 0 sign . 9 sign .") == Ok
+  assert same(printed(), "-1 0 1 ")
+  assert interpret(": abs dup 0 < if -1 * then ; -3 abs . 3 abs .") == Ok
+  assert same(printed(), "3 3 ")
+}
+
+test "begin until loops, and recursion" {
+  reset()
+  // Prints 5 down to 1
+  assert interpret(": countdown begin dup . 1 - dup 0 = until drop ; 5 countdown") == Ok
+  assert same(printed(), "5 4 3 2 1 ")
+  assert interpret(": fact dup 2 < if drop 1 else dup 1 - fact * then ; 10 fact .") == Ok
+  assert same(printed(), "3628800 ")
+}
+
+test "emit, cr and comments" {
+  reset()
+  assert interpret("( this is ignored ) 72 emit 105 emit cr") == Ok
+  assert same(printed(), "Hi\n")
+}
+
+test "faults" {
+  reset()
+  assert interpret("+") == Underflow
+  reset()
+  assert interpret("1 0 /") == DivideByZero
+  reset()
+  assert interpret("frobnicate") == UnknownWord
+  assert interpret("if") == NotInDefinition
+  assert interpret(";") == NotInDefinition
+  assert interpret(": broken 1 if 2") == Unfinished
+  reset()
+  assert interpret(": bad then ;") == Mismatched
+  reset()
+  assert interpret(": forever begin 0 until ; forever") == TooLong
+  reset()
+  assert interpret(": deep deep ; deep") == TooLong
+  reset()
+  for _ in stack_size { interpret("1") }
+  assert interpret("1") == Overflow
+}

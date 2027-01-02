@@ -1,0 +1,143 @@
+// A fixed-rate loan paid off in equal monthly payments.
+//
+// The payment comes from the annuity formula, in floating point, and is then
+// rounded to a cent. From there the schedule is kept in whole cents: each
+// month's interest is rounded once, the rest of the payment goes to the
+// principal, and the last payment is whatever is left, so the principal
+// repaid is the loan to the cent however the payment rounded.
+//
+// Rates are annual, in basis points; a month's interest is a twelfth.
+
+type Row = (payment: u64, interest: u64, principal: u64, balance: u64)
+
+enum Payoff {
+  PaidOff(months: u32, interest: u64)
+  Never // the payment doesn't cover the interest
+}
+
+def per_year = 120000:u64 // basis points in a whole, times 12 months
+
+// A month's interest on balance, rounded half up.
+func interest_on(balance: u64, rate_bp: u32) -> u64 => (balance * rate_bp + per_year / 2) / per_year
+
+// The level payment that pays off principal over months at rate_bp a year:
+// P r / (1 - (1 + r)^-n), rounded to the nearest cent.
+export func payment(principal: u64, rate_bp: u32, months: u32) -> u64 {
+  assert months > 0
+  let p = principal to f64
+  if rate_bp == 0 {
+    return ceil(p / months to f64) to u64
+  }
+  let r = rate_bp to f64 / per_year to f64
+  let growth: f64 = 1.0
+  for _ in months { growth *= 1.0 + r }
+  return nearest(p * r * growth / (growth - 1.0)) to u64
+}
+
+// One month: interest on what's owed, the rest of the payment off the
+// principal, and never more than is owed.
+export func month(balance: u64, rate_bp: u32, pay: u64) -> Row {
+  let interest = interest_on(balance, rate_bp)
+  let principal = min(pay - min(pay, interest), balance)
+  return Row(interest + principal, interest, principal, balance - principal)
+}
+
+// Fills rows with the schedule, one per month; the last row pays off what is
+// left. Gives the total interest.
+export func schedule(principal: u64, rate_bp: u32, rows: []mut Row) -> (interest: u64) {
+  interest = 0
+  return when rows.len == 0
+  let pay = payment(principal, rate_bp, rows.len)
+  let balance = principal
+  for i, &row in rows {
+    let m = month(balance, rate_bp, pay)
+    if i == rows.len - 1 && m.balance > 0 {
+      // The rounding of the payment left a little: the last one takes it.
+      row.* = Row(m.payment + m.balance, m.interest, balance, 0)
+    } else {
+      row.* = m
+    }
+    interest += row.interest
+    balance = row.balance
+  }
+}
+
+// How long a payment takes to pay off principal, and the interest paid on
+// the way: for seeing what paying a little more each month saves.
+export func payoff(principal: u64, rate_bp: u32, pay: u64) -> Payoff {
+  let balance = principal
+  let months: u32 = 0
+  let interest: u64 = 0
+  while balance > 0 {
+    let m = month(balance, rate_bp, pay)
+    return Never when m.balance >= balance
+    balance = m.balance
+    interest += m.interest
+    months += 1
+  }
+  return PaidOff(months, interest)
+}
+
+test "the payment" {
+  assert payment(1000000, 500, 12) == 85607      // $10,000 at 5% over a year
+  assert payment(20000000, 600, 360) == 119910   // $200,000 at 6% over 30 years
+  assert payment(100000, 0, 12) == 8334          // no interest: rounded up
+  assert payment(100000, 1200, 1) == 101000      // one month at 1% a month
+}
+
+test "a month splits the payment" {
+  let m = month(1000000, 500, 85607)
+  assert m.interest == 4167 && m.principal == 81440 && m.balance == 918560
+  // A payment larger than what's owed pays only what's owed.
+  let last = month(1000, 1200, 5000)
+  assert last.interest == 10 && last.principal == 1000 && last.balance == 0
+  assert last.payment == 1010
+}
+
+test "the schedule repays exactly the loan" {
+  data rows = mut [Row(0, 0, 0, 0); 360]
+  let interest = schedule(20000000, 600, rows)
+  let repaid: u64 = 0
+  let paid: u64 = 0
+  for row in rows {
+    repaid += row.principal
+    paid += row.payment
+    assert row.payment == row.interest + row.principal
+  }
+  assert repaid == 20000000
+  assert paid == repaid + interest
+  assert rows[359].balance == 0
+  assert rows[0].interest == 100000 && rows[0].principal == 19910
+  // The last payment is within a few dollars of the others.
+  assert rows[359].payment > 119000 && rows[359].payment < 120500
+  assert interest > 23160000 && interest < 23170000
+}
+
+test "a short schedule, and a zero rate" {
+  data rows = mut [Row(0, 0, 0, 0); 3]
+  assert schedule(100, 0, rows) == 0
+  assert rows[0].payment == 34 && rows[1].payment == 34 && rows[2].payment == 32
+  assert rows[2].balance == 0
+  assert schedule(5000, 0, rows[0..0]) == 0
+}
+
+test "paying more each month pays it off sooner" {
+  let pay = payment(20000000, 600, 360)
+  let plan = payoff(20000000, 600, pay)
+  let faster = payoff(20000000, 600, pay + 20000)
+  if let PaidOff(months:, interest:) = plan {
+    assert months == 360 || months == 361
+    if let PaidOff(months: sooner, interest: less) = faster {
+      assert sooner < 300 && less < interest
+    } else {
+      assert false
+    }
+  } else {
+    assert false
+  }
+}
+
+test "a payment below the interest never pays off" {
+  assert if let Never = payoff(20000000, 600, 100000) { true } else { false }
+  assert if let PaidOff(months:) = payoff(0, 600, 1) { months == 0 } else { false }
+}

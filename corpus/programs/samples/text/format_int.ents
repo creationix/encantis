@@ -1,0 +1,229 @@
+// Formatting integers into a buffer: decimal for any integer type, hex, zero
+// padding, thousands separators and fixed-point numbers such as prices.
+//
+// Output goes to an Out, a buffer and how much of it is written, kept in
+// memory so that each function appends to it through a pointer. A write that
+// doesn't fit writes nothing and sets full, and a full Out takes nothing
+// more: a caller formats a whole line, checks once at the end, and never
+// finds a line with a number missing from its middle.
+
+type Out = (buf: []mut u8, len: u32, full: bool)
+
+// The next n bytes of the buffer, now counted as written, or none when they
+// don't fit (and the Out is marked full).
+func reserve(w: *mut Out, n: u32) -> ?[]mut u8 {
+  return none when w.full
+  if let room = w.buf[w.len..w.len + n] {
+    w.len += n
+    return room
+  }
+  w.full = true
+  return none
+}
+
+export func put(w: *mut Out, s: []u8) {
+  if let room = reserve(w, s.len) { room[..] = s }
+}
+
+func put_byte(w: *mut Out, c: u8) {
+  if let room = reserve(w, 1) { room[..] = c }
+}
+
+export func written(w: *Out) -> []u8 => w.buf[..w.len] ?? ""
+
+// The number of decimal digits of n, at least 1.
+func digits(n: u64) -> (count: u32) {
+  count = 1
+  while n >= 10 {
+    n /= 10
+    count += 1
+  }
+}
+
+// The magnitude of x: -x for a negative signed x, which for the most negative
+// value is past what T holds, so it's taken in a u64 from the start.
+// (Comparing with 0 in T itself: a u64 past the largest i64 is no negative.)
+func magnitude(comptime T: int, x: T) -> u64 =>
+  if x < 0 { 0 - ((x to i64) as u64) } else { x to u64 }
+
+// The n decimal digits of v into room, the last digit last. room is n bytes,
+// so each index below it is in range, and the writes go through its pointer.
+func fill_digits(room: []mut u8, v: u64) {
+  let p = room.ptr
+  let i = room.len
+  while i > 0 {
+    i -= 1
+    p[i] = '0' + (v % 10) to u8
+    v /= 10
+  }
+}
+
+// x in decimal, with a - when it's negative.
+export func decimal(comptime T: int, w: *mut Out, x: T) {
+  let m = magnitude(x)
+  if x < 0 { w.put_byte('-') }
+  if let room = reserve(w, digits(m)) { fill_digits(room, m) }
+}
+
+// x in decimal, with zeros before it to make at least width digits.
+export func zero_padded(w: *mut Out, x: u64, width: u32) {
+  let n = max(digits(x), width)
+  if let room = reserve(w, n) { fill_digits(room, x) }
+}
+
+// x in decimal, a comma between each group of three digits: 1,234,567.
+export func grouped(w: *mut Out, x: u64) {
+  let n = digits(x)
+  let room = if let r = reserve(w, n + (n - 1) / 3) { r } else { return }
+  let p = room.ptr
+  let i = room.len
+  let in_group: u32 = 0
+  while i > 0 {
+    i -= 1
+    if in_group == 3 {
+      p[i] = ','
+      in_group = 0
+    } else {
+      p[i] = '0' + (x % 10) to u8
+      x /= 10
+      in_group += 1
+    }
+  }
+}
+
+data hex_digits = "0123456789abcdef"
+
+// x in lower-case hex, at least width digits, with no prefix.
+export func hex(w: *mut Out, x: u64, width: u32) {
+  // a nibble for each 4 significant bits, at least one
+  let n = max((64 - clz(x | 1) + 3) / 4, width)
+  let room = if let r = reserve(w, n) { r } else { return }
+  let p = room.ptr
+  let i = room.len
+  while i > 0 {
+    i -= 1
+    p[i] = hex_digits[(x to u32) & 15]
+    x >>= 4
+  }
+}
+
+// A count of hundredths, or of any power of ten, as a decimal fraction:
+// fixed(w, -1234, 2) is -12.34, fixed(w, 5, 3) is 0.005.
+export func fixed(w: *mut Out, x: i64, places: u32) {
+  assert places <= 19     // 10^20 is past a u64
+  let scale: u64 = 1
+  for _ in places { scale *= 10 }
+  let m = magnitude(x)
+  if x < 0 { w.put_byte('-') }
+  decimal(w, m / scale)
+  if places > 0 {
+    w.put_byte('.')
+    w.zero_padded(m % scale, places)
+  }
+}
+
+test "formatting" {
+  data space = mut [0:u8; 32]
+  data out = mut Out(space, 0, false)
+
+  func clear() {
+    out.len = 0
+    out.full = false
+  }
+
+  // Whether what's written is s, and then clears it for the next
+  func shows(s: []u8) -> bool {
+    let got = out.written()
+    clear()
+    return false when got.len != s.len
+    for i, c in got {
+      return false when c != (s[i] ?? 0)
+    }
+    return true
+  }
+
+  test "decimal, of each type" {
+    out.decimal(0:u32)
+    assert shows("0")
+    out.decimal(4294967295:u32)
+    assert shows("4294967295")
+    out.decimal(-128:i8)
+    assert shows("-128")
+    out.decimal(255:u8)
+    assert shows("255")
+    out.decimal(-9223372036854775808:i64)
+    assert shows("-9223372036854775808")
+    out.decimal(18446744073709551615:u64)
+    assert shows("18446744073709551615")
+    out.decimal(-1:i32)
+    assert shows("-1")
+  }
+
+  test "padding" {
+    out.zero_padded(42, 5)
+    assert shows("00042")
+    out.zero_padded(123456, 3)
+    assert shows("123456")
+    out.zero_padded(0, 0)
+    assert shows("0")
+  }
+
+  test "thousands" {
+    out.grouped(0)
+    assert shows("0")
+    out.grouped(999)
+    assert shows("999")
+    out.grouped(1000)
+    assert shows("1,000")
+    out.grouped(1234567)
+    assert shows("1,234,567")
+    out.grouped(18446744073709551615)
+    assert shows("18,446,744,073,709,551,615")
+  }
+
+  test "hex" {
+    out.hex(0, 0)
+    assert shows("0")
+    out.hex(0xBEEF, 0)
+    assert shows("beef")
+    out.hex(0xA, 4)
+    assert shows("000a")
+    out.hex(0xFFFFFFFFFFFFFFFF, 0)
+    assert shows("ffffffffffffffff")
+  }
+
+  test "fixed point" {
+    out.fixed(1234, 2)
+    assert shows("12.34")
+    out.fixed(-1234, 2)
+    assert shows("-12.34")
+    out.fixed(5, 3)
+    assert shows("0.005")
+    out.fixed(-5, 3)
+    assert shows("-0.005")
+    out.fixed(42, 0)
+    assert shows("42")
+  }
+
+  test "a line built of parts" {
+    out.put("x=")
+    out.decimal(-3:i32)
+    out.put(", y=0x")
+    out.hex(255, 2)
+    assert !out.full
+    assert shows("x=-3, y=0xff")
+  }
+
+  test "what doesn't fit is left out, and marks the Out full" {
+    out.put("0123456789012345678901234567")   // 28 of 32
+    out.decimal(12345:u32)                      // 5 more: no room
+    assert out.full
+    assert out.len == 28
+    out.put("abcd")                             // 4 would fit, but come after
+    assert out.len == 28                        // what's missing: left out too
+    clear()
+    out.put("01234567890123456789012345678901")
+    assert !out.full && out.len == 32           // exactly full is not too full
+    clear()
+  }
+}

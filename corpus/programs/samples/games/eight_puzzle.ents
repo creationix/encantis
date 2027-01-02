@@ -1,0 +1,194 @@
+// The 8-puzzle: eight numbered tiles and a gap in a 3 by 3 frame. Slide
+// tiles into the gap until they read 1 to 8 with the gap last.
+//
+// A position is a u64 with four bits per square, square k at bits 4k, and
+// the gap's square beside it: a struct of two numbers, in registers, so the
+// search makes positions freely and never undoes one.
+//
+// The solver is IDA*: depth-first searches with a growing bound on moves so
+// far plus a lower bound on moves left, the sum of each tile's Manhattan
+// distance from home. It finds a shortest solution using memory only for the
+// path, which is at most 31 moves long for this puzzle.
+
+enum Move { Up, Down, Left, Right }     // the way the gap moves
+
+type Board = (tiles: u64, gap: u32#9)
+
+data all_moves = [Up, Down, Left, Right]
+
+func tile_at(b: Board, k: u32#9) -> u32#16 => ((b.tiles >> (k * 4)) to u32) & 15
+
+// Reads a board from nine characters, '0' for the gap.
+func parse(s: *[9]u8) -> (b: Board) {
+  b = Board(0, 0)
+  for k, c in s {
+    let t = (c - '0') as u64 & 15
+    b.tiles |= t << (k * 4)
+    if t == 0 { b.gap = k }
+  }
+}
+
+def goal = 0x087654321:u64       // 1 to 8, then the gap: square 0 is the lowest nibble
+
+func solved(b: Board) -> bool => b.tiles == goal
+
+// Where the gap goes on a move, or none when the frame is in the way.
+func target(gap: u32#9, m: Move) -> (to_square: u32#9, ok: bool) {
+  // Built from the row and the column, which each comparison narrows, so
+  // the square is known to be on the board.
+  let (row, col) = (gap / 3, gap % 3)
+  if m == Up && row > 0 { return ((row - 1) * 3 + col, true) }
+  if m == Down && row < 2 { return ((row + 1) * 3 + col, true) }
+  if m == Left && col > 0 { return (row * 3 + (col - 1), true) }
+  if m == Right && col < 2 { return (row * 3 + col + 1, true) }
+  return (gap, false)
+}
+
+func opposite(m: Move) -> Move =>
+  if m == Up { Down } elif m == Down { Up } elif m == Left { Right } else { Left }
+
+// The board after sliding the tile at the gap's target into the gap.
+func slide(b: Board, m: Move) -> (next: Board, ok: bool) {
+  let (t, can) = target(b.gap, m)
+  return (b, false) when !can
+  let tile = (b.tiles >> (t * 4)) & 15
+  // The gap's nibble is 0: put the tile there, and clear where it was.
+  let tiles = (b.tiles | (tile << (b.gap * 4))) & ~(15:u64 << (t * 4))
+  return (Board(tiles, t), true)
+}
+
+// The sum of the distances of the tiles from their places.
+func manhattan(b: Board) -> (d: u32) {
+  d = 0
+  for k in 9 {
+    let t = tile_at(b, k)
+    continue when t == 0
+    let home = (t - 1) % 9
+    let dr = abs((k / 3) as i32 - (home / 3) as i32)
+    let dc = abs((k % 3) as i32 - (home % 3) as i32)
+    d += (dr + dc) as u32
+  }
+}
+
+// Whether the goal can be reached: a slide never changes the parity of the
+// number of pairs of tiles out of order (in a frame three wide), and the
+// goal has none.
+func solvable(b: Board) -> bool {
+  let inversions: u32 = 0
+  for i in 9 {
+    for j in i {
+      let (a, c) = (tile_at(b, j), tile_at(b, i))
+      if a != 0 && c != 0 && a > c { inversions += 1 }
+    }
+  }
+  return inversions % 2 == 0
+}
+
+def most_moves = 32
+data path = mut [Up; most_moves]
+
+// A shortest solution, its moves in path[0..length]. Not found when the
+// board can't be solved.
+func solve(start: Board) -> (length: u32, found: bool) {
+  (length, found) = (0, false)
+  return when !solvable(start)
+  let bound = manhattan(start)
+
+  // The smallest f = depth + h beyond the bound that the search met, for
+  // the next bound; 0 when the goal was reached.
+  func search(b: Board, depth: u32, last: Move, has_last: bool) -> u32 {
+    let f = depth + manhattan(b)
+    return f when f > bound
+    if b.solved() {
+      length = depth
+      return 0
+    }
+    let next_bound: u32 = 1000
+    for m in all_moves {
+      continue when has_last && m == opposite(last)
+      let (n, ok) = slide(b, m)
+      continue when !ok
+      if let slot = &path[depth] { slot.* = m } else { continue }
+      let t = search(n, depth + 1, m, true)
+      return 0 when t == 0
+      next_bound = min(next_bound, t)
+    }
+    return next_bound
+  }
+
+  loop {
+    let t = search(start, 0, Up, false)
+    if t == 0 {
+      found = true
+      return
+    }
+    bound = t
+  }
+}
+
+// Plays moves from a string of 'U', 'D', 'L' and 'R'. Stops at the first
+// that the frame doesn't allow, and says how many it played.
+func play(b: Board, moves: []u8) -> (end: Board, played: u32) {
+  (end, played) = (b, 0)
+  for c in moves {
+    let m = if c == 'U' { Up } elif c == 'D' { Down } elif c == 'L' { Left } else { Right }
+    let (n, ok) = slide(end, m)
+    break when !ok
+    (end, played) = (n, played + 1)
+  }
+}
+
+test "parse and the goal" {
+  let b = parse("123456780")
+  assert b.tiles == goal && b.gap == 8 && b.solved()
+  assert tile_at(b, 0) == 1 && tile_at(b, 7) == 8
+  assert manhattan(b) == 0
+}
+
+test "the frame stops the gap" {
+  let corner = parse("123456780")
+  assert !slide(corner, Down).ok && !slide(corner, Right).ok
+  let (up, ok) = slide(corner, Up)
+  assert ok && up.gap == 5 && tile_at(up, 8) == 6
+  assert slide(up, Down).next.tiles == goal
+  assert play(corner, "UULLRRDD").played == 8
+  assert play(corner, "UUU").played == 2
+}
+
+test "manhattan counts every tile's distance" {
+  assert manhattan(parse("123456708")) == 1
+  assert manhattan(parse("023456781")) == 4          // the 1 in the far corner
+  assert manhattan(parse("123405786")) == 2          // the 5 and the 6 a square off
+}
+
+test "half the positions can't be solved" {
+  assert solvable(parse("123456780"))
+  assert !solvable(parse("213456780"))              // two tiles swapped
+  assert !solvable(parse("123456870"))
+  let (_, found) = solve(parse("123456870"))
+  assert !found
+}
+
+test "short scrambles are undone in as many moves" {
+  let start = parse("123456780")
+  for scramble in &["U", "UL", "ULDR", "UULLDRDR", "LLUURRDLDR"] {
+    let (b, n) = play(start, scramble)
+    assert n == scramble.len
+    let (length, found) = solve(b)
+    assert found && length <= n
+    // The moves found solve it.
+    let end = b
+    for i in length {
+      if let m = path[i] { end = slide(end, m).next }
+    }
+    assert end.solved()
+  }
+}
+
+test "the hardest positions take 31 moves" {
+  // There are two, and these are they.
+  let (length, found) = solve(parse("867254301"))
+  assert found && length == 31
+  let (length2, _) = solve(parse("647850321"))
+  assert length2 == 31
+}

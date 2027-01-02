@@ -1,0 +1,273 @@
+// A compiler from infix arithmetic to stack code, with a peephole
+// optimizer between them, and the stack machine that runs the result.
+//
+//   (x + 2) * 3 - y      =>   Var x, Push 2, Add, Push 3, Mul, Var y, Sub
+//
+// Variables are the letters a to z. The parser is precedence climbing, and
+// emits code as it reads, as a one-pass compiler does: the code of `a + b`
+// is a's, then b's, then Add, the order the parser finishes them in.
+//
+// The optimizer looks through a window of the last few instructions as
+// each one is appended: two Pushes followed by an operator become the one
+// Push of their result, so any subexpression of constants folds to a
+// constant; and adding 0, multiplying by 1, and negating twice vanish.
+
+enum Ins {
+  Push(n: i32)
+  Var(v: u8#26)
+  Add
+  Sub
+  Mul
+  Div
+  Neg
+}
+
+def max_code = 256
+
+type Code = (len: u32#(max_code + 1), ins: [max_code]Ins, optimize: bool)
+
+data code: *mut Code = mut (0, [Add; max_code], false)
+
+// ---- The peephole optimizer ----
+
+// The instruction k places before the end; none past the start.
+func back(k: u32) -> ?*Ins => &code.ins[code.len - 1 - k]
+
+func drop(n: u32) {
+  code.len = (code.len - min(n, code.len)) as u32#(max_code + 1)
+}
+
+func constant(k: u32) -> (n: i32, ok: bool) {
+  if let p = back(k) {
+    if let Push(value) = p.* { return (value, true) }
+  }
+  return (0, false)
+}
+
+// Appends i, or what it and the instructions before it simplify to.
+// False when there is no room.
+func emit(i: Ins) -> bool {
+  if code.optimize {
+    let (b, b_const) = constant(0)
+    let (a, a_const) = constant(1)
+    let binary = if let Add = i { true } elif let Sub = i { true } elif let Mul = i { true } elif let Div = i { true } else { false }
+    // Push a, Push b, op: Push (a op b). Division by 0 is left to trap
+    // where it runs, and so is the one quotient that overflows.
+    if binary && a_const && b_const {
+      let folds = if let Div = i { b != 0 && !(a == -2147483648 && b == -1) } else { true }
+      if folds {
+        drop(2)
+        return emit(Push(apply(i, a, b)))
+      }
+    }
+    // x + 0, x - 0, x * 1, x / 1: x
+    if b_const && code.len >= 2 {
+      let identity = if let Add = i { b == 0 } elif let Sub = i { b == 0 } elif let Mul = i { b == 1 } elif let Div = i { b == 1 } else { false }
+      if identity {
+        drop(1)
+        return true
+      }
+    }
+    if let Neg = i {
+      // Neg of a constant is a constant; two Negs are none
+      if b_const {
+        drop(1)
+        return emit(Push(-b))
+      }
+      if let last = back(0) {
+        if let Neg = last.* {
+          drop(1)
+          return true
+        }
+      }
+    }
+  }
+  let n = code.len
+  return false when n >= max_code
+  code.ins[n] = i
+  code.len = n + 1
+  return true
+}
+
+func apply(op: Ins, a: i32, b: i32) -> i32 =>
+  if let Add = op { a + b } elif let Sub = op { a - b } elif let Mul = op { a * b } else { a / b }
+
+// ---- The parser ----
+
+global src: []u8 = ""
+global ok = true
+
+// The next byte that is not a space, or 0 at the end.
+func peek() -> u8 {
+  let s = src
+  while s.len > 0 && s[0] == ' ' { s = s[1..] }
+  src = s
+  return s[0] ?? 0
+}
+
+func advance() {
+  src = src[1..] ?? ""
+}
+
+func need(done: bool) {
+  ok = ok && done
+}
+
+// operand = number | letter | "(" expr ")" | "-" operand
+func operand() {
+  let c = peek()
+  if c >= '0' && c <= '9' {
+    // The digits are read as they stand: a space ends the number
+    let n: i32 = 0
+    let s = src
+    while s.len > 0 && s[0] >= '0' && s[0] <= '9' {
+      n = n * 10 + (s[0] - '0') as i32
+      s = s[1..]
+    }
+    src = s
+    need(emit(Push(n)))
+  } elif c >= 'a' && c <= 'z' {
+    advance()
+    need(emit(Var(c - 'a')))
+  } elif c == '(' {
+    advance()
+    expr(1)
+    need(peek() == ')')
+    advance()
+  } elif c == '-' {
+    advance()
+    operand()
+    need(emit(Neg))
+  } else {
+    ok = false
+  }
+}
+
+// How tightly a binary operator binds, and its instruction; 0 for none.
+func binary(c: u8) -> (binds: u32, op: Ins) =>
+  if c == '+' { (1, Add) } elif c == '-' { (1, Sub) } elif c == '*' { (2, Mul) } elif c == '/' { (2, Div) } else { (0, Add) }
+
+// An expression of operators binding at least `least`: each operator takes
+// on its right only what binds tighter, so a - b - c is (a - b) - c.
+func expr(least: u32) {
+  operand()
+  while ok {
+    let (binds, op) = binary(peek())
+    return when binds < least
+    advance()
+    expr(binds + 1)
+    need(emit(op))
+  }
+}
+
+// Compiles text into `code`, optimizing or not. False for text that is no
+// expression, or too long.
+export func compile(text: []u8, optimize: bool) -> bool {
+  code.len = 0
+  code.optimize = optimize
+  src = text
+  ok = true
+  expr(1)
+  return ok && peek() == 0 && src.len == 0
+}
+
+// ---- The machine ----
+
+data stack = mut [0:i32; 64]
+
+// Runs the compiled code with the variables given: the value it leaves.
+// Traps as wasm does where it divides by zero. compile makes only code
+// that fits the stack, so the checks of sp here are what prove the
+// indexes, and never fail.
+export func run(vars: *[26]i32) -> i32 {
+  let sp: u32#65 = 0
+  for i in code.ins[0..code.len] {
+    if let Push(n) = i {
+      if sp < 64 {
+        stack[sp] = n
+        sp += 1
+      }
+    } elif let Var(v) = i {
+      if sp < 64 {
+        stack[sp] = vars[v]
+        sp += 1
+      }
+    } elif let Neg = i {
+      if sp > 0 {
+        let top = sp - 1
+        stack[top] = -stack[top]
+      }
+    } elif sp >= 2 {
+      // A binary operator: the two on top become one
+      let b = stack[sp - 1]
+      let a = sp - 2
+      stack[a] = apply(i, stack[a], b)
+      sp = sp - 1
+    }
+  }
+  return stack[0]
+}
+
+data vars = mut [0:i32; 26]
+
+// For the tests: the value of text, compiled each way, where both agree.
+func value(text: []u8) -> i32 {
+  assert compile(text, false)
+  let plain = run(vars)
+  assert compile(text, true)
+  let optimized = run(vars)
+  assert plain == optimized
+  return optimized
+}
+
+test "precedence and associativity" {
+  assert value("1 + 2 * 3") == 7
+  assert value("(1 + 2) * 3") == 9
+  assert value("10 - 3 - 2") == 5
+  assert value("100 / 10 / 5") == 2
+  assert value("-3 * -(2 + 1)") == 9
+  assert value("7") == 7
+}
+
+test "variables" {
+  vars['x' - 'a'] = 5
+  vars['y' - 'a'] = -2
+  assert value("(x + 2) * 3 - y") == 23
+  assert value("x * x + y * y") == 29
+  assert value("-x") == -5
+}
+
+test "constants fold to one push" {
+  assert compile("(1 + 2) * (3 + 4) - 5", true)
+  assert code.len == 1
+  if let Push(n) = code.ins[0] { assert n == 16 } else { assert false }
+  assert compile("(1 + 2) * (3 + 4) - 5", false)
+  assert code.len == 9
+}
+
+test "identities vanish, and a variable's code is kept" {
+  assert compile("x + 0", true) && code.len == 1
+  assert compile("x * 1 - 0", true) && code.len == 1
+  assert compile("x * (3 - 2)", true) && code.len == 1
+  assert compile("--x", true) && code.len == 1
+  assert compile("-(-(-x))", true) && code.len == 2
+  // x + 2 + 3 is (x + 2) + 3: nothing folds without reassociating
+  assert compile("x + 2 + 3", true) && code.len == 5
+  assert compile("x + (2 + 3)", true) && code.len == 3
+}
+
+test "division by a zero constant is left to run" {
+  assert compile("1 / 0", true)
+  assert code.len == 3
+  assert compile("(0 - 2147483647 - 1) / -1", true)
+  if let Div = code.ins[code.len - 1] ?? Add {} else { assert false }
+}
+
+test "text that is no expression" {
+  assert !compile("", true)
+  assert !compile("1 +", true)
+  assert !compile("(1 + 2", true)
+  assert !compile("1 2", true)
+  assert !compile("A + 1", true)
+  assert !compile("1 $ 2", true)
+}

@@ -1,0 +1,167 @@
+// The number-theoretic transform: a fast Fourier transform over the
+// integers modulo the prime 998244353, where products are exact. It
+// multiplies polynomials, and so long decimal numbers, in O(n log n).
+//
+// 998244353 = 119 * 2^23 + 1, so it has roots of unity of every power of
+// two up to 2^23, all powers of the generator 3. Residues are below 2^30,
+// so a product of two fits a u64 with room to spare.
+//
+// The size n is a comptime power of two: each size is its own copy, and an
+// index masked with n - 1 is both the index itself and proven below n.
+
+def p = 998244353
+def g = 3
+
+func pow_mod(base: u64, e: u64) -> (r: u64) {
+  r = 1
+  base %= p
+  while e != 0 {
+    if e & 1 == 1 { r = r * base % p }
+    base = base * base % p
+    e >>= 1
+  }
+}
+
+func mul_mod(a: u32, b: u32) -> u32 => ((a as u64 * b) % p) to u32
+func add_mod(a: u32, b: u32) -> u32 => if a + b >= p { a + b - p } else { a + b }
+func sub_mod(a: u32, b: u32) -> u32 => if a >= b { a - b } else { a + p - b }
+
+// Transforms a in place: the values of the polynomial at the n powers of a
+// root of unity, or with `inverse`, the coefficients back from the values.
+func ntt(comptime n: u32, a: *mut [n]u32, inverse: bool) {
+  assert n & (n - 1) == 0
+  // Bit-reversed order, so the butterflies below work in place.
+  let j: u32 = 0
+  for i in n {
+    if i < j {
+      let t = a[i]
+      a[i] = a[j & (n - 1)]
+      a[j & (n - 1)] = t
+    }
+    // Add 1 to j as a number written backwards.
+    let bit = n >> 1
+    while j & bit != 0 {
+      j ^= bit
+      bit >>= 1
+    }
+    j |= bit
+  }
+  // Butterflies on blocks of 2, 4, ... n.
+  let len: u32 = 2
+  while len <= n {
+    let half = len / 2
+    let root = pow_mod(g, (p - 1) / len)
+    let w_len = (if inverse { pow_mod(root, p - 2) } else { root }) to u32
+    let start: u32 = 0
+    while start < n {
+      let w: u32 = 1
+      for k in half {
+        let lo = (start + k) & (n - 1)
+        let hi = (start + k + half) & (n - 1)
+        let u = a[lo]
+        let v = mul_mod(a[hi], w)
+        a[lo] = add_mod(u, v)
+        a[hi] = sub_mod(u, v)
+        w = mul_mod(w, w_len)
+      }
+      start += len
+    }
+    len *= 2
+  }
+  if inverse {
+    let n_inv = pow_mod(n, p - 2) to u32
+    for &x in a { x.* = mul_mod(x.*, n_inv) }
+  }
+}
+
+// a = a * b as polynomials, coefficients mod p. The product of degrees
+// must stay below n, or it wraps around. b is left transformed.
+func convolve(comptime n: u32, a: *mut [n]u32, b: *mut [n]u32) {
+  ntt(a, false)
+  ntt(b, false)
+  for i in n { a[i] = mul_mod(a[i], b[i]) }
+  ntt(a, true)
+}
+
+def size = 4096                         // room for two numbers of 2048 digits
+
+data left = mut [0:u32; size]
+data right = mut [0:u32; size]
+
+// The product of two decimal numbers, written into out, which needs room
+// for x.len + y.len digits: one digit per coefficient, least significant
+// first, convolved, then carried.
+func multiply(x: []u8, y: []u8, out: []mut u8) -> []u8 {
+  assert x.len + y.len <= size && out.len >= x.len + y.len
+  left[..] = 0
+  right[..] = 0
+  for i, c in x { left[(x.len - 1 - i) & (size - 1)] = c - '0' }
+  for i, c in y { right[(y.len - 1 - i) & (size - 1)] = c - '0' }
+  convolve(left, right)
+  // Each coefficient is at most 9 * 9 * 2048, far below p: carrying
+  // gives the digits.
+  let n = x.len + y.len
+  let carry: u32 = 0
+  for i in size {
+    break when i >= n
+    let t = left[i] + carry
+    if let d = &out[n - 1 - i] { d.* = '0' + (t % 10) as u8 }
+    carry = t / 10
+  }
+  // Drop leading zeros, keeping at least one digit.
+  let digits = out[..n]
+  while digits.len > 1 && (digits[0] ?? 0) == '0' { digits = digits[1..] }
+  return digits
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when (b[i] ?? 0) != c
+  }
+  return true
+}
+
+test "the transform and its inverse" {
+  data a = mut [5:u32, 1, 4, 1, 5, 9, 2, 6]
+  ntt(a, false)
+  assert a[0] == 33                      // the value at 1 is the sum
+  ntt(a, true)
+  assert a[0] == 5 && a[5] == 9 && a[7] == 6
+}
+
+test "polynomial products" {
+  // (1 + 2x + 3x^2)(4 + 5x) = 4 + 13x + 22x^2 + 15x^3
+  data a = mut [1:u32, 2, 3, 0, 0, 0, 0, 0]
+  data b = mut [4:u32, 5, 0, 0, 0, 0, 0, 0]
+  convolve(a, b)
+  assert a[0] == 4 && a[1] == 13 && a[2] == 22 && a[3] == 15 && a[4] == 0
+  // (1 - x) * (1 + x + ... + x^7) = 1 - x^8, which wraps to x^0 in size 8:
+  // the transform multiplies modulo x^n - 1.
+  data c = mut [1:u32, p - 1, 0, 0, 0, 0, 0, 0]
+  data d = mut [1:u32; 8]
+  convolve(c, d)
+  for x in c { assert x == 0 }
+}
+
+data product = mut [0:u8; size]
+
+test "multiplying decimal numbers" {
+  assert same(multiply("123456789", "987654321", product), "121932631112635269")
+  assert same(multiply("99999999", "99999999", product), "9999999800000001")
+  assert same(multiply("0", "12345", product), "0")
+  assert same(multiply("7", "8", product), "56")
+}
+
+test "squaring a thousand nines" {
+  // (10^1000 - 1)^2 = 10^2000 - 2 * 10^1000 + 1: 999 nines, an 8, 999
+  // zeros and a 1.
+  data nines = mut [0:u8; 1000]
+  nines[..] = '9'
+  let sq = multiply(nines, nines, product)
+  assert sq.len == 2000
+  for i, c in sq {
+    let want: u8 = if i < 999 { '9' } elif i == 999 { '8' } elif i < 1999 { '0' } else { '1' }
+    assert c == want
+  }
+}

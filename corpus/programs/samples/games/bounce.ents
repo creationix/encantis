@@ -1,0 +1,186 @@
+// Balls in a box: gravity, bounces off the walls and the floor, and elastic
+// collisions between two balls. The physics of a pinball or a pool game.
+//
+// Vectors are structs of two f32s, so they live in registers: `a.add(b)` is a
+// call that takes four floats and gives back two, with nothing in memory. The
+// balls themselves live in memory, as a game keeps them between frames.
+//
+// Units: metres, seconds, kilograms. y points up, the floor is y = 0.
+
+type Vec2 = (x: f32, y: f32)
+
+func add(a: Vec2, b: Vec2) -> Vec2 => Vec2(a.x + b.x, a.y + b.y)
+func sub(a: Vec2, b: Vec2) -> Vec2 => Vec2(a.x - b.x, a.y - b.y)
+func scale(v: Vec2, k: f32) -> Vec2 => Vec2(v.x * k, v.y * k)
+func dot(a: Vec2, b: Vec2) -> f32 => a.x * b.x + a.y * b.y
+func length(v: Vec2) -> f32 => sqrt(v.dot(v))
+
+type Ball = (pos: Vec2, vel: Vec2, radius: f32, mass: f32)
+
+// The walls of the box are at x = 0 and x = width; it has no ceiling.
+// Restitution is the share of speed a bounce keeps: 1 bounces forever,
+// 0 stops dead.
+type World = (gravity: f32, width: f32, restitution: f32)
+
+func kinetic(b: *Ball) -> f32 => 0.5 * b.mass * b.vel.dot(b.vel)
+func potential(b: *Ball, w: World) -> f32 => b.mass * w.gravity * b.pos.y
+
+// Moves a ball on by dt: semi-implicit Euler, the velocity first and then the
+// position with the new velocity, which keeps orbits and bounces from gaining
+// energy as plain Euler does. A ball that passes a wall is put back on it
+// with its speed into the wall reversed and reduced.
+func step(b: *mut Ball, w: World, dt: f32) {
+  b.vel.y -= w.gravity * dt
+  b.pos = b.pos.add(b.vel.scale(dt))
+  let r = b.radius
+  if b.pos.y < r {
+    b.pos.y = r
+    if b.vel.y < 0.0 { b.vel.y = -b.vel.y * w.restitution }
+  }
+  if b.pos.x < r {
+    b.pos.x = r
+    if b.vel.x < 0.0 { b.vel.x = -b.vel.x * w.restitution }
+  } elif b.pos.x > w.width - r {
+    b.pos.x = w.width - r
+    if b.vel.x > 0.0 { b.vel.x = -b.vel.x * w.restitution }
+  }
+}
+
+func touching(a: *Ball, b: *Ball) -> bool {
+  let reach = a.radius + b.radius
+  let gap = b.pos.sub(a.pos)
+  return gap.dot(gap) < reach * reach
+}
+
+// Resolves a collision between two balls that touch: a perfectly elastic one,
+// which keeps both momentum and kinetic energy. Only the parts of the
+// velocities along the line between the centres change. Balls already moving
+// apart are left alone, so a pair that overlaps for several steps isn't
+// bounced back and forth. Gives whether they collided.
+func collide(a: *mut Ball, b: *mut Ball) -> bool {
+  return false when !touching(a, b)
+  let normal = b.pos.sub(a.pos)
+  let dist = normal.length()
+  return false when dist == 0.0           // the same place: no direction to push
+  let n = normal.scale(1.0 / dist)
+  let closing = a.vel.sub(b.vel).dot(n)
+  return false when closing <= 0.0
+  let impulse = 2.0 * closing / (a.mass + b.mass)
+  a.vel = a.vel.sub(n.scale(impulse * b.mass))
+  b.vel = b.vel.add(n.scale(impulse * a.mass))
+  return true
+}
+
+func near(a: f32, b: f32, tolerance: f32) -> bool => abs(a - b) <= tolerance
+
+test "vectors" {
+  let v = Vec2(3.0, 4.0)
+  assert v.length() == 5.0
+  assert v.add(Vec2(1.0, -1.0)).dot(Vec2(1.0, 1.0)) == 7.0
+  let s = v.scale(2.0).sub(v)
+  assert s.x == 3.0 && s.y == 4.0
+}
+
+test "bounce" {
+  data ball: *mut Ball = mut ((0.0, 0.0), (0.0, 0.0), 0.0, 0.0)
+  def dt = 0.001
+
+  test "a dropped ball lands when free fall says it does" {
+    let w = World(9.81, 10.0, 0.5)
+    ball.* = Ball(Vec2(5.0, 20.1), Vec2(0.0, 0.0), 0.1, 1.0)
+    // From 20 m above where it touches, t = sqrt(2 h / g) = 2.019 s.
+    let t: u32 = 0
+    while ball.pos.y > 0.1 && ball.vel.y <= 0.0 {
+      step(ball, w, dt)
+      t += 1
+    }
+    assert t > 2010 && t < 2030
+  }
+
+  test "a perfect bounce rises as high as it fell, a half one a quarter" {
+    for e in &[1.0:f32, 0.5] {
+      let w = World(9.81, 10.0, e)
+      ball.* = Ball(Vec2(5.0, 5.0), Vec2(0.0, 0.0), 0.0, 1.0)
+      // Fall, bounce, and climb until the ball turns over.
+      let bounced = false
+      loop {
+        step(ball, w, dt)
+        if ball.vel.y > 0.0 { bounced = true }
+        break when bounced && ball.vel.y <= 0.0
+      }
+      assert near(ball.pos.y, 5.0 * e * e, 0.05)
+    }
+  }
+
+  test "a ball with no restitution comes to rest on the floor" {
+    let w = World(9.81, 10.0, 0.0)
+    ball.* = Ball(Vec2(5.0, 3.0), Vec2(0.0, 0.0), 0.2, 2.0)
+    for _ in 3000 { step(ball, w, dt) }
+    assert ball.pos.y == 0.2
+    assert ball.vel.y <= 0.0 && ball.vel.y > -0.01
+  }
+
+  test "energy is kept without walls, and lost to a soft bounce" {
+    let w = World(9.81, 100.0, 1.0)
+    ball.* = Ball(Vec2(50.0, 10.0), Vec2(3.0, 0.0), 0.0, 1.0)
+    let start = ball.kinetic() + ball.potential(w)
+    for _ in 1000 { step(ball, w, dt) }
+    assert near(ball.kinetic() + ball.potential(w), start, 0.1)
+    let soft = World(9.81, 100.0, 0.5)
+    for _ in 2000 { step(ball, soft, dt) }
+    assert ball.kinetic() + ball.potential(soft) < start * 0.5
+  }
+
+  test "the walls turn a ball back" {
+    let w = World(0.0, 2.0, 1.0)                 // no gravity
+    ball.* = Ball(Vec2(1.0, 1.0), Vec2(5.0, 0.0), 0.25, 1.0)
+    for _ in 200 { step(ball, w, dt) }            // 1 m: past the right wall
+    assert ball.vel.x == -5.0
+    assert ball.pos.x <= 1.75
+    for _ in 400 { step(ball, w, dt) }            // and back past the left
+    assert ball.vel.x == 5.0
+    assert ball.pos.x >= 0.25
+  }
+}
+
+test "collide" {
+  data a: *mut Ball = mut ((0.0, 0.0), (0.0, 0.0), 0.0, 0.0)
+  data b: *mut Ball = mut ((0.0, 0.0), (0.0, 0.0), 0.0, 0.0)
+
+  test "equal balls head on swap their velocities" {
+    a.* = Ball(Vec2(0.0, 0.0), Vec2(2.0, 0.0), 0.5, 1.0)
+    b.* = Ball(Vec2(0.9, 0.0), Vec2(-1.0, 0.0), 0.5, 1.0)
+    assert collide(a, b)
+    assert a.vel.x == -1.0 && b.vel.x == 2.0
+    // Now they're moving apart, so touching again does nothing.
+    assert !collide(a, b)
+  }
+
+  test "a ball hitting one at rest at an angle leaves at a right angle" {
+    // Equal masses, glancing: the two paths afterwards are perpendicular.
+    a.* = Ball(Vec2(0.0, 0.0), Vec2(1.0, 0.0), 0.5, 1.0)
+    b.* = Ball(Vec2(0.72, 0.54), Vec2(0.0, 0.0), 0.5, 1.0)
+    assert collide(a, b)
+    assert near(a.vel.dot(b.vel), 0.0, 0.0001)
+  }
+
+  test "momentum and energy are kept, whatever the masses" {
+    a.* = Ball(Vec2(0.0, 0.0), Vec2(3.0, 1.0), 0.6, 2.0)
+    b.* = Ball(Vec2(1.0, 0.3), Vec2(-1.0, 0.5), 0.6, 5.0)
+    let p = a.vel.scale(a.mass).add(b.vel.scale(b.mass))
+    let e = a.kinetic() + b.kinetic()
+    assert collide(a, b)
+    let p2 = a.vel.scale(a.mass).add(b.vel.scale(b.mass))
+    assert near(p2.x, p.x, 0.0001) && near(p2.y, p.y, 0.0001)
+    assert near(a.kinetic() + b.kinetic(), e, 0.0001)
+  }
+
+  test "balls apart or in one place don't collide" {
+    a.* = Ball(Vec2(0.0, 0.0), Vec2(1.0, 0.0), 0.5, 1.0)
+    b.* = Ball(Vec2(1.5, 0.0), Vec2(0.0, 0.0), 0.5, 1.0)
+    assert !collide(a, b)
+    b.pos = a.pos
+    assert !collide(a, b)
+    assert a.vel.x == 1.0
+  }
+}

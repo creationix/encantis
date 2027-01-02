@@ -1,0 +1,129 @@
+// Summing floats without losing the small ones: naive, pairwise and
+// compensated (Neumaier's improvement on Kahan) sums, and a compensated dot
+// product, for f32 and f64 alike.
+//
+// Adding a small number to a large running total drops the small number's
+// low bits. A compensated sum keeps what each addition dropped in a second
+// variable and adds it back at the end, which makes the error independent
+// of how many numbers there are.
+
+func naive_sum(comptime T: float, xs: []T) -> (total: T) {
+  total = 0.0
+  for x in xs { total += x }
+}
+
+// Splits the slice in halves down to runs of 8: the error grows with the
+// log of the length rather than the length.
+func pairwise_sum(comptime T: float, xs: []T) -> T {
+  if xs.len <= 8 { return naive_sum(xs) }
+  let half = xs.len / 2
+  return pairwise_sum(xs[..half] ?? xs) + pairwise_sum(xs[half..] ?? xs)
+}
+
+// The running state of a compensated sum: its total and what the additions
+// to it lost, held in two registers.
+func Acc(comptime T: float) -> type => (sum: T, lost: T)
+
+// acc + x. Of the two operands, the smaller loses bits: (big - t) + small
+// is exactly what of it did not make it into t.
+func plus(comptime T: float, acc: Acc(T), x: T) -> Acc(T) {
+  let t = acc.sum + x
+  let lost = if abs(acc.sum) >= abs(x) { (acc.sum - t) + x } else { (x - t) + acc.sum }
+  return Acc(T)(t, acc.lost + lost)
+}
+
+func total(comptime T: float, acc: Acc(T)) -> T => acc.sum + acc.lost
+
+func compensated_sum(comptime T: float, xs: []T) -> T {
+  let acc = Acc(T)(0.0, 0.0)
+  for x in xs { acc = acc.plus(x) }
+  return acc.total()
+}
+
+// The product of a and b exactly, as a rounded product and its error, by
+// Dekker's split of each factor into halves whose products are exact.
+func two_product(a: f64, b: f64) -> (p: f64, err: f64) {
+  p = a * b
+  let (ah, al) = halves(a)
+  let (bh, bl) = halves(b)
+  err = ((ah * bh - p) + ah * bl + al * bh) + al * bl
+}
+
+def splitter = 134217729.0             // 2^27 + 1
+
+// x as hi + lo, each with at most 26 significant bits.
+func halves(x: f64) -> (hi: f64, lo: f64) {
+  let c = splitter * x
+  hi = c - (c - x)
+  lo = x - hi
+}
+
+// The dot product of a and b, with each product's rounding error and each
+// sum's kept and added back: as accurate as if done in twice the precision.
+func dot(a: []f64, b: []f64) -> f64 {
+  assert a.len == b.len
+  let acc = Acc(f64)(0.0, 0.0)
+  for i, x in a {
+    let (p, err) = two_product(x, b[i] ?? 0.0)
+    acc = acc.plus(p)
+    acc.lost += err
+  }
+  return acc.total()
+}
+
+data many = mut [0.0:f64; 10000]
+data many32 = mut [0.0:f32; 10000]
+
+test "tenths add up" {
+  // 0.1 is not exact in binary: ten thousand of them drift naively.
+  many[..] = 0.1
+  assert naive_sum(many) != 1000.0
+  assert abs(pairwise_sum(many) - 1000.0) < 1.0e-12
+  assert compensated_sum(many) == 1000.0
+}
+
+test "single precision" {
+  many32[..] = 0.1
+  let naive = naive_sum(many32)
+  let good = compensated_sum(many32)
+  assert abs(naive - 1000.0) > 0.05                // f32 drifts badly: 999.90
+  assert abs(good - 1000.0) < 0.001
+}
+
+test "small numbers beside a large one" {
+  // 1 + 1e-16 + 1e-16 + ... rounds each tiny term away naively.
+  many[..] = 1.0e-16
+  many[0] = 1.0
+  assert naive_sum(many) == 1.0
+  assert abs(compensated_sum(many) - (1.0 + 9999.0e-16)) < 1.0e-16
+}
+
+test "cancellation" {
+  // Kahan's own sum gets this wrong; Neumaier's keeps the 2.
+  data xs = [1.0, 1.0e100, 1.0, -1.0e100]
+  assert naive_sum(xs) == 0.0
+  assert compensated_sum(xs) == 2.0
+}
+
+test "exact products" {
+  // (1 + 2^-30)^2 = 1 + 2^-29 + 2^-60: the last term is below the last bit
+  // of the rounded product, and the error term holds it exactly.
+  let e30 = 1.0 / 1073741824.0
+  let (p, err) = two_product(1.0 + e30, 1.0 + e30)
+  assert p == 1.0 + 2.0 * e30
+  assert err == e30 * e30
+  let (q, none_lost) = two_product(3.0, 0.5)
+  assert q == 1.5 && none_lost == 0.0
+}
+
+test "an ill-conditioned dot product" {
+  // The terms cancel to 1 out of numbers near 1e16.
+  data a = [1.0e16, 1.0, -1.0e16]
+  data b = [1.0, 1.0, 1.0]
+  assert dot(a, b) == 1.0
+  data c = [3.0, 1.0e8 + 1.0, 1.0e8]
+  data d = [2.0, 1.0e8 - 1.0, -1.0e8]
+  // 6 + (1e16 - 1) - 1e16 = 5
+  assert dot(c, d) == 5.0
+  assert dot(&[], &[]) == 0.0
+}

@@ -1,0 +1,245 @@
+// Perfect mazes by Wilson's algorithm: a uniformly random spanning tree of
+// the grid.
+//
+// A perfect maze has exactly one path between any two cells: its passages
+// are a spanning tree. The recursive backtracker is quicker, but it favours
+// long winding corridors. Wilson's algorithm gives every spanning tree the
+// same chance. Start with one cell in the maze. From any cell outside it,
+// walk at random until the walk hits the maze, remembering at each cell only
+// the way it last left. Following those arrows from the start erases every
+// loop the walk made, and that loop-free path is carved into the maze. Repeat
+// until every cell is in.
+//
+// The maze is W by H cells. Each cell keeps a bit for each side it has a
+// passage through.
+
+def w = 16
+def h = 10
+def cells = w * h
+
+enum Dir {
+  North
+  East
+  South
+  West
+}
+
+data dirs: *[4]Dir = [North, East, South, West]
+
+// The bit of a side, and the side across the wall from it.
+func bit(d: Dir) -> u8 => if d == North { 1 } elif d == East { 2 } elif d == South { 4 } else { 8 }
+
+func opposite(d: Dir) -> Dir => if d == North { South } elif d == East { West } elif d == South { North } else { East }
+
+// The cell beyond side d of c, if the grid goes on that way. Each neighbour
+// is built from x and y after comparing them with the edge, so its range is
+// proven below cells, and no index of a cell needs a check.
+func step(c: u32#cells, d: Dir) -> (beyond: u32#cells, ok: bool) {
+  let (x, y) = (c % w, c / w)
+  beyond = c
+  ok = false
+  if d == North {
+    if y > 0 { (beyond, ok) = ((y - 1) * w + x, true) }
+  } elif d == East {
+    if x < w - 1 { (beyond, ok) = (y * w + (x + 1), true) }
+  } elif d == South {
+    if y < h - 1 { (beyond, ok) = ((y + 1) * w + x, true) }
+  } else {
+    if x > 0 { (beyond, ok) = (y * w + (x - 1), true) }
+  }
+}
+
+// sfc32, Chris Doty-Humphrey's small fast counting generator: three words
+// of chaotic state and a counter, which guarantees a period of at least 2^32.
+type Sfc32 = (a: u32, b: u32, c: u32, n: u32)
+
+func next(g: *mut Sfc32) -> u32 {
+  let t = g.a + g.b + g.n
+  g.n += 1
+  g.a = g.b ^ (g.b >> 9)
+  g.b = g.c + (g.c << 3)
+  g.c = (g.c <<< 21) + t
+  return t
+}
+
+// The reference seeds b, and discards the first twelve outputs to mix the
+// seed through the rest of the state.
+func reseed(g: *mut Sfc32, s: u32) {
+  g.* = Sfc32(0, s, 0, 1)
+  for _ in 12 { g.next() }
+}
+
+type Maze = (open: [cells]u8, in_maze: [cells]bool, arrow: [cells]Dir, rng: Sfc32)
+
+// A cell at random, by the high half of a product with the count, and a side
+// at random, by the top two bits. The rng lives in the maze, in memory, so
+// it is stepped through its address.
+func any_cell(m: *mut Maze) -> u32#cells => (((&m.rng).next() as u64 * cells) >> 32) to u32 % cells
+func any_side(m: *mut Maze) -> Dir => dirs[(&m.rng).next() >> 30]
+
+// Opens the wall between c and the cell beyond its side d.
+func carve(m: *mut Maze, c: u32#cells, d: Dir) {
+  let (beyond, ok) = step(c, d)
+  if ok {
+    m.open[c] |= bit(d)
+    m.open[beyond] |= bit(opposite(d))
+  }
+}
+
+func generate(m: *mut Maze, seed: u32) {
+  (&m.rng).reseed(seed)
+  m.open[..] = 0
+  m.in_maze[..] = false
+  m.in_maze[m.any_cell()] = true
+  for start in cells {
+    continue when m.in_maze[start]
+    // Walk until the maze is hit, each cell keeping the way it last left.
+    let c: u32#cells = start
+    while !m.in_maze[c] {
+      let d = m.any_side()
+      let (beyond, ok) = step(c, d)
+      if ok {
+        m.arrow[c] = d
+        c = beyond
+      }
+    }
+    // Follow the arrows from the start: the loops are gone.
+    c = start
+    while !m.in_maze[c] {
+      let d = m.arrow[c]
+      m.in_maze[c] = true
+      m.carve(c, d)
+      c = step(c, d).beyond
+    }
+  }
+}
+
+// The maze as text: a `+` at each corner, `---` or `   ` for the walls
+// between rows, `|` or a space between cells. (4w + 2) bytes a line, 2h + 1
+// lines.
+def line = 4 * w + 2
+def text_size = line * (2 * h + 1)
+def bottom = 2 * h * line     // where the last line starts
+
+// Two lines for each row of cells, the walls above it and the cells with the
+// walls between them, then the bottom border. Every index is a sum of
+// ranged values, proven inside out.
+func render(m: *Maze, out: *mut [text_size]u8) {
+  out[..] = ' '
+  for y in h {
+    let top = y * (2 * line)
+    let middle = top + line
+    for x in w {
+      let c = m.open[y * w + x]
+      let at = 4 * x
+      out[top + at] = '+'
+      if c & bit(North) == 0 { out[top + at + 1..top + at + 4] = '-' }
+      if c & bit(West) == 0 { out[middle + at] = '|' }
+    }
+    out[top + 4 * w] = '+'
+    out[top + (line - 1)] = '\n'
+    out[middle + 4 * w] = '|'
+    out[middle + (line - 1)] = '\n'
+  }
+  for x in w {
+    out[bottom + 4 * x] = '+'
+    out[bottom + 4 * x + 1..bottom + 4 * x + 4] = '-'
+  }
+  out[bottom + 4 * w] = '+'
+  out[bottom + (line - 1)] = '\n'
+}
+
+test "mazes" {
+  data m: *mut Maze = mut ([0; cells], [false; cells], [North; cells], (0, 0, 0, 0))
+
+  // How many cells can be reached from cell 0 through open walls.
+  // The queue holds cells, and its type says so: what is read from it needs
+  // no check to index a cell. Its own indexes, head and count, never pass
+  // cells, as each cell is queued once; % cells says so to the compiler.
+  data queue: *mut [cells]u32#cells = mut [0; cells]
+  data seen = mut [false; cells]
+  func reachable() -> (count: u32) {
+    seen[..] = false
+    seen[0] = true
+    queue[0] = 0
+    count = 1
+    let head: u32 = 0
+    while head < count {
+      let c = queue[head % cells]
+      head += 1
+      for d in dirs {
+        let (beyond, ok) = step(c, d)
+        if ok && m.open[c] & bit(d) != 0 && !seen[beyond] {
+          seen[beyond] = true
+          queue[count % cells] = beyond
+          count += 1
+        }
+      }
+    }
+  }
+
+  test "every cell is in the maze and reachable" {
+    m.generate(1)
+    for c in cells {
+      assert m.in_maze[c]
+    }
+    assert reachable() == cells
+  }
+
+  test "a spanning tree has one passage fewer than cells: no loops" {
+    for seed in 5 {
+      m.generate(seed + 10)
+      let sides: u32 = 0
+      for c in m.open { sides += popcnt(c) }
+      // Each passage opens two sides.
+      assert sides == 2 * (cells - 1)
+      assert reachable() == cells
+    }
+  }
+
+  test "passages agree from both sides, and the border stays shut" {
+    m.generate(3)
+    for c in cells {
+      for d in dirs {
+        let (beyond, ok) = step(c, d)
+        if ok {
+          assert (m.open[c] & bit(d) != 0) == (m.open[beyond] & bit(opposite(d)) != 0)
+        } else {
+          assert m.open[c] & bit(d) == 0
+        }
+      }
+    }
+  }
+
+  test "different seeds make different mazes, the same seed the same" {
+    data first = mut [0:u8; cells]
+    m.generate(42)
+    first[..] = m.open
+    m.generate(42)
+    for c in cells { assert m.open[c] == first[c] }
+    m.generate(43)
+    let differ: u32 = 0
+    for c in cells {
+      if m.open[c] != first[c] { differ += 1 }
+    }
+    assert differ > 20
+  }
+
+  test "the text has the maze's shape" {
+    data text = mut [0:u8; text_size]
+    m.generate(8)
+    render(m, text)
+    // The top row is all wall, corners at every fourth byte.
+    assert text[0] == '+' && text[1] == '-' && text[4] == '+'
+    assert text[line - 2] == '+' && text[line - 1] == '\n'
+    // Each cell row starts and ends with a wall.
+    assert text[line] == '|' && text[2 * line - 2] == '|'
+    assert text[text_size - 1] == '\n'
+    let bars: u32 = 0
+    for b in text {
+      if b == '|' { bars += 1 }
+    }
+    // Two border walls a row, and w - 1 inner walls, some of them open.
+    assert bars >= 2 * h && bars < (w + 1) * h
+  }
+}

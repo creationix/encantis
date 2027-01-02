@@ -76,3 +76,23 @@ A pinned game that no longer compiles is the corpus doing its work: the pull req
 3. Run `bun run corpus --update`, check that everything passed, and commit `corpus.json`. The previous source's column is what the release notes can quote: how much smaller programs get without changing a line.
 
 Pin the commit that rebuilds the modules, since the comparison is with what is committed there.
+
+## The programs
+
+[`programs/`](programs) has 677 programs beside the games, up to 2,700 lines long, nearly all with tests of their own. They are a regression set for both compilers:
+
+| Folder | Programs | Written by |
+|---|---|---|
+| `samples/` | 535 | Claude, by theme |
+| `fresh/` | 125 | GPT-6.3 Astra, GLM 5.4 and Claude; `big/` has one program of 800 to 2,700 lines in each folder |
+| `heldout/` | 17 | older programs of this repository and of Monkey Fist, that still compile |
+
+```sh
+bun run corpus:programs                               # every program, with this checkout's TypeScript compiler
+bun run corpus:programs fresh/big                     # those whose path has one of the words given
+bun run corpus:programs --ents target/release/ents    # with the Rust compiler's command
+```
+
+Each program must pass `encantis test`, or build where it has no test, and `encantis fmt --check` with the TypeScript compiler. What the Rust command does not pass yet is in [`programs-rust.txt`](programs-rust.txt), with why: a failure that is not listed fails the run, and a listed program that passes is told, to be taken out. `spec --format` reads these programs too; `spec --lsp-cases` leaves them out, as the released server takes minutes over them.
+
+A change that breaks a program on purpose mends the program in the same pull request.

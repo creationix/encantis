@@ -1,0 +1,171 @@
+// Clipping line segments to a rectangle, before drawing them: two classic
+// ways, which must agree.
+//
+// Cohen-Sutherland gives each end a 4-bit code of the sides it is beyond.
+// Both codes 0: the segment is inside. A side that both ends are beyond: it
+// is outside. Otherwise one end is moved to the edge it is beyond, and the
+// test runs again.
+//
+// Liang-Barsky writes the segment as a + t·(b - a), t from 0 to 1, and
+// narrows t against each of the four edges in turn, with one division each
+// and no repeated tests.
+//
+// The rectangle includes its edges. Coordinates are f32, so the ends of a
+// clipped segment can fall between pixels.
+
+type Rect = (x0: f32, y0: f32, x1: f32, y1: f32)
+type Seg = (ax: f32, ay: f32, bx: f32, by: f32)
+
+enum Clipped {
+  Inside(s: Seg)
+  Outside
+}
+
+def left = 1:u32
+def right = 2:u32
+def above = 4:u32    // y below r.y0: above it on a screen
+def below = 8:u32
+
+func outcode(r: Rect, x: f32, y: f32) -> (code: u32) {
+  code = 0
+  if x < r.x0 { code |= left } elif x > r.x1 { code |= right }
+  if y < r.y0 { code |= above } elif y > r.y1 { code |= below }
+}
+
+export func cohen_sutherland(r: Rect, s: Seg) -> Clipped {
+  let ca = outcode(r, s.ax, s.ay)
+  let cb = outcode(r, s.bx, s.by)
+  loop {
+    return Inside(s) when ca | cb == 0
+    return Outside when ca & cb != 0
+    // Move an end that is outside onto the edge of the first side it is
+    // beyond. The other coordinate follows the line there.
+    let code = if ca != 0 { ca } else { cb }
+    let (dx, dy) = (s.bx - s.ax, s.by - s.ay)
+    let (x, y) = if code & left != 0 {
+      (r.x0, s.ay + dy * (r.x0 - s.ax) / dx)
+    } elif code & right != 0 {
+      (r.x1, s.ay + dy * (r.x1 - s.ax) / dx)
+    } elif code & above != 0 {
+      (s.ax + dx * (r.y0 - s.ay) / dy, r.y0)
+    } else {
+      (s.ax + dx * (r.y1 - s.ay) / dy, r.y1)
+    }
+    if code == ca {
+      s.ax = x
+      s.ay = y
+      ca = outcode(r, x, y)
+    } else {
+      s.bx = x
+      s.by = y
+      cb = outcode(r, x, y)
+    }
+  }
+}
+
+export func liang_barsky(r: Rect, s: Seg) -> Clipped {
+  let (dx, dy) = (s.bx - s.ax, s.by - s.ay)
+  let t0: f32 = 0.0
+  let t1: f32 = 1.0
+  // Narrows t0 and t1 by one edge, and says whether any of the segment is
+  // left. p is how fast the segment moves toward the edge's outside and q
+  // how far a is inside it. Where p < 0 the segment enters at q / p, where
+  // p > 0 it leaves there, and where p = 0 it runs parallel: wholly inside
+  // the edge or wholly beyond it.
+  func edge(p: f32, q: f32) -> bool {
+    return q >= 0.0 when p == 0.0
+    if p < 0.0 {
+      t0 = max(t0, q / p)
+    } else {
+      t1 = min(t1, q / p)
+    }
+    return t0 <= t1
+  }
+  let kept = edge(-dx, s.ax - r.x0) && edge(dx, r.x1 - s.ax) && edge(-dy, s.ay - r.y0) && edge(dy, r.y1 - s.ay)
+  return Outside when !kept
+  return Inside(Seg(s.ax + t0 * dx, s.ay + t0 * dy, s.ax + t1 * dx, s.ay + t1 * dy))
+}
+
+global view: Rect = Rect(0.0, 0.0, 100.0, 50.0)
+
+func near(a: f32, b: f32) -> bool => abs(a - b) < 0.0001
+
+func same(a: Seg, b: Seg) -> bool => near(a.ax, b.ax) && near(a.ay, b.ay) && near(a.bx, b.bx) && near(a.by, b.by)
+
+// Whether a clip came out inside as exactly the segment `want`.
+func gives(c: Clipped, want: Seg) -> bool {
+  if let Inside(s) = c { return same(s, want) }
+  return false
+}
+
+func hidden(c: Clipped) -> bool {
+  if let Outside = c { return true }
+  return false
+}
+
+test "a segment inside is unchanged" {
+  let s = Seg(10.0, 10.0, 90.0, 40.0)
+  assert gives(cohen_sutherland(view, s), s)
+  assert gives(liang_barsky(view, s), s)
+}
+
+test "a segment beyond one side is dropped" {
+  let s = Seg(-10.0, 5.0, -1.0, 45.0)
+  assert hidden(cohen_sutherland(view, s))
+  assert hidden(liang_barsky(view, s))
+  let t = Seg(50.0, 51.0, 60.0, 80.0)
+  assert hidden(cohen_sutherland(view, t))
+  assert hidden(liang_barsky(view, t))
+}
+
+test "a segment across the whole view is cut at both edges" {
+  let s = Seg(-50.0, 25.0, 150.0, 25.0)
+  let want = Seg(0.0, 25.0, 100.0, 25.0)
+  assert gives(cohen_sutherland(view, s), want)
+  assert gives(liang_barsky(view, s), want)
+  let v = Seg(30.0, 80.0, 30.0, -20.0)
+  assert gives(cohen_sutherland(view, v), Seg(30.0, 50.0, 30.0, 0.0))
+  assert gives(liang_barsky(view, v), Seg(30.0, 50.0, 30.0, 0.0))
+}
+
+test "a segment past a corner, beyond no single side, is dropped" {
+  // both ends outside, on different sides, and the line, x + y = -5,
+  // passes the corner at (0, 0) on the outside
+  let s = Seg(-10.0, 5.0, 5.0, -10.0)
+  assert hidden(cohen_sutherland(view, s))
+  assert hidden(liang_barsky(view, s))
+  // and one that clips the corner is kept
+  let t = Seg(-10.0, 30.0, 30.0, -10.0)
+  assert gives(cohen_sutherland(view, t), Seg(0.0, 20.0, 20.0, 0.0))
+  assert gives(liang_barsky(view, t), Seg(0.0, 20.0, 20.0, 0.0))
+}
+
+test "edges count as inside, and a point is a segment" {
+  let edge = Seg(0.0, 0.0, 100.0, 0.0)
+  assert gives(cohen_sutherland(view, edge), edge)
+  assert gives(liang_barsky(view, edge), edge)
+  let dot = Seg(5.0, 5.0, 5.0, 5.0)
+  assert gives(cohen_sutherland(view, dot), dot)
+  assert gives(liang_barsky(view, dot), dot)
+  let away = Seg(500.0, 5.0, 500.0, 5.0)
+  assert hidden(cohen_sutherland(view, away))
+  assert hidden(liang_barsky(view, away))
+}
+
+test "the two methods agree on a fan of segments" {
+  let kept: u32 = 0
+  for i in 24 {
+    for j in 24 {
+      let s = Seg(i to f32 * 9.0 - 40.0, (i * 7 % 24) to f32 * 5.0 - 30.0, j to f32 * 8.0 - 30.0, (j * 5 % 24) to f32 * 4.0 - 20.0)
+      let a = cohen_sutherland(view, s)
+      let b = liang_barsky(view, s)
+      if let Inside(sa) = a {
+        assert gives(b, sa)
+        kept += 1
+      } else {
+        assert hidden(b)
+      }
+    }
+  }
+  assert kept > 100 && kept < 576    // some of each
+}

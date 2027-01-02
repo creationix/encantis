@@ -1,0 +1,239 @@
+// A small log-structured page for a device's numbered settings.
+// Records are [key, length, bytes...]. The directory points at the
+// newest record for each key. Deletion only updates metadata.
+// Reclaim superseded records only when the next append needs the space.
+//
+// get lends out a slice until the next mutation. A caller holding a key
+// can always ask again after compaction. Values passed to put must live
+// outside this page.
+
+export def capacity = 128
+export def absent = capacity
+def overhead = 2
+export def keys = 16
+
+export type Key = brand u32#keys
+export type Offset = u32#(capacity + 1)
+export type Page = (
+  log: *mut [capacity]u8,
+  directory: *mut [Key]Offset,
+  end: Offset,
+  live: Offset
+)
+
+export func clear(p: *mut Page) {
+  for &at in p.directory { at.* = absent }
+  p.end = 0
+  p.live = 0
+}
+
+export func space(p: *Page) -> (tail: u32, holes: u32) =>
+  (capacity - p.end, p.end - p.live)
+
+// A single walk reads the key and length together. Even dead records
+// retain their length, so the reader can always find the next header.
+type Record = (key: Key, body: []u8, next: Offset)
+
+func record(p: *Page, at: Offset) -> Record {
+  assert at <= capacity - overhead
+  let key = p.log[at]
+  let begin = at + overhead
+  let end = begin + p.log[at + 1]
+  assert key < keys && begin <= end && end <= capacity
+  return Record(key as Key, p.log[begin..end], end)
+}
+
+export func get(p: *Page, key: Key) -> ?[]u8 {
+  let at = p.directory[key]
+  return none when at == absent
+  return p.record(at).body
+}
+
+// Count the header too. An empty value still occupies two bytes.
+func cost(p: *Page, key: Key) -> u32 {
+  if let body = p.get(key) { return overhead + body.len }
+  return 0
+}
+
+export func erase(p: *mut Page, key: Key) -> bool {
+  let size = p.cost(key)
+  return false when size == 0
+  assert size <= p.live
+  p.live = p.live - size
+  p.directory[key] = absent
+  return true
+}
+
+// The destination never passes the source. A range copy handles the
+// overlap when a long value slides across a short hole. Save next
+// before moving anything that could overwrite the original header.
+export func pack(p: *mut Page) -> (reclaimed: u32) {
+  reclaimed = p.end - p.live
+  return when reclaimed == 0
+  let read: Offset = 0
+  let write: Offset = 0
+  while read < p.end {
+    let (key:, next:) = p.record(read)
+    if p.directory[key] == read {
+      let end = write + (next - read)
+      assert end <= capacity
+      if write != read { p.log[write..end] = p.log[read..next] }
+      p.directory[key] = write
+      write = end
+    }
+    read = next
+  }
+  assert write == p.live
+  p.end = write
+}
+
+// Decide before erasing the previous value. A rejected write doesn't
+// even move a borrowed slice. For a replacement that fits only after
+// compaction we can discard the old version before the move.
+export func put(p: *mut Page, key: Key, bytes: []u8) -> bool {
+  return false when bytes.len > capacity - overhead
+  let size = overhead + bytes.len
+  let other = p.live - p.cost(key)
+  assert other <= capacity
+  return false when size > capacity - other
+  p.directory[key] = absent
+  p.live = other
+  if size > capacity - p.end { p.pack() }
+
+  let at = p.end
+  let end = at + size
+  assert at <= capacity - overhead && end <= capacity
+  p.log[at] = key as u32#keys
+  p.log[at + 1] = bytes.len
+  p.log[at + overhead..end] = bytes
+  p.directory[key] = at
+  p.end = end
+  let live = other + size
+  assert live <= capacity
+  p.live = live
+  return true
+}
+
+test "settings page" {
+  data log = mut [0:u8; capacity]
+  data index: *mut [Key]Offset = mut [absent; keys]
+  data page = mut Page(log, index, 0, 0)
+
+  // Cross-check the directory against the physical record boundaries.
+  // Counting both ways catches a pointer left inside a moved payload.
+  func verify() {
+    let cursor: Offset = 0
+    let physical = 0:u32
+    let logical = 0:u32
+    while cursor < page.end {
+      let r = page.record(cursor)
+      assert r.next > cursor && r.next <= page.end
+      if index[r.key] == cursor { physical += r.next - cursor }
+      cursor = r.next
+    }
+    assert cursor == page.end
+    for key, at in index {
+      continue when at == absent
+      assert at < page.end
+      let r = page.record(at)
+      assert r.key == key
+      logical += overhead + r.body.len
+    }
+    assert physical == logical && logical == page.live
+  }
+
+  func expect(key: Key, wanted: []u8) {
+    let actual = page.get(key)
+    assert actual != none && actual.len == wanted.len
+    let bytes = actual[..wanted.len]
+    for i, b in wanted { assert bytes[i] == b }
+  }
+
+  test "empty and missing have distinct representations" {
+    page.clear()
+    assert page.get(0) == none && !page.erase(0)
+    assert page.put(0, "")
+    expect(0, "")
+    assert page.live == overhead
+    assert page.erase(0) && !page.erase(0)
+    assert page.space().holes == 2
+    assert page.pack() == 2 && page.pack() == 0
+    assert page.space().tail == capacity
+    verify()
+  }
+
+  test "a long record overlaps its old address when packed" {
+    page.clear()
+    assert page.put(7, "fixed")
+    assert page.put(1, "")
+    assert page.put(15, "abcdefghijklmnop")
+    assert page.put(1, "later")
+    assert page.put(4, "old")
+    assert page.erase(4)
+    assert page.space().holes == 7
+    verify()
+    let at = index[15]
+    assert page.pack() == 7
+    assert index[15] == at - 2 && index[7] == 0
+    expect(7, "fixed")
+    expect(15, "abcdefghijklmnop")
+    expect(1, "later")
+    assert page.get(4) == none
+    verify()
+  }
+
+  test "a failed replacement leaves all borrowed slices intact" {
+    data big = ['x':u8; capacity]
+    page.clear()
+    assert page.put(0, "")
+    assert page.put(9, "abc")
+    assert page.put(1, big[..119])
+    assert page.erase(0)
+    let old = page.get(9)
+    assert old != none
+    assert !page.put(9, "123456")
+    assert !page.put(2, big)
+    let current = page.get(9)
+    assert current != none && current.ptr == old.ptr
+    assert page.space().holes == 2
+    expect(9, "abc")
+    assert page.put(9, "12345")
+    assert page.space().tail == 0 && page.space().holes == 0
+    expect(9, "12345")
+    expect(1, big[..119])
+    verify()
+  }
+
+  test "replace a full page with one equally large value" {
+    data whole = mut [0:u8; capacity - overhead]
+    page.clear()
+    assert page.put(15, whole)
+    assert !page.put(0, "")
+    whole[..] = 255
+    assert page.put(15, whole)
+    expect(15, whole)
+    assert page.pack() == 0 && page.live == capacity
+    verify()
+  }
+
+  test "cycle all keys through many automatic compactions" {
+    data payload = mut [0:u8; 3]
+    page.clear()
+    for turn in 512 {
+      let id = (turn % keys) as Key
+      payload[0] = turn as u8
+      payload[1] = (turn >> 8) as u8
+      payload[2] = 0xff
+      assert page.put(id, payload)
+      verify()
+      expect(id, payload)
+    }
+    for key, _ in index {
+      let expected = 512 - keys + key as u32
+      payload[0] = expected as u8
+      payload[1] = (expected >> 8) as u8
+      expect(key, payload)
+    }
+    verify()
+  }
+}

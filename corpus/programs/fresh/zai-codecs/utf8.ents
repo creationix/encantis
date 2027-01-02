@@ -1,0 +1,316 @@
+// UTF-8, the Unicode encoding of the web and of Encantis's own strings: a code
+// point in one to four bytes, whose lead byte says how many, and whose
+// continuation bytes each hold six bits.
+//
+//   U+0000 .. U+007F     0xxxxxxx
+//   U+0080 .. U+07FF     110xxxxx  10xxxxxx
+//   U+0800 .. U+FFFF     1110xxxx  10xxxxxx  10xxxxxx
+//   U+10000 .. U+10FFFF  11110xxx  10xxxxxx  10xxxxxx  10xxxxxx
+//
+// The shortest form is the only one: a longer one is an overlong encoding,
+// and not UTF-8. Nor are the surrogates U+D800..U+DFFF, or anything past
+// U+10FFFF. Decoding is total all the same: a broken sequence gives U+FFFD,
+// the replacement character, and the bytes of the sequence are skipped, so a
+// reader goes on with the next code point, as a browser showing a damaged
+// file does.
+
+def replacement = 0xfffd
+
+// The bytes code point cp takes: 0 when it is no code point, the surrogates
+// included.
+func utf8_len(cp: u32) -> u32 => if cp < 0x80 { 1 } elif cp < 0x800 { 2 } elif cp < 0xd800 { 3 } elif cp < 0xe000 { 0 } elif cp < 0x10000 { 3 } elif cp <= 0x10ffff { 4 } else { 0 }
+
+// Whether b continues a multi-byte sequence.
+func continues(b: u8) -> bool => b & 0xc0 == 0x80
+
+// Writes cp at the start of out and gives the bytes after it: none, writing
+// nothing, when cp is no code point or out has no room.
+func put_cp(cp: u32, out: []mut u8) -> ?[]mut u8 {
+  let len = utf8_len(cp)
+  return none when len == 0 || len > out.len
+  let dst = out[..len]
+  if len == 1 {
+    dst[0] = cp to u8
+    return out[1..]
+  }
+  // A lead byte heads the sequence; each byte after holds the next six bits
+  let head: u8 = if len == 2 { 0xc0 } elif len == 3 { 0xe0 } else { 0xf0 }
+  for k in dst.len {
+    let bits = (cp >> (6 * (dst.len - 1 - k))) & 0x3f
+    dst[k] = if k == 0 { head | bits to u8 } else { 0x80 | bits to u8 }
+  }
+  return out[len..]
+}
+
+// The code points written as UTF-8: none, writing nothing, when one is no
+// code point or out has no room for all of them.
+func encode(points: []u32, out: []mut u8) -> ?[]mut u8 {
+  let total: u32 = 0                // what they all take, known before anything is written
+  for cp in points {
+    let len = utf8_len(cp)
+    return none when len == 0
+    total += len
+  }
+  return none when total > out.len
+  let dst = out[..total]
+  for cp in points {
+    dst = put_cp(cp, dst) ?? []     // it fits: the room was counted
+  }
+  return out[..total]
+}
+
+// One code point read from a byte string: the point and the bytes it took,
+// with ok false and the point U+FFFD when the bytes there are no code point.
+// len is 0 at the end of the bytes.
+type Decoded = (point: u32, len: u32, ok: bool)
+
+// The code point at at. A broken sequence takes the bytes it had: a lead
+// byte, and each continuation byte after it up to the one that is wrong or
+// missing.
+func decode_at(bytes: []u8, at: u32) -> Decoded {
+  return (0, 0, false) when at >= bytes.len
+  let first = bytes[at]
+  if first < 0x80 {
+    return (first, 1, true)
+  }
+  if first < 0xc2 {
+    return (replacement, 1, false)      // a continuation byte, or a lead of an overlong form
+  }
+
+  let second = bytes[at + 1] ?? 0xff
+  if first < 0xe0 {
+    if continues(second) {
+      return (((first & 0x1f):u32 << 6) | (second & 0x3f), 2, true)
+    }
+    return (replacement, 1, false)
+  }
+
+  let third = bytes[at + 2] ?? 0xff
+  if first < 0xf0 {
+    if !continues(second) {
+      return (replacement, 1, false)
+    }
+    if !continues(third) {
+      return (replacement, 2, false)
+    }
+    // E0 and ED are bounded: no overlong form below U+0800, no surrogate
+    let low: u8 = if first == 0xe0 { 0xa0 } else { 0x80 }
+    let high: u8 = if first == 0xed { 0x9f } else { 0xbf }
+    if second < low || second > high {
+      return (replacement, 3, false)
+    }
+    return (((first & 0x0f):u32 << 12) | ((second & 0x3f):u32 << 6) | (third & 0x3f), 3, true)
+  }
+
+  let fourth = bytes[at + 3] ?? 0xff
+  if first > 0xf4 {
+    return (replacement, 1, false)      // a lead past U+10FFFF
+  }
+  if !continues(second) {
+    return (replacement, 1, false)
+  }
+  if !continues(third) {
+    return (replacement, 2, false)
+  }
+  if !continues(fourth) {
+    return (replacement, 3, false)
+  }
+  // F0 and F4 are bounded too: no overlong form below U+10000, nothing past U+10FFFF
+  let low: u8 = if first == 0xf0 { 0x90 } else { 0x80 }
+  let high: u8 = if first == 0xf4 { 0x8f } else { 0xbf }
+  if second < low || second > high {
+    return (replacement, 4, false)
+  }
+  return (((first & 0x07):u32 << 18) | ((second & 0x3f):u32 << 12) | ((third & 0x3f):u32 << 6) | (fourth & 0x3f), 4, true)
+}
+
+// A byte string read code point by code point: the string and the byte the
+// next one starts at.
+type Chars = (all: []u8, at: u32)
+
+func chars(bytes: []u8) -> Chars => (bytes, 0)
+
+func done(c: Chars) -> bool => c.at >= c.all.len
+
+// The next code point, and the iterator after it. Only called while not done.
+func next(c: Chars) -> (Chars, Decoded) {
+  let d = decode_at(c.all, c.at)
+  return ((c.all, c.at + d.len), d)
+}
+
+// How many code points bytes holds, a broken sequence counting as one.
+func count_chars(bytes: []u8) -> (count: u32) {
+  count = 0
+  let c = chars(bytes)
+  while !done(c) {
+    count += 1
+    let (after, _) = next(c)
+    c = after
+  }
+}
+
+// The code points of bytes, into out: how many, or failed when out has no
+// room for them.
+def failed = 0xffffffff:u32
+
+func decode(bytes: []u8, out: []mut u32) -> (count: u32) {
+  count = 0
+  let c = chars(bytes)
+  while !done(c) {
+    return failed when count >= out.len
+    let (after, d) = next(c)
+    out[count] = d.point
+    count += 1
+    c = after
+  }
+}
+
+test "the length of a code point in bytes" {
+  assert utf8_len(0) == 1 && utf8_len(0x7f) == 1
+  assert utf8_len(0x80) == 2 && utf8_len(0x7ff) == 2
+  assert utf8_len(0x800) == 3 && utf8_len(0xffff) == 3
+  assert utf8_len(0x10000) == 4 && utf8_len(0x10ffff) == 4
+  assert utf8_len(0x110000) == 0 && utf8_len(0xffffffff) == 0
+}
+
+test "UTF-8" {
+  data buf = mut [0:u8; 256]
+
+  // Whether a and b hold the same bytes
+  func eq(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  // Whether the code point at at is point, in len bytes
+  func is(d: Decoded, point: u32, len: u32) -> bool => d.ok && d.point == point && d.len == len
+  func is_bad(d: Decoded, len: u32) -> bool => !d.ok && d.point == replacement && d.len == len
+
+  test "every boundary encodes to its known bytes" {
+    assert eq(encode(&[0x00, 0x7f, 0x80, 0x7ff], buf) ?? [], x"00 7f c280 dfbf")
+    assert eq(encode(&[0x800, 0xffff, 0x10000, 0x10ffff], buf) ?? [], x"e0a080 efbfbf f0908080 f48fbfbf")
+    assert eq(encode(&[0xe9, 0x20ac, 0x1f600], buf) ?? [], x"c3a9 e282ac f09f9880")
+    // The strings of the source are UTF-8 too
+    assert eq(encode(&[0xe9, 0x20ac, 0x1f600], buf) ?? [], "é€😀")
+    assert eq(encode(&[0xfffd], buf) ?? [], x"efbfbd")
+  }
+
+  test "no code point gives none, and writes nothing" {
+    buf[..] = 0xaa
+    assert put_cp(0xd800, buf) == none              // a surrogate
+    assert put_cp(0xdfff, buf) == none
+    assert put_cp(0x110000, buf) == none
+    assert encode(&[0x41, 0xd800], buf) == none
+    assert buf[0] == 0xaa
+  }
+
+  test "an output too short gives none and writes nothing" {
+    buf[..] = 0xaa
+    assert put_cp(0xe9, buf[..1] ?? []) == none
+    assert put_cp(0x1f600, buf[..3] ?? []) == none
+    assert encode(&[0x41, 0xe9], buf[..2] ?? []) == none
+    assert buf[0] == 0xaa && buf[1] == 0xaa
+    assert eq(encode(&[0x41, 0xe9], buf[..3] ?? []) ?? [], x"41 c3a9")
+  }
+
+  test "the boundaries decode back" {
+    assert is(decode_at(x"00", 0), 0, 1)
+    assert is(decode_at(x"7f", 0), 0x7f, 1)
+    assert is(decode_at(x"c280", 0), 0x80, 2)
+    assert is(decode_at(x"dfbf", 0), 0x7ff, 2)
+    assert is(decode_at(x"e0a080", 0), 0x800, 3)
+    assert is(decode_at(x"efbfbd", 0), 0xfffd, 3)
+    assert is(decode_at(x"efbfbf", 0), 0xffff, 3)
+    assert is(decode_at(x"f0908080", 0), 0x10000, 4)
+    assert is(decode_at(x"f48fbfbf", 0), 0x10ffff, 4)
+    assert is(decode_at(x"c3a9 e282ac", 2), 0x20ac, 3)   // the second one, where it starts
+  }
+
+  test "what is not UTF-8 is replaced, by the bytes of its sequence" {
+    assert is_bad(decode_at(x"80", 0), 1)             // a continuation with no lead
+    assert is_bad(decode_at(x"bf", 0), 1)
+    assert is_bad(decode_at(x"c080", 0), 1)           // overlong: the lead alone, then 80 on its own
+    assert is_bad(decode_at(x"c1bf", 0), 1)
+    assert is_bad(decode_at(x"f5808080", 0), 1)       // a lead past U+10FFFF
+    assert is_bad(decode_at(x"ff", 0), 1)
+    assert is_bad(decode_at(x"e08080", 0), 3)         // overlong below U+0800
+    assert is_bad(decode_at(x"eda080", 0), 3)         // a surrogate
+    assert is_bad(decode_at(x"edbfbf", 0), 3)
+    assert is_bad(decode_at(x"f0808080", 0), 4)       // overlong below U+10000
+    assert is_bad(decode_at(x"f4908080", 0), 4)       // past U+10FFFF
+  }
+
+  test "a sequence that stops short takes the bytes it had" {
+    assert is_bad(decode_at(x"c3", 0), 1)
+    assert is_bad(decode_at(x"e282", 0), 2)
+    assert is_bad(decode_at(x"f09f98", 0), 3)
+    // and one whose next byte is no continuation takes only the good part
+    assert is_bad(decode_at(x"e241", 0), 1)           // then 41 is read as A
+    assert is_bad(decode_at(x"e28241", 0), 2)
+    assert is_bad(decode_at(x"f09f41", 0), 2)
+    assert is_bad(decode_at(x"f020", 0), 1)
+  }
+
+  test "past the end is the end" {
+    assert decode_at("", 0).len == 0
+    assert decode_at("abc", 3).len == 0
+    assert decode_at("abc", 9).len == 0
+  }
+
+  test "a string is walked code point by code point" {
+    let c = chars("aé€😀b")
+    assert !done(c)
+    let (c1, a) = next(c)
+    let (c2, b) = next(c1)
+    let (c3, e) = next(c2)
+    let (c4, f) = next(c3)
+    let (c5, g) = next(c4)
+    assert a.point == 'a' && a.len == 1
+    assert b.point == 0xe9 && b.len == 2
+    assert e.point == 0x20ac && e.len == 3
+    assert f.point == 0x1f600 && f.len == 4
+    assert g.point == 'b' && g.len == 1
+    assert done(c5) && c5.at == 11
+    assert count_chars("aé€😀b") == 5 && count_chars("") == 0
+  }
+
+  test "a broken byte is one replacement, and the walk goes on" {
+    assert count_chars(x"61 80 62") == 3
+    assert count_chars(x"61 c3 62") == 3              // a lead with nothing continuing it
+    let c = chars(x"61 e282 62")
+    let (_, a) = next(c)
+    let (c2, _) = next(c)
+    let (_, b) = next(c2)
+    let (_, d) = next(next(c2).0)
+    assert a.point == 'a' && !b.ok && b.len == 2 && d.point == 'b'
+  }
+
+  test "every code point round trips" {
+    let points: []u32 = &[0, 1, 0x7f, 0x80, 0x7ff, 0x800, 0xd7ff, 0xe000, 0xfffd, 0xffff, 0x10000, 0x10ffff]
+    let bytes = encode(points, buf) ?? []
+    data back = mut [0:u32; 16]
+    assert decode(bytes, back) == points.len
+    for i, p in points {
+      assert (back[i] ?? p - 1) == p
+    }
+    // A spread through the whole range, the surrogates left out
+    for k in 3000 {
+      let cp = (k * 357913941) % 0x110000
+      continue when cp >= 0xd800 && cp < 0xe000
+      let one = put_cp(cp, buf) ?? []
+      assert is(decode_at(buf, 0), cp, utf8_len(cp))
+      assert one.len == buf.len - utf8_len(cp)
+    }
+  }
+
+  test "texts round trip" {
+    data out = mut [0:u32; 256]
+    let text = "the quick brown fox — a völgyben 日本語テキスト és 😀"
+    let n = decode(text, out)
+    assert n == count_chars(text) && n < 256
+    assert eq(encode(out[..n] ?? [], buf) ?? [], text)
+  }
+}

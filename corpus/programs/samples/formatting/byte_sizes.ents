@@ -1,0 +1,176 @@
+// Byte counts for people: 1536 as "1.5 KiB" or "1.5 kB", 999999 as "1.0 MB".
+//
+// All of it is integer arithmetic, so the rounding is exact: the count is
+// divided by the unit as long division is done by hand, one decimal place at
+// a time, and rounded half up. A count that rounds up to a whole
+// next unit (1023.96 KiB) is shown in that unit instead (1.0 MiB).
+
+// A writer over a caller's buffer: what doesn't fit is counted but not
+// written, so `len` is always the length the whole text needed.
+type Out = (buf: []mut u8, len: u32)
+
+func put(o: *mut Out, b: u8) {
+  if let slot = &o.buf[o.len] { slot.* = b }
+  o.len += 1
+}
+
+func put_all(o: *mut Out, s: []u8) {
+  for b in s { o.put(b) }
+}
+
+// Room for the 20 digits of the largest u64, written from the right.
+data scratch = mut [0:u8; 20]
+
+// The digits of n, at least one.
+func put_u64(o: *mut Out, n: u64) {
+  let i: u32#21 = 20
+  while i > 0 {
+    let at = i - 1
+    scratch[at] = '0' + (n % 10) as u8
+    i = at
+    n /= 10
+    break when n == 0
+  }
+  o.put_all(scratch[i..])
+}
+
+// The text written, or none where buf was too short for it.
+func text(o: *Out) -> ?[]u8 => o.buf[..o.len]
+
+// Powers of 1024 and of 1000, named.
+enum System { Binary, Decimal }
+
+data binary_names = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"]
+data decimal_names = ["B", "kB", "MB", "GB", "TB", "PB", "EB"]
+
+// A u64 is below 16 EiB and 18.4 EB, so the exa units are the largest needed.
+def units = 7
+
+func base(s: System) -> u64 => if let Binary = s { 1024 } else { 1000 }
+
+func name(s: System, k: u32#units) -> []u8 => if let Binary = s { binary_names[k] } else { decimal_names[k] }
+
+// Writes bytes in the largest unit it reaches, with `places` digits after the
+// point (none for plain bytes, which are whole). With trim, a fraction of all
+// zeros is left out: "2 KiB" for "2.0 KiB".
+export func human(o: *mut Out, bytes: u64, system: System, places: u32#4, trim: bool) {
+  let b = base(system)
+  let scale: u64 = 1
+  for _ in places { scale *= 10 }
+
+  // The largest unit the count reaches.
+  let k: u32#units = 0
+  let unit: u64 = 1
+  while k < units - 1 && bytes / unit >= b {
+    unit *= b
+    k += 1
+  }
+
+  if k == 0 {
+    o.put_u64(bytes)
+    o.put(' ')
+    o.put_all(name(system, k))
+    return
+  }
+
+  // The count in tenths, hundredths or thousandths of the unit, rounded half
+  // up. The digits after the point come one at a time, as in long division:
+  // the remainder is below a unit, at most 2^60, so ten of it fits a u64,
+  // where bytes * scale need not.
+  let q = bytes / unit
+  let r = bytes % unit
+  for _ in places {
+    q = q * 10 + r * 10 / unit
+    r = r * 10 % unit
+  }
+  if r >= unit - r { q += 1 }
+  if q >= b * scale && k < units - 1 {
+    // 1023.96 KiB rounds to 1024.0: say 1.0 MiB.
+    q /= b
+    k += 1
+  }
+
+  o.put_u64(q / scale)
+  let frac = q % scale
+  if places > 0 && !(trim && frac == 0) {
+    o.put('.')
+    // Leading zeros of the fraction: .05 is 5 hundredths.
+    let digit = scale / 10
+    while digit > 0 {
+      o.put('0' + ((frac / digit) % 10) as u8)
+      digit /= 10
+    }
+  }
+  o.put(' ')
+  o.put_all(name(system, k))
+}
+
+test "byte sizes" {
+  data space = mut [0:u8; 32]
+  data out = mut Out(space, 0)
+
+  // What human writes for these arguments, starting afresh.
+  func say(bytes: u64, system: System, places: u32#4, trim: bool) -> []u8 {
+    out.len = 0
+    out.human(bytes, system, places, trim)
+    return out.text() ?? "<too long>"
+  }
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  test "plain bytes are whole" {
+    assert same(say(0, Binary, 1, false), "0 B")
+    assert same(say(1, Binary, 1, false), "1 B")
+    assert same(say(1023, Binary, 2, false), "1023 B")
+    assert same(say(999, Decimal, 1, false), "999 B")
+  }
+
+  test "binary units" {
+    assert same(say(1024, Binary, 1, false), "1.0 KiB")
+    assert same(say(1536, Binary, 1, false), "1.5 KiB")
+    assert same(say(1048576, Binary, 0, false), "1 MiB")
+    assert same(say(5368709120, Binary, 2, false), "5.00 GiB")
+    assert same(say(1099511627776 + 1099511627776 / 4, Binary, 2, false), "1.25 TiB")
+  }
+
+  test "decimal units" {
+    assert same(say(1000, Decimal, 1, false), "1.0 kB")
+    assert same(say(1234567, Decimal, 2, false), "1.23 MB")
+    assert same(say(1235000, Decimal, 2, false), "1.24 MB")
+    assert same(say(1050, Decimal, 2, false), "1.05 kB")
+    assert same(say(1005, Decimal, 3, false), "1.005 kB")
+  }
+
+  test "rounding up into the next unit" {
+    assert same(say(1048575, Binary, 1, false), "1.0 MiB")
+    assert same(say(999999, Decimal, 1, false), "1.0 MB")
+    assert same(say(999949, Decimal, 1, false), "999.9 kB")
+    assert same(say(999950, Decimal, 1, false), "1.0 MB")
+  }
+
+  test "trimming a zero fraction" {
+    assert same(say(2048, Binary, 1, true), "2 KiB")
+    assert same(say(2100, Binary, 1, true), "2.1 KiB")
+    assert same(say(3000000, Decimal, 2, true), "3 MB")
+  }
+
+  test "the largest counts" {
+    assert same(say(18446744073709551615, Binary, 2, false), "16.00 EiB")
+    assert same(say(18446744073709551615, Decimal, 3, false), "18.447 EB")
+    assert same(say(1152921504606846976, Binary, 1, false), "1.0 EiB")
+  }
+
+  test "a buffer too short still counts" {
+    data small = mut [0:u8; 4]
+    data tight = mut Out(small, 0)
+    tight.human(1536, Binary, 1, false)
+    assert tight.len == 7
+    assert tight.text() == none
+  }
+}

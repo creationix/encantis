@@ -1,0 +1,152 @@
+// Generational handles: ids for records in a table that stay safe after the
+// record is gone. A handle is a slot's index and the slot's generation when
+// the record was made. Destroying a record bumps its slot's generation, so
+// every handle to it goes stale at once, and a lookup with one finds none
+// instead of whatever record lives in that slot now.
+//
+// A Handle is a brand of u32: no plain number, and no other table's id, can
+// be given where one is wanted. Generations start at 1, so 0 is never a
+// handle of a live record and serves as "no handle".
+
+type Handle = brand u32
+
+type Monster = (hp: i32, x: i16, y: i16)
+
+// A slot: its generation, whether it holds a record, and the next free slot
+// while it doesn't.
+type Slot = (gen: u16, live: bool, next_free: u16)
+
+def capacity = 64
+def no_handle = 0 as Handle
+def end_of_list = 0xFFFF:u16
+
+data slots = mut [Slot(1, false, 0); capacity]
+data monsters = mut [Monster(0, 0, 0); capacity]
+global free_head: u16 = 0
+global count: u32 = 0
+
+// Chains every slot into the free list. Generations are kept, so handles
+// from before a clear stay stale after it.
+func clear() {
+  for i, &s in slots {
+    s.live = false
+    s.next_free = if i + 1 < capacity { (i + 1) as u16 } else { end_of_list }
+  }
+  free_head = 0
+  count = 0
+}
+
+func pack(index: u32, gen: u16) -> Handle => (gen as u32 << 16 | index) as Handle
+
+func index_of(h: Handle) -> u32 => h as u32 & 0xFFFF
+
+func gen_of(h: Handle) -> u16 => (h as u32 >> 16) as u16
+
+// A new record, or no_handle when the table is full.
+func create(m: Monster) -> Handle {
+  let i = free_head as u32
+  return no_handle when i >= capacity
+  let s = &slots[i]
+  free_head = s.next_free
+  s.live = true
+  monsters[i] = m
+  count += 1
+  return pack(i, s.gen)
+}
+
+// The record a handle names, or none when it was destroyed or never was.
+func get(h: Handle) -> ?*mut Monster {
+  let i = index_of(h)
+  return none when i >= capacity
+  let s = slots[i]
+  return none when !s.live || s.gen != gen_of(h)
+  return &monsters[i]
+}
+
+// Destroys a record: false for a stale handle, which changes nothing.
+func destroy(h: Handle) -> bool {
+  let i = index_of(h)
+  return false when i >= capacity
+  let s = &slots[i]
+  return false when !s.live || s.gen != gen_of(h)
+  s.live = false
+  // Skip 0 when the generation wraps, so no handle is ever no_handle.
+  s.gen = if s.gen == 0xFFFF { 1 } else { s.gen + 1 }
+  s.next_free = free_head
+  free_head = i as u16
+  count -= 1
+  return true
+}
+
+// Deals damage to the monster a handle names, destroying it when its hp
+// runs out. Whether the handle named a monster.
+func hit(h: Handle, damage: i32) -> bool {
+  if let m = get(h) {
+    m.hp -= damage
+    if m.hp <= 0 { destroy(h) }
+    return true
+  }
+  return false
+}
+
+test "a handle finds its record" {
+  clear()
+  let a = create(Monster(10, 1, 2))
+  let b = create(Monster(20, 3, 4))
+  assert a != no_handle && b != no_handle && a != b
+  assert count == 2
+  if let m = get(b) { assert m.hp == 20 && m.y == 4 } else { assert false }
+  assert get(no_handle) == none
+}
+
+test "a handle goes stale when its record is destroyed" {
+  clear()
+  let a = create(Monster(5, 0, 0))
+  assert destroy(a)
+  assert get(a) == none
+  assert !destroy(a)                         // twice changes nothing
+  assert count == 0
+  // The slot is reused, but the old handle still finds nothing
+  let b = create(Monster(7, 0, 0))
+  assert index_of(b) == index_of(a)
+  assert get(a) == none
+  if let m = get(b) { assert m.hp == 7 } else { assert false }
+}
+
+test "hits destroy a monster, and later hits miss" {
+  clear()
+  let orc = create(Monster(12, 5, 5))
+  assert hit(orc, 5)
+  assert hit(orc, 7)                         // to 0: destroyed
+  assert !hit(orc, 1)
+  assert count == 0
+}
+
+test "the table fills, and a destroy makes room" {
+  clear()
+  let first = create(Monster(1, 0, 0))
+  for _ in capacity - 1 { create(Monster(1, 0, 0)) }
+  assert count == capacity
+  assert create(Monster(1, 0, 0)) == no_handle
+  destroy(first)
+  let again = create(Monster(2, 0, 0))
+  assert again != no_handle && again != first
+  assert index_of(again) == index_of(first)
+}
+
+test "a forged handle past the table finds nothing" {
+  clear()
+  assert get(pack(capacity, 1)) == none
+  assert get(pack(0xFFFF, 1)) == none
+  assert !destroy(pack(500, 3))
+}
+
+test "a generation that wraps skips 0" {
+  clear()
+  slots[0].gen = 0xFFFF
+  let h = create(Monster(1, 0, 0))
+  assert gen_of(h) == 0xFFFF
+  destroy(h)
+  assert slots[0].gen == 1
+  assert gen_of(create(Monster(1, 0, 0))) == 1
+}

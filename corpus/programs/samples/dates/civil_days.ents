@@ -1,0 +1,117 @@
+// Dates as a count of days since 1970-01-01, and back.
+//
+// A count of days is what the rest of date arithmetic wants: the difference
+// of two dates is a subtraction, the weekday is a remainder, and adding a
+// week is adding 7. These are Howard Hinnant's days_from_civil and
+// civil_from_days. They shift the year to start in March, so the leap day is
+// the last day of the year, then count whole 400-year eras of 146097 days.
+// They are exact for every date an i32 year can name, before 1970 too.
+
+type Date = (year: i32, month: u8, day: u8)
+
+def days_per_era = 146097
+// From 0000-03-01, where the eras begin, to 1970-01-01
+def epoch_shift = 719468
+
+// a / b rounded toward minus infinity, for b above 0. Integer division
+// rounds toward zero, which for a negative a is one too many.
+func floor_div(a: i64, b: i64) -> i64 => if a >= 0 { a / b } else { (a - b + 1) / b }
+
+// The day of a March-based year, from 0 for 1 March to 365 for 29 February
+func day_of_march_year(month: u8, day: u8) -> i64 {
+  let m: i64 = month
+  let shifted = if m > 2 { m - 3 } else { m + 9 }
+  return (153 * shifted + 2) / 5 + day - 1
+}
+
+// Days since 1970-01-01, negative before it
+export func days_from_civil(date: Date) -> i64 {
+  let y: i64 = if date.month <= 2 { date.year - 1 } else { date.year }
+  let era = floor_div(y, 400)
+  let year_of_era = y - era * 400                  // 0 to 399
+  let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_march_year(date.month, date.day)
+  return era * days_per_era + day_of_era - epoch_shift
+}
+
+// The date of a count of days since 1970-01-01
+export func civil_from_days(days: i64) -> Date {
+  let z = days + epoch_shift
+  let era = floor_div(z, days_per_era)
+  let day_of_era = z - era * days_per_era          // 0 to 146096
+  // 1460, 36524 and 146096 are the last days of the first leap cycle, the
+  // first century and the era, where the count of years steps one short
+  let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36524 - day_of_era / 146096) / 365
+  let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100)
+  let mp = (5 * day_of_year + 2) / 153             // 0 for March, 11 for February
+  let day = day_of_year - (153 * mp + 2) / 5 + 1
+  let month = if mp < 10 { mp + 3 } else { mp - 9 }
+  let year = year_of_era + era * 400 + if month <= 2 { 1 } else { 0 }
+  return Date(year to i32, month to u8, day to u8)
+}
+
+// The date n days after date, or before it for a negative n
+export func add_days(date: Date, n: i64) -> Date => civil_from_days(days_from_civil(date) + n)
+
+// Days from a to b: positive when b is later
+export func days_between(a: Date, b: Date) -> i64 => days_from_civil(b) - days_from_civil(a)
+
+func same(a: Date, b: Date) -> bool => a.year == b.year && a.month == b.month && a.day == b.day
+
+test "the epoch and landmarks" {
+  assert days_from_civil(Date(1970, 1, 1)) == 0
+  assert days_from_civil(Date(1970, 1, 2)) == 1
+  assert days_from_civil(Date(1969, 12, 31)) == -1
+  assert days_from_civil(Date(2000, 1, 1)) == 10957
+  assert days_from_civil(Date(2000, 3, 1)) == 11017
+  assert days_from_civil(Date(2026, 12, 31)) == 20818
+  assert days_from_civil(Date(0, 3, 1)) == -719468
+  assert days_from_civil(Date(1, 1, 1)) == -719162
+}
+
+test "and back" {
+  assert same(civil_from_days(0), Date(1970, 1, 1))
+  assert same(civil_from_days(-1), Date(1969, 12, 31))
+  assert same(civil_from_days(11016), Date(2000, 2, 29))
+  assert same(civil_from_days(20818), Date(2026, 12, 31))
+  assert same(civil_from_days(-719469), Date(0, 2, 29))
+  assert same(civil_from_days(-719528), Date(0, 1, 1))
+  assert same(civil_from_days(-719529), Date(-1, 12, 31))
+}
+
+test "every day of 800 years comes back as itself" {
+  // The length of a month, the plain way, to step a date on by hand and
+  // check the two functions against a third
+  func month_length(year: i32, month: u8) -> u8 {
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    return if month == 2 { if leap { 29 } else { 28 } } elif month == 4 || month == 6 || month == 9 || month == 11 { 30 } else { 31 }
+  }
+
+  let start = days_from_civil(Date(1600, 1, 1))
+  let end = days_from_civil(Date(2400, 1, 1))
+  assert end - start == 2 * days_per_era
+  let expected = Date(1600, 1, 1)
+  for k in (end - start) to u32 {
+    let n = start + k
+    let date = civil_from_days(n)
+    assert same(date, expected)
+    assert days_from_civil(date) == n
+    let (year:, month:, day:) = expected
+    if day < 28 || day < month_length(year, month) {
+      expected = Date(year, month, day + 1)
+    } elif month < 12 {
+      expected = Date(year, month + 1, 1)
+    } else {
+      expected = Date(year + 1, 1, 1)
+    }
+  }
+}
+
+test "adding and counting days" {
+  assert same(add_days(Date(2024, 2, 28), 1), Date(2024, 2, 29))
+  assert same(add_days(Date(2023, 2, 28), 1), Date(2023, 3, 1))
+  assert same(add_days(Date(2026, 12, 31), 1), Date(2027, 1, 1))
+  assert same(add_days(Date(2026, 1, 1), -1), Date(2025, 12, 31))
+  assert same(add_days(Date(2000, 1, 1), 10000), Date(2027, 5, 19))
+  assert days_between(Date(1969, 7, 20), Date(2026, 12, 31)) == 20983
+  assert days_between(Date(2026, 12, 31), Date(1969, 7, 20)) == -20983
+}

@@ -1,0 +1,205 @@
+// Every game of noughts and crosses, worked out backwards.
+//
+// A position is written as a nine-digit number in base 3, a digit a cell: 0
+// empty, 1 the first player's, 2 the second's. There are 3 ^ 9 codes, 19683,
+// of which 5478 are positions a game can reach, 958 of them finished. A
+// move only ever raises a digit, so every position's children have larger
+// codes: walking the codes downwards, each position's value is the best of
+// its children's, already known, and nothing is left to recursion. The
+// value is for the player to move: 0 lost, 1 drawn, 2 won.
+//
+// A code is a u32 below 19683, which is the index into the table of values,
+// so the table is read and written with no check anywhere.
+//
+// The tests count what the walk finds, and count the games the same way:
+// 255168 of them, as many distinct sequences of moves as there are leaves of
+// the game tree.
+
+type Key = u32#19683
+
+def lost = 0:u8
+def drawn = 1:u8
+def won = 2:u8
+def unknown = 255:u8
+
+data powers: *[9]u32 = [1:u32, 3, 9, 27, 81, 243, 729, 2187, 6561]
+data line_masks: *[8]u32 = [
+  0b000000111:u32, 0b000111000, 0b111000000,    // the rows
+  0b001001001, 0b010010010, 0b100100100,         // the columns
+  0b100010001, 0b001010100,                      // the diagonals
+]
+
+// The value of each code's position for the player to move, or unknown.
+data memo = mut [unknown; 19683]
+global ready: bool = false
+
+func full(m: u32) -> bool {
+  for line in line_masks {
+    return true when m & line == line
+  }
+  return false
+}
+
+// The stones of each player in a code, and how many.
+func decode(code: Key) -> (x: u32, o: u32, xs: u32, os: u32) {
+  x = 0
+  o = 0
+  xs = 0
+  os = 0
+  let rest: u32 = code
+  for c in 9 {
+    let digit = rest % 3
+    rest /= 3
+    if digit == 1 {
+      x |= 1:u32 << c
+      xs += 1
+    } elif digit == 2 {
+      o |= 1:u32 << c
+      os += 1
+    }
+  }
+}
+
+// Whether a code is a position a game reaches: the first player has moved as
+// often as the second, or once more; and nobody has moved on after a line
+// was made, so a line belongs to the player who moved last.
+func legal(x: u32, o: u32, xs: u32, os: u32) -> bool {
+  return false when xs != os && xs != os + 1
+  return false when x.full() && xs != os + 1
+  return false when o.full() && xs != os
+  return true
+}
+
+// Whose move it is in a position that is not finished: 1 or 2.
+func mover(xs: u32, os: u32) -> u32 => if xs == os { 1 } else { 2 }
+
+// The code after the mover takes cell c.
+func child(code: Key, turn: u32, c: u32#9) -> Key {
+  let next = code + turn * powers[c]
+  assert next < 19683
+  return next
+}
+
+// Values every legal position, from the last code back to the empty board,
+// and counts the positions: how many are legal, and how many finished.
+func analyse() -> (positions: u32, finished: u32) {
+  positions = 0
+  finished = 0
+  memo[..] = unknown
+  for d in 19683 {
+    let code: Key = 19682 - d              // the children of a code all come before it here
+    let (x, o, xs, os) = decode(code)
+    continue when !legal(x, o, xs, os)
+    positions += 1
+    if x.full() || o.full() || xs + os == 9 {
+      finished += 1
+      memo[code] = if x.full() || o.full() { lost } else { drawn }
+      continue
+    }
+    let turn = mover(xs, os)
+    let taken = x | o
+    let best: u8 = 0
+    for c in 9 {
+      continue when taken & (1:u32 << c) != 0
+      let reply = memo[code.child(turn, c)]
+      assert reply != unknown              // a child is legal, and was valued before its parent
+      best = max(best, 2 - reply)          // a reply lost for the other player is a win here
+    }
+    memo[code] = best
+  }
+}
+
+// How many games from a position end in each player's win and in a draw,
+// each sequence of moves counted on its own.
+func games(code: Key) -> (first: u32, second: u32, draws: u32) {
+  first = 0
+  second = 0
+  draws = 0
+  let (x, o, xs, os) = decode(code)
+  return (1, 0, 0) when x.full()
+  return (0, 1, 0) when o.full()
+  return (0, 0, 1) when xs + os == 9
+  let turn = mover(xs, os)
+  let taken = x | o
+  for c in 9 {
+    continue when taken & (1:u32 << c) != 0
+    let (a, b, d) = games(code.child(turn, c))
+    first += a
+    second += b
+    draws += d
+  }
+}
+
+// The value of a code's position for the player to move, 0, 1 or 2; 255 for
+// a code that is no legal position.
+export func value_of(code: u32) -> u8 {
+  if !ready {
+    analyse()
+    ready = true
+  }
+  return memo[code] ?? unknown
+}
+
+// The cells that win at once for the player to move, one bit each; 0 for a
+// code that is no legal position or a finished game.
+export func winning_cells(code: u32) -> u32 {
+  if !ready {
+    analyse()
+    ready = true
+  }
+  return 0 when code >= 19683
+  let (x, o, xs, os) = decode(code)
+  return 0 when !legal(x, o, xs, os) || x.full() || o.full() || xs + os == 9
+  let turn = mover(xs, os)
+  let taken = x | o
+  let cells: u32 = 0
+  for c in 9 {
+    continue when taken & (1:u32 << c) != 0
+    if memo[code.child(turn, c)] == lost {
+      cells |= 1:u32 << c
+    }
+  }
+  return cells
+}
+
+test "the codes that are positions, and the finished ones" {
+  let (positions, finished) = analyse()
+  assert positions == 5478 && finished == 958
+  // The empty board is a draw for whoever moves first.
+  assert memo[0] == drawn
+  // A code with no legal position behind it stays unknown: nine of the
+  // first player's stones.
+  assert memo[19682] == unknown
+}
+
+test "the values: won, drawn and lost, and the cells that win at once" {
+  // X at 0 and 1, O at 3 and 4, X to move: X takes 2 and wins; 5 would only
+  // block O.
+  assert value_of(1 + 3 + 54 + 162) == won
+  assert winning_cells(1 + 3 + 54 + 162) == 0b100
+  // X at 0, 1 and 3, O at 4 and 8, O to move: X threatens 2 and 6, and O
+  // cannot win first. Lost.
+  assert value_of(1 + 3 + 27 + 162 + 13122) == lost
+  assert winning_cells(1 + 3 + 27 + 162 + 13122) == 0
+  // X alone in a corner, O to move: a draw, as every game of it is with the
+  // right replies.
+  assert value_of(1) == drawn && winning_cells(1) == 0
+  // A finished game has no move to make, and neither has an illegal code.
+  // X's top row against O's two: O to move, and already beaten.
+  assert winning_cells(1 + 3 + 9 + 54 + 162) == 0
+  assert value_of(1 + 3 + 9 + 54 + 162) == lost
+  assert value_of(19682) == unknown && winning_cells(19682) == 0
+  assert value_of(20000) == unknown && winning_cells(20000) == 0
+}
+
+test "the game tree holds 255168 games" {
+  let (first, second, draws) = games(0)
+  assert first == 131184 && second == 77904 && draws == 46080
+  assert first + second + draws == 255168
+  // Eight stones and no line: one game, a draw, as the last cell makes none.
+  let (a, b, d) = games(1 + 3 + 243 + 729 + 18 + 54 + 162 + 13122)
+  assert a == 0 && b == 0 && d == 1
+  // A finished game is one game: X's top row against O's two.
+  let (x, o, n) = games(1 + 3 + 9 + 54 + 162)
+  assert x == 1 && o == 0 && n == 0
+}

@@ -1,0 +1,126 @@
+// Bitap: searching with the bits of one word.
+//
+// Bit j of the state says whether the last j + 1 bytes of the text read so
+// far equal the first j + 1 bytes of the pattern. Reading a byte shifts every
+// candidate one on and keeps those whose next pattern byte is that byte,
+// which a mask per byte value says: one shift and one or per byte, with no
+// branch. This is the shift-or form, where a 0 bit means "still matching".
+//
+// Wu and Manber's extension keeps one state per number of errors allowed,
+// each fed by the one below it, to find the pattern with up to k
+// substitutions, insertions or deletions: what agrep does.
+//
+// The pattern is at most 64 bytes, one bit each.
+
+data masks = mut [0:u64; 256]
+
+// Sets masks[c] to have a 0 at each position where the pattern has c.
+func prepare(pattern: []u8) {
+  assert pattern.len > 0 && pattern.len <= 64
+  masks[..] = ~0:u64
+  for i, c in pattern {
+    masks[c] &= ~(1:u64 << i)
+  }
+}
+
+// The index just past the first exact match of pattern in text, or 0 when
+// there is none: a match of m bytes ending at e starts at e - m.
+export func find_end(text: []u8, pattern: []u8) -> u32 {
+  prepare(pattern)
+  let done = 1:u64 << (pattern.len - 1)
+  let state = ~0:u64
+  for i, c in text {
+    state = (state << 1) | masks[c]
+    return i + 1 when state & done == 0
+  }
+  return 0
+}
+
+// The start of the first exact match, or -1.
+export func find(text: []u8, pattern: []u8) -> i32 {
+  return 0 when pattern.len == 0
+  let end = find_end(text, pattern)
+  return if end == 0 { -1 } else { (end - pattern.len) as i32 }
+}
+
+// The most errors fuzzy_end allows.
+def most_errors = 8
+
+data states = mut [0:u64; most_errors + 1]
+
+// The index just past the first place where text holds pattern with at most
+// k errors (each a substitution, an insertion or a deletion), or 0. k is
+// below the pattern's length: with more, anything would match, at once.
+export func fuzzy_end(text: []u8, pattern: []u8, k: u32) -> u32 {
+  assert k <= most_errors
+  prepare(pattern)
+  let m = pattern.len
+  assert k < m
+  let done = 1:u64 << (m - 1)
+  // With d errors, the first d bytes of the pattern match anything already.
+  for d in k + 1 {
+    states[d] = ~0:u64 << d
+  }
+  for i, c in text {
+    let mask = masks[c]
+    let before = states[0]             // states[d - 1] before this byte
+    states[0] = (before << 1) | mask
+    for e in k {
+      let d = e + 1
+      let old = states[d]
+      // A match: the byte fits after d errors so far. Otherwise an error:
+      // a substitution or an insertion (from before, shifted or not), or a
+      // deletion (from states[d - 1] after this byte, shifted).
+      states[d] = ((old << 1) | mask) & (before << 1) & before & (states[e] << 1)
+      before = old
+    }
+    return i + 1 when states[k] & done == 0
+  }
+  return 0
+}
+
+// Whether text holds pattern with at most k errors.
+export func contains_near(text: []u8, pattern: []u8, k: u32) -> bool {
+  return true when pattern.len == 0 || k >= pattern.len
+  return fuzzy_end(text, pattern, k) != 0
+}
+
+test "exact search" {
+  assert find("hello world", "world") == 6
+  assert find("hello world", "o w") == 4
+  assert find("hello world", "hello") == 0
+  assert find("hello world", "xyz") == -1
+  assert find("aaab", "aab") == 1
+  assert find("", "a") == -1
+  assert find("abc", "") == 0
+  let long = "0123456789012345678901234567890123456789012345678901234567890123"
+  assert long.len == 64
+  assert find(long, long) == 0
+  assert find_end("abcabc", "ca") == 4
+}
+
+test "the masks" {
+  prepare("aba")
+  assert masks['a'] == ~0:u64 & ~5:u64
+  assert masks['b'] == ~2:u64
+  assert masks['z'] == ~0:u64
+}
+
+test "search with errors" {
+  // One substitution, insertion or deletion away from "pattern".
+  assert contains_near("a patern here", "pattern", 1)        // deletion
+  assert contains_near("a pattterns here", "pattern", 1)     // insertion
+  assert contains_near("a pattirn here", "pattern", 1)       // substitution
+  assert !contains_near("a pattirn here", "pattern", 0)
+  assert !contains_near("a pxttirn here", "pattern", 1)
+  assert contains_near("a pxttirn here", "pattern", 2)
+  assert !contains_near("nothing like it", "pattern", 2)
+  assert contains_near("anything", "abc", 3)
+  assert contains_near("", "", 0)
+}
+
+test "where an approximate match ends" {
+  assert fuzzy_end("xxabdxx", "abcd", 1) == 5      // "abd", c deleted
+  assert fuzzy_end("abcd", "abcd", 0) == 4
+  assert fuzzy_end("zzz", "abcd", 1) == 0
+}

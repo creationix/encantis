@@ -1,0 +1,150 @@
+// A Brainfuck interpreter. Brainfuck is eight commands over a tape of
+// bytes and a head on it:
+//
+//   > <   move the head right or left
+//   + -   add or take one from the cell under the head (it wraps)
+//   .     write the cell to the output
+//   ,     read a byte from the input into the cell (0 at the end)
+//   [     skip past the matching ] when the cell is 0
+//   ]     go back past the matching [ when it is not
+//
+// Anything else is a comment. Before running, one pass matches the
+// brackets into a table, so a jump is one load rather than a scan. The
+// tape is 65536 cells and the head a u16: moving off one end comes back
+// at the other, and every cell read or written is a proven index. A
+// program is at most 65536 bytes too, so a place in it is a u16 that
+// indexes the table of partners unchecked.
+
+def max_code = 65536
+
+data tape = mut [0:u8; 65536]
+// For each [ or ], where its partner is; 0 for everything else
+data partner = mut [0:u16; max_code]
+// The open brackets not yet matched, while matching
+data open = mut [0:u16; 256]
+
+enum Result {
+  Ok(written: u32)       // how many bytes of output it wrote
+  Unmatched(at: u32)     // a bracket at `at` has no partner
+  TooLong                // the program is more than max_code bytes
+  TooDeep                // more than 256 brackets are open at once
+  OutputFull(written: u32)
+  OutOfFuel(written: u32)
+}
+
+// Matches every bracket of code into `partner`, or says where it can't.
+func match_brackets(code: []u8) -> Result {
+  return TooLong when code.len > max_code
+  let depth: u32#257 = 0
+  for i, c in code {
+    let at = i as u16     // code.len is at most 65536: no position is lost
+    if c == '[' {
+      return TooDeep when depth >= open.len
+      open[depth] = at
+      depth += 1
+    } elif c == ']' {
+      return Unmatched(i) when depth == 0
+      let top = depth - 1
+      let j = open[top]
+      depth = top
+      partner[at] = j
+      partner[j] = at
+    }
+  }
+  return Unmatched(open[depth - 1]) when depth > 0
+  return Ok(0)
+}
+
+// Runs code with the given input, writing to out, for at most fuel commands.
+export func run(code: []u8, input: []u8, out: []mut u8, fuel: u32) -> Result {
+  let matched = match_brackets(code)
+  if let Ok(_) = matched {} else { return matched }
+  tape[..] = 0
+  let head: u16 = 0
+  let pc: u32 = 0
+  let read: u32 = 0
+  let written: u32 = 0
+  for _ in fuel {
+    return Ok(written) when pc >= code.len
+    let c = code[pc]
+    if c == '>' {
+      head += 1
+    } elif c == '<' {
+      head -= 1
+    } elif c == '+' {
+      tape[head] += 1
+    } elif c == '-' {
+      tape[head] -= 1
+    } elif c == '.' {
+      if let cell = &out[written] { cell.* = tape[head] } else { return OutputFull(written) }
+      written += 1
+    } elif c == ',' {
+      tape[head] = input[read] ?? 0
+      read += 1
+    } elif c == '[' {
+      if tape[head] == 0 { pc = partner[pc as u16] }
+    } elif c == ']' {
+      if tape[head] != 0 { pc = partner[pc as u16] }
+    }
+    pc += 1
+  }
+  return if pc >= code.len { Ok(written) } else { OutOfFuel(written) }
+}
+
+data out = mut [0:u8; 256]
+
+// The output of a run that ends well, or "" for one that doesn't.
+func output(code: []u8, input: []u8) -> []u8 {
+  if let Ok(n) = run(code, input, out, 1000000) { return out[..n] ?? "" }
+  return ""
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, x in a {
+    return false when x != (b[i] ?? 0)
+  }
+  return true
+}
+
+test "hello world" {
+  let hello = "++++++++[>++++[>++>+++>+++>+<<<<-]>+>+>->>+[<]<-]>>.>---.+++++++..+++.>>.<-.<.+++.------.--------.>>+.>++."
+  assert same(output(hello, ""), "Hello World!\n")
+}
+
+test "input is echoed, and the end of input reads as 0" {
+  assert same(output(",[.,]", "abc"), "abc")
+  assert same(output(",[.,]", ""), "")
+  // Reads a digit and prints the next one
+  assert same(output(",+.", "4"), "5")
+}
+
+test "cells wrap at 256 and the head wraps around the tape" {
+  assert same(output("-.", ""), "\xff")
+  assert same(output("<+++.>.<.", ""), "\x03\x00\x03")
+}
+
+test "comments are ignored, and nested loops run" {
+  // 3 * 4 = 12, as two nested loops of additions: a comment between
+  let times = "+++ three [> ++++ four [>+<-] <-] >>."
+  assert same(output(times, ""), "\x0c")
+}
+
+test "brackets that don't match" {
+  if let Unmatched(at) = run("+]", "", out, 10) { assert at == 1 } else { assert false }
+  if let Unmatched(at) = run("+[[]", "", out, 10) { assert at == 1 } else { assert false }
+  data deep = mut [0:u8; 300]
+  deep[..] = '['
+  if let TooDeep = run(deep, "", out, 10) {} else { assert false }
+}
+
+test "running out of fuel, or of room for output" {
+  if let OutOfFuel(n) = run("+[]", "", out, 100) { assert n == 0 } else { assert false }
+  if let OutputFull(n) = run("+[.]", "", out, 100000) { assert n == out.len } else { assert false }
+}
+
+test "fuel for every command is enough" {
+  if let Ok(n) = run("+.", "", out, 2) { assert n == 1 } else { assert false }
+  if let Ok(n) = run("", "", out, 0) { assert n == 0 } else { assert false }
+  if let OutOfFuel(n) = run("+.", "", out, 1) { assert n == 0 } else { assert false }
+}

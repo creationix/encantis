@@ -1,0 +1,123 @@
+// The Internet checksum of IPv4, TCP, UDP and ICMP (RFC 1071), and its
+// update when one field changes (RFC 1624).
+//
+// It is the ones' complement of the ones' complement sum of the data's
+// 16-bit big-endian words. A ones' complement sum is a sum modulo 0xffff,
+// which gives it two properties this module leans on:
+//
+// - The order of bytes doesn't matter, so long as it's the same throughout:
+//   the sum of the words read little-endian is the sum read big-endian with
+//   its two bytes swapped. wasm loads little-endian, so the words are summed
+//   as they load and the total swapped once.
+// - 2^16 is 1 modulo 0xffff, so 32-bit words can be summed in place of
+//   pairs of 16-bit ones, and the carries folded back in at the end.
+
+export memory
+
+// Folds the carries of a wide sum back into 16 bits, as end-around carries
+func fold(sum: u64) -> u16 {
+  while sum > 0xffff {
+    sum = (sum & 0xffff) + (sum >> 16)
+  }
+  return sum to u16
+}
+
+func swap(x: u16) -> u16 => x <<< 8
+
+// The ones' complement sum of the bytes, as big-endian 16-bit words, a byte
+// left over padded with a zero byte after it
+export func sum(bytes: []u8) -> u16 {
+  let total: u64 = 0
+  for w in bytes.u32 {
+    total += w
+  }
+  let whole = bytes.len & ~3:u32
+  let tail = bytes.ptr + whole
+  for i in bytes.len & 3 {
+    total += tail[i]:u64 << (i * 8)   // little-endian, as the words were
+  }
+  return swap(fold(total))
+}
+
+// The checksum to put in a header whose checksum field is zero
+export func checksum(bytes: []u8) -> u16 => ~sum(bytes)
+
+// Whether bytes, checksum field and all, are as sent: their sum is all ones
+export func verify(bytes: []u8) -> bool => sum(bytes) == 0xffff
+
+// The checksum after a 16-bit word of the data changes from old to new,
+// without summing the data again (RFC 1624, eqn. 3): ~(~HC + ~m + m')
+export func update(check: u16, old: u16, new: u16) -> u16 {
+  let total = (~check) as u64 + (~old) as u64 + new
+  return ~fold(total)
+}
+
+// The big-endian word at offset i of bytes
+func word_at(bytes: []u8, i: u32) -> u16 => (bytes[i] ?? 0) as u16 << 8 | (bytes[i + 1] ?? 0)
+
+// Writes the big-endian word v at offset i of bytes
+func put_word(bytes: []mut u8, i: u32, v: u16) {
+  bytes[i..i + 2] = &[(v >> 8) to u8, v to u8]
+}
+
+test "internet checksum" {
+  test "the example of RFC 1071" {
+    assert sum(x"0001f203f4f5f6f7") == 0xddf2
+    assert checksum(x"0001f203f4f5f6f7") == 0x220d
+  }
+
+  test "an odd byte is padded after it" {
+    assert sum(x"01") == 0x0100
+    assert sum(x"0102 03") == 0x0402
+    assert sum(x"ff") == 0xff00
+  }
+
+  test "nothing sums to zero" {
+    assert sum("") == 0
+    assert checksum("") == 0xffff
+  }
+
+  test "carries come back around" {
+    // 0xffff + 0x0001 is 0x10000, which is 0x0001 with its carry folded in
+    assert sum(x"ffff0001") == 0x0001
+    assert sum(x"ffffffffffffffff") == 0xffff
+  }
+
+  data header = mut x"4500 0073 0000 4000 4011 0000 c0a8 0001 c0a8 00c7"
+
+  test "an IPv4 header checksums to its known value and verifies" {
+    let c = checksum(header)
+    assert c == 0xb861
+    put_word(header, 10, c)
+    assert verify(header)
+    header[19] = 0xc8
+    assert !verify(header)
+    header[19] = 0xc7
+    assert verify(header)
+  }
+
+  test "decrementing the TTL updates the checksum as summing again would" {
+    let before = word_at(header, 8)     // TTL and protocol
+    let check = word_at(header, 10)
+    let after = before - 0x0100          // the TTL one less
+    put_word(header, 8, after)
+    let updated = update(check, before, after)
+
+    put_word(header, 10, 0)
+    assert updated == checksum(header)
+    put_word(header, 10, updated)
+    assert verify(header)
+  }
+
+  test "every length sums as pairs of bytes would" {
+    data bytes = x"8a13 07ff 4c21 9e00 0155 aa3d 71e2 c0"
+    for n in bytes.len + 1 {
+      let part = bytes[..n]
+      let slow: u64 = 0
+      for i in (n + 1) / 2 {
+        slow += word_at(part, 2 * i)
+      }
+      assert sum(part) == fold(slow)
+    }
+  }
+}

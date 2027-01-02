@@ -1,0 +1,56 @@
+// Split a small set of weights as evenly as possible. In reflected Gray
+// order just one weight changes pans per step. Fix the last weight on the
+// right since exchanging the pans cannot improve the balance.
+export func balance(comptime n: u32, weights: *[n]u16) -> (left: u32, gap: u32) {
+  assert n > 0 && n <= 24
+  let total: u32 = 0
+  for w in weights { total += w }
+  left = 0
+  gap = total
+  let sum: u32 = 0
+  let step: u32 = 1
+  loop {
+    // ctz names the bit that changes. Stop on the first step that
+    // would move the fixed weight, exactly when step reaches 2^(n-1).
+    let i = ctz(step)
+    return when i >= n - 1
+    let gray = step ^ (step >> 1)
+    if gray & (1:u32 << i) != 0 {
+      sum += weights[i]
+    } else {
+      sum -= weights[i]
+    }
+    let right = total - sum
+    let d = max(sum, right) - min(sum, right)
+    if d < gap {
+      left = gray
+      gap = d
+      return when gap == 0
+    }
+    step += 1
+  }
+}
+
+test "a single weight and a load of zeroes" {
+  assert balance(&[9:u16]).gap == 9
+  let (bits, d) = balance(&[0:u16, 0, 0])
+  assert bits == 0 && d == 0
+}
+
+test "keep the first optimum in Gray order" {
+  let (bits, d) = balance(&[2:u16, 5, 3, 4])
+  assert bits == 3 && d == 0
+  (bits, d) = balance(&[8:u16, 7, 6, 5, 3])
+  assert bits == 3 && d == 1
+}
+
+test "the sum has more bits than any weight" {
+  let (bits, d) = balance(&[65535:u16, 1, 65534, 2])
+  assert d == 0 && bits == 3
+}
+
+test "the best partition can require taking a weight back off" {
+  // Only 2 and 5 together balance the fixed 4 and the middle 3.
+  let (bits, d) = balance(&[2:u16, 3, 5, 4])
+  assert bits == 5 && d == 0
+}

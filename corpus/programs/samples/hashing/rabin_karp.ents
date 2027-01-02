@@ -1,0 +1,166 @@
+// Rabin-Karp search: finding a pattern in text by the hash of every window
+// of the text the pattern's length, each computed from the last in a few
+// operations, and comparing bytes only where the hashes agree.
+//
+// The hash is a polynomial in a fixed base, modulo the Mersenne prime
+// 2^61 - 1: the window's bytes are its coefficients. A window moves on by
+// taking out its first byte, times base^(n - 1), multiplying by the base,
+// and adding the next byte. A prime modulus of 61 bits makes two different
+// windows' hashes agree about once in 2^61; modulo a Mersenne prime, a
+// product reduces with shifts and adds, from the 128 bits that `*` and
+// `mul_hi` give.
+
+export memory
+
+def prime = 0x1fffffffffffffff:u64    // 2^61 - 1
+def base = 0x5bd1e995b3a1d4c3:u64 % prime
+
+// a + b modulo the prime, for a and b below it
+func add_mod(a: u64, b: u64) -> u64 {
+  let s = a + b
+  return if s >= prime { s - prime } else { s }
+}
+
+// a * b modulo the prime, for a and b below it: the 122-bit product is
+// hi * 2^64 + lo, and as 2^61 is 1 modulo the prime, it is the sum of its
+// low 61 bits and the bits above them
+export func mul_mod(a: u64, b: u64) -> u64 {
+  let lo = a * b
+  let hi = mul_hi(a, b)
+  return add_mod(lo & prime, (lo >> 61) | (hi << 3))
+}
+
+// The hash of bytes, and base to the power of their length less one: what
+// the first byte of a window of their length is multiplied by
+type Fingerprint = (hash: u64, lead: u64)
+
+export func fingerprint(bytes: []u8) -> Fingerprint {
+  let h: u64 = 0
+  let lead: u64 = 1
+  for i, b in bytes {
+    h = add_mod(mul_mod(h, base), b)
+    if i > 0 { lead = mul_mod(lead, base) }
+  }
+  return Fingerprint(h, lead)
+}
+
+// The hash of the window after the one of f: leaving goes, entering comes
+func roll(f: Fingerprint, leaving: u8, entering: u8) -> u64 {
+  let without = add_mod(f.hash, prime - mul_mod(leaving, f.lead))
+  return add_mod(mul_mod(without, base), entering)
+}
+
+// Whether the bytes at p are those of s
+func same(p: [*]u8, s: []u8) -> bool {
+  for i, c in s {
+    return false when p[i] != c
+  }
+  return true
+}
+
+// Writes the offset of each place pattern occurs in text, overlapping ones
+// too, to found, up to its length, and returns how many places there are
+// (more than found holds, where it is too short). An empty pattern occurs
+// nowhere.
+export func find_all(text: []u8, pattern: []u8, found: []mut u32) -> (count: u32) {
+  count = 0
+  let n = pattern.len
+  return when n == 0 || n > text.len
+
+  let target = fingerprint(pattern).hash
+  let window = fingerprint(text[..n] ?? "")
+  let p = text.ptr
+  let last = text.len - n
+  for start in last + 1 {
+    if window.hash == target && same(p + start, pattern) {
+      if let slot = &found[count] { slot.* = start }
+      count += 1
+    }
+    break when start == last
+    window.hash = roll(window, p[start], p[start + n])
+  }
+}
+
+data first_found = mut [0:u32]
+
+// The first place pattern occurs in text, as the slice of text there, or none
+export func find_first(text: []u8, pattern: []u8) -> ?[]u8 {
+  return none when find_all(text, pattern, first_found) == 0
+  let at = first_found[0]
+  return text[at..at + pattern.len]
+}
+
+test "rabin-karp" {
+  data found = mut [0:u32; 64]
+
+  // How many times pattern occurs in text, the slow way
+  func naive(text: []u8, pattern: []u8) -> (count: u32) {
+    count = 0
+    return when pattern.len == 0 || pattern.len > text.len
+    for start in text.len - pattern.len + 1 {
+      if same(text.ptr + start, pattern) { count += 1 }
+    }
+  }
+
+  test "products reduce modulo 2^61 - 1" {
+    assert mul_mod(3, 5) == 15
+    assert mul_mod(prime - 1, prime - 1) == 1           // (-1)(-1)
+    assert mul_mod(prime - 1, 2) == prime - 2           // (-1)(2)
+    assert mul_mod(1:u64 << 60, 2) == 1                 // 2^61 is 1
+    assert mul_mod(1:u64 << 60, 1:u64 << 60) == 1:u64 << 59
+  }
+
+  test "a rolled hash is the hash computed afresh" {
+    data text = "the quick brown fox jumps over the lazy dog"
+    let w = fingerprint(text[..7])
+    for start in text.len - 7 {
+      w.hash = roll(w, text[start], text[start + 7] ?? 0)
+      assert w.hash == fingerprint(text[start + 1..start + 8] ?? "").hash
+    }
+  }
+
+  test "every place is found, in order" {
+    let n = find_all("abracadabra", "abra", found)
+    assert n == 2 && found[0] == 0 && found[1] == 7
+    assert find_all("abracadabra", "a", found) == 5
+    assert found[4] == 10
+  }
+
+  test "overlapping places count" {
+    assert find_all("aaaaaaa", "aaaa", found) == 4
+    assert found[3] == 3
+  }
+
+  test "nothing to find" {
+    assert find_all("abc", "abcd", found) == 0
+    assert find_all("abc", "", found) == 0
+    assert find_all("", "a", found) == 0
+    assert find_all("abc", "abd", found) == 0
+    assert find_all("abc", "abc", found) == 1
+  }
+
+  test "the count goes on past a full list" {
+    let n = find_all("aaaaaaaaaa", "a", found[..3])
+    assert n == 10
+    assert found[2] == 2
+  }
+
+  test "it agrees with the slow way" {
+    data text = "mississippi banana bandana ananas; sassafras and assassins"
+    data patterns: [][]u8 = ["ss", "issi", "an", "ana", "nana", "s", "ssa", "as", "x", "sassafras", "i ", ""]
+    for pattern in patterns {
+      assert find_all(text, pattern, found) == naive(text, pattern)
+    }
+  }
+
+  test "the first place as a slice of the text" {
+    data text = "say hello to hello"
+    if let at = find_first(text, "hello") {
+      assert at.ptr as u32 - text as u32 == 4
+      assert at.len == 5
+    } else {
+      assert false
+    }
+    assert find_first(text, "bye") == none
+  }
+}

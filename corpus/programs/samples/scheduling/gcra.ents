@@ -1,0 +1,90 @@
+// The generic cell rate algorithm: a rate limiter that keeps one number per
+// client, the theoretical arrival time (TAT) of its next request. A client
+// sending exactly at the rate finds its TAT at the present; one ahead of the
+// rate finds it in the future, and may be ahead by at most `burst` requests'
+// worth before it is refused. It allows what a token bucket of `burst + 1`
+// tokens would, with a single timestamp for state and no refill arithmetic.
+//
+// Clients are numbered by a u8, so the table of 256 TATs needs no bounds
+// check: a u8 indexes it, proven.
+
+type Limit = (interval: u64, burst: u32)
+
+data tats = mut [0:u64; 256]
+
+// The result of one request: allowed, or refused with how long until a retry
+// would be allowed.
+enum Verdict {
+  Allow
+  Deny(retry_in: u64)
+}
+
+// How far ahead of the rate a client may run: `burst` intervals.
+func tolerance(l: Limit) -> u64 => l.interval * l.burst
+
+// Decides a request from `client` at `now`, and counts it when allowed.
+func request(client: u8, l: Limit, now: u64) -> Verdict {
+  let tat = max(tats[client], now)
+  let ahead = tat - now
+  let tol = l.tolerance()
+  return Deny(ahead - tol) when ahead > tol
+  tats[client] = tat + l.interval
+  return Allow
+}
+
+// Whether a verdict allows: for tests and for callers that don't wait.
+func allowed(v: Verdict) -> bool {
+  if let Allow = v { return true }
+  return false
+}
+
+func retry_in(v: Verdict) -> u64 => if let Deny(t) = v { t } else { 0 }
+
+// Forgets a client, as if it had been idle for ever.
+func forget(client: u8) {
+  tats[client] = 0
+}
+
+test "at the rate, every request goes through" {
+  let l = Limit(100, 0)
+  for i in 10 {
+    assert request(1, l, i * 100).allowed()
+  }
+  assert !request(1, l, 950).allowed()         // 50 early
+  assert request(1, l, 1000).allowed()
+}
+
+test "a burst, then the rate" {
+  forget(2)
+  let l = Limit(100, 3)                        // 4 at once, then one each 100
+  for _ in 4 {
+    assert request(2, l, 5000).allowed()
+  }
+  let v = request(2, l, 5000)
+  assert !v.allowed() && v.retry_in() == 100
+  assert !request(2, l, 5099).allowed()
+  assert request(2, l, 5100).allowed()
+  assert request(2, l, 5200).allowed()
+}
+
+test "a refused request costs nothing" {
+  forget(3)
+  let l = Limit(1000, 0)
+  assert request(3, l, 0).allowed()
+  for t in 10 {
+    assert !request(3, l, t * 50).allowed()    // hammering doesn't push TAT on
+  }
+  assert request(3, l, 1000).allowed()
+}
+
+test "clients are limited separately, and idle time isn't banked" {
+  forget(4)
+  forget(255)
+  let l = Limit(10, 1)
+  assert request(4, l, 0).allowed() && request(4, l, 0).allowed()
+  assert !request(4, l, 0).allowed()
+  assert request(255, l, 0).allowed()          // another client: unaffected
+  // A long idle allows a burst again, but no more than the burst.
+  assert request(4, l, 1000000).allowed() && request(4, l, 1000000).allowed()
+  assert retry_in(request(4, l, 1000000)) == 10
+}

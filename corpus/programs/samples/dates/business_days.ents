@@ -1,0 +1,156 @@
+// Business days: "payment is due 10 working days after the invoice".
+//
+// Days are counted since 1970-01-01, a Thursday, so a day's weekday is its
+// count modulo 7. Saturdays and Sundays are not working days, and neither
+// are the holidays of a calendar: a sorted slice of day counts, which is
+// searched in halves, so counting the working days between two dates costs
+// the same for a week as for a century.
+
+// The weekday of a day, 0 for Monday to 6 for Sunday
+export func weekday(day: i32) -> u32#7 {
+  let r = (day + 3) % 7
+  return (if r < 0 { r + 7 } else { r }) as u32 % 7
+}
+
+export func is_weekend(day: i32) -> bool => weekday(day) >= 5
+
+// How many of the sorted days are before day
+func holidays_before(holidays: []i32, day: i32) -> (lo: u32) {
+  lo = 0
+  let hi = holidays.len
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    if (holidays[mid] ?? day) < day { lo = mid + 1 } else { hi = mid }
+  }
+}
+
+export func is_working_day(day: i32, holidays: []i32) -> bool {
+  return false when is_weekend(day)
+  let at = holidays_before(holidays, day)
+  return (holidays[at] ?? day + 1) != day
+}
+
+// The weekdays from start up to end, end left out: five in each whole week,
+// and the ones of the days left over
+func weekdays_between(start: i32, end: i32) -> (count: u32) {
+  let days = (end - start) as u32
+  count = days / 7 * 5
+  let w = weekday(start)
+  for k in days % 7 {
+    if (w + k) % 7 < 5 { count += 1 }
+  }
+}
+
+// The weekend holidays don't count twice: a holiday on a Saturday takes no
+// working day away (the observed day, if any, is a holiday of its own)
+func weekday_holidays(holidays: []i32, start: i32, end: i32) -> (count: u32) {
+  count = 0
+  let from = holidays_before(holidays, start)
+  let upto = holidays_before(holidays, end)
+  for day in holidays[from..upto] ?? &[] {
+    if !is_weekend(day) { count += 1 }
+  }
+}
+
+// The working days from start up to end, end left out; 0 when end is not
+// after start
+export func working_days_between(start: i32, end: i32, holidays: []i32) -> u32 {
+  return 0 when end <= start
+  return weekdays_between(start, end) - weekday_holidays(holidays, start, end)
+}
+
+// The first working day from day on
+export func next_working_day(day: i32, holidays: []i32) -> (d: i32) {
+  d = day
+  while !is_working_day(d, holidays) { d += 1 }
+}
+
+// The working day n working days after day: 0 gives day itself, or the next
+// working day if it is none
+export func add_working_days(day: i32, n: u32, holidays: []i32) -> i32 {
+  // d is always a working day, with left working days still to go
+  let d = next_working_day(day, holidays)
+  let left = n
+  while left > 0 {
+    // Whole weeks in one jump: a week on from a working day is the same
+    // weekday, and passes five working days, or fewer for the holidays in
+    // it. Where the jump lands on a holiday, it steps a day instead.
+    let target = d + (left / 5) as i32 * 7
+    if target > d && is_working_day(target, holidays) {
+      left -= working_days_between(d + 1, target + 1, holidays)
+      d = target
+    } else {
+      d = next_working_day(d + 1, holidays)
+      left -= 1
+    }
+  }
+  return d
+}
+
+// Some days of 2026 and 2027, as days since the epoch: New Year's Day 2026
+// is 20454, and 25 December 2026, a Friday, is 20812
+data holidays_2026 = [20454:i32, 20472, 20500, 20598, 20623, 20637, 20703, 20738, 20768, 20783, 20812, 20819]
+
+// Whether the working days from a to b, counted one at a time, are what
+// working_days_between says
+func counted(a: i32, b: i32, holidays: []i32) -> bool {
+  let n: u32 = 0
+  let d = a
+  while d < b {
+    if is_working_day(d, holidays) { n += 1 }
+    d += 1
+  }
+  return n == working_days_between(a, b, holidays)
+}
+
+test "weekdays" {
+  assert weekday(0) == 3                  // Thursday 1970-01-01
+  assert weekday(-1) == 2
+  assert weekday(20818) == 3              // Thursday 2026-12-31
+  assert is_weekend(2) && is_weekend(3) && !is_weekend(4)
+  assert is_weekend(-5) && !is_weekend(-3)
+}
+
+test "holidays are found by halves" {
+  assert holidays_before(holidays_2026, 20454) == 0
+  assert holidays_before(holidays_2026, 20455) == 1
+  assert holidays_before(holidays_2026, 30000) == holidays_2026.len
+  assert !is_working_day(20812, holidays_2026)     // Christmas
+  assert is_working_day(20811, holidays_2026)
+  assert is_working_day(20812, &[])
+  assert !is_working_day(20813, &[])               // a Saturday
+}
+
+test "counting working days" {
+  // A whole week from a Monday, 2026-12-28, is five days, less New Year's Day
+  assert working_days_between(20815, 20822, &[]) == 5
+  assert working_days_between(20815, 20822, holidays_2026) == 4
+  assert working_days_between(20822, 20815, holidays_2026) == 0
+  assert working_days_between(20815, 20815, holidays_2026) == 0
+  // 2026 had 261 weekdays, and 11 of its holidays fell on them
+  assert working_days_between(20454, 20819, &[]) == 261
+  assert working_days_between(20454, 20819, holidays_2026) == 250
+  assert counted(20400, 20900, holidays_2026)
+  assert counted(-30, 30, &[])
+  for k in 20 {
+    assert counted(20450 + k as i32 * 3, 20810 + k as i32, holidays_2026)
+  }
+}
+
+test "adding working days" {
+  let thursday: i32 = 20818
+  assert add_working_days(thursday, 0, &[]) == thursday
+  assert add_working_days(thursday, 1, &[]) == thursday + 1
+  assert add_working_days(thursday, 2, &[]) == thursday + 4          // over the weekend
+  assert add_working_days(thursday, 1, holidays_2026) == thursday + 4  // New Year's Day too
+  assert add_working_days(thursday + 2, 0, &[]) == thursday + 4      // a Saturday starts on Monday
+  assert add_working_days(thursday, 10, &[]) == thursday + 14
+  // From New Year's Day 2026, a holiday, counting starts on Friday 2
+  // January; 250 on is Monday 4 January 2027, the first working day of 2027
+  assert add_working_days(20454, 250, holidays_2026) == 20822
+  for n in 40 {
+    let due = add_working_days(20790, n, holidays_2026)
+    assert is_working_day(due, holidays_2026)
+    assert working_days_between(20790, due, holidays_2026) == n
+  }
+}

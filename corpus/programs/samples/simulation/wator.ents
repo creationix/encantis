@@ -1,0 +1,280 @@
+// Wa-Tor, A. K. Dewdney's ecosystem of fish and sharks on a toroidal ocean.
+//
+// Each step, every creature acts once:
+// - a fish swims to a random free neighbouring cell; once it is old enough
+//   it breeds, leaving a young fish where it was;
+// - a shark eats a fish next to it if there is one, and otherwise swims like
+//   a fish. Each step costs it energy and each fish gives some back; a shark
+//   with none left dies. It breeds as fish do, sharing its energy with its
+//   young.
+//
+// The populations rise and fall in turn, as in the Lotka-Volterra equations,
+// but here they come out of local rules alone.
+//
+// Cells are an enum, in memory: a tag and the largest payload, 3 bytes. A
+// cell's neighbours are computed in ranged arithmetic, so each is a
+// u32#cells and indexes the ocean with no check.
+
+def width = 16
+def height = 12
+def cells = width * height
+
+type Index = u32#cells
+
+enum Cell {
+  Empty
+  Fish(age: u8)
+  Shark(age: u8, energy: u8)
+}
+
+// The rules: the ages at which each breeds, the energy a shark starts
+// with, and what a fish is worth.
+type Rules = (fish_breed: u8, shark_breed: u8, shark_start: u8, meal: u8)
+
+data ocean = mut [Empty; cells]
+
+// The step in which each cell's creature last acted, so that one that swims
+// ahead of the sweep doesn't act again.
+data acted = mut [0:u32; cells]
+
+global clock: u32 = 0
+global seed: u32 = 1
+
+func random() -> u32 {
+  seed ^= seed << 13
+  seed ^= seed >> 17
+  seed ^= seed << 5
+  return seed
+}
+
+// The cell one step north, east, south or west of i, wrapping around.
+func neighbour(i: Index, dir: u32#4) -> Index {
+  let x: u32#width = i % width
+  let y: u32#height = i / width
+  if dir == 0 { y = (y + height - 1) % height }
+  elif dir == 1 { x = (x + 1) % width }
+  elif dir == 2 { y = (y + 1) % height }
+  else { x = (x + width - 1) % width }
+  return y * width + x
+}
+
+func is_empty(c: Cell) -> bool => if let Empty = c { true } else { false }
+func is_fish(c: Cell) -> bool => if let Fish(_) = c { true } else { false }
+
+// A random neighbour of i holding what `wanted` accepts, or none. Each fit
+// neighbour is as likely as any other: the k-th one seen replaces the pick
+// with a chance of 1 in k.
+func pick(i: Index, comptime wanted: (Cell) -> bool) -> (found: bool, at: Index) {
+  found = false
+  at = i
+  let seen: u32 = 0
+  for dir in 4 {
+    let n = neighbour(i, dir)
+    if wanted(ocean[n]) {
+      seen += 1
+      if random() % seen == 0 {
+        found = true
+        at = n
+      }
+    }
+  }
+}
+
+// Puts c in cell `dest`, marked as having acted this step.
+func place(dest: Index, c: Cell) {
+  ocean[dest] = c
+  acted[dest] = clock
+}
+
+func swim_fish(i: Index, age: u8, r: Rules) {
+  let older = age + 1
+  let (found:, at:) = pick(i, is_empty)
+  return place(i, Fish(older)) when !found
+  if older >= r.fish_breed {
+    place(at, Fish(0))
+    place(i, Fish(0))
+  } else {
+    place(at, Fish(older))
+    ocean[i] = Empty
+  }
+}
+
+func swim_shark(i: Index, age: u8, energy: u8, r: Rules) {
+  let older = age + 1
+  // pick gives i itself where nothing fits: a shark with nowhere to go
+  // stays where it is
+  let prey = pick(i, is_fish)
+  let dest: Index = if prey.found { prey.at } else { pick(i, is_empty).at }
+  if prey.found { energy += r.meal }
+  energy -= 1
+  if energy == 0 {
+    ocean[i] = Empty             // starved
+    return
+  }
+  if dest == i {
+    place(i, Shark(older, energy))
+  } elif older >= r.shark_breed {
+    let half = energy / 2
+    place(dest, Shark(0, energy - half))
+    place(i, if half > 0 { Shark(0, half) } else { Empty })
+  } else {
+    place(dest, Shark(older, energy))
+    ocean[i] = Empty
+  }
+}
+
+// One step of the whole ocean.
+func step(r: Rules) {
+  clock += 1
+  for i in cells {
+    continue when acted[i] == clock
+    let c = ocean[i]
+    if let Fish(age) = c {
+      swim_fish(i, age, r)
+    } elif let Shark(age, energy) = c {
+      swim_shark(i, age, energy, r)
+    }
+  }
+}
+
+func census() -> (fish: u32, sharks: u32) {
+  fish = 0
+  sharks = 0
+  for c in ocean {
+    if let Fish(_) = c {
+      fish += 1
+    } elif let Shark(_, _) = c {
+      sharks += 1
+    }
+  }
+}
+
+// An empty ocean with the generator set to `s`.
+func drain(s: u32) {
+  ocean[..] = Empty
+  acted[..] = 0
+  clock = 0
+  seed = if s == 0 { 1 } else { s }
+}
+
+// Scatters fish and sharks at random: each cell a fish with a chance of
+// fish_in_256 in 256, else a shark with sharks_in_256 in 256.
+func populate(s: u32, fish_in_256: u32, sharks_in_256: u32, r: Rules) {
+  drain(s)
+  for i in cells {
+    let roll = random() % 256
+    if roll < fish_in_256 {
+      ocean[i] = Fish((random() % r.fish_breed) as u8)
+    } elif roll < fish_in_256 + sharks_in_256 {
+      ocean[i] = Shark((random() % r.shark_breed) as u8, r.shark_start)
+    }
+  }
+}
+
+test "wator" {
+  func rules() -> Rules => Rules(3, 8, 4, 3)
+
+  test "neighbours wrap around the edges" {
+    assert neighbour(0, 0) == (height - 1) * width
+    assert neighbour(0, 3) == width - 1
+    assert neighbour(width - 1, 1) == 0
+    assert neighbour(cells - 1, 2) == width - 1
+    assert neighbour(width + 1, 1) == width + 2
+    for dir in 4 {
+      let back = (dir + 2) % 4
+      assert neighbour(neighbour(37, dir), back) == 37
+    }
+  }
+
+  test "an empty ocean stays empty" {
+    drain(5)
+    step(rules())
+    let (fish:, sharks:) = census()
+    assert fish == 0 && sharks == 0
+  }
+
+  test "a lone fish moves each step and breeds at its age" {
+    drain(9)
+    ocean[50] = Fish(0)
+    step(rules())
+    assert is_empty(ocean[50])
+    assert census().fish == 1
+    step(rules())
+    assert census().fish == 1
+    step(rules())                 // its third birthday: it breeds
+    assert census().fish == 2
+  }
+
+  test "a fish hemmed in by fish stays put" {
+    drain(3)
+    for i in cells {
+      ocean[i] = Fish(0)
+    }
+    step(rules())
+    assert census().fish == cells
+  }
+
+  test "a lone shark starves" {
+    drain(4)
+    ocean[20] = Shark(0, 4)
+    for _ in 3 {
+      step(rules())
+      assert census().sharks == 1
+    }
+    step(rules())
+    assert census().sharks == 0
+  }
+
+  test "a shark eats the fish beside it" {
+    drain(6)
+    ocean[30] = Shark(0, 4)
+    ocean[31] = Fish(0)
+    step(rules())
+    let (fish:, sharks:) = census()
+    assert fish == 0 && sharks == 1
+    if let Shark(age, energy) = ocean[31] {
+      assert age == 1
+      assert energy == 4 + 3 - 1
+    } else {
+      assert false
+    }
+  }
+
+  test "sharks alone die out within their starting energy" {
+    // Breeding splits a shark's energy, never adds to it, so with no fish
+    // every line of sharks is gone after shark_start steps.
+    populate(8, 0, 60, rules())
+    assert census().sharks > 0
+    for _ in rules().shark_start - 1 {
+      step(rules())
+    }
+    assert census().sharks > 0
+    step(rules())
+    assert census().sharks == 0
+  }
+
+  test "without sharks the fish fill the ocean" {
+    populate(77, 8, 0, rules())
+    let start = census().fish
+    assert start > 0
+    for _ in 60 {
+      step(rules())
+    }
+    assert census().fish == cells
+  }
+
+  test "the same seed makes the same history" {
+    populate(2024, 100, 20, rules())
+    for _ in 40 {
+      step(rules())
+    }
+    let a = census()
+    populate(2024, 100, 20, rules())
+    for _ in 40 {
+      step(rules())
+    }
+    let b = census()
+    assert a.fish == b.fish && a.sharks == b.sharks
+    assert a.fish + a.sharks <= cells
+  }
+}

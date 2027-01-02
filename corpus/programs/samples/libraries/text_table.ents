@@ -1,0 +1,177 @@
+// Plain-text tables, for a test's report or a command's output:
+//
+//   name    | size | kind
+//   --------+------+-----
+//   a.txt   |   12 | file
+//   photos  |    3 | dir
+//
+// The number of columns is a compile-time parameter, so a table of three
+// columns takes rows of exactly three cells, `[3][]u8` each, laid one after
+// another in memory, and each cell index is proven by the count: render<3>
+// is its own function, with no check on any cell.
+//
+// Widths count characters, not bytes: a UTF-8 continuation byte adds
+// nothing, so "café" is as wide as "cafe".
+
+export enum Align { Left, Right }
+
+// A column: its title, how its cells line up, and the width render finds
+// for it (the widest of its cells and its title).
+export type Column = (title: []u8, align: Align, width: u32)
+
+// The output so far, in registers: each put gives back the writer after it.
+// From the first put that does not fit, `ok` is false and nothing more is
+// written, so the text is always a part of the table from its start.
+type Writer = (out: []mut u8, used: u32, ok: bool)
+
+func put(w: Writer, s: []u8) -> Writer {
+  return w when !w.ok
+  if let dst = w.out[w.used..w.used + s.len] {
+    dst[..] = s
+    w.used += s.len
+  } else {
+    w.ok = false
+  }
+  return w
+}
+
+func repeat(w: Writer, c: u8, n: u32) -> Writer {
+  return w when !w.ok
+  if let dst = w.out[w.used..w.used + n] {
+    dst[..] = c
+    w.used += n
+  } else {
+    w.ok = false
+  }
+  return w
+}
+
+// The number of characters in UTF-8 text: every byte but the continuation
+// bytes, 10xxxxxx, starts one.
+export func display_width(s: []u8) -> (n: u32) {
+  n = 0
+  for c in s {
+    if c & 0xC0 != 0x80 { n += 1 }
+  }
+}
+
+// A cell padded to its column's width, on the side away from its
+// alignment. The last column, when it is aligned left, is not padded, so no
+// line ends in spaces.
+func cell(w: Writer, text: []u8, col: *Column, last: bool) -> Writer {
+  let pad = col.width - min(display_width(text), col.width)
+  if let Right = col.align {
+    return w.repeat(' ', pad).put(text)
+  }
+  return if last { w.put(text) } else { w.put(text).repeat(' ', pad) }
+}
+
+// One line: the cells separated by " | ".
+func line(comptime n: u32, w: Writer, columns: *[n]Column, cells: *[n][]u8) -> Writer {
+  for c in n {
+    if c > 0 { w = w.put(" | ") }
+    w = w.cell(cells[c], &columns[c], c + 1 == n)
+  }
+  return w.put("\n")
+}
+
+// Sets each column's width to fit its title and all its cells.
+export func measure(comptime n: u32, columns: *mut [n]Column, rows: [][n][]u8) {
+  for c in n {
+    let widest = display_width(columns[c].title)
+    for &row in rows {
+      widest = max(widest, display_width(row[c]))
+    }
+    columns[c].width = widest
+  }
+}
+
+// The table, as text in out: the titles, a rule under them, and the rows.
+// ok is false when out is too small, and then the text is cut short.
+export func render(comptime n: u32, columns: *mut [n]Column, rows: [][n][]u8, out: []mut u8) -> (text: []u8, ok: bool) {
+  measure(columns, rows)
+  let w = Writer(out, 0, true)
+  // The titles, as a row of their own.
+  for c in n {
+    if c > 0 { w = w.put(" | ") }
+    w = w.cell(columns[c].title, &columns[c], c + 1 == n)
+  }
+  w = w.put("\n")
+  // The rule: a dash under each character of each column, and a + where
+  // the bars are.
+  for c in n {
+    if c > 0 { w = w.put("-+-") }
+    w = w.repeat('-', columns[c].width)
+  }
+  w = w.put("\n")
+  for &row in rows {
+    w = line(w, columns, row)
+  }
+  return (w.out[..w.used] ?? [], w.ok)
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+test "tables" {
+  data out = mut [0:u8; 512]
+
+  test "three columns, one aligned right" {
+    data columns = mut [Column("name", Left, 0), Column("size", Right, 0), Column("kind", Left, 0)]
+    let (text:, ok:) = render(columns, &[["a.txt", "12", "file"], ["photos", "3", "dir"], ["notes.md", "1024", "file"]], out)
+    assert ok
+    assert same(text, "name     | size | kind
+---------+------+-----
+a.txt    |   12 | file
+photos   |    3 | dir
+notes.md | 1024 | file
+")
+    assert columns[0].width == 8 && columns[1].width == 4 && columns[2].width == 4
+  }
+
+  test "a title wider than every cell sets the width" {
+    data columns = mut [Column("identifier", Left, 0), Column("n", Right, 0)]
+    let (text:) = render(columns, &[["x", "100"]], out)
+    assert same(text, "identifier |   n
+-----------+----
+x          | 100
+")
+  }
+
+  test "a table of no rows is its titles and rule" {
+    data columns = mut [Column("a", Left, 0), Column("bb", Left, 0)]
+    let (text:, ok:) = render(columns, &[]:[][2][]u8, out)
+    assert ok
+    assert same(text, "a | bb\n--+---\n")
+  }
+
+  test "one column" {
+    data columns = mut [Column("word", Right, 0)]
+    let (text:) = render(columns, &[["a"], ["abcdef"]], out)
+    assert same(text, "  word\n------\n     a\nabcdef\n")
+  }
+
+  test "widths count characters, not bytes" {
+    assert display_width("café") == 4
+    assert "café".len == 5
+    assert display_width("") == 0
+    data columns = mut [Column("word", Left, 0), Column("n", Right, 0)]
+    let (text:) = render(columns, &[["café", "1"], ["tea", "22"]], out)
+    assert same(text, "word |  n\n-----+---\ncafé |  1\ntea  | 22\n")
+  }
+
+  test "too small a buffer is reported, and what fit is kept" {
+    data tiny = mut [0:u8; 10]
+    data columns = mut [Column("name", Left, 0), Column("size", Right, 0)]
+    let (text:, ok:) = render(columns, &[["a", "1"]], tiny)
+    assert !ok
+    // "size" did not fit, and the newline after it, which would have, is
+    // not written either.
+    assert same(text, "name | ")
+  }
+}

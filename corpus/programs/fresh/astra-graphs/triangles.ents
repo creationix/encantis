@@ -1,0 +1,35 @@
+// Count triangles in a stream of undirected edges. Keep only neighbours
+// with larger ids, so a < b < c is counted only at the edge a--b.
+type Vertex = u32#64
+type Edge = (a: Vertex, b: Vertex)
+
+data higher = mut [0:u64; 64]
+
+export func triangles(edges: []Edge) -> (total: u32) {
+  higher[..] = 0
+  for edge in edges {
+    let (a, b) = edge
+    continue when a == b
+    higher[min(a, b)] |= 1:u64 << max(a, b)
+  }
+  total = 0
+  for row in higher {
+    let rest = row
+    loop {
+      let b = ctz(rest)
+      break when b >= 64  // ctz(0:u64) is 64
+      rest &= rest - 1
+      total += popcnt(rest & higher[b])
+    }
+  }
+}
+
+test "the four faces of a tetrahedron, with repeated edges and a loop" {
+  assert triangles(&[Edge(0, 1), Edge(0, 2), Edge(63, 0), Edge(1, 2),
+    Edge(1, 63), Edge(2, 63), Edge(2, 1), Edge(2, 2)]) == 4
+}
+
+test "an open wedge and an empty graph" {
+  assert triangles(&[Edge(2, 3), Edge(3, 4)]) == 0
+  assert triangles(&[]) == 0
+}

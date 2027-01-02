@@ -1,0 +1,125 @@
+// An invoice: lines of quantity times unit price, a discount per line, and
+// sales tax by the class of each item.
+//
+// Where the tax is rounded changes the total. Rounding each line's tax and
+// adding them up can differ by a few cents from adding up the lines of each
+// tax class and rounding once; tax authorities say which one they want, so
+// the invoice does both and the caller picks. Rates are in basis points
+// (hundredths of a percent), so every amount stays a whole number of cents.
+
+enum TaxClass {
+  Standard  // most goods
+  Reduced   // food and the like
+  Exempt    // stamps, services with no tax
+}
+
+enum TaxMode {
+  PerLine     // each line's tax rounded, then added
+  PerInvoice  // the lines of each class added, then each total's tax rounded
+}
+
+type Line = (item: []u8, qty: u32, unit: u64, class: TaxClass, discount_bp: u16)
+
+type Totals = (gross: u64, discount: u64, net: u64, tax: u64, due: u64)
+
+def bp = 10000:u64 // basis points in a whole
+
+func rate_bp(class: TaxClass) -> u64 => if let Standard = class {
+  825
+} elif let Reduced = class {
+  200
+} elif let Exempt = class {
+  0
+}
+
+// amount * rate / 10000, rounded half up: the rule sales tax is usually
+// rounded by.
+func part_of(amount: u64, rate: u64) -> u64 => (amount * rate + bp / 2) / bp
+
+// The line's price before its discount, its discount, and what's left.
+export func line_net(line: *Line) -> (gross: u64, discount: u64, net: u64) {
+  gross = line.qty * line.unit
+  discount = part_of(gross, line.discount_bp)
+  net = gross - discount
+}
+
+export func totals(lines: []Line, mode: TaxMode) -> (t: Totals) {
+  t = Totals(0, 0, 0, 0, 0)
+  // The net of each class, for the tax of the whole invoice.
+  let (standard, reduced) = (0:u64, 0:u64)
+  for &line in lines {
+    let (gross:, discount:, net:) = line_net(line)
+    t.gross += gross
+    t.discount += discount
+    t.net += net
+    if let PerLine = mode {
+      t.tax += part_of(net, rate_bp(line.class))
+    } elif let Standard = line.class {
+      standard += net
+    } elif let Reduced = line.class {
+      reduced += net
+    }
+  }
+  if let PerInvoice = mode {
+    t.tax = part_of(standard, rate_bp(Standard)) + part_of(reduced, rate_bp(Reduced))
+  }
+  t.due = t.net + t.tax
+}
+
+// The tax inside a price that already includes it, as a VAT receipt shows
+// it: gross * rate / (1 + rate), rounded half up.
+export func tax_included(gross: u64, rate: u64) -> (net: u64, tax: u64) {
+  let whole = bp + rate
+  tax = (gross * rate + whole / 2) / whole
+  net = gross - tax
+}
+
+data order = [
+  Line("widget", 3, 1999, Standard, 0),
+  Line("gizmo", 1, 4950, Standard, 1000),
+  Line("bread", 2, 349, Reduced, 0),
+  Line("stamps", 10, 73, Exempt, 0),
+]
+
+test "a line's discount comes off before tax" {
+  let (gross:, discount:, net:) = line_net(&order[1])
+  assert gross == 4950 && discount == 495 && net == 4455
+  assert line_net(&order[0]).discount == 0
+}
+
+test "the totals, rounded per line" {
+  let t = totals(order, PerLine)
+  assert t.gross == 12375
+  assert t.discount == 495
+  assert t.net == 11880
+  // 494.75 -> 495, 367.54 -> 368, 13.96 -> 14, and no tax on stamps
+  assert t.tax == 877
+  assert t.due == 12757
+}
+
+test "rounding per invoice can differ by a cent" {
+  let t = totals(order, PerInvoice)
+  // 10452 of standard at 8.25% is 862.29 -> 862, and 14 on the bread
+  assert t.tax == 876
+  assert t.due == 12756
+  assert t.net == totals(order, PerLine).net
+}
+
+test "an empty invoice is all zeros" {
+  let t = totals(&[], PerLine)
+  assert t.gross == 0 && t.tax == 0 && t.due == 0
+}
+
+test "a full discount leaves nothing to tax" {
+  let t = totals(&[Line("sample", 5, 1200, Standard, 10000)], PerInvoice)
+  assert t.gross == 6000 && t.discount == 6000 && t.net == 0 && t.tax == 0
+}
+
+test "tax taken out of a price that includes it" {
+  let (net:, tax:) = tax_included(1190, 1900)
+  assert net == 1000 && tax == 190
+  let r = tax_included(999, 2000) // 166.5 -> 167
+  assert r.tax == 167 && r.net == 832
+  assert tax_included(0, 2000).tax == 0
+  assert tax_included(500, 0).net == 500
+}

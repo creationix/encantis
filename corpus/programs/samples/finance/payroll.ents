@@ -1,0 +1,118 @@
+// A paycheck: hours to gross pay, then what is withheld, to net pay.
+//
+// Hours are counted in quarter hours so overtime at time and a half stays
+// exact, and money in cents. Income tax is withheld by annualizing: the
+// period's taxable pay times the periods in a year goes through the
+// progressive brackets, and a period's share of that tax is withheld. Social
+// security stops at a yearly wage base, so the employee's year-to-date wages
+// travel with them from one paycheck to the next.
+
+type Bracket = (upto: u64, rate_bp: u64) // the rate on income up to `upto`
+
+// Yearly brackets, in cents. The last has no top.
+data brackets = [
+  Bracket(1160000, 1000),
+  Bracket(4715000, 1200),
+  Bracket(10052500, 2200),
+  Bracket(19195000, 2400),
+  Bracket(0xffffffffffffffff, 3200),
+]
+
+def periods = 26:u64              // paid every two weeks
+def week_quarters = 160:u32       // 40 hours, in quarter hours
+def social_bp = 620:u64
+def social_wage_base = 16860000:u64
+def medicare_bp = 145:u64
+
+type Employee = (hourly: u64, retirement_bp: u64, ytd_wages: u64)
+
+type Paycheck = (
+  gross: u64,
+  retirement: u64,
+  income_tax: u64,
+  social: u64,
+  medicare: u64,
+  net: u64
+)
+
+// amount * bp / 10000, rounded half up.
+func bp_of(amount: u64, bp: u64) -> u64 => (amount * bp + 5000) / 10000
+
+// The tax on a year's income: each bracket's rate on the part of the income
+// that falls in it.
+export func yearly_tax(income: u64) -> (tax: u64) {
+  tax = 0
+  let floor: u64 = 0
+  for b in brackets {
+    break when income <= floor
+    tax += bp_of(min(income, b.upto) - floor, b.rate_bp)
+    floor = b.upto
+  }
+}
+
+// Gross pay for the quarter hours worked in each of the period's two weeks:
+// past 40 hours in a week, time and a half.
+export func gross_pay(hourly: u64, weeks: *[2]u32) -> (gross: u64) {
+  // In eighths of an hour's pay: a regular quarter is 2, an overtime one 3.
+  let eighths: u64 = 0
+  for q in weeks {
+    let quarters: u64 = q
+    let regular = min(quarters, week_quarters)
+    eighths += regular * 2 + (quarters - regular) * 3
+  }
+  return (hourly * eighths + 4) / 8
+}
+
+// Pays an employee for a period, and adds the wages to their year.
+export func pay(e: *mut Employee, weeks: *[2]u32) -> (p: Paycheck) {
+  let gross = gross_pay(e.hourly, weeks)
+  let retirement = bp_of(gross, e.retirement_bp) // before income tax
+  let taxable = gross - retirement
+  let income_tax = (yearly_tax(taxable * periods) + periods / 2) / periods
+  // Social security only on wages up to the base, counting the year so far.
+  let room = social_wage_base - min(e.ytd_wages, social_wage_base)
+  let social = bp_of(min(gross, room), social_bp)
+  let medicare = bp_of(gross, medicare_bp)
+  e.ytd_wages += gross
+  return Paycheck(gross, retirement, income_tax, social, medicare, gross - retirement - income_tax - social - medicare)
+}
+
+test "the brackets" {
+  assert yearly_tax(0) == 0
+  assert yearly_tax(1000000) == 100000                     // all at 10%
+  assert yearly_tax(1160000) == 116000
+  assert yearly_tax(2000000) == 116000 + 100800            // $8,400 at 12%
+  assert yearly_tax(5000000) == 116000 + 426600 + 62700    // $2,850 at 22%
+  assert yearly_tax(30000000) == 116000 + 426600 + 1174250 + 2194200 + 3457600
+}
+
+test "overtime is paid at time and a half" {
+  assert gross_pay(2000, &[160, 160]) == 160000           // 80 hours at $20
+  assert gross_pay(2000, &[180, 160]) == 160000 + 15000   // 5 hours over
+  assert gross_pay(2000, &[0, 0]) == 0
+  assert gross_pay(2001, &[1, 0]) == 500                  // a quarter of $20.01 is 500.25
+  assert gross_pay(2001, &[161, 0]) == 80040 + 750        // 750.375 rounds down
+}
+
+test "a paycheck adds up" {
+  data e = mut Employee(3000, 500, 0)
+  let p = pay(e, &[160, 168]) // 82 hours
+  assert p.gross == 240000 + 9000
+  assert p.retirement == 12450
+  assert p.social == 15438 && p.medicare == 3611
+  assert p.net == p.gross - p.retirement - p.income_tax - p.social - p.medicare
+  assert e.ytd_wages == 249000
+  // The withholding is the yearly tax on 26 such paychecks, shared out.
+  let yearly = yearly_tax((249000 - 12450) * 26)
+  assert p.income_tax * 26 >= yearly - 13 && p.income_tax * 26 <= yearly + 13
+}
+
+test "social security stops at the wage base" {
+  data e = mut Employee(20000, 0, 16800000)
+  let first = pay(e, &[160, 160])      // $16,000: only $600 is under the base
+  assert first.social == 3720
+  let second = pay(e, &[160, 160])
+  assert second.social == 0
+  assert second.medicare == first.medicare
+  assert e.ytd_wages == 16800000 + 3200000
+}

@@ -1,0 +1,156 @@
+// A lexer for a small configuration language: names, decimal numbers,
+// double-quoted strings and single-byte punctuation. Each call gives the
+// next token and where to go on from, so the caller drives it in a loop and
+// nothing is allocated: a name or a string is a slice of the source.
+//
+// A mistake is a token too, Bad, with the place and the kind of mistake, so
+// the caller decides whether to stop or to skip it and go on.
+
+enum Fault { Unterminated, TooBig, Stray(u8) }
+
+enum Token {
+  End
+  Name([]u8)
+  Number(u64)
+  Text([]u8)
+  Punct(u8)
+  Bad(at: u32, fault: Fault)
+}
+
+func is_digit(c: u8) -> bool => c >= '0' && c <= '9'
+func is_alpha(c: u8) -> bool => (c | 0x20) >= 'a' && (c | 0x20) <= 'z' || c == '_'
+func is_space(c: u8) -> bool => c == ' ' || c == '\t' || c == '\n' || c == '\r'
+func is_punct(c: u8) -> bool => c == '=' || c == ',' || c == '{' || c == '}' || c == '[' || c == ']'
+
+// The first index at or after i whose byte fails keep, or src.len.
+func skip(src: []u8, i: u32, comptime keep: (u8) -> bool) -> u32 {
+  while i < src.len && keep(src[i]) { i += 1 }
+  return i
+}
+
+// The token that starts at or after `at`, and the index after it. After
+// End, every call gives End again.
+func next(src: []u8, at: u32) -> (tok: Token, after: u32) {
+  let i = skip(src, at, is_space)
+  return (End, i) when i >= src.len
+  let c = src[i]
+  if is_alpha(c) {
+    let j = skip(src, i + 1, is_alnum)
+    return (Name(src[i..j] ?? ""), j)
+  }
+  if is_digit(c) {
+    let value: u64 = 0
+    let j = i
+    while j < src.len {
+      let d = src[j]
+      break when !is_digit(d)
+      let digit: u64 = d - '0'
+      return (Bad(i, TooBig), skip(src, j, is_digit)) when value > (18446744073709551615 - digit) / 10
+      value = value * 10 + digit
+      j += 1
+    }
+    return (Number(value), j)
+  }
+  if c == '"' {
+    let j = skip(src, i + 1, not_quote)
+    return (Bad(i, Unterminated), j) when j >= src.len
+    return (Text(src[i + 1..j] ?? ""), j + 1)
+  }
+  return (Punct(c), i + 1) when is_punct(c)
+  return (Bad(i, Stray(c)), i + 1)
+}
+
+func is_alnum(c: u8) -> bool => is_alpha(c) || is_digit(c)
+func not_quote(c: u8) -> bool => c != '"'
+
+// Whether a and b hold the same bytes.
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, x in a {
+    return false when x != (b[i] ?? 0)
+  }
+  return true
+}
+
+// A summary of a whole source: how many of each kind of token, and the sum
+// of its numbers. The first mistake stops it.
+type Tally = (names: u32, numbers: u32, texts: u32, puncts: u32, sum: u64, bad: ?*u8)
+
+func tally(src: []u8) -> (t: Tally) {
+  t = (names: 0, numbers: 0, texts: 0, puncts: 0, sum: 0, bad: none)
+  let at: u32 = 0
+  loop {
+    let (tok, after) = next(src, at)
+    at = after
+    if let End = tok {
+      break
+    } elif let Name = tok {
+      t.names += 1
+    } elif let Number(n) = tok {
+      t.numbers += 1
+      t.sum += n
+    } elif let Text = tok {
+      t.texts += 1
+    } elif let Punct = tok {
+      t.puncts += 1
+    } elif let Bad(at: where) = tok {
+      t.bad = &src[where]                   // a ?*u8: where is not proven
+
+      break
+    }
+  }
+}
+
+test "each kind of token, and the place after it" {
+  let src = "  width = 640, title=\"Main window\" {}"
+  let (a, i) = next(src, 0)
+  assert if let Name(s) = a { same(s, "width") } else { false }
+  assert i == 7
+  let (b, j) = next(src, i)
+  assert if let Punct(p) = b { p == '=' } else { false }
+  let (c, k) = next(src, j)
+  assert if let Number(n) = c { n == 640 } else { false }
+  let (_, l) = next(src, k)                 // the comma
+  let (_, m) = next(src, l)                 // title
+  let (_, o) = next(src, m)                 // =
+  let (d, p) = next(src, o)
+  assert if let Text(s) = d { same(s, "Main window") } else { false }
+  let (_, q) = next(src, p)
+  let (_, r) = next(src, q)
+  let (e, s) = next(src, r)
+  assert if let End = e { s == src.len } else { false }
+  let (f, _) = next(src, s)
+  assert if let End = f { true } else { false }
+}
+
+test "a whole source, tallied" {
+  let t = tally("size = [3, 4, 5]\nname = \"box\"\nid_2 = 18446744073709551615")
+  assert t.names == 3 && t.numbers == 4 && t.texts == 1 && t.puncts == 7
+  assert t.sum == 11                        // 3 + 4 + 5 + the largest u64, wrapped
+  assert t.bad == none
+  let empty = tally("   \n")
+  assert empty.names == 0 && empty.puncts == 0 && empty.bad == none
+}
+
+test "mistakes say where and what" {
+  let src = "a = 18446744073709551616"
+  let (tok, after) = next(src, 3)
+  assert if let Bad(at:, fault: f) = tok {
+    at == 4 && if let TooBig = f { true } else { false }
+  } else { false }
+  assert after == src.len
+
+  let (open, _) = next("x = \"no end", 3)
+  assert if let Bad(at, f) = open {
+    at == 4 && if let Unterminated = f { true } else { false }
+  } else { false }
+
+  let (stray, _) = next("  #", 0)
+  assert if let Bad(_, f) = stray {
+    if let Stray(c) = f { c == '#' } else { false }
+  } else { false }
+
+  let t = tally("ok = 1 ; more")
+  if let p = t.bad { assert p.* == ';' } else { assert false }
+  assert t.names == 1 && t.numbers == 1
+}

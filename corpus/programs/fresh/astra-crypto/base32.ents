@@ -1,0 +1,261 @@
+// RFC 4648 Base32 and Base32hex. Require uppercase, canonical padding and
+// zero unused bits. The caller supplies disjoint input and output buffers.
+
+export memory
+
+type Digit = brand u32#32
+type Alphabet = *[Digit]u8
+
+data standard: Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+data extended: Alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUV"
+
+func alphabet(hex: bool) -> Alphabet =>
+  if hex { extended } else { standard }
+
+// A stream retains at most four bytes between writes. Those bytes live
+// in the low end of bits, with the oldest in the most significant place.
+type Encoder = (letters: Alphabet, bits: u64, held: u32#5)
+
+func start(hex: bool) -> Encoder => Encoder(alphabet(hex), 0, 0)
+
+enum Write {
+  Written(next: Encoder, text: []u8)
+  Need(capacity: u64)
+}
+
+// One 40-bit group becomes eight characters. Only the last group
+// can be short. Pad its bits on the right before selecting digits.
+func emit(letters: Alphabet, bits: u64, count: u32#6, group: *mut [8]u8) {
+  bits = bits << ((5 - count) * 8)
+  for i in 8 {
+    let digit = (bits >> (35 - 5 * i)) to u32 & 31
+    group[i] = if i * 5 < count * 8 { letters[digit as Digit] } else { '=' }
+  }
+}
+
+// Capacity failure consumes nothing. Keep the original Encoder and
+// retry with the same input. The final call may have an empty source.
+func write(s: Encoder, src: []u8, dst: []mut u8, final: bool) -> Write {
+  let total = src.len as u64 + s.held
+  let need = (total + if final { 4 } else { 0 }) / 5 * 8
+  return Need(need) when need > dst.len
+  let length = need to u32
+  assert length <= dst.len
+  let text = dst[..length]
+  let at: u32 = 0
+  let bits = s.bits
+  let count: u32#6 = s.held
+  for &group in view([8]u8, text) {
+    while count < 5 && at < src.len {
+      bits = (bits << 8) | src[at]
+      at += 1
+      count += 1
+    }
+    emit(s.letters, bits, count, group)
+    bits = 0
+    count = 0
+  }
+  while at < src.len {
+    assert count < 4
+    bits = (bits << 8) | src[at]
+    at += 1
+    count += 1
+  }
+  assert count < 5
+  return Written(Encoder(s.letters, bits, count), text)
+}
+
+export func encode(src: []u8, dst: []mut u8, hex: bool) -> ?[]u8 {
+  let result = start(hex).write(src, dst, true)
+  if let Written(_, bytes) = result { return bytes }
+  return none
+}
+
+// 32 cannot be a digit. Keep it distinct from zero, which is 'A' or '0'.
+func value(c: u8, hex: bool) -> u32#33 {
+  if hex {
+    return c - '0' when c >= '0' && c <= '9'
+    return c - 'A' + 10 when c >= 'A' && c <= 'V'
+  } else {
+    return c - 'A' when c >= 'A' && c <= 'Z'
+    return c - '2' + 26 when c >= '2' && c <= '7'
+  }
+  return 32
+}
+
+enum Result {
+  Decoded(bytes: []u8)
+  BadDigit(offset: u32)
+  BadPadding
+  NoSpace(needed: u32)
+}
+
+// Validate the last quantum before writing. The number of pad characters
+// determines both how many symbols to read and how many bits to discard.
+func decode(src: []u8, dst: []mut u8, hex: bool) -> Result {
+  return BadPadding when src.len % 8 != 0
+  let n = src.len
+  for i, c in src {
+    if c == '=' {
+      n = i
+      break
+    }
+  }
+  assert n <= src.len
+  for c in src[n..] { return BadDigit(n) when c != '=' }
+  let pad = src.len - n
+  return BadPadding when pad != 0 && pad != 1 && pad != 3 && pad != 4 && pad != 6
+  let symbols = src[..n]
+  let size = (n as u64 * 5 / 8) to u32
+  return NoSpace(size) when size > dst.len
+
+  let last: u32 = 0
+  for i, c in symbols {
+    last = value(c, hex)
+    return BadDigit(i) when last == 32
+  }
+  let unused = n * 5 % 8
+  return BadPadding when (last & ((1:u32 << unused) - 1)) != 0
+
+  let count: u32 = 0
+  let bits: u32 = 0
+  let used: u32 = 0
+  for c in symbols {
+    bits = (bits << 5) | value(c, hex)
+    count += 5
+    if count >= 8 {
+      count -= 8
+      assert used < dst.len
+      dst[used] = (bits >> count) as u8
+      used += 1
+    }
+  }
+  return Decoded(dst[..size])
+}
+
+export func unpack(src: []u8, dst: []mut u8, hex: bool) -> ?[]u8 {
+  let result = decode(src, dst, hex)
+  if let Decoded(bytes) = result { return bytes }
+  return none
+}
+
+func same(comptime T: eq, a: []T, b: []T) -> bool {
+  return false when a.len != b.len
+  let right = b[..a.len]
+  for i, v in a { return false when v != right[i] }
+  return true
+}
+
+test "Base32" {
+  data out = mut [0:u8; 16]
+  data buf = mut [0:u8; 6]
+
+  func vector(plain: []u8, text: []u8, hex: bool) {
+    let encoded = encode(plain, out, hex)
+    assert encoded != none
+    assert same(encoded, text)
+    let decoded = unpack(text, buf, hex)
+    assert decoded != none
+    assert same(decoded, plain)
+  }
+
+  test "RFC 4648 section 10, both alphabets" {
+    vector("", "", false)
+    vector("f", "MY======", false)
+    vector("fo", "MZXQ====", false)
+    vector("foo", "MZXW6===", false)
+    vector("foob", "MZXW6YQ=", false)
+    vector("fooba", "MZXW6YTB", false)
+    vector("foobar", "MZXW6YTBOI======", false)
+    vector("", "", true)
+    vector("f", "CO======", true)
+    vector("fo", "CPNG====", true)
+    vector("foo", "CPNMU===", true)
+    vector("foob", "CPNMUOG=", true)
+    vector("fooba", "CPNMUOJ1", true)
+    vector("foobar", "CPNMUOJ1E8======", true)
+    vector(x"ff", "74======", false)
+    vector(x"ff", "VS======", true)
+  }
+
+  func written(result: Write) -> (next: Encoder, text: []u8) {
+    if let Written(state, bytes) = result { return (state, bytes) }
+    assert false
+  }
+
+  test "a split before or after a whole group is immaterial" {
+    data input = "foobar"
+    for cut in input.len + 1 {
+      let (s, a) = start(false).write(input[..cut], out, false).written()
+      assert a.len == (cut / 5) * 8
+      assert s.held == cut % 5
+      assert a.len <= out.len
+      let (done, b) = s.write(input[cut..], out[a.len..], true).written()
+      assert done.held == 0 && a.len + b.len == out.len
+      assert same(out, "MZXW6YTBOI======")
+    }
+  }
+
+  test "retry with a held prefix, then flush without more input" {
+    out[..] = 0
+    let (prefix, empty) = start(true).write("foob", out[..0], false).written()
+    assert empty.len == 0 && prefix.held == 4
+    if let Need(n) = prefix.write("ar", out[..7], false) {
+      assert n == 8
+      for b in out { assert b == 0 }
+    } else { assert false }
+    let (tail, a) = prefix.write("ar", out[..8], false).written()
+    assert tail.held == 1 && same(a, "CPNMUOJ1")
+    let (done, b) = tail.write("", out[8..], true).written()
+    assert done.held == 0 && same(b, "E8======")
+  }
+
+  test "all byte values, all final group sizes, both alphabets" {
+    data binary = mut [0:u8; 256]
+    data text = mut [0:u8; 416]
+    data copy = mut [0:u8; 256]
+    for i in 256 { binary[i] = i }
+    for n in 257 {
+      for mode in 2 {
+        let hex = mode == 1
+        let input = binary[..n]
+        let encoded = encode(input, text, hex)
+        assert encoded != none
+        assert encoded.len == (n + 4) / 5 * 8
+        let decoded = unpack(encoded, copy, hex)
+        assert decoded != none && same(input, decoded)
+      }
+    }
+  }
+
+  test "each possible number of unused low bits must be zero" {
+    assert unpack("MZ======", buf, false) == none
+    assert unpack("MZXR====", buf, false) == none
+    assert unpack("MZXW7===", buf, false) == none
+    assert unpack("MZXW6YR=", buf, false) == none
+  }
+
+  test "invalid spelling leaves the destination alone" {
+    buf[..] = 42
+    assert unpack("MZ======", buf, false) == none
+    assert unpack("my======", buf, false) == none
+    assert unpack("MY", buf, false) == none
+    assert unpack("========", buf, false) == none
+    assert unpack("MZX=====", buf, false) == none
+    assert unpack("MZXW6===", buf, true) == none
+    if let BadDigit(at) = decode("MZ=W6===", buf, false) {
+      assert at == 2
+    } else { assert false }
+    for b in buf { assert b == 42 }
+  }
+
+  test "exact and short buffers" {
+    out[..] = 13
+    assert encode("foobar", out[..15], false) == none
+    for b in out { assert b == 13 }
+    if let NoSpace(n) = decode("MZXW6===", buf[..2], false) {
+      assert n == 3
+    } else { assert false }
+    assert unpack("MZXW6===", buf[..3], false) != none
+  }
+}

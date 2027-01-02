@@ -1,0 +1,238 @@
+// Bits packed into bytes least significant first, the way deflate and most
+// bit-packed formats do it: the first bit of a code is the lowest bit of the
+// first byte, and when a code is wider than what is left of a byte, its high
+// bits go into the next one.
+//
+// A writer holds the bits not yet in a byte in an accumulator, low bits
+// first, and a reader the bits read from the bytes and not taken yet. Both
+// keep the whole byte string and the part of it not reached, so every count
+// is a subtraction and no place needs a check. Each bit operation takes at
+// most 31 bits, a u32#32, which keeps the accumulator's 7 spare bits and the
+// new ones inside a u64, and keeps 1 << n a u32.
+//
+//   let w = bitwriter(out).put_bits(5, 3).put_bits(2, 2).put_bits(0x13, 5)
+//   let bytes = w.finish() ?? []                   // 75 02
+//   let (r, first) = bitreader(bytes).take_bits(3) // 5
+//
+// Reading past the end gives the bits there, zeros for the rest, and marks
+// the reader; writing past it marks the writer and finish gives none.
+
+def max_bits = 31
+
+type BitWriter = (out: []mut u8, rest: []mut u8, acc: u64, held: u32, overflow: bool)
+type BitReader = (all: []u8, rest: []u8, acc: u64, held: u32, overflow: bool)
+
+func bitwriter(out: []mut u8) -> BitWriter => (out, out, 0, 0, false)
+func bitreader(bytes: []u8) -> BitReader => (bytes, bytes, 0, 0, false)
+
+// The bits written so far, the partial byte's included.
+func bits_written(w: BitWriter) -> u32 => (w.out.len - w.rest.len) * 8 + w.held
+
+// The bits taken so far.
+func bits_read(r: BitReader) -> u32 => (r.all.len - r.rest.len) * 8 - r.held
+
+// Whether nothing has run past the end.
+func ok(c: BitWriter) -> bool => !c.overflow
+func readable(r: BitReader) -> bool => !r.overflow
+
+// w with every whole byte of its accumulator written out, so that fewer than
+// 8 bits are held.
+func flush_bytes(w: BitWriter) -> BitWriter {
+  loop {
+    return w when w.overflow || w.held < 8
+    return (w.out, w.rest[w.rest.len..], w.acc, w.held, true) when w.rest.len == 0
+    let byte = w.rest[..1]
+    byte[0] = w.acc to u8
+    w = (w.out, w.rest[1..], w.acc >> 8, w.held - 8, false)
+  }
+}
+
+// w with the low n bits of value added, their least significant first.
+func put_bits(w: BitWriter, value: u32, n: u32#(max_bits + 1)) -> BitWriter {
+  return w when w.overflow || n == 0
+  let mask = (1:u32 << n) - 1
+  let acc = w.acc | ((value & mask) as u64 << w.held)
+  return flush_bytes((w.out, w.rest, acc, w.held + n, false))
+}
+
+func put_bit(w: BitWriter, value: bool) -> BitWriter => put_bits(w, value as u32, 1)
+
+// w moved on to its next byte boundary, the bits left in this one zero.
+func align(w: BitWriter) -> BitWriter => put_bits(w, 0, (8 - w.held) % 8)
+
+// The bytes written, the partial byte's bits last and zero above them: none
+// when a write ran past the end.
+func finish(w: BitWriter) -> ?[]mut u8 {
+  let done = put_bits(w, 0, (8 - w.held % 8) % 8)
+  return none when done.overflow
+  return done.out[..done.out.len - done.rest.len]
+}
+
+// r with n bits in its accumulator, pulling bytes until they are: with the
+// bits there are, and marked, when the bytes end first.
+func fill(r: BitReader, n: u32) -> BitReader {
+  loop {
+    return r when r.overflow || r.held >= n
+    return (r.all, r.rest[r.rest.len..], r.acc, r.held, true) when r.rest.len == 0
+    r = (r.all, r.rest[1..], r.acc | (r.rest[0] as u64) << r.held, r.held + 8, false)
+  }
+}
+
+// The next n bits of r, their least significant first, without taking them.
+func peek_bits(r: BitReader, n: u32#(max_bits + 1)) -> (BitReader, u32) {
+  let full = fill(r, n)
+  let mask = (1:u32 << n) - 1
+  return (full, (full.acc & mask) to u32)
+}
+
+// r with its next n bits dropped.
+func drop_bits(r: BitReader, n: u32#(max_bits + 1)) -> BitReader {
+  return r when r.overflow || r.held < n
+  return (r.all, r.rest, r.acc >> n, r.held - n, false)
+}
+
+// The next n bits of r, and r after them.
+func take_bits(r: BitReader, n: u32#(max_bits + 1)) -> (BitReader, u32) {
+  let (full, value) = peek_bits(r, n)
+  return (drop_bits(full, n), value)
+}
+
+func take_bit(r: BitReader) -> (BitReader, bool) {
+  let (after, value) = take_bits(r, 1)
+  return (after, value == 1)
+}
+
+// r moved on to the next byte boundary.
+func realign(r: BitReader) -> BitReader => drop_bits(r, r.held % 8)
+
+test "bits go into bytes least significant first" {
+  data buf = mut [0:u8; 16]
+  let w = bitwriter(buf).put_bits(5, 3).put_bits(2, 2).put_bits(0x13, 5)
+  assert bits_written(w) == 10 && ok(w)
+  let bytes = w.finish() ?? []
+  assert bytes.len == 2
+  assert (bytes[0] ?? 0) == 0x75 && (bytes[1] ?? 0) == 0x02
+  let (r1, a) = bitreader(bytes).take_bits(3)
+  let (r2, b) = r1.take_bits(2)
+  let (r3, c) = r2.take_bits(5)
+  assert a == 5 && b == 2 && c == 0x13 && readable(r3) && bits_read(r3) == 10
+  // The padding bits read as zero
+  let (r4, d) = r3.take_bits(6)
+  assert d == 0 && readable(r4) && bits_read(r4) == 16
+}
+
+test "a byte is the same in bits as in bytes" {
+  data buf = mut [0:u8; 16]
+  let bytes = bitwriter(buf).put_bits(0xaa, 8).put_bits(0x55, 8).finish() ?? []
+  assert (bytes[0] ?? 0) == 0xaa && (bytes[1] ?? 0) == 0x55
+  // A code wider than a byte spills its high bits into the next one
+  let spilled = bitwriter(buf).put_bits(0x1234, 16).finish() ?? []
+  assert (spilled[0] ?? 0) == 0x34 && (spilled[1] ?? 0) == 0x12
+  let wide = bitwriter(buf).put_bits(1, 3).put_bits(0xffff, 16).finish() ?? []
+  assert (wide[0] ?? 0) == 0xf9 && (wide[1] ?? 0) == 0xff && (wide[2] ?? 0) == 7   // 19 bits: 3 of them in the last byte
+}
+
+test "single bits, in order" {
+  data buf = mut [0:u8; 4]
+  let w = bitwriter(buf).put_bit(true).put_bit(false).put_bit(true).put_bit(true)
+  assert bits_written(w) == 4
+  let bytes = w.finish() ?? []
+  assert (bytes[0] ?? 0) == 0b1101
+  let (r1, a) = bitreader(bytes).take_bit()
+  let (r2, b) = r1.take_bit()
+  let (r3, c) = r2.take_bit()
+  let (r4, d) = r3.take_bit()
+  assert a && !b && c && d && readable(r4) && bits_read(r4) == 4
+}
+
+test "alignment pads with zeros" {
+  data buf = mut [0:u8; 16]
+  let bytes = bitwriter(buf).put_bits(1, 3).align().put_bits(0xaa, 8).put_bit(true).align().finish() ?? []
+  assert bytes.len == 3
+  assert (bytes[0] ?? 0) == 1 && (bytes[1] ?? 0) == 0xaa && (bytes[2] ?? 0) == 1
+  let (r1, a) = bitreader(bytes).take_bits(3)
+  let (r2, b) = r1.take_bits(5)        // the padding
+  let r3 = r2.realign()
+  let (r4, c) = r3.take_bits(8)
+  let (r5, d) = r4.take_bit()
+  let r6 = r5.realign()
+  assert a == 1 && b == 0 && bits_read(r3) == 8 && c == 0xaa && d && bits_read(r6) == 24
+  // Already aligned: nothing changes
+  assert bits_written(bitwriter(buf).align()) == 0
+  let (r, v) = bitreader(x"ff").take_bits(0)
+  assert v == 0 && bits_read(r) == 0 && readable(r)
+}
+
+test "every width up to 31 round trips" {
+  data buf = mut [0:u8; 64]
+  for n in max_bits + 1 {
+    let mask = (1:u32 << n) - 1
+    // The high end, the low end, and a spread in between
+    let samples: []u32 = &[0, 1, mask, mask >> 1, 0x7654321 & mask, 0xffffffff & mask]
+    for v in samples {
+      let bytes = bitwriter(buf).put_bits(v, n).put_bits(v, n).finish() ?? []
+      let (r1, a) = bitreader(bytes).take_bits(n)
+      let (r2, b) = r1.take_bits(n)
+      assert a == (v & mask) && b == (v & mask) && readable(r2)
+    }
+  }
+  // Two 31-bit values make 62 bits: 7 bytes and 6 bits
+  let bytes = bitwriter(buf).put_bits(0x7fffffff, 31).put_bits(0x7fffffff, 31).finish() ?? []
+  assert bytes.len == 8
+  let (r, a) = bitreader(bytes).take_bits(31)
+  let (_, b) = r.take_bits(31)
+  assert a == 0x7fffffff && b == 0x7fffffff
+}
+
+test "peek looks without taking" {
+  let bytes = x"cd ab"
+  let (r1, a) = bitreader(bytes).peek_bits(4)
+  let (r2, b) = r1.peek_bits(12)
+  assert a == 0xd && b == 0xbcd && bits_read(r2) == 0
+  let (r3, c) = r2.take_bits(8)
+  assert c == 0xcd && bits_read(r3) == 8
+  let (r4, d) = r3.drop_bits(4).take_bits(4)
+  assert d == 0xa && bits_read(r4) == 16
+}
+
+test "reading past the end gives the bits there and marks the reader" {
+  let (r, a) = bitreader(x"ff").take_bits(9)
+  assert a == 0xff && !readable(r)
+  let (r2, b) = bitreader(x"ff").take_bits(8)
+  assert b == 0xff && readable(r2) && bits_read(r2) == 8
+  let (r3, c) = bitreader("").take_bits(1)
+  assert c == 0 && !readable(r3)
+  let (r4, d) = bitreader(x"01 02").take_bits(16)
+  let (r5, e) = r4.take_bits(3)
+  assert d == 0x0201 && readable(r4) && e == 0 && !readable(r5)
+  // A marked reader gives nothing more
+  let (r6, f) = r5.take_bits(5)
+  assert f == 0 && !readable(r6)
+}
+
+test "a write with no room for its byte marks the writer" {
+  data buf = mut [0:u8; 4]
+  buf[..] = 0xaa
+  // Whole bytes are written as they fill: the first one fits, and the 3 bits
+  // left have no byte to go to, which finish finds
+  let w = bitwriter(buf[..1] ?? []).put_bits(1, 3).put_bits(0x55, 8)
+  assert ok(w) && bits_written(w) == 11
+  assert w.finish() == none
+  assert buf[0] == 0xa9 && buf[1] == 0xaa
+  // With no byte at all, the put that fills one marks the writer first
+  let none_left = bitwriter(buf[..0] ?? []).put_bits(1, 3).put_bits(0x55, 8)
+  assert !ok(none_left) && none_left.finish() == none
+  // A marked writer stays marked, whatever is put after
+  let again = none_left.put_bits(0, 8)
+  assert !ok(again) && again.finish() == none
+  // Exactly to the end is fine
+  let full = bitwriter(buf[..1] ?? []).put_bits(0x5a, 8)
+  assert ok(full) && bits_written(full) == 8
+  assert ((full.finish() ?? [])[0] ?? 0) == 0x5a
+  // A partial byte needs the byte: with none, the writer is marked
+  let partial = bitwriter(buf[..0] ?? []).put_bits(1, 3)
+  assert ok(partial) && bits_written(partial) == 3
+  assert partial.finish() == none
+  // With nothing written, finish gives the empty bytes
+  assert (bitwriter(buf[..0] ?? []).finish() ?? []).len == 0
+}

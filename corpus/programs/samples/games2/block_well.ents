@@ -1,0 +1,211 @@
+// The well of a falling-block game, as bitboards: each row of the 10-wide
+// well is the low 10 bits of a u16, and each piece in each rotation is four
+// rows of a 4 by 4 box. Whether a piece fits is then four shifts and four
+// ands, and a full row is a comparison with 0x3ff.
+//
+// Bit 0 is the leftmost column. A piece at column x is its box shifted left
+// by x; a box that sticks out past either wall shows as bits past bit 9, or
+// as a negative x, and both count as a collision.
+
+def well_w = 10
+def well_h = 20
+def full_row = 0x3ff
+
+data well = mut [0:u16; well_h]
+
+// The seven pieces, four rotations each, clockwise, a box of four rows
+// from the top. A row's bit 0 is the box's left column, so a row written
+// in binary reads right to left: the S's top row, 0b110, is ".##".
+def piece_count = 7
+data shapes: *[piece_count][4][4]u16 = [
+  // I
+  [[0b0000, 0b1111, 0b0000, 0b0000], [0b0100, 0b0100, 0b0100, 0b0100],
+    [0b0000, 0b0000, 0b1111, 0b0000], [0b0010, 0b0010, 0b0010, 0b0010]],
+  // O
+  [[0b0110, 0b0110, 0, 0], [0b0110, 0b0110, 0, 0], [0b0110, 0b0110, 0, 0], [0b0110, 0b0110, 0, 0]],
+  // T
+  [[0b010, 0b111, 0, 0], [0b010, 0b011, 0b010, 0], [0, 0b111, 0b010, 0], [0b010, 0b110, 0b010, 0]],
+  // S
+  [[0b110, 0b011, 0, 0], [0b001, 0b011, 0b010, 0], [0, 0b110, 0b011, 0], [0b010, 0b110, 0b100, 0]],
+  // Z
+  [[0b011, 0b110, 0, 0], [0b010, 0b011, 0b001, 0], [0, 0b011, 0b110, 0], [0b100, 0b110, 0b010, 0]],
+  // J
+  [[0b001, 0b111, 0, 0], [0b010, 0b010, 0b110, 0], [0, 0b111, 0b100, 0], [0b011, 0b010, 0b010, 0]],
+  // L
+  [[0b100, 0b111, 0, 0], [0b110, 0b010, 0b010, 0], [0, 0b111, 0b001, 0], [0b010, 0b010, 0b011, 0]],
+]
+
+// A piece in play: which, its rotation, and the well position of its box's
+// top-left corner. y grows downward; both can be off the well while a
+// piece is checked.
+type Piece = (kind: u32#piece_count, turn: u32#4, x: i32, y: i32)
+
+// The row of the box at dy, shifted to column x, as the well's bits: or
+// none (0xffff, which no row of the well can hold) where it crosses a wall.
+func placed(p: Piece, dy: u32#4) -> u32 {
+  let row: u32 = shapes[p.kind][p.turn][dy]
+  return 0 when row == 0
+  return 0xffff when p.x < -3 || p.x > well_w
+  let bits = if p.x >= 0 { row << (p.x as u32) } else { row >> ((-p.x) as u32) }
+  // Bits shifted out on the right, or past the left wall, are a collision.
+  return 0xffff when bits > full_row || (p.x < 0 && bits << ((-p.x) as u32) != row)
+  return bits
+}
+
+// Whether p fits: inside the walls and the floor, and over no block. Rows
+// above the top of the well are open.
+export func fits(p: Piece) -> bool {
+  for dy in 4 {
+    let bits = placed(p, dy)
+    continue when bits == 0
+    return false when bits == 0xffff
+    let y = p.y + dy as i32
+    continue when y < 0
+    return false when y >= well_h
+    return false when (well[y as u32 % well_h] as u32) & bits != 0
+  }
+  return true
+}
+
+// Moves p by (dx, dy) if it fits there; gives where it ends up.
+export func shift(p: Piece, dx: i32, dy: i32) -> Piece {
+  let q = Piece(p.kind, p.turn, p.x + dx, p.y + dy)
+  return if fits(q) { q } else { p }
+}
+
+// Turns p clockwise. Where the turned piece doesn't fit, it tries one
+// column right, then one left: the simplest "wall kick", enough to turn a
+// piece standing against a wall.
+export func rotate(p: Piece) -> Piece {
+  let turned = Piece(p.kind, (p.turn + 1) % 4, p.x, p.y)
+  for dx in &[0:i32, 1, -1] {
+    let q = Piece(turned.kind, turned.turn, p.x + dx, p.y)
+    return q when fits(q)
+  }
+  return p
+}
+
+// Drops p as far as it goes: the hard drop.
+export func drop(p: Piece) -> Piece {
+  while fits(Piece(p.kind, p.turn, p.x, p.y + 1)) { p.y += 1 }
+  return p
+}
+
+// Writes p into the well and clears the full rows, moving the rows above
+// down. Gives how many rows cleared.
+export func lock(p: Piece) -> (cleared: u32) {
+  for dy in 4 {
+    let bits = placed(p, dy)
+    let y = p.y + dy as i32
+    if bits != 0 && bits != 0xffff && y >= 0 && y < well_h {
+      well[y as u32 % well_h] |= bits as u16
+    }
+  }
+  // Copy the rows that aren't full down over the ones that are, from the
+  // bottom up, then empty what's left at the top.
+  cleared = 0
+  for k in well_h {
+    let y = well_h - 1 - k
+    if well[y] == full_row {
+      cleared += 1
+    } elif cleared > 0 {
+      // cleared counts full rows below y, so y + cleared is still in the
+      // well; the remainder only proves it.
+      well[(y + cleared) % well_h] = well[y]
+    }
+  }
+  for k in cleared {
+    if k < well_h { well[k] = 0 }
+  }
+}
+
+// Points for clearing n rows at once, as most versions score it: four at
+// once is worth far more than four one at a time.
+data points = [0:u32, 100, 300, 500, 800]
+
+export func score(n: u32, level: u32) -> u32 => (points[n] ?? 800) * (level + 1)
+
+test "pieces fit in an empty well" {
+  well[..] = 0
+  for kind in piece_count {
+    for turn in 4 {
+      assert fits(Piece(kind, turn, 3, 0))
+    }
+  }
+}
+
+test "walls and floor" {
+  well[..] = 0
+  let i = Piece(0, 0, 0, 0)             // flat I, in box row 1
+  assert fits(i)
+  assert fits(Piece(0, 0, 6, 0))          // columns 6 to 9
+  assert !fits(Piece(0, 0, 7, 0))         // one past the right wall
+  assert !fits(Piece(0, 0, -1, 0))        // one past the left wall
+  let upright = Piece(0, 1, -2, 0)        // the I upright in box column 2
+  assert fits(upright)                    // so column 0 of the well
+  assert !fits(Piece(0, 1, -3, 0))
+  assert fits(Piece(0, 1, 7, 0))          // and column 9
+  assert !fits(Piece(0, 1, 8, 0))
+  assert fits(Piece(0, 0, 0, 18))         // row 19
+  assert !fits(Piece(0, 0, 0, 19))        // row 20 is the floor
+  assert fits(Piece(0, 0, 0, -1))         // row 0, box row 0 above the top
+}
+
+test "a piece drops to the floor and locks" {
+  well[..] = 0
+  let p = drop(Piece(1, 0, 4, 0))         // the O, columns 5 and 6
+  assert p.y == 18
+  assert lock(p) == 0
+  assert well[19] == 0b1100000 && well[18] == 0b1100000
+  // The next O lands on it.
+  let q = drop(Piece(1, 0, 4, 0))
+  assert q.y == 16
+}
+
+test "shifting stops at walls and blocks" {
+  well[..] = 0
+  let p = Piece(2, 0, 0, 5)               // T, columns 0 to 2
+  assert shift(p, -1, 0).x == 0
+  assert shift(p, 1, 0).x == 1
+  well[6] = 0b1000                        // a block at column 3, row 6
+  assert shift(p, 1, 0).x == 0            // the T's row 1 is well row 6
+}
+
+test "a rotation kicks off the wall" {
+  well[..] = 0
+  let upright = Piece(0, 1, -1, 0)        // I upright at well column 1
+  assert fits(upright)
+  let turned = rotate(upright)            // flat would need column -1...
+  assert turned.turn == 2
+  assert turned.x == 0                     // ...so it's kicked right
+  assert fits(turned)
+  // Against the wall in column 0, one column of kick isn't enough: it
+  // stays as it was.
+  let stuck = rotate(Piece(0, 1, -2, 0))
+  assert stuck.turn == 1 && stuck.x == -2
+}
+
+test "full rows clear and the rest falls" {
+  well[..] = 0
+  well[19] = full_row & ~1:u16            // all but column 0
+  well[18] = full_row & ~1:u16
+  well[17] = 0b0000000010
+  let i = drop(Piece(0, 1, -2, 0))        // upright I into column 0
+  assert i.y == 16                        // rows 16 to 19, box rows 0 to 3
+  assert lock(i) == 2
+  assert well[19] == 0b11               // what was row 17, and the I's top
+  assert well[18] == 1
+  assert well[17] == 0 && well[0] == 0
+}
+
+test "four at once" {
+  well[..] = 0
+  for k in 4 {
+    well[16 + k] = full_row & ~1:u16
+  }
+  assert lock(drop(Piece(0, 1, -2, 0))) == 4
+  for row in well {
+    assert row == 0
+  }
+  assert score(4, 0) == 800 && score(1, 2) == 300 && score(0, 5) == 0
+}

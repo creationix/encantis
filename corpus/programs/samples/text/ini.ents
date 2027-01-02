@@ -1,0 +1,230 @@
+// Reading INI configuration files, the plain format many tools still use:
+//
+//   ; a comment
+//   name = demo
+//   [server]
+//   host = "example.org"   # a comment after a value
+//   port = 8080
+//   tls = yes
+//
+// Nothing is copied or stored: each lookup reads the text again from the
+// top, which for a config file of a few dozen lines is cheaper than building
+// any table, and leaves every value a slice of the text itself.
+
+// What a line of an INI file is
+enum Line {
+  Blank
+  Comment
+  Section(name: []u8)
+  Entry(key: []u8, value: []u8)
+  Bad          // none of the above: a [ with no ], or text with no =
+}
+
+func is_space(c: u8) -> bool => c == ' ' || c == '\t' || c == '\r'
+
+// s without the spaces at either end.
+export func trim(s: []u8) -> []u8 {
+  let start = s.len
+  for i, c in s {
+    if !is_space(c) {
+      start = i
+      break
+    }
+  }
+  let rest = s[start..] ?? ""
+  let end = rest.len
+  while end > 0 && is_space(rest[end - 1] ?? 0) { end -= 1 }
+  return rest[..end] ?? rest
+}
+
+// A value without its trailing comment, which starts at a ; or # after a
+// space, and without the quotes around it, if it has them (inside quotes,
+// a ; or # is part of the value).
+func clean_value(v: []u8) -> []u8 {
+  if (v[0] ?? 0) == '"' {
+    let inner = v[1..] ?? ""
+    for i, c in inner {
+      return inner[..i] when c == '"'
+    }
+    return v    // no closing quote: take it as it is
+  }
+  for i, c in v {
+    if (c == ';' || c == '#') && i > 0 && is_space(v[i - 1] ?? 0) {
+      return trim(v[..i])
+    }
+  }
+  return v
+}
+
+// What the line is.
+export func classify(line: []u8) -> Line {
+  let t = trim(line)
+  let first = if let c = t[0] { c } else { return Blank }
+  return Comment when first == ';' || first == '#'
+  if first == '[' {
+    let last = t[t.len - 1] ?? 0
+    return Bad when last != ']' || t.len < 2
+    return Section(trim(t[1..t.len - 1] ?? ""))
+  }
+  for i, c in t {
+    if c == '=' {
+      let key = trim(t[..i])
+      return Bad when key.len == 0
+      return Entry(key, clean_value(trim(t[i + 1..] ?? "")))
+    }
+  }
+  return Bad
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  let other = b[..a.len]
+  for i, c in a {
+    return false when c != other[i]
+  }
+  return true
+}
+
+// The first line of s, and what follows it.
+func next_line(s: []u8) -> (line: []u8, rest: []u8) {
+  for i, c in s {
+    return (s[..i], s[i + 1..] ?? "") when c == '\n'
+  }
+  return (s, "")
+}
+
+// The value of key in section ("" for the lines before any [section]), or
+// none when it isn't there. Where a key is given twice, the last one counts,
+// as most readers have it.
+export func lookup(text: []u8, section: []u8, key: []u8) -> ?[]u8 {
+  let found: ?[]u8 = none
+  let current: []u8 = ""
+  let rest = text
+  while rest.len > 0 {
+    let (line:, rest: after) = next_line(rest)
+    rest = after
+    let kind = classify(line)
+    if let Section(name) = kind {
+      current = name
+    } elif let Entry(key: k, value:) = kind {
+      if same(current, section) && same(k, key) { found = value }
+    }
+  }
+  return found
+}
+
+// The line number (from 1) of the first line that is Bad, or 0 when every
+// line is good.
+export func first_error(text: []u8) -> u32 {
+  let number: u32 = 0
+  let rest = text
+  while rest.len > 0 {
+    let (line:, rest: after) = next_line(rest)
+    rest = after
+    number += 1
+    if let Bad = classify(line) { return number }
+  }
+  return 0
+}
+
+// key in section as a whole number, or fallback when it's missing or isn't
+// one (a config with a typo keeps its default rather than becoming 0).
+export func get_u32(text: []u8, section: []u8, key: []u8, fallback: u32) -> u32 {
+  let v = if let v = lookup(text, section, key) { v } else { return fallback }
+  return fallback when v.len == 0 || v.len > 9      // 9 digits can't overflow a u32
+  let n: u32 = 0
+  for c in v {
+    return fallback when c < '0' || c > '9'
+    n = n * 10 + (c - '0')
+  }
+  return n
+}
+
+func folded(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when (c | 0x20) != ((b[i] ?? 0) | 0x20)
+  }
+  return true
+}
+
+// key in section as a yes or no: true, yes, on and 1, or false, no, off and
+// 0, in any case; fallback for anything else.
+export func get_bool(text: []u8, section: []u8, key: []u8, fallback: bool) -> bool {
+  let v = if let v = lookup(text, section, key) { v } else { return fallback }
+  for word in &["true", "yes", "on", "1"] {
+    return true when folded(v, word)
+  }
+  for word in &["false", "no", "off", "0"] {
+    return false when folded(v, word)
+  }
+  return fallback
+}
+
+test "ini files" {
+  data config = "; settings for the demo
+name = demo
+debug=Off
+
+[server]
+host = \"example.org\"   # where to listen
+port = 8080
+greeting = \"hello; world\"
+path = /srv/www ; the root
+tls = YES
+
+[ empty section ]
+[server]
+port = 9090
+"
+
+  test "trimming" {
+    assert same(trim("  a b \t"), "a b")
+    assert same(trim(""), "")
+    assert same(trim(" \t "), "")
+    assert same(trim("x"), "x")
+  }
+
+  test "kinds of line" {
+    assert if let Blank = classify("   ") { true } else { false }
+    assert if let Comment = classify("  # note") { true } else { false }
+    assert if let Section(name) = classify("[ main ]") { same(name, "main") } else { false }
+    assert if let Entry(key:, value:) = classify(" a = b ") { same(key, "a") && same(value, "b") } else { false }
+    assert if let Entry(value:) = classify("a=") { value.len == 0 } else { false }
+    assert if let Bad = classify("[open") { true } else { false }
+    assert if let Bad = classify("[") { true } else { false }
+    assert if let Bad = classify("no equals here") { true } else { false }
+    assert if let Bad = classify(" = value") { true } else { false }
+  }
+
+  test "looking values up" {
+    assert same(lookup(config, "", "name") ?? "?", "demo")
+    assert same(lookup(config, "server", "host") ?? "?", "example.org")
+    assert same(lookup(config, "server", "greeting") ?? "?", "hello; world")
+    assert same(lookup(config, "server", "path") ?? "?", "/srv/www")
+    assert lookup(config, "server", "name") == none
+    assert lookup(config, "", "host") == none
+    assert lookup(config, "nowhere", "x") == none
+  }
+
+  test "the last of a key counts, across a repeated section" {
+    assert same(lookup(config, "server", "port") ?? "?", "9090")
+    assert get_u32(config, "server", "port", 80) == 9090
+  }
+
+  test "typed values" {
+    assert get_bool(config, "server", "tls", false)
+    assert !get_bool(config, "", "debug", true)
+    assert get_bool(config, "", "missing", true)
+    assert get_u32(config, "", "name", 7) == 7          // not a number
+    assert get_u32(config, "", "missing", 7) == 7
+    assert get_u32("n = 4294967295", "", "n", 7) == 7    // too long to trust
+    assert get_u32("n = 123456789", "", "n", 7) == 123456789
+  }
+
+  test "errors by line" {
+    assert first_error(config) == 0
+    assert first_error("a = 1\n\n[broken\nb = 2") == 3
+    assert first_error("") == 0
+  }
+}

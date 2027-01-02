@@ -1,0 +1,132 @@
+// Store canonical absolute paths for an archive index. Results remain
+// valid until the arena is reset. Input is separate or already stored.
+//
+// Paths grow up from the low end. A temporary stack grows down from
+// the high end, holding the cursor to restore for each "..". These
+// offsets fit in a byte because the arena has at most 255 bytes.
+
+type Offset = u32#256
+export type Arena = (bytes: *mut [255]u8, low: Offset, high: Offset)
+
+export func reset(a: *mut Arena) {
+  a.low = 0
+  a.high = a.bytes.len
+}
+
+func rewind(a: *mut Arena, low: Offset, high: Offset) {
+  a.low = low
+  a.high = high
+}
+
+func append(a: *mut Arena, c: u8) -> bool {
+  let i = a.low
+  return false when i >= a.high
+  a.bytes[i] = c
+  a.low = i + 1
+  return true
+}
+
+func push(a: *mut Arena) -> bool {
+  let end = a.high
+  return false when end <= a.low
+  a.bytes[end - 1] = a.low
+  a.high = end - 1
+  return true
+}
+
+func pop(a: *mut Arena) -> bool {
+  let end = a.high
+  return false when end >= a.bytes.len
+  a.low = a.bytes[end]
+  a.high = end + 1
+  return true
+}
+
+// Keep only completed output. An invalid path, an attempt to climb
+// above the root, or a collision with the stack rolls back both ends.
+export func store(a: *mut Arena, path: []u8) -> ?[]u8 {
+  return none when path.len == 0 || path[0] != '/'
+  let start = a.low
+  let ceiling = a.high
+  let keep: Offset = start
+  defer a.rewind(keep, ceiling)
+  return none when !a.append('/')
+
+  let part = 1:u32
+  // A slash finishes the previous component. Finish the last one even
+  // if the path runs out without a trailing slash.
+  func component(name: []u8) -> bool {
+    return true when name.len == 0
+    if name[0] == '.' {
+      return true when name.len == 1
+      return a.pop() when name.len == 2 && name[1] == '.'
+    }
+    let separator = a.high < ceiling
+    return false when !a.push()
+    return false when separator && !a.append('/')
+    for c in name {
+      return false when c == 0 || !a.append(c)
+    }
+    return true
+  }
+
+  for i, c in path {
+    continue when i == 0 || c != '/'
+    assert part <= i
+    return none when !component(path[part..i])
+    part = i + 1
+  }
+  assert part <= path.len
+  return none when !component(path[part..])
+  keep = a.low
+  assert start <= keep
+  return a.bytes[start..keep]
+}
+
+test "archive paths" {
+  data page = mut [0:u8; 255]
+  data arena = mut Arena(page, 0, 255)
+
+  func expect(source: []u8, wanted: []u8) {
+    let result = arena.store(source)
+    assert result != none
+    assert result.len == wanted.len
+    let actual = result[..wanted.len]
+    for i, b in wanted { assert actual[i] == b }
+    assert arena.high == page.len
+  }
+
+  test "temporary offsets are recycled while results stay in place" {
+    arena.reset()
+    expect("//dir/./old/../.hidden//", "/dir/.hidden")
+    expect("/a/../b/../", "/")
+    expect("/.../..x", "/.../..x")
+    assert page[0] == '/' && page[11] == 'n' && page[12] == '/'
+    assert arena.low == 21
+  }
+
+  test "every failure restores both frontiers" {
+    arena.reset()
+    expect("/ok", "/ok")
+    assert arena.store("") == none && arena.store("a/b") == none
+    assert arena.store("/a/../../b") == none
+    assert arena.store(&['/', 'a', 0, 'b']) == none
+    assert arena.low == 3 && arena.high == 255
+    assert page[2] == 'k'
+    expect("/./x", "/x")
+    assert page[3] == '/' && page[4] == 'x'
+  }
+
+  test "one byte of scratch can become the next root" {
+    data long = mut ['a':u8; 255]
+    long[0] = '/'
+    arena.reset()
+    assert arena.store(long) == none
+    assert arena.low == 0 && arena.high == 255
+    expect(long[..254], long[..254])
+    assert arena.low == 254
+    assert arena.store("/b") == none
+    expect("/", "/")
+    assert arena.low == 255 && arena.store("/") == none
+  }
+}

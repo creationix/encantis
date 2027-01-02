@@ -1,0 +1,125 @@
+// Jaro and Jaro-Winkler similarity, for short strings such as names.
+//
+// Two bytes match when they are equal and no further apart than half the
+// longer string's length, less one. With m matches, of which t pairs are in
+// a different order in the two strings, the Jaro similarity is the mean of
+// m / |a|, m / |b| and (m - t) / m: 1 for equal strings, 0 for nothing in
+// common. Winkler's change rewards a common prefix of up to four bytes,
+// since typing mistakes are rarer at the start of a name.
+//
+// Strings are at most `most` bytes.
+
+def most = 64
+
+data taken_a = mut [false; most]
+data taken_b = mut [false; most]
+
+export func jaro(a: []u8, b: []u8) -> f64 {
+  let n = a.len
+  let m = b.len
+  assert n <= most && m <= most
+  return 1.0 when n == 0 && m == 0
+  return 0.0 when n == 0 || m == 0
+  let reach = max(n, m) / 2
+  reach = if reach > 0 { reach - 1 } else { 0 }
+  taken_a[..] = false
+  taken_b[..] = false
+  // Each byte of a takes the first free equal byte of b within reach.
+  let matches: u32 = 0
+  for i in n {
+    let lo = if i > reach { i - reach } else { 0 }
+    let hi = min(i + reach + 1, m)
+    for j in m {
+      continue when j < lo || taken_b[j]
+      break when j >= hi
+      if a[i] == b[j] {
+        taken_a[i] = true
+        taken_b[j] = true
+        matches += 1
+        break
+      }
+    }
+  }
+  return 0.0 when matches == 0
+  // The matched bytes of a and of b, read in order, differ in 2t places.
+  let half_swaps: u32 = 0
+  let j: u32 = 0
+  for i in n {
+    continue when !taken_a[i]
+    while j < m && !taken_b[j] { j += 1 }
+    if a[i] != (b[j] ?? 0) { half_swaps += 1 }
+    j += 1
+  }
+  let k = matches to f64
+  let t = (half_swaps / 2) to f64
+  return (k / n to f64 + k / m to f64 + (k - t) / k) / 3.0
+}
+
+// How many bytes a and b share at their start, up to four.
+func common_prefix(a: []u8, b: []u8) -> u32 {
+  let n: u32 = 0
+  for i in min(4, min(a.len, b.len)) {
+    break when (a[i] ?? 0) != (b[i] ?? 0)
+    n += 1
+  }
+  return n
+}
+
+// Jaro-Winkler: the Jaro similarity moved towards 1 by a tenth of the
+// distance for each common leading byte.
+export func jaro_winkler(a: []u8, b: []u8) -> f64 {
+  let sim = jaro(a, b)
+  let l = common_prefix(a, b) to f64
+  return sim + l * 0.1 * (1.0 - sim)
+}
+
+// The index of the name in names most like name, by Jaro-Winkler, or -1
+// when none reaches threshold.
+export func best_match(name: []u8, names: [][]u8, threshold: f64) -> i32 {
+  let (best, best_score) = (-1:i32, threshold)
+  for i, candidate in names {
+    let score = jaro_winkler(name, candidate)
+    if score >= best_score {
+      (best, best_score) = (i as i32, score)
+    }
+  }
+  return best
+}
+
+// Whether x is within a millionth of want: the usual published values are
+// rounded.
+func near(x: f64, want: f64) -> bool => abs(x - want) < 0.000001
+
+test "jaro" {
+  assert near(jaro("MARTHA", "MARHTA"), 17.0 / 18.0)
+  assert near(jaro("DIXON", "DICKSONX"), 0.766667)
+  assert near(jaro("JELLYFISH", "SMELLYFISH"), 0.896296)
+  assert jaro("same", "same") == 1.0
+  assert jaro("abc", "xyz") == 0.0
+  assert jaro("", "") == 1.0
+  assert jaro("", "a") == 0.0
+  assert jaro("a", "a") == 1.0
+}
+
+test "jaro-winkler" {
+  assert near(jaro_winkler("MARTHA", "MARHTA"), 0.961111)
+  assert near(jaro_winkler("DIXON", "DICKSONX"), 0.813333)
+  assert near(jaro_winkler("DWAYNE", "DUANE"), 0.84)
+  assert jaro_winkler("abc", "abc") == 1.0
+  assert jaro_winkler("abc", "xyz") == 0.0
+  // The prefix bonus stops at four bytes: jaro is 11/12, and seven common
+  // leading bytes count as four.
+  assert near(jaro("abcdefgh", "abcdefgx"), 11.0 / 12.0)
+  assert near(jaro_winkler("abcdefgh", "abcdefgx"), 0.95)
+  assert common_prefix("abcdefgh", "abcdefgx") == 4
+  assert common_prefix("abc", "abd") == 2
+  assert common_prefix("", "abd") == 0
+}
+
+test "the best match of a list" {
+  let names: [][]u8 = &["Jonathan", "Joanna", "Jon", "Janet"]
+  assert best_match("Jonathon", names, 0.8) == 0
+  assert best_match("Joana", names, 0.8) == 1
+  assert best_match("Zed", names, 0.8) == -1
+  assert best_match("anything", &[], 0.0) == -1
+}

@@ -1,0 +1,223 @@
+// A sudoku solver in which every set of digits is a u16: bit d is digit d.
+// Each row, column and box keeps the set of digits it already has, so the
+// digits a cell may take are one or and one complement away, the number of
+// them is a popcnt, and walking them is ctz and x & (x - 1). The search fills
+// the cell with the fewest candidates first, which solves most puzzles with
+// little or no backtracking.
+
+// The grid, a digit per cell in reading order, 0 for empty.
+type Grid = *mut [81]u8
+
+def all_digits = 0b1111111110:u16     // bits 1 to 9
+
+data in_row = mut [0:u16; 9]
+data in_col = mut [0:u16; 9]
+data in_box = mut [0:u16; 9]
+
+// How many solutions the last count found, up to its limit.
+global found: u32 = 0
+
+func row_of(i: u32#81) -> u32#9 => i / 9
+func col_of(i: u32#81) -> u32#9 => i % 9
+func box_of(i: u32#81) -> u32#9 => row_of(i) / 3 * 3 + col_of(i) / 3
+
+func candidates(i: u32#81) -> u16 => all_digits & ~(in_row[row_of(i)] | in_col[col_of(i)] | in_box[box_of(i)])
+
+// Puts digit d in cell i, or takes it out: the same xor both ways.
+func toggle(g: Grid, i: u32#81, d: u8#10) {
+  let bit = 1:u16 << d
+  in_row[row_of(i)] ^= bit
+  in_col[col_of(i)] ^= bit
+  in_box[box_of(i)] ^= bit
+  g[i] = if g[i] == 0 { d } else { 0 }
+}
+
+// Records the givens. False when two of them clash, or one is no digit.
+func setup(g: Grid) -> bool {
+  in_row[..] = 0
+  in_col[..] = 0
+  in_box[..] = 0
+  for i, d in g {
+    continue when d == 0
+    return false when d > 9
+    let bit = 1:u16 << d
+    return false when candidates(i) & bit == 0
+    in_row[row_of(i)] |= bit
+    in_col[col_of(i)] |= bit
+    in_box[box_of(i)] |= bit
+  }
+  return true
+}
+
+// The empty cell with the fewest candidates, and them; 81 when the grid is
+// full.
+func most_constrained(g: Grid) -> (cell: u32, options: u16) {
+  cell = 81
+  options = 0
+  let fewest: u8 = 10
+  for i, d in g {
+    continue when d != 0
+    let c = candidates(i)
+    let n = popcnt(c)
+    if n < fewest {
+      (cell, options, fewest) = (i, c, n)
+      break when n <= 1          // none can be better, and 0 is a dead end
+    }
+  }
+}
+
+// Searches on from the grid as it is. Stops at the first solution, leaving
+// it in the grid, or once `limit` solutions are counted in `found`.
+func search(g: Grid, limit: u32) -> bool {
+  let (cell, options) = most_constrained(g)
+  if cell >= 81 {
+    found += 1
+    return found >= limit
+  }
+  let i = cell % 81
+  while options != 0 {
+    let d = ctz(options) as u8#10       // a digit: options are bits 1 to 9
+    options &= options - 1
+    g.toggle(i, d)
+    return true when search(g, limit)
+    g.toggle(i, d)
+  }
+  return false
+}
+
+// Solves g in place. False when it has no solution or clashing givens,
+// with g as it was.
+func solve(g: Grid) -> bool {
+  return false when !setup(g)
+  found = 0
+  return search(g, 1)
+}
+
+// The number of solutions, counting no further than limit. g is left as
+// it was.
+func count_solutions(g: Grid, limit: u32) -> u32 {
+  return 0 when !setup(g)
+  // The empty cells, as a set of 81 bits, to empty again afterwards: the
+  // search stops inside the solution that reaches the limit.
+  let empty: u128 = 0
+  for i, d in g {
+    if d == 0 {
+      empty |= 1:u128 << i
+    }
+  }
+  found = 0
+  search(g, limit)
+  for i in 81 {
+    if (empty >> i) & 1 == 1 && g[i] != 0 {
+      g.toggle(i, g[i] % 10)
+    }
+  }
+  return found
+}
+
+// Reads 81 characters, a digit for a given and '.' or '0' for an empty cell.
+func load(text: []u8, g: Grid) -> bool {
+  return false when text.len != 81
+  for i in 81 {
+    let ch = text.ptr[i]       // text is 81 long
+    if ch == '.' || ch == '0' {
+      g[i] = 0
+    } elif ch >= '1' && ch <= '9' {
+      g[i] = ch - '0'
+    } else {
+      return false
+    }
+  }
+  return true
+}
+
+// The set of a digit, empty for anything that isn't one.
+inline func digit_bit(d: u8) -> u16 => if d >= 1 && d <= 9 { 1:u16 << d } else { 0 }
+
+// Whether g is full and breaks no rule: each row, column and box holds
+// every digit.
+func is_solved(g: Grid) -> bool {
+  for k in 9 {
+    let row: u16 = 0
+    let col: u16 = 0
+    let box: u16 = 0
+    for j in 9 {
+      row |= digit_bit(g[k * 9 + j])
+      col |= digit_bit(g[j * 9 + k])
+      box |= digit_bit(g[(k / 3 * 3 + j / 3) * 9 + k % 3 * 3 + j % 3])
+    }
+    return false when row != all_digits || col != all_digits || box != all_digits
+  }
+  return true
+}
+
+test "sudoku" {
+  data grid = mut [0:u8; 81]
+
+  func matches(g: Grid, text: []u8) -> bool {
+    for i, d in g {
+      return false when (text[i] ?? 0) != '0' + d
+    }
+    return true
+  }
+
+  test "a classic puzzle" {
+    assert load("53..7....6..195....98....6.8...6...34..8.3..17...2...6.6....28....419..5....8..79", grid)
+    assert solve(grid)
+    assert is_solved(grid)
+    assert matches(grid, "534678912672195348198342567859761423426853791713924856961537284287419635345286179")
+  }
+
+  test "a hard puzzle, with seventeen givens" {
+    assert load("4.....8.5.3..........7......2.....6.....8.4......1.......6.3.7.5..2.....1.4......", grid)
+    assert count_solutions(grid, 2) == 1
+    assert solve(grid)
+    assert is_solved(grid)
+    assert grid[0] == 4 && grid[6] == 8 && grid[8] == 5     // the givens are kept
+  }
+
+  test "an empty grid has many solutions" {
+    grid[..] = 0
+    assert count_solutions(grid, 3) == 3
+    for d in grid {
+      assert d == 0                  // and counting leaves it empty
+    }
+    assert solve(grid)
+    assert is_solved(grid)
+  }
+
+  test "clashing givens are refused" {
+    // Two 5s in the first row.
+    assert load("5...5............................................................................", grid)
+    assert !solve(grid)
+    // Two 3s in the first box.
+    assert load("3.........3......................................................................", grid)
+    assert !setup(grid)
+    assert count_solutions(grid, 1) == 0
+  }
+
+  test "a puzzle with no solution" {
+    // The first row needs a 9 in its last cell, but the row below has one
+    // in the same column.
+    data rows = ["12345678.", "........9", ".........", ".........", ".........", ".........", ".........", ".........", "........."]
+    for r, text in rows {
+      for c in 9 {
+        grid[r * 9 + c] = if let ch = text[c] { if ch == '.' { 0 } else { ch - '0' } } else { 0 }
+      }
+    }
+    assert setup(grid)
+    assert !solve(grid)
+  }
+
+  test "bad text is refused" {
+    assert !load("123", grid)
+    assert !load("x................................................................................", grid)
+  }
+
+  test "a solved grid is checked" {
+    assert load("534678912672195348198342567859761423426853791713924856961537284287419635345286179", grid)
+    assert is_solved(grid)
+    grid[0] = 3
+    assert !is_solved(grid)
+  }
+}

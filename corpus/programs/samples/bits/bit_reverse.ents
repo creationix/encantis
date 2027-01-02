@@ -1,0 +1,165 @@
+// Reversing the order of bits: what an FFT does to its input's indexes, what
+// a CRC computed LSB-first needs of its polynomial, and what a bitmap font
+// stored the other way round needs of each row.
+
+// Swaps ever larger neighbouring groups: single bits, pairs, nibbles, then
+// the bytes, which a rotation puts in place two at a time.
+func reverse32(x: u32) -> u32 {
+  x = (x >> 1) & 0x55555555 | (x & 0x55555555) << 1
+  x = (x >> 2) & 0x33333333 | (x & 0x33333333) << 2
+  x = (x >> 4) & 0x0f0f0f0f | (x & 0x0f0f0f0f) << 4
+  return byte_swap32(x)
+}
+
+// The bytes of x in the opposite order, as little- and big-endian differ.
+// Rotating by 8 either way puts two of the four bytes where they belong;
+// the masks keep those two from each rotation.
+func byte_swap32(x: u32) -> u32 => (x >>> 8) & 0xff00ff00 | (x <<< 8) & 0x00ff00ff
+
+func reverse64(x: u64) -> u64 {
+  let hi = reverse32(x to u32)
+  let lo = reverse32((x >> 32) to u32)
+  return (hi as u64) << 32 | lo
+}
+
+// Each byte's reversal, filled in by the first call: after that, reversing a
+// byte is one load, which suits a stream of bytes.
+data byte_table = mut [0:u8; 256]
+global table_ready = false
+
+func reverse8(b: u8) -> u8 {
+  if !table_ready {
+    for i in 256 {
+      byte_table[i] = (reverse32(i) >> 24) as u8
+    }
+    table_ready = true
+  }
+  return byte_table[b]
+}
+
+// The low `width` bits of x reversed, and nothing above them: index i of an
+// FFT of 2^width points goes to reverse_low(i, width).
+func reverse_low(x: u32, width: u32#33) -> u32 {
+  return 0 when width == 0
+  return reverse32(x) >> (32 - width)
+}
+
+inline func swap(p: [*]mut f32, i: u32, j: u32) {
+  let t = p[i]
+  p[i] = p[j]
+  p[j] = t
+}
+
+// Reorders xs so each element moves to the index whose bits are its own
+// reversed: the first step of an iterative radix-2 FFT. xs.len must be a
+// power of two. Each pair is swapped once, from the smaller index.
+func bit_reverse_permute(xs: []mut f32) {
+  let n = xs.len
+  assert n & (n - 1) == 0
+  return when n < 2
+  let width = ctz(n) as u32#33      // the count of a u32 is at most 32
+  let p = xs.ptr
+  for i in n {
+    let j = reverse_low(i, width)
+    if i < j {
+      p.swap(i, j)
+    }
+  }
+}
+
+// The same permutation with no reversal at all: j counts up in reversed
+// binary, adding 1 at the top and carrying downwards.
+func bit_reverse_permute_counting(xs: []mut f32) {
+  let n = xs.len
+  assert n & (n - 1) == 0
+  let p = xs.ptr
+  let j: u32 = 0
+  for i in n {
+    if i < j {
+      p.swap(i, j)
+    }
+    let bit = n >> 1
+    while bit != 0 && j & bit != 0 {
+      j ^= bit
+      bit >>= 1
+    }
+    j |= bit
+  }
+}
+
+test "bit reversal" {
+  test "32 bits" {
+    assert reverse32(0) == 0
+    assert reverse32(1) == 0x80000000
+    assert reverse32(0x80000000) == 1
+    assert reverse32(0xffffffff) == 0xffffffff
+    assert reverse32(0x12345678) == 0x1e6a2c48
+    assert reverse32(0b1101) == 0xb0000000
+    let x: u32 = 0xdeadbeef
+    for _ in 100 {
+      x = x * 0x2c9277b5 + 0xac564b05
+      assert reverse32(reverse32(x)) == x
+      assert popcnt(reverse32(x)) == popcnt(x)
+      assert clz(reverse32(x)) == ctz(x)
+    }
+  }
+
+  test "byte swap" {
+    assert byte_swap32(0x11223344) == 0x44332211
+    assert byte_swap32(byte_swap32(0xcafebabe)) == 0xcafebabe
+  }
+
+  test "64 bits" {
+    assert reverse64(1) == 0x8000000000000000
+    assert reverse64(0x00000000ffffffff) == 0xffffffff00000000
+    assert reverse64(0x0123456789abcdef) == 0xf7b3d591e6a2c480
+  }
+
+  test "a byte at a time" {
+    assert reverse8(0x01) == 0x80
+    assert reverse8(0xf0) == 0x0f
+    assert reverse8(0b10110000) == 0b00001101
+    assert reverse8(0xff) == 0xff
+    assert reverse8(0) == 0
+    for i in 256 {
+      let b = i as u8
+      assert reverse8(reverse8(b)) == b
+    }
+  }
+
+  test "the low bits of an index" {
+    assert reverse_low(1, 3) == 4
+    assert reverse_low(3, 3) == 6
+    assert reverse_low(6, 3) == 3
+    assert reverse_low(0xffffffff, 4) == 0xf
+    assert reverse_low(5, 0) == 0
+    assert reverse_low(1, 32) == 0x80000000
+  }
+
+  test "the FFT permutation, both ways" {
+    data a = mut [0.0:f32, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]
+    data b = mut [0.0:f32, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]
+    bit_reverse_permute(a)
+    bit_reverse_permute_counting(b)
+    data expected = [0.0:f32, 4.0, 2.0, 6.0, 1.0, 5.0, 3.0, 7.0]
+    for i, e in expected {
+      assert a[i] == e
+      assert b[i] == e
+    }
+    // It is its own inverse.
+    bit_reverse_permute(a)
+    for i, x in a {
+      assert x == i to f32
+    }
+  }
+
+  test "the permutation of 1 and of 2 elements" {
+    data one = mut [9.0:f32]
+    bit_reverse_permute(one)
+    bit_reverse_permute_counting(one)
+    assert one[0] == 9.0
+    data two = mut [1.0:f32, 2.0]
+    bit_reverse_permute(two)
+    assert two[0] == 1.0 && two[1] == 2.0
+  }
+}

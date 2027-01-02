@@ -1,0 +1,164 @@
+// Integers written in any base from 2 to 36, and read back.
+//
+// Digits are produced least significant first, so they are written from the
+// end of a fixed scratch array towards its start: no reversal, and every index
+// is proven by the array's length. The caller gets a slice of the scratch.
+
+// The most characters a 64-bit integer takes: 64 binary digits, a sign and a
+// two-character prefix.
+def max_len = 67
+
+type Scratch = *mut [max_len]u8
+
+// A base is 2 to 36: a u32#37 is below 37, so a remainder by it indexes a
+// table of 36 digits with no check.
+type Base = u32#37
+
+data lower = "0123456789abcdefghijklmnopqrstuvwxyz"
+data upper = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+// How a number is spelled: the base, the case of digits past 9, and whether
+// the conventional 0x, 0o or 0b comes before the digits.
+type Style = (base: Base, upper: bool, prefix: bool)
+
+global decimal: Style = Style(10, false, false)
+global hex: Style = Style(16, false, true)
+global hex_upper: Style = Style(16, true, false)
+global octal: Style = Style(8, false, true)
+global binary: Style = Style(2, false, true)
+
+// The sign of any integer and its magnitude as a u64. Negating in u64 gives the
+// right magnitude even for the most negative value, whose negation as the
+// signed type would wrap back to itself.
+func magnitude(comptime T: int, n: T) -> (negative: bool, m: u64) {
+  negative = n < 0
+  m = if negative { 0 - n to u64 } else { n to u64 }
+}
+
+// The letter after the 0 of a prefix, or 0 for a base that has none.
+func prefix_letter(base: Base) -> u8 => if base == 16 { 'x' } elif base == 8 { 'o' } elif base == 2 { 'b' } else { 0 }
+
+// Writes n in the given style at the end of out, and returns what was written.
+export func format(comptime T: int, n: T, style: Style, out: Scratch) -> []u8 {
+  assert style.base >= 2
+  let (negative:, m:) = magnitude(n)
+  let table = if style.upper { upper } else { lower }
+  let i: u32#(max_len + 1) = max_len
+
+  // A do-while: zero still has one digit.
+  while i > 0 {
+    let at = i - 1
+    out[at] = table[(m % style.base) to u32#36]
+    i = at
+    m /= style.base
+    break when m == 0
+  }
+
+  let letter = prefix_letter(style.base)
+  if style.prefix && letter != 0 && i >= 2 {
+    out[i - 1] = letter
+    out[i - 2] = '0'
+    i -= 2
+  }
+  if negative && i > 0 {
+    let at = i - 1
+    out[at] = '-'
+    i = at
+  }
+  return out[i..]
+}
+
+// The value of one digit character, or 36 (no digit in any base) for a byte
+// that isn't one.
+func digit_value(c: u8) -> u32 {
+  return c - '0' when c >= '0' && c <= '9'
+  return c - 'a' + 10 when c >= 'a' && c <= 'z'
+  return c - 'A' + 10 when c >= 'A' && c <= 'Z'
+  return 36
+}
+
+// Reads an unsigned number in base from the whole of s. ok is false for an
+// empty s, a character that is no digit of the base, or a value past a u64.
+export func parse(s: []u8, base: Base) -> (value: u64, ok: bool) {
+  value = 0
+  return (0, false) when s.len == 0
+  for c in s {
+    let d = digit_value(c)
+    return (0, false) when d >= base
+    // value * base + d must not pass the largest u64.
+    return (0, false) when value > (0xFFFFFFFFFFFFFFFF:u64 - d) / base
+    value = value * base + d
+  }
+  ok = true
+}
+
+test "radix" {
+  data scratch = mut [0:u8; max_len]
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  test "decimal" {
+    assert same(format(0:u32, decimal, scratch), "0")
+    assert same(format(7:u8, decimal, scratch), "7")
+    assert same(format(1234567890:u32, decimal, scratch), "1234567890")
+    assert same(format(-42:i32, decimal, scratch), "-42")
+    assert same(format(18446744073709551615:u64, decimal, scratch), "18446744073709551615")
+  }
+
+  test "the most negative values" {
+    assert same(format(-128:i8, decimal, scratch), "-128")
+    assert same(format(-9223372036854775808:i64, decimal, scratch), "-9223372036854775808")
+    assert same(format(-9223372036854775808:i64, hex, scratch), "-0x8000000000000000")
+  }
+
+  test "prefixed bases" {
+    assert same(format(255:u32, hex, scratch), "0xff")
+    assert same(format(255:u32, hex_upper, scratch), "FF")
+    assert same(format(8:u32, octal, scratch), "0o10")
+    assert same(format(5:u8, binary, scratch), "0b101")
+    assert same(format(0:u32, hex, scratch), "0x0")
+    assert same(format(-10:i16, binary, scratch), "-0b1010")
+  }
+
+  test "bases without a prefix" {
+    assert same(format(35:u32, Style(36, false, true), scratch), "z")
+    assert same(format(36:u32, Style(36, true, false), scratch), "10")
+    assert same(format(80:u32, Style(3, false, true), scratch), "2222")
+  }
+
+  test "the widest output fits" {
+    let s = format(-9223372036854775808:i64, binary, scratch)
+    assert s.len == 67
+    assert same(s[..4] ?? "", "-0b1")
+    let all = format(18446744073709551615:u64, Style(2, false, false), scratch)
+    assert all.len == 64
+    for c in all {
+      assert c == '1'
+    }
+  }
+
+  test "parse reads what format writes" {
+    for base in 35 {
+      let b: Base = base + 2
+      let (value:, ok:) = parse(format(987654321:u64, Style(b, base % 2 == 0, false), scratch), b)
+      assert ok && value == 987654321
+    }
+  }
+
+  test "parse refuses what isn't a number" {
+    assert !parse("", 10).ok
+    assert !parse("12a", 10).ok
+    assert !parse("2", 2).ok
+    assert !parse("-1", 10).ok
+    assert parse("Ff", 16).value == 255
+    assert parse("18446744073709551615", 10).value == 18446744073709551615
+    assert !parse("18446744073709551616", 10).ok
+    assert !parse("10000000000000000", 16).ok
+  }
+}

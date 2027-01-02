@@ -1,0 +1,163 @@
+// Amounts of money as text: "$1,234.56" out, and "-1,234.5" in.
+//
+// Money is kept as a whole number of cents, in an i64, and becomes text only
+// at the edge: on a receipt, in a form. Formatting writes the digits from the
+// right into a buffer the caller owns, so nothing is allocated, and parsing
+// reads an amount typed by a person, where a missing cent digit is common
+// ("12.5") and a third one is a mistake, not something to round away.
+
+def max_text = 32 // the longest, "-$92,233,720,368,547,758.08", is 27 bytes
+
+// Writes cents as dollars into out, right-aligned, and gives the part
+// written: a minus sign first for a debt, a $ when `symbol`, and a comma
+// between each group of three digits of the dollars.
+export func format_cents(cents: i64, symbol: bool, out: *mut [max_text]u8) -> []u8 {
+  let negative = cents < 0
+  // The size of the most negative i64 is no i64: work on its u64 magnitude.
+  let n = if negative { (0 - cents) as u64 } else { cents as u64 }
+  let at: u32 = max_text
+  // The text is at most 27 bytes, so at never wraps; the % only proves the
+  // index to the compiler, which can't see that.
+  func put(c: u8) {
+    at -= 1
+    out[at % max_text] = c
+  }
+  let fraction = n % 100
+  put('0' + (fraction % 10) as u8)
+  put('0' + (fraction / 10) as u8)
+  put('.')
+  let dollars = n / 100
+  let digits: u32 = 0
+  loop {
+    if digits > 0 && digits % 3 == 0 { put(',') }
+    put('0' + (dollars % 10) as u8)
+    digits += 1
+    dollars /= 10
+    break when dollars == 0
+  }
+  if symbol { put('$') }
+  if negative { put('-') }
+  return out[at..] ?? ""
+}
+
+enum Parsed {
+  Amount(cents: i64)
+  Empty             // no digits at all
+  Bad(at: u32)      // the index of the first byte that can't be part of an amount
+  TooPrecise(at: u32) // a third digit after the point, at this index
+  TooLarge
+}
+
+def max_dollars = 92233720368547757:u64 // the most whole dollars whose cents fit an i64
+
+// Reads an amount: an optional minus, an optional $, dollars with or without
+// commas between groups of three, then optionally a point and one or two
+// digits of cents. Spaces around it are allowed.
+export func parse_cents(text: []u8) -> Parsed {
+  let i: u32 = 0
+  func peek() -> u8 => text[i] ?? 0
+  while peek() == ' ' { i += 1 }
+  let negative = peek() == '-'
+  if negative { i += 1 }
+  if peek() == '$' { i += 1 }
+  let dollars: u64 = 0
+  let digits: u32 = 0
+  let group: u32 = 0      // digits since the last comma
+  let grouped = false
+  loop {
+    let c = peek()
+    if c >= '0' && c <= '9' {
+      return TooLarge when dollars > max_dollars / 10
+      dollars = dollars * 10 + (c - '0')
+      digits += 1
+      group += 1
+      return Bad(i) when grouped && group > 3
+    } elif c == ',' {
+      // A comma needs one to three digits before it, or exactly three after
+      // the previous comma.
+      return Bad(i) when digits == 0 || group > 3 || (grouped && group != 3)
+      grouped = true
+      group = 0
+    } else {
+      break
+    }
+    i += 1
+  }
+  return Bad(i) when grouped && group != 3
+  let cents: u64 = 0
+  let places: u32 = 0
+  if peek() == '.' {
+    i += 1
+    while peek() >= '0' && peek() <= '9' {
+      return TooPrecise(i) when places == 2
+      cents = cents * 10 + (peek() - '0')
+      places += 1
+      i += 1
+    }
+  }
+  return Empty when digits == 0 && places == 0
+  if places == 1 { cents *= 10 }
+  while peek() == ' ' { i += 1 }
+  return Bad(i) when i < text.len
+  let total = dollars * 100 + cents
+  return TooLarge when total > 9223372036854775807
+  return Amount(if negative { -(total as i64) } else { total as i64 })
+}
+
+// A parsed amount, or the fallback when the text wasn't one.
+export func cents_or(text: []u8, fallback: i64) -> i64 => if let Amount(cents) = parse_cents(text) { cents } else { fallback }
+
+data buffer = mut [0:u8; max_text]
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+test "formatting" {
+  assert same(format_cents(0, true, buffer), "$0.00")
+  assert same(format_cents(5, true, buffer), "$0.05")
+  assert same(format_cents(-5, true, buffer), "-$0.05")
+  assert same(format_cents(123456, true, buffer), "$1,234.56")
+  assert same(format_cents(100000000, false, buffer), "1,000,000.00")
+  assert same(format_cents(99999, false, buffer), "999.99")
+  assert same(format_cents(-9223372036854775807 - 1, true, buffer), "-$92,233,720,368,547,758.08")
+  assert same(format_cents(9223372036854775807, false, buffer), "92,233,720,368,547,758.07")
+}
+
+test "parsing what people type" {
+  assert cents_or("12.34", 0) == 1234
+  assert cents_or("12.5", 0) == 1250
+  assert cents_or("12", 0) == 1200
+  assert cents_or(".99", 0) == 99
+  assert cents_or("7.", 0) == 700
+  assert cents_or("$1,234.56", 0) == 123456
+  assert cents_or("  -$1,000,000  ", 0) == -100000000
+  assert cents_or("-0.01", 0) == -1
+  assert cents_or("92,233,720,368,547,758.07", 0) == 9223372036854775807
+}
+
+test "parsing refuses what isn't an amount" {
+  assert if let Empty = parse_cents("") { true } else { false }
+  assert if let Empty = parse_cents("$") { true } else { false }
+  assert if let Empty = parse_cents(" - ") { true } else { false }
+  assert if let Bad(at) = parse_cents("12x") { at == 2 } else { false }
+  assert if let Bad(at) = parse_cents("1,23") { at == 4 } else { false }
+  assert if let Bad(at) = parse_cents("1234,567") { at == 4 } else { false }
+  assert if let Bad(at) = parse_cents(",123") { at == 0 } else { false }
+  assert if let Bad(at) = parse_cents("1,2345") { at == 5 } else { false }
+  assert if let Bad(at) = parse_cents("1 2") { at == 2 } else { false }
+  assert if let TooPrecise(at) = parse_cents("0.125") { at == 4 } else { false }
+  assert if let TooLarge = parse_cents("92233720368547758.08") { true } else { false }
+  assert if let TooLarge = parse_cents("999999999999999999999") { true } else { false }
+}
+
+test "what is formatted parses back" {
+  data amounts = [0:i64, 1, -1, 99, 100, 123456789, -987654321, 100000]
+  for a in amounts {
+    assert cents_or(format_cents(a, true, buffer), 42) == a
+  }
+}

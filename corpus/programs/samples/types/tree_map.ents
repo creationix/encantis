@@ -1,0 +1,195 @@
+// An ordered map on an unbalanced binary search tree, for any key that can
+// be put in order and any value. A missing child is none, so every link is
+// checked by `if let` or `while let` before it is followed. Lookups give a
+// ?*mut V, the address of the value in its node: the caller reads it,
+// changes it in place, or learns that the key is absent.
+//
+// Nodes come from a bump arena: the map never frees one, which suits a
+// table that is built, read and then dropped whole with `reset`.
+
+func Node(comptime K: type, comptime V: type) -> type =>
+  (key: K, val: V, left: ?*mut Node(K, V), right: ?*mut Node(K, V))
+
+func Tree(comptime K: type, comptime V: type) -> type => (root: ?*mut Node(K, V), count: u32)
+
+data arena = mut [0:u8; 4096]
+global top: u32 = 0
+
+func alloc(n: u32) -> u32 {
+  assert n <= arena.len - top
+  let p = (arena as u32) + top
+  top += n
+  return p
+}
+
+func reset(mark: u32) { top = mark }
+
+// An empty map, its header in the arena.
+func tree(comptime K: type, comptime V: type) -> *mut Tree(K, V) {
+  let t = alloc(sizeof(Tree(K, V))) as *mut Tree(K, V)
+  t.* = (root: none, count: 0)
+  return t
+}
+
+// The address of the value of k, or none.
+func get(comptime K: ord, comptime V: type, t: *Tree(K, V), k: K) -> ?*mut V {
+  let at = t.root
+  while let n = at {
+    return &n.val when k == n.key
+    at = if k < n.key { n.left } else { n.right }
+  }
+  return none
+}
+
+// The value of k, or fallback where k is absent.
+func get_or(comptime K: ord, comptime V: type, t: *Tree(K, V), k: K, fallback: V) -> V =>
+  if let v = t.get(k) { v.* } else { fallback }
+
+// Sets k to v. True where k is new, false where an old value was replaced.
+func put(comptime K: ord, comptime V: type, t: *mut Tree(K, V), k: K, v: V) -> bool {
+  if let slot = t.get(k) {
+    slot.* = v
+    return false
+  }
+  let n = alloc(sizeof(Node(K, V))) as *mut Node(K, V)
+  n.* = (key: k, val: v, left: none, right: none)
+  t.count += 1
+  // k is not in the tree, so the walk down ends at an empty child.
+  if let root = t.root {
+    let p = root
+    loop {
+      if k < p.key {
+        if let l = p.left {
+          p = l
+        } else {
+          p.left = n
+          break
+        }
+      } elif let r = p.right {
+        p = r
+      } else {
+        p.right = n
+        break
+      }
+    }
+  } else {
+    t.root = n
+  }
+  return true
+}
+
+// The node of the smallest key, or none when the map is empty.
+func first(comptime K: type, comptime V: type, t: *Tree(K, V)) -> ?*mut Node(K, V) {
+  let at = t.root
+  while let n = at {
+    return n when n.left == none
+    at = n.left
+  }
+  return none
+}
+
+// The node of the largest key at most k (its floor), or none.
+func at_most(comptime K: ord, comptime V: type, t: *Tree(K, V), k: K) -> ?*mut Node(K, V) {
+  let best: ?*mut Node(K, V) = none
+  let at = t.root
+  while let n = at {
+    return n when n.key == k
+    if n.key < k {
+      best = n
+      at = n.right
+    } else {
+      at = n.left
+    }
+  }
+  return best
+}
+
+// The number of nodes on the longest path from the root: 0 when empty.
+func height(comptime K: type, comptime V: type, at: ?*Node(K, V)) -> u32 {
+  if let n = at {
+    return 1 + max(height(K, V, n.left), height(K, V, n.right))
+  }
+  return 0
+}
+
+// Calls visit with each key and value in order of the keys.
+func each(comptime K: type, comptime V: type, at: ?*Node(K, V), comptime visit: (K, V) -> ()) {
+  if let n = at {
+    each(K, V, n.left, visit)
+    visit(n.key, n.val)
+    each(K, V, n.right, visit)
+  }
+}
+
+// What `each` saw, for the tests: the keys in the order visited.
+data seen = mut [0:i32; 16]
+global seen_count: u32 = 0
+
+func note(k: i32, v: u8) {
+  if let slot = &seen[seen_count] { slot.* = k }
+  seen_count += 1
+}
+
+test "put, get and replace" {
+  let mark = top
+  defer reset(mark)
+  let t = tree(i32, u8)
+  assert t.get(5) == none
+  assert t.put(5, 50)
+  assert t.put(-2, 20)
+  assert t.put(9, 90)
+  assert !t.put(5, 55)                      // replaced, not added
+  assert t.count == 3
+  if let v = t.get(5) { assert v.* == 55 } else { assert false }
+  if let v = t.get(-2) {
+    v.* += 1                                // changed in place
+  }
+  assert t.get_or(-2, 0) == 21
+  assert t.get_or(100, 7) == 7
+  assert t.get(4) == none
+}
+
+test "the smallest key, and the largest key at most k" {
+  let mark = top
+  defer reset(mark)
+  let t = tree(u32, u32)
+  assert t.first() == none
+  assert t.at_most(10) == none
+  for k in &[40:u32, 20, 60, 10, 30, 50, 70] {
+    t.put(k, k * 2)
+  }
+  if let n = t.first() { assert n.key == 10 } else { assert false }
+  if let n = t.at_most(35) { assert n.key == 30 && n.val == 60 } else { assert false }
+  if let n = t.at_most(60) { assert n.key == 60 } else { assert false }
+  if let n = t.at_most(1000) { assert n.key == 70 } else { assert false }
+  assert t.at_most(9) == none
+  assert height(u32, u32, t.root) == 3
+}
+
+test "keys are visited in order, whatever order they came in" {
+  let mark = top
+  defer reset(mark)
+  let t = tree(i32, u8)
+  for k in &[3:i32, -7, 12, 0, -7, 8, -1] {
+    t.put(k, 0)
+  }
+  seen_count = 0
+  each(i32, u8, t.root, note)
+  assert seen_count == 6
+  for i in 5 {
+    assert seen[i] < seen[i + 1]
+  }
+  assert seen[0] == -7 && seen[5] == 12
+}
+
+test "keys in order make a tree as tall as it is long" {
+  let mark = top
+  defer reset(mark)
+  let t = tree(u16, bool)
+  for k in 20 {
+    t.put(k as u16, k % 2 == 0)
+  }
+  assert height(u16, bool, t.root) == 20
+  assert !t.get_or(7, true) && t.get_or(8, false)
+  assert top > mark
+}

@@ -1,0 +1,115 @@
+// Greatest common divisors, least common multiples and Bézout coefficients.
+//
+// gcd is generic over every integer type, and uses Stein's binary method:
+// shifts and subtractions instead of a division per step, which is cheaper
+// in wasm for 64-bit operands. ext_gcd gives the coefficients x and y of
+// a*x + b*y = gcd(a, b), the step that modular inverses are built on.
+
+// The greatest common divisor of two unsigned integers; gcd(0, 0) is 0.
+func gcd(comptime T: int, a: T, b: T) -> T {
+  return b when a == 0
+  return a when b == 0
+  // The power of two both share comes back at the end.
+  let shift = ctz(a | b)
+  a >>= ctz(a)
+  loop {
+    b >>= ctz(b)
+    // Both odd now: the smaller one stays, the difference is even.
+    if a > b { (a, b) = (b, a) }
+    b -= a
+    break when b == 0
+  }
+  return a << shift
+}
+
+// The least common multiple, divided before it multiplies so that it
+// overflows only when the answer does; lcm with 0 is 0.
+func lcm(comptime T: int, a: T, b: T) -> T {
+  return 0 when a == 0 || b == 0
+  return a / gcd(a, b) * b
+}
+
+// The gcd of every element; 0 for none.
+func gcd_all(xs: []u64) -> (g: u64) {
+  g = 0
+  for x in xs {
+    g = gcd(g, x)
+    break when g == 1
+  }
+}
+
+// Bézout: g = gcd(a, b) and a*x + b*y == g, by the extended Euclidean method.
+// Each pass keeps the invariant for both rows (r, s, t) of the table.
+func ext_gcd(a: i64, b: i64) -> (g: i64, x: i64, y: i64) {
+  let (r0, r1) = (a, b)
+  let (s0, s1) = (1:i64, 0:i64)
+  let (t0, t1) = (0:i64, 1:i64)
+  while r1 != 0 {
+    let q = r0 / r1
+    (r0, r1) = (r1, r0 - q * r1)
+    (s0, s1) = (s1, s0 - q * s1)
+    (t0, t1) = (t1, t0 - q * t1)
+  }
+  // Keep the gcd positive whatever the signs given.
+  if r0 < 0 { return (-r0, -s0, -t0) }
+  return (r0, s0, t0)
+}
+
+// Whether a and b share no factor but 1.
+func coprime(a: u64, b: u64) -> bool => gcd(a, b) == 1
+
+test "gcd of small numbers" {
+  assert gcd(48:u32, 18) == 6
+  assert gcd(17:u32, 5) == 1
+  assert gcd(0:u32, 9) == 9
+  assert gcd(9:u32, 0) == 9
+  assert gcd(0:u32, 0) == 0
+  assert gcd(1:u8, 255) == 1
+  assert gcd(64:u16, 48) == 16
+}
+
+test "gcd of 64-bit numbers" {
+  // Two consecutive Fibonacci numbers: the worst case for Euclid.
+  assert gcd(7540113804746346429:u64, 4660046610375530309) == 1
+  assert gcd(0x8000000000000000:u64, 0x10000) == 0x10000
+  assert gcd(600851475143:u64, 6857 * 71) == 6857 * 71
+}
+
+test "gcd of signed numbers that are not negative" {
+  assert gcd(12:i32, 30) == 6
+  assert gcd(100:i64, 75) == 25
+}
+
+test "lcm" {
+  assert lcm(4:u32, 6) == 12
+  assert lcm(0:u32, 6) == 0
+  assert lcm(7:u64, 13) == 91
+  // lcm(1..20), Project Euler 5
+  let m: u64 = 1
+  for i in 20 { m = lcm(m, i as u64 + 1) }
+  assert m == 232792560
+}
+
+test "gcd of a list" {
+  assert gcd_all(&[84, 126, 210]) == 42
+  assert gcd_all(&[5]) == 5
+  assert gcd_all(&[]) == 0
+  assert gcd_all(&[6, 10, 15, 1000]) == 1
+}
+
+test "Bezout coefficients" {
+  let (g, x, y) = ext_gcd(240, 46)
+  assert g == 2
+  assert 240 * x + 46 * y == 2
+  let (g2, x2, y2) = ext_gcd(-35, 15)
+  assert g2 == 5
+  assert -35 * x2 + 15 * y2 == 5
+  let (g3, x3, _) = ext_gcd(7, 0)
+  assert g3 == 7 && x3 == 1
+}
+
+test "coprime" {
+  assert coprime(35, 64)
+  assert !coprime(35, 63)
+  assert !coprime(0, 0)
+}

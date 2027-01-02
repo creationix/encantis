@@ -1,0 +1,35 @@
+// Markup and margin: two percentages of one profit that are easy to confuse.
+//
+// Markup is profit over cost, margin is profit over price. A 50% markup on a
+// $10 cost sells at $15, which is a 33% margin; asking for a 50% margin
+// means selling at $20. Both are in basis points here, and prices are
+// rounded up to the cent so the margin asked for is never missed.
+
+// The price that marks cost up by markup_bp.
+export func price_from_markup(cost: u64, markup_bp: u64) -> u64 => (cost * (10000 + markup_bp) + 9999) / 10000
+
+// The price that leaves margin_bp of it as profit. A margin of 100% or more
+// has no price.
+export func price_from_margin(cost: u64, margin_bp: u64) -> u64 {
+  assert margin_bp < 10000
+  let keep = 10000 - margin_bp
+  return (cost * 10000 + keep - 1) / keep
+}
+
+// The margin a price gives, in basis points, rounded down.
+export func margin_of(cost: u64, price: u64) -> u64 => if price <= cost { 0 } else { (price - cost) * 10000 / price }
+
+test "markup and margin are different numbers" {
+  assert price_from_markup(1000, 5000) == 1500
+  assert margin_of(1000, 1500) == 3333
+  assert price_from_margin(1000, 5000) == 2000
+  assert margin_of(1000, 2000) == 5000
+}
+
+test "prices round up, so the margin is at least what was asked" {
+  assert price_from_margin(999, 3000) == 1428 // 1427.14...
+  assert margin_of(999, 1428) >= 3000
+  assert price_from_markup(333, 1000) == 367  // 366.3
+  assert price_from_margin(0, 9000) == 0
+  assert margin_of(1000, 900) == 0            // a loss is no margin
+}

@@ -1,0 +1,151 @@
+// A Bloom filter: a set that answers "maybe in it" or "certainly not",
+// in a fixed number of bits however many keys go in. Each key sets k bits,
+// chosen by hashing; a key is maybe present when all k of its bits are set.
+// A key that was added is always found; one that wasn't is found only when
+// other keys happen to have set all its bits, which the size and k keep rare.
+//
+// The k bit positions come from two hashes, h1 + i * h2 (Kirsch and
+// Mitzenmacher), which is as good as k independent hashes. The filter's size
+// in words is a compile-time parameter, and a position is taken modulo the
+// number of bits: so it is a ranged integer, and the word it falls in is
+// found with no bounds check.
+
+// Two different avalanching mixes of a 32-bit key, from MurmurHash3's
+// finalizer and a variant with other constants.
+func mix1(x: u32) -> u32 {
+  x ^= x >> 16
+  x *= 0x85ebca6b
+  x ^= x >> 13
+  x *= 0xc2b2ae35
+  x ^= x >> 16
+  return x
+}
+
+func mix2(x: u32) -> u32 {
+  x ^= x >> 15
+  x *= 0x2c1b3c6d
+  x ^= x >> 12
+  x *= 0x297a2d39
+  x ^= x >> 15
+  return x
+}
+
+// The number of bits each key sets. Four is best for about six bits per
+// key; with more bits per key, more hashes pay.
+def hashes = 4
+
+// The i-th bit position of a key, below w * 32. h2 is made odd, so that
+// with a power-of-two size the k positions are all different.
+inline func position(comptime w: u32, key: u32, i: u32) -> u32#(w * 32) => (mix1(key) + i * (mix2(key) | 1)) % (w * 32)
+
+func add(comptime w: u32, filter: *mut [w]u32, key: u32) {
+  for i in hashes {
+    let p = position(w, key, i)
+    filter[p / 32] |= 1:u32 << (p % 32)
+  }
+}
+
+func may_contain(comptime w: u32, filter: *[w]u32, key: u32) -> bool {
+  for i in hashes {
+    let p = position(w, key, i)
+    return false when (filter[p / 32] >> (p % 32)) & 1 == 0
+  }
+  return true
+}
+
+// How many of the bits are set. A filter that is about half full is at its
+// best; much fuller and false positives climb fast.
+func bits_set(comptime w: u32, filter: *[w]u32) -> (n: u32) {
+  n = 0
+  for word in filter {
+    n += popcnt(word)
+  }
+}
+
+// The filter of the union of two sets: every bit either set.
+func merge(comptime w: u32, into: *mut [w]u32, other: *[w]u32) {
+  for i, word in other {
+    into[i] |= word
+  }
+}
+
+func clear(comptime w: u32, filter: *mut [w]u32) {
+  filter[..] = 0
+}
+
+test "bloom filters" {
+  data filter = mut [0:u32; 128]      // 4096 bits
+
+  test "added keys are always found" {
+    filter.clear()
+    for i in 300 {
+      filter.add(i * 7919)
+    }
+    for i in 300 {
+      assert filter.may_contain(i * 7919)
+    }
+    // Each key sets at most `hashes` bits.
+    assert filter.bits_set() <= 300 * hashes
+  }
+
+  test "other keys are rarely found" {
+    filter.clear()
+    for i in 100 {
+      filter.add(i)
+    }
+    // With 100 keys in 4096 bits the expected rate is below one in ten
+    // thousand; allow a handful in ten thousand.
+    let false_positives: u32 = 0
+    for i in 10000 {
+      if filter.may_contain(1000000 + i) {
+        false_positives += 1
+      }
+    }
+    assert false_positives <= 5
+  }
+
+  test "an empty filter holds nothing" {
+    filter.clear()
+    assert filter.bits_set() == 0
+    for i in 1000 {
+      assert !filter.may_contain(i)
+    }
+  }
+
+  test "a full filter holds everything" {
+    filter[..] = 0xffffffff
+    assert filter.bits_set() == 4096
+    assert filter.may_contain(12345)
+  }
+
+  test "the positions of a key differ" {
+    for key in 200 {
+      for i in hashes {
+        for j in i {
+          assert position(128, key, i) != position(128, key, j)
+        }
+      }
+    }
+  }
+
+  test "merging is a union" {
+    data other = mut [0:u32; 128]
+    filter.clear()
+    other.clear()
+    filter.add(1)
+    other.add(2)
+    assert !filter.may_contain(2)
+    filter.merge(other)
+    assert filter.may_contain(1) && filter.may_contain(2)
+    assert filter.bits_set() <= 2 * hashes
+  }
+
+  test "a small filter of one word fills up" {
+    data tiny = mut [0:u32]
+    for i in 64 {
+      tiny.add(i)
+    }
+    assert tiny.bits_set() > 28
+    assert tiny.may_contain(63)
+  }
+}

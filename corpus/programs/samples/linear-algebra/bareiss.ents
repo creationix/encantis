@@ -1,0 +1,126 @@
+// The exact determinant of an integer matrix, by Bareiss's fraction-free
+// elimination. Ordinary elimination divides and leaves fractions; Bareiss
+// divides each step by the previous pivot, and that division is always exact,
+// so every intermediate entry is an integer: a minor of the original matrix.
+// The entries grow only as large as those minors, not exponentially, so an
+// i64 holds the work for any matrix whose determinant and minors fit it.
+//
+// Used where a rounding error would give the wrong answer outright: is this
+// lattice basis degenerate, is this point left of that line, exactly.
+
+// The determinant of the n x n matrix a, which the elimination overwrites.
+func determinant(comptime n: u32, a: *mut [n][n]i64) -> i64 {
+  let sign: i64 = 1
+  let prev: i64 = 1
+  for k in n {
+    // A zero pivot: swap in a lower row with a non-zero entry in column k, or,
+    // when every one is zero, the columns are dependent.
+    if a[k][k] == 0 {
+      let found = false
+      for i in n {
+        if i > k && a[i][k] != 0 {
+          let row = a[i]
+          a[i] = a[k]
+          a[k] = row
+          sign = -sign
+          found = true
+          break
+        }
+      }
+      return 0 when !found
+    }
+    let pivot = a[k][k]
+    for i in n {
+      continue when i <= k
+      for j in n {
+        continue when j <= k
+        // A 2x2 determinant over the previous pivot, which divides it exactly.
+        a[i][j] = (a[i][j] * pivot - a[i][k] * a[k][j]) / prev
+      }
+    }
+    prev = pivot
+  }
+  // The last pivot is the determinant, up to the row swaps. The empty
+  // matrix's determinant is 1, which prev holds when there were no steps.
+  return sign * prev
+}
+
+type Point = (x: i64, y: i64)
+
+data edges = mut [[0:i64; 2]; 2]
+
+// The orientation of three points: positive when a, b, c turn
+// counterclockwise, negative clockwise, zero when they lie on one line. It is
+// the determinant of the two edges from a, the n = 2 case of the question.
+// Coordinates within 2^31 keep each product inside an i64.
+func orient(a: Point, b: Point, c: Point) -> i64 {
+  edges[0] = [b.x - a.x, b.y - a.y]
+  edges[1] = [c.x - a.x, c.y - a.y]
+  return determinant(edges)
+}
+
+test "small determinants" {
+  data one = mut [[7:i64]]
+  assert determinant(one) == 7
+  data two = mut [[3:i64, 8], [4, 6]]
+  assert determinant(two) == -14
+  data three = mut [[6:i64, 1, 1], [4, -2, 5], [2, 8, 7]]
+  assert determinant(three) == -306
+}
+
+test "a zero pivot needs a swap, which flips the sign" {
+  data m = mut [[0:i64, 1], [1, 0]]
+  assert determinant(m) == -1
+  data p = mut [[0:i64, 0, 1], [0, 1, 0], [1, 0, 0]]
+  assert determinant(p) == -1
+  data q = mut [[0:i64, 2, 0], [3, 0, 0], [0, 0, 5]]
+  assert determinant(q) == -30
+}
+
+test "singular matrices have determinant zero" {
+  data dependent = mut [[1:i64, 2, 3], [4, 5, 6], [7, 8, 9]]
+  assert determinant(dependent) == 0
+  data zero_column = mut [[0:i64, 1], [0, 5]]
+  assert determinant(zero_column) == 0
+  data zero = mut [[0:i64; 4]; 4]
+  assert determinant(zero) == 0
+}
+
+test "Pascal's matrix has determinant 1" {
+  // Pascal's matrix: entry (i, j) is C(i + j, i). Its determinant is 1 at
+  // every size, though its entries grow fast: a test that rounding would
+  // fail, and fraction-free elimination passes.
+  data pascal = mut [[0:i64; 8]; 8]
+  for i in 8 {
+    for j in 8 {
+      pascal[i][j] = if i == 0 || j == 0 { 1 } else { pascal[i - 1][j] + pascal[i][j - 1] }
+    }
+  }
+  assert pascal[7][7] == 3432
+  assert determinant(pascal) == 1
+}
+
+test "a large exact determinant" {
+  // A diagonal matrix scaled by a row operation keeps the product of its
+  // diagonal: 2 * 3 * 5 * 7 * 11 * 13 = 30030.
+  data m = mut [
+    [2:i64, 0, 0, 0, 0, 0],
+    [4, 3, 0, 0, 0, 0],
+    [0, 6, 5, 0, 0, 0],
+    [0, 0, 10, 7, 0, 0],
+    [0, 0, 0, 14, 11, 0],
+    [0, 0, 0, 0, 22, 13],
+  ]
+  assert determinant(m) == 30030
+}
+
+test "orientation of three points" {
+  assert orient(Point(0, 0), Point(4, 0), Point(0, 3)) == 12
+  assert orient(Point(0, 0), Point(0, 3), Point(4, 0)) == -12
+  // Far apart and exactly on one line: no rounding can call it a turn.
+  let far = Point(-1000000000, -1000000000)
+  assert orient(far, Point(0, 0), Point(999999999, 999999999)) == 0
+  // One unit off the line, a billion away: still seen.
+  assert orient(far, Point(0, 0), Point(999999999, 1000000000)) > 0
+  assert orient(far, Point(0, 0), Point(1000000000, 999999999)) < 0
+}

@@ -1,0 +1,222 @@
+// Status effects on a combatant: poison that ticks, regeneration, a shield
+// that soaks damage, haste and stun that change whether it acts. Each is an
+// enum variant that carries what it needs, and a combatant holds a few in
+// fixed slots.
+//
+// Effects of one kind don't stack: applying poison to a poisoned unit
+// keeps the stronger dose and the longer time, so spamming a weak poison
+// can't stretch a strong one. At the end of each of the unit's turns every
+// effect ticks once and those that run out are removed.
+
+enum Effect {
+  None
+  Poison(damage: u16, turns: u8)
+  Regen(heal: u16, turns: u8)
+  Shield(left: u16)          // until it has soaked `left` damage
+  Haste(turns: u8)
+  Stun(turns: u8)
+}
+
+def max_effects = 4
+
+type Unit = (hp: u16, max_hp: u16, effects: [max_effects]Effect)
+
+// Whether a slot is free. An enum with a payload has no ==.
+func empty(e: Effect) -> bool => if let None = e { true } else { false }
+
+// Whether two effects are of one kind, whatever they carry.
+func same_kind(a: Effect, b: Effect) -> bool {
+  if let Poison(_, _) = a {
+    return if let Poison(_, _) = b { true } else { false }
+  } elif let Regen(_, _) = a {
+    return if let Regen(_, _) = b { true } else { false }
+  } elif let Shield(_) = a {
+    return if let Shield(_) = b { true } else { false }
+  } elif let Haste(_) = a {
+    return if let Haste(_) = b { true } else { false }
+  } elif let Stun(_) = a {
+    return if let Stun(_) = b { true } else { false }
+  }
+  return false
+}
+
+// One effect of a kind merged with another of the same kind: the stronger
+// of each part.
+func merge(old: Effect, new: Effect) -> Effect {
+  if let Poison(d1, t1) = old {
+    if let Poison(d2, t2) = new { return Poison(max(d1, d2), max(t1, t2)) }
+  } elif let Regen(h1, t1) = old {
+    if let Regen(h2, t2) = new { return Regen(max(h1, h2), max(t1, t2)) }
+  } elif let Shield(l1) = old {
+    if let Shield(l2) = new { return Shield(max(l1, l2)) }
+  } elif let Haste(t1) = old {
+    if let Haste(t2) = new { return Haste(max(t1, t2)) }
+  } elif let Stun(t1) = old {
+    if let Stun(t2) = new { return Stun(max(t1, t2)) }
+  }
+  return new
+}
+
+// Puts an effect on u: merged with one of its kind, else in a free slot.
+// False when every slot holds another kind.
+export func apply(u: *mut Unit, e: Effect) -> bool {
+  for &slot in u.effects {
+    if same_kind(slot.*, e) {
+      slot.* = merge(slot.*, e)
+      return true
+    }
+  }
+  for &slot in u.effects {
+    if empty(slot.*) {
+      slot.* = e
+      return true
+    }
+  }
+  return false
+}
+
+// Whether u skips its turn.
+export func stunned(u: *Unit) -> bool {
+  for e in u.effects {
+    if let Stun(_) = e { return true }
+  }
+  return false
+}
+
+// How many actions u takes in its turn: two while hasted.
+export func actions(u: *Unit) -> u32 {
+  return 0 when stunned(u)
+  for e in u.effects {
+    if let Haste(_) = e { return 2 }
+  }
+  return 1
+}
+
+// Damage dealt to u: a shield takes what it can first. Returns the damage
+// that reached hp.
+export func hurt(u: *mut Unit, amount: u16) -> (taken: u16) {
+  for &slot in u.effects {
+    if let Shield(left) = slot.* {
+      let soaked = min(left, amount)
+      amount -= soaked
+      slot.* = if left > soaked { Shield(left - soaked) } else { None }
+    }
+  }
+  taken = min(amount, u.hp)
+  u.hp -= taken
+}
+
+// One turn's worth of time for a turn-limited effect: what is left after
+// it, None when it runs out.
+func tick(e: Effect) -> Effect {
+  if let Poison(d, t) = e {
+    return if t > 1 { Poison(d, t - 1) } else { None }
+  } elif let Regen(h, t) = e {
+    return if t > 1 { Regen(h, t - 1) } else { None }
+  } elif let Haste(t) = e {
+    return if t > 1 { Haste(t - 1) } else { None }
+  } elif let Stun(t) = e {
+    return if t > 1 { Stun(t - 1) } else { None }
+  }
+  return e               // None and Shield don't wear off with time
+}
+
+// The end of u's turn: poison and regeneration act, then every effect
+// ticks. Poison goes round the shield: it's in the blood.
+export func end_turn(u: *mut Unit) {
+  for &slot in u.effects {
+    let e = slot.*
+    if let Poison(d, _) = e {
+      u.hp -= min(d, u.hp)
+    } elif let Regen(h, _) = e {
+      u.hp = min(u.hp as u32 + h, u.max_hp) as u16
+    }
+    slot.* = tick(e)
+  }
+}
+
+export func alive(u: *Unit) -> bool => u.hp > 0
+
+test "a unit" {
+  data u: *mut Unit = mut (100, 100, [None; max_effects])
+
+  test "poison ticks and wears off" {
+    assert u.apply(Poison(10, 2))
+    u.end_turn()
+    assert u.hp == 90
+    u.end_turn()
+    assert u.hp == 80
+    u.end_turn()
+    assert u.hp == 80
+    assert empty(u.effects[0])
+  }
+
+  test "a weaker dose doesn't stretch a stronger one" {
+    assert u.apply(Poison(10, 3))
+    assert u.apply(Poison(2, 5))
+    assert if let Poison(d, t) = u.effects[0] { d == 10 && t == 5 } else { false }
+    assert empty(u.effects[1])
+    u.effects[0] = None
+  }
+
+  test "a shield soaks, then breaks" {
+    assert u.apply(Shield(25))
+    assert u.hurt(10) == 0
+    assert u.hp == 80
+    assert u.hurt(30) == 15
+    assert u.hp == 65
+    assert empty(u.effects[0])
+  }
+
+  test "regeneration stops at full" {
+    assert u.apply(Regen(20, 3))
+    u.end_turn()
+    assert u.hp == 85
+    u.end_turn()
+    assert u.hp == 100
+    u.end_turn()
+    assert u.hp == 100
+    assert empty(u.effects[0])
+  }
+
+  test "stun and haste decide the actions" {
+    assert u.actions() == 1
+    assert u.apply(Haste(2))
+    assert u.actions() == 2
+    assert u.apply(Stun(1))
+    assert u.stunned()
+    assert u.actions() == 0
+    u.end_turn()
+    assert !u.stunned()
+    assert u.actions() == 2
+    u.end_turn()
+    assert u.actions() == 1
+  }
+
+  test "the slots fill, and a kind already held still merges" {
+    assert u.apply(Poison(1, 9))
+    assert u.apply(Regen(1, 9))
+    assert u.apply(Haste(9))
+    assert u.apply(Shield(5))
+    assert !u.apply(Stun(1))
+    assert u.apply(Shield(50))
+    assert if let Shield(left) = u.effects[3] { left == 50 } else { false }
+  }
+
+  test "damage never takes hp below 0" {
+    u.effects[..] = None
+    assert u.hurt(60000) == 100
+    assert !u.alive()
+    u.end_turn()
+    assert u.hp == 0
+  }
+}
+
+test "poison goes round a shield" {
+  data u: *mut Unit = mut (50, 50, [None; max_effects])
+  assert u.apply(Shield(100))
+  assert u.apply(Poison(7, 1))
+  u.end_turn()
+  assert u.hp == 43
+  assert if let Shield(left) = u.effects[0] { left == 100 } else { false }
+}

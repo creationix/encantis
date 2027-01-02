@@ -1,0 +1,278 @@
+// Subscription billing: trials, monthly renewals, plan changes mid-period,
+// failed cards retried, and accounts that lapse.
+//
+// Each customer is on a plan billed every 30 days from the day their trial
+// ended. Changing plan mid-period is prorated by the days left: an upgrade
+// is charged the difference now, a downgrade leaves the difference as credit
+// that pays toward the next bills. A renewal that the card declines puts the
+// account past due, and it is tried again every three days; the third
+// decline cancels it. Every cent taken is counted, and credit is money owed
+// to customers, so collected plus credit outstanding is what they've paid.
+//
+// Customers are numbered by a brand of a ranged integer, CustomerId, whose
+// table is a fixed array: every lookup is proven, with no check at run time.
+
+def capacity = 8
+def period = 30   // days in a billing period
+def retry_days = 3
+def max_attempts = 3
+
+type CustomerId = brand u32#capacity
+
+enum Plan {
+  Free
+  Basic
+  Pro
+}
+
+enum Status {
+  Trial(ends: u32)
+  Active
+  PastDue(attempts: u32, retry: u32)
+  Canceled(on: u32)
+}
+
+type Customer = (plan: Plan, status: Status, period_start: u32, credit: u64, card_ok: bool)
+
+// What billing a customer on a day did.
+enum Billed {
+  Nothing
+  Charged(cents: u64)
+  Declined(attempts: u32)
+  Lapsed
+}
+
+enum Signup {
+  Joined(id: CustomerId)
+  Full
+}
+
+data customers: *mut [CustomerId]Customer = mut [Customer(Free, Canceled(0), 0, 0, false); capacity]
+global count: u32#(capacity + 1) = 0
+global collected: u64 = 0
+
+func price(plan: Plan) -> u64 => if plan == Pro { 2900 } elif plan == Basic { 900 } else { 0 }
+
+func customer(id: CustomerId) -> *mut Customer => &customers[id]
+
+// Starts a customer on a plan, with a trial of trial_days (0 for none: the
+// first bill is then due at once).
+export func sign_up(day: u32, plan: Plan, trial_days: u32) -> Signup {
+  let n = count
+  return Full when n >= capacity
+  // n is below capacity here: a CustomerId, and n + 1 still fits count.
+  let id = n as CustomerId
+  customers[id] = Customer(plan, Trial(day + trial_days), day, 0, true)
+  count = n + 1
+  return Joined(id)
+}
+
+// Takes amount from the customer: their credit first, then their card. On a
+// decline nothing is taken, credit included.
+func take(c: *mut Customer, amount: u64) -> bool {
+  let from_credit = min(c.credit, amount)
+  let rest = amount - from_credit
+  return false when rest > 0 && !c.card_ok
+  c.credit -= from_credit
+  collected += rest
+  return true
+}
+
+// A failed charge: past due, or canceled on the last attempt.
+func declined(c: *mut Customer, day: u32, attempts: u32) -> Billed {
+  if attempts >= max_attempts {
+    c.status = Canceled(day)
+    return Lapsed
+  }
+  c.status = PastDue(attempts, day + retry_days)
+  return Declined(attempts)
+}
+
+// Bills a customer if anything is due on the day.
+export func bill(id: CustomerId, day: u32) -> Billed {
+  let c = customer(id)
+  let amount = price(c.plan)
+  if let Trial(ends) = c.status {
+    return Nothing when day < ends
+    c.period_start = ends
+  } elif let Active = c.status {
+    return Nothing when day < c.period_start + period
+    c.period_start += period
+  } elif let PastDue(attempts:, retry:) = c.status {
+    return Nothing when day < retry
+    if !take(c, amount) { return declined(c, day, attempts + 1) }
+    c.status = Active
+    return Charged(amount)
+  } elif let Canceled = c.status {
+    return Nothing
+  }
+  // A new period has begun: its bill.
+  if !take(c, amount) { return declined(c, day, 1) }
+  c.status = Active
+  return Charged(amount)
+}
+
+// Moves an active customer to another plan for the rest of the period: the
+// old plan's unused days are credited, the new plan's are charged. False,
+// with nothing changed, when the card declines an upgrade or the customer
+// isn't active.
+export func change_plan(id: CustomerId, day: u32, plan: Plan) -> bool {
+  let c = customer(id)
+  if let Trial = c.status {
+    c.plan = plan
+    return true
+  }
+  return false when !is_active(id)
+  let end = c.period_start + period
+  let left: u64 = if day < end { end - day } else { 0 }
+  // Each plan's share of the period, to the nearest cent.
+  let unused = (price(c.plan) * left + period / 2) / period
+  let owed = (price(plan) * left + period / 2) / period
+  if owed > unused {
+    return false when !take(c, owed - unused)
+  } else {
+    c.credit += unused - owed
+  }
+  c.plan = plan
+  return true
+}
+
+// Whether a customer's status is the variant. A Status carries payloads, so
+// it is taken apart with if let, never compared with ==.
+func is_active(id: CustomerId) -> bool => if let Active = customer(id).status { true } else { false }
+func is_canceled(id: CustomerId) -> bool => if let Canceled = customer(id).status { true } else { false }
+
+export func cancel(id: CustomerId, day: u32) {
+  customers[id].status = Canceled(day)
+}
+
+// Bills everyone for the day. Gives how many were charged and declined,
+// and how many lapsed.
+export func run_day(day: u32) -> (charged: u32, declined: u32, lapsed: u32) {
+  (charged, declined, lapsed) = (0, 0, 0)
+  for id, &c in customers {
+    break when id as u32 >= count
+    let b = bill(id, day)
+    if let Charged = b {
+      charged += 1
+    } elif let Declined = b {
+      declined += 1
+    } elif let Lapsed = b {
+      lapsed += 1
+    }
+  }
+}
+
+// What customers have paid in and not yet used: the credit still owed.
+export func credit_outstanding() -> (sum: u64) {
+  sum = 0
+  for id, c in customers {
+    break when id as u32 >= count
+    sum += c.credit
+  }
+}
+
+// Simulates days first..last, billing each.
+func run(first: u32, last: u32) {
+  for k in last - first + 1 { run_day(first + k) }
+}
+
+func joined(s: Signup) -> CustomerId {
+  if let Joined(id) = s { return id }
+  assert false
+  return 0
+}
+
+test "a year of subscriptions" {
+  // Signed up on day 0: a with a 14-day trial of Pro, b on Basic with no
+  // trial, c on Free.
+  test "signing up" {
+    assert count == 0
+    let a = joined(sign_up(0, Pro, 14))
+    let b = joined(sign_up(0, Basic, 0))
+    let c = joined(sign_up(0, Free, 0))
+    assert a == 0 && b == 1 && c == 2
+  }
+
+  test "the trial costs nothing, then the first bill" {
+    let day0 = run_day(0)
+    assert day0.charged == 2                  // b, and c's free plan
+    assert collected == 900
+    run(1, 13)
+    assert collected == 900
+    assert run_day(14).charged == 1           // a's trial ends
+    assert collected == 900 + 2900
+    assert customer(0).period_start == 14
+  }
+
+  test "renewals come every 30 days" {
+    run(15, 29)
+    assert collected == 3800
+    assert run_day(30).charged == 2           // b and c renew
+    assert collected == 3800 + 900
+    assert run_day(44).charged == 1           // a renews
+    assert collected == 4700 + 2900
+  }
+
+  test "a downgrade leaves credit, an upgrade charges the difference" {
+    // Day 50: a has 24 days left of Pro, worth 2320; Basic for them is 720.
+    assert change_plan(0, 50, Basic)
+    assert customer(0).credit == 1600
+    assert collected == 7600
+    // b upgrades on day 45 with 15 days left: 1450 - 450 = 1000 now.
+    assert change_plan(1, 45, Pro)
+    assert collected == 8600
+    assert customer(1).plan == Pro
+  }
+
+  test "credit pays the next bill" {
+    run(51, 74)
+    // b renewed at Pro on day 60, c for nothing; a renews on day 74 at
+    // Basic, paid from the 1600 credit, leaving 700.
+    assert collected == 8600 + 2900
+    assert customer(0).credit == 700
+    assert credit_outstanding() == 700
+  }
+
+  test "a declined card is retried, then the account lapses" {
+    customers[1].card_ok = false
+    assert run_day(90).declined == 1
+    assert if let PastDue(attempts:, retry:) = customer(1).status { attempts == 1 && retry == 93 } else { false }
+    assert run_day(92).declined == 0          // not yet
+    assert run_day(93).declined == 1
+    let day96 = run_day(96)
+    assert day96.lapsed == 1
+    assert is_canceled(1)
+    assert collected == 11500
+    let day99 = run_day(99)                   // a is due on 104, c on 120
+    assert day99.charged == 0 && day99.declined == 0 && day99.lapsed == 0
+  }
+
+  test "a retry that succeeds keeps the billing day" {
+    customers[0].card_ok = false
+    // a's credit of 700 doesn't cover Basic's 900: declined on day 104.
+    assert run_day(104).declined == 1
+    assert customer(0).credit == 700          // a decline takes nothing
+    customers[0].card_ok = true
+    assert run_day(107).charged == 1
+    assert customer(0).credit == 0 && collected == 11500 + 200
+    assert is_active(0)
+    assert customer(0).period_start == 104
+  }
+
+  test "a change of plan is refused when it can't be paid or isn't active" {
+    customers[0].card_ok = false
+    assert !change_plan(0, 110, Pro)
+    assert customer(0).plan == Basic
+    assert !change_plan(1, 110, Basic)       // b lapsed
+    cancel(2, 110)
+    assert run_day(150).charged == 0
+  }
+
+  test "the table fills up" {
+    for _ in capacity - count {
+      assert if let Joined = sign_up(200, Free, 0) { true } else { false }
+    }
+    assert if let Full = sign_up(200, Free, 0) { true } else { false }
+  }
+}

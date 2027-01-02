@@ -1,0 +1,189 @@
+// Boids, Craig Reynolds' flocking model. Each bird steers by three rules,
+// looking only at the flockmates within `sight` of it:
+//
+// - separation: move away from those too close;
+// - alignment: turn towards their average heading;
+// - cohesion: move towards their centre.
+//
+// Nothing leads the flock, yet it gathers and flies as one. Speeds are kept
+// between a floor and a ceiling so that no bird stalls or races off. The
+// steering is worked out for every bird from the flock as it was, then all
+// move at once, so the order of the birds changes nothing.
+
+type Vec = (x: f32, y: f32)
+type Boid = (pos: Vec, vel: Vec)
+
+type Rules = (sight: f32, personal: f32, separation: f32, alignment: f32, cohesion: f32, min_speed: f32, max_speed: f32)
+
+func add(a: Vec, b: Vec) -> Vec => Vec(a.x + b.x, a.y + b.y)
+func sub(a: Vec, b: Vec) -> Vec => Vec(a.x - b.x, a.y - b.y)
+func scale(a: Vec, k: f32) -> Vec => Vec(a.x * k, a.y * k)
+func length(a: Vec) -> f32 => sqrt(a.x * a.x + a.y * a.y)
+
+// v with its length brought within [lo, hi]. A standstill stays one: it has
+// no direction to keep.
+func clamp_speed(v: Vec, lo: f32, hi: f32) -> Vec {
+  let s = v.length()
+  return v when s == 0.0
+  return v.scale(lo / s) when s < lo
+  return v.scale(hi / s) when s > hi
+  return v
+}
+
+// The change in b's velocity that the rules ask for.
+func steer(comptime n: u32, flock: *[n]Boid, me: u32#n, r: Rules) -> Vec {
+  let b = flock[me]
+  let away = Vec(0.0, 0.0)
+  let heading = Vec(0.0, 0.0)
+  let centre = Vec(0.0, 0.0)
+  let seen: u32 = 0
+  for i, other in flock {
+    continue when i == me
+    let d = other.pos.sub(b.pos)
+    let dist = d.length()
+    continue when dist >= r.sight
+    seen += 1
+    heading = heading.add(other.vel)
+    centre = centre.add(other.pos)
+    if dist < r.personal && dist > 0.0 {
+      // the closer, the harder the push
+      away = away.sub(d.scale(1.0 / (dist * dist)))
+    }
+  }
+  return Vec(0.0, 0.0) when seen == 0
+  let k = 1.0 / seen to f32
+  let align = heading.scale(k).sub(b.vel).scale(r.alignment)
+  let gather = centre.scale(k).sub(b.pos).scale(r.cohesion)
+  return away.scale(r.separation).add(align).add(gather)
+}
+
+// One step of dt for the whole flock. `turns` holds a velocity change for
+// each bird, worked out before any moves.
+func step(comptime n: u32, flock: *mut [n]Boid, turns: *mut [n]Vec, r: Rules, dt: f32) {
+  for i in n {
+    turns[i] = steer(flock, i, r)
+  }
+  for i, &b in flock {
+    let v = b.vel.add(turns[i].scale(dt)).clamp_speed(r.min_speed, r.max_speed)
+    b.* = Boid(b.pos.add(v.scale(dt)), v)
+  }
+}
+
+// How much the flock flies as one: the length of the average of the birds'
+// directions, 1 when all fly the same way and near 0 when they scatter.
+func order(comptime n: u32, flock: *[n]Boid) -> f32 {
+  let sum = Vec(0.0, 0.0)
+  for b in flock {
+    let s = b.vel.length()
+    if s > 0.0 { sum = sum.add(b.vel.scale(1.0 / s)) }
+  }
+  return sum.length() / n to f32
+}
+
+// The mean distance of the birds from their centre.
+func spread(comptime n: u32, flock: *[n]Boid) -> f32 {
+  let centre = Vec(0.0, 0.0)
+  for b in flock {
+    centre = centre.add(b.pos)
+  }
+  centre = centre.scale(1.0 / n to f32)
+  let total: f32 = 0.0
+  for b in flock {
+    total += b.pos.sub(centre).length()
+  }
+  return total / n to f32
+}
+
+// The closest any two birds are.
+func closest(comptime n: u32, flock: *[n]Boid) -> (least: f32) {
+  least = 1.0e30
+  for i, a in flock {
+    for j, b in flock {
+      if j > i { least = min(least, a.pos.sub(b.pos).length()) }
+    }
+  }
+}
+
+test "boids" {
+  func rules() -> Rules => Rules(10.0, 2.0, 1.5, 0.5, 0.1, 1.0, 4.0)
+  data pair = mut [Boid(Vec(0.0, 0.0), Vec(0.0, 0.0)); 2]
+  data pair_turns = mut [Vec(0.0, 0.0); 2]
+  data flock = mut [Boid(Vec(0.0, 0.0), Vec(0.0, 0.0)); 24]
+  data turns = mut [Vec(0.0, 0.0); 24]
+
+  // The eight compass points, as unit vectors.
+  data compass: *[8]Vec = [
+    Vec(1.0, 0.0), Vec(0.7071, 0.7071), Vec(0.0, 1.0), Vec(-0.7071, 0.7071),
+    Vec(-1.0, 0.0), Vec(-0.7071, -0.7071), Vec(0.0, -1.0), Vec(0.7071, -0.7071),
+  ]
+
+  // 24 birds on a 6 by 4 grid, 3 apart, heading every which way.
+  func scatter() {
+    for i, &b in flock {
+      let at = Vec((i % 6) to f32 * 3.0, (i / 6) to f32 * 3.0)
+      b.* = Boid(at, compass[(i * 3) % 8].scale(2.0))
+    }
+  }
+
+  test "speed is kept within its bounds" {
+    let slow = clamp_speed(Vec(0.3, 0.4), 1.0, 4.0)
+    assert abs(slow.length() - 1.0) < 1.0e-6
+    let fast = clamp_speed(Vec(30.0, 40.0), 1.0, 4.0)
+    assert abs(fast.length() - 4.0) < 1.0e-6
+    let fine = clamp_speed(Vec(2.0, 0.0), 1.0, 4.0)
+    assert fine.x == 2.0 && fine.y == 0.0
+    let still = clamp_speed(Vec(0.0, 0.0), 1.0, 4.0)
+    assert still.x == 0.0 && still.y == 0.0
+  }
+
+  test "a bird alone flies straight on" {
+    pair[0] = Boid(Vec(0.0, 0.0), Vec(2.0, 1.0))
+    pair[1] = Boid(Vec(500.0, 500.0), Vec(-1.0, 0.0))
+    for _ in 10 {
+      step(pair, pair_turns, rules(), 0.5)
+    }
+    assert pair[0].pos.x == 10.0 && pair[0].pos.y == 5.0
+    assert pair[1].pos.x == 495.0
+  }
+
+  test "two birds too close push apart" {
+    pair[0] = Boid(Vec(0.0, 0.0), Vec(0.0, 1.0))
+    pair[1] = Boid(Vec(1.0, 0.0), Vec(0.0, 1.0))
+    let before = closest(pair)
+    step(pair, pair_turns, rules(), 0.1)
+    assert closest(pair) > before
+    assert pair[0].vel.x < 0.0 && pair[1].vel.x > 0.0
+  }
+
+  test "the steering is the same whoever goes first" {
+    pair[0] = Boid(Vec(0.0, 0.0), Vec(1.0, 0.0))
+    pair[1] = Boid(Vec(3.0, 0.0), Vec(-1.0, 0.0))
+    step(pair, pair_turns, rules(), 0.1)
+    // mirror images about x = 1.5
+    assert abs(pair[0].pos.x + pair[1].pos.x - 3.0) < 1.0e-5
+    assert abs(pair[0].vel.x + pair[1].vel.x) < 1.0e-5
+  }
+
+  test "a scattered flock comes to fly as one" {
+    scatter()
+    let start = order(flock)
+    for _ in 400 {
+      step(flock, turns, rules(), 0.1)
+    }
+    assert start < 0.5
+    assert order(flock) > 0.9
+    for b in flock {
+      let s = b.vel.length()
+      assert s >= 0.999 && s <= 4.001
+    }
+  }
+
+  test "the flock keeps together without piling up" {
+    scatter()
+    for _ in 400 {
+      step(flock, turns, rules(), 0.1)
+    }
+    assert spread(flock) < 10.0
+    assert closest(flock) > 0.5
+  }
+}

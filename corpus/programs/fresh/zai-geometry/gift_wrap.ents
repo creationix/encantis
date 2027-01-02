@@ -1,0 +1,166 @@
+// The convex hull by gift wrapping, Jarvis's march: start from the lowest
+// point and, again and again, take the point that every other point lies to
+// the left of the line to, until the walk comes home. Simpler than the
+// monotone chain of convex_hull.ents, and slower on many points: each corner
+// of the hull costs a look at every point.
+//
+//   data shape: *[Vertex]Point = [Point(2, 2), Point(0, 0), ...]      // room points
+//   data ring: *mut [Vertex]Vertex = mut [0; room]
+//   let (count, start) = shape.wrap(8, ring)                           // the first 8 are the points
+//   v = start
+//   for _ in count { use(shape[v])  v = ring[v] }
+//
+// The hull comes back as a ring of indices: ring[v] is the corner after v.
+// An index is a Vertex, a brand of u32#room, and both tables claim it,
+// *[Vertex]Point and *[Vertex]Vertex: so a point is read and a ring entry
+// written by a vertex with no check, the loop over the point table hands the
+// vertices out, and a plain number, or a vertex of a table of another size,
+// cannot stand in for one. The walk is count corners long from start; the
+// ring's other entries are not written. The points must be distinct.
+
+def room = 8
+
+// A slot of a table of room points: an index proven by its type.
+type Vertex = brand u32#room
+
+type Point = (x: i32, y: i32)
+
+// Twice the signed area of the triangle o-a-b: positive when o, a, b turn left.
+func cross(o: Point, a: Point, b: Point) -> i64 =>
+  (a.x as i64 - o.x) * (b.y as i64 - o.y) - (a.y as i64 - o.y) * (b.x as i64 - o.x)
+
+// The square of the distance from p to q.
+func dist2(p: Point, q: Point) -> i64 =>
+  ((p.x as i64) - q.x) * ((p.x as i64) - q.x) + ((p.y as i64) - q.y) * ((p.y as i64) - q.y)
+
+// Wraps the first n of the points: how many corners the hull has, and which
+// vertex the walk starts from, the lowest point, the leftmost of those.
+// Traps when there is no point.
+func wrap(points: *[Vertex]Point, n: u32#(room + 1), ring: *mut [Vertex]Vertex) -> (count: u32, start: Vertex) {
+  assert n > 0
+  if n == 1 {
+    ring[0] = 0
+    return (1, 0)
+  }
+  if n == 2 {
+    ring[0] = 1
+    ring[1] = 0
+    return (2, 0)
+  }
+
+  let low: Vertex = 0
+  let lowest = points[0]
+  for v, p in points {
+    continue when (v as u32) >= n
+    if p.y < lowest.y || (p.y == lowest.y && p.x < lowest.x) {
+      (low, lowest) = (v, p)
+    }
+  }
+  start = low
+  count = 0
+  let v = low
+  loop {
+    // The corner after v: the first candidate is any other vertex, and each
+    // point to the right of the line to it takes its place, as does a
+    // farther point on the line, so that a point on an edge is passed over.
+    let cand: Vertex = if v == 0 { 1 } else { 0 }
+    for t, p in points {
+      continue when t == v || (t as u32) >= n
+      let turn = points[v].cross(points[cand], p)
+      if turn < 0 || (turn == 0 && points[v].dist2(p) > points[v].dist2(points[cand])) {
+        cand = t
+      }
+    }
+    ring[v] = cand
+    count += 1
+    v = cand
+    break when v == start
+  }
+}
+
+// The corners of the hull in walking order from start, written into the
+// first count slots of out, which must have them.
+func corners(points: *[Vertex]Point, ring: *[Vertex]Vertex, start: Vertex, count: u32, out: []mut Point) {
+  assert count <= out.len
+  let v = start
+  for i, _ in out {
+    break when i >= count
+    out[i] = points[v]
+    v = ring[v]
+  }
+}
+
+data shape: *[Vertex]Point = [
+  Point(2, 2), Point(0, 0), Point(4, 0), Point(4, 4),
+  Point(0, 4), Point(1, 1), Point(3, 1), Point(2, 3),
+]
+
+test "a square wraps round its four corners, from the one that reads first" {
+  data ring: *mut [Vertex]Vertex = mut [0; room]
+  let (count, start) = shape.wrap(8, ring)
+  assert count == 4
+  assert start == 1
+  assert ring[1] == 2 && ring[2] == 3 && ring[3] == 4 && ring[4] == 1
+  assert shape[start].x == 0 && shape[start].y == 0
+  data out = mut [Point(0, 0); 8]
+  shape.corners(ring, start, count, out)
+  assert out[0].x == 0 && out[0].y == 0
+  assert out[1].x == 4 && out[1].y == 0
+  assert out[2].x == 4 && out[2].y == 4
+  assert out[3].x == 0 && out[3].y == 4
+}
+
+test "every point is inside or on the hull, and the walk turns left at each corner" {
+  data cloud: *[Vertex]Point = [
+    Point(3, -1), Point(-2, 4), Point(5, 5), Point(0, 0),
+    Point(6, 2), Point(1, 3), Point(-1, -3), Point(4, 1),
+  ]
+  data ring: *mut [Vertex]Vertex = mut [0; room]
+  let (count, start) = cloud.wrap(8, ring)
+  assert count == 5
+  assert start == 6                              // (-1, -3), the lowest
+  let v = start
+  for _ in count {
+    let a = cloud[v]
+    let b = cloud[ring[v]]
+    let c = cloud[ring[ring[v]]]
+    assert a.cross(b, c) > 0
+    for p in cloud {
+      assert a.cross(b, p) >= 0
+    }
+    v = ring[v]
+  }
+  assert v == start                              // the walk came home
+}
+
+test "points on an edge are passed over, and a line wraps to its two ends" {
+  data edge: *[Vertex]Point = [
+    Point(0, 0), Point(4, 0), Point(2, 0), Point(4, 4),
+    Point(0, 4), Point(1, 1), Point(2, 2), Point(3, 1),
+  ]
+  data ring: *mut [Vertex]Vertex = mut [0; room]
+  let (count, start) = edge.wrap(8, ring)
+  assert count == 4 && start == 0
+  assert ring[0] == 1 && ring[1] == 3 && ring[3] == 4 && ring[4] == 0
+  data line: *[Vertex]Point = [
+    Point(0, 0), Point(4, 4), Point(-2, -2), Point(1, 1),
+    Point(3, 3), Point(-1, -1), Point(2, 2), Point(5, 5),
+  ]
+  data thread: *mut [Vertex]Vertex = mut [0; room]
+  let (ends, first) = line.wrap(8, thread)
+  assert ends == 2 && first == 2
+  assert thread[2] == 7 && thread[7] == 2
+}
+
+test "the smallest sets" {
+  data ring: *mut [Vertex]Vertex = mut [0; room]
+  let (ones, one_start) = shape.wrap(1, ring)
+  assert ones == 1 && one_start == 0 && ring[0] == 0
+  let (twos, two_start) = shape.wrap(2, ring)
+  assert twos == 2 && two_start == 0
+  assert ring[0] == 1 && ring[1] == 0
+  // The first three: a triangle, with (2, 2) its top corner and (0, 0) its start.
+  let (flat, flat_start) = shape.wrap(3, ring)
+  assert flat == 3 && flat_start == 1
+  assert ring[1] == 2 && ring[2] == 0 && ring[0] == 1
+}

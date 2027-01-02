@@ -1,0 +1,237 @@
+// Grundy numbers: the xor rule of Nim for every impartial game.
+//
+// A position is lost, a P-position, exactly when its Grundy number is 0: the
+// number is the least number that is the Grundy number of none of the
+// positions a move leads to, the mex, so from a 0 every move gives a
+// non-zero, and from a non-zero some move gives a 0. And a game played as a
+// sum of independent parts has the xor of their numbers for its own, so one
+// rule settles them all.
+//
+// A game tells the solver two things about a position of size n, as two
+// functions given at compile time: count, how many moves the position has,
+// and part, the p-th row of the position a move leads to, 0 ending the list.
+// A move that splits a row in two gives two rows, and the solver xors their
+// numbers itself. The numbers are worked out from 0 upwards and remembered,
+// so each is found once.
+
+// The least number among none of the bits set: one bit a Grundy number seen.
+func mex(seen: u32) -> u8 => ctz(~seen)
+
+// The p-th of the two rows a move leaves, to either side of what it took; a
+// row of no pins is not listed, and nor is a third row.
+func rows(left: u32, right: u32, p: u32) -> u32 => if p == 0 {
+  if left > 0 {
+    left
+  } else {
+    right
+  }
+} elif p == 1 && left > 0 {
+  right
+} else {
+  0
+}
+
+// Take one, two or three stones: the position left is the rest.
+func take123_count(n: u32) -> u32 => min(n, 3)
+
+func take123_part(n: u32, o: u32, p: u32) -> u32 => if p == 0 { n - o - 1 } else { 0 }
+
+// Take two, or five.
+func take25_count(n: u32) -> u32 => if n < 2 { 0 } elif n < 5 { 1 } else { 2 }
+
+func take25_part(n: u32, o: u32, p: u32) -> u32 => if p > 0 { 0 } elif o == 0 { n - 2 } else { n - 5 }
+
+// Kayles: a move knocks down one pin, or two beside each other.
+func kayles_count(n: u32) -> u32 => if n == 0 { 0 } else { 2 * n - 1 }
+
+func kayles_part(n: u32, o: u32, p: u32) -> u32 => if o < n {
+  rows(o, n - o - 1, p)                // pin o + 1, on its own
+} else {
+  rows(o - n, 2 * n - o - 2, p)        // pins o - n + 1 and o - n + 2
+}
+
+// Dawson's kayles: a move knocks down a pin and its neighbours, as many of
+// them as there are.
+func dawson_count(n: u32) -> u32 => n
+
+func dawson_part(n: u32, o: u32, p: u32) -> u32 => rows(if o > 0 { o - 1 } else { 0 }, if o + 2 < n { n - o - 2 } else { 0 }, p)
+
+// The Grundy number of n. memo holds the numbers found so far, 255 where
+// one is not known yet, and has a place for every size below limit.
+func value(comptime limit: u32, comptime count: (u32) -> u32, comptime part: (u32, u32, u32) -> u32, memo: *mut [limit]u8, n: u32) -> u32 {
+  assert n < limit
+  let known = memo[n]
+  return known when known != 255
+  let seen: u32 = 0
+  for o in count(n) {
+    let sum: u32 = 0
+    let p: u32 = 0
+    loop {
+      let size = part(n, o, p)
+      break when size == 0
+      sum ^= value(limit, count, part, memo, size)
+      p += 1
+    }
+    assert sum < 32                         // the numbers are small, and mex has a bit each
+    seen |= 1:u32 << sum
+  }
+  let g = mex(seen)
+  memo[n] = g
+  return g
+}
+
+// The Grundy numbers from 0 to limit - 1, in memo.
+func fill(comptime limit: u32, comptime count: (u32) -> u32, comptime part: (u32, u32, u32) -> u32, memo: *mut [limit]u8) {
+  memo[..] = 255
+  for n in limit {
+    value(limit, count, part, memo, n)
+  }
+}
+
+// Where a sequence starts repeating and how often: the shortest period that
+// holds from some point to its end, and the earliest such point. No period
+// found, the period is 0.
+func period(g: []u32) -> (start: u32, length: u32) {
+  for len in g.len / 2 {
+    length = len + 1
+    for s in g.len - 2 * length + 1 {
+      start = s
+      let holds = true
+      for i in g.len - start - length {
+        if (g[start + i] ?? 0) != (g[start + i + length] ?? 0) { holds = false }
+      }
+      return (start, length) when holds
+    }
+  }
+  return (0, 0)
+}
+
+// Kayles for a host: rows of pins, as many as it likes, each up to 127 pins.
+def most = 128
+
+data kayles_memo = mut [255:u8; most]
+
+// The Grundy number of a row of n pins, found and remembered on demand.
+export func kayles_row(n: u32) -> u32 => value(most, kayles_count, kayles_part, kayles_memo, n)
+
+// The Grundy number of a game of several rows: their xor, so 0 for a lost
+// position.
+export func kayles_game(pins: []u32) -> (sum: u32) {
+  sum = 0
+  for n in pins {
+    sum ^= kayles_row(n)
+  }
+}
+
+// A move that leaves a xor of 0, as the row, the pin knocked and whether the
+// pin beside it falls too: row * 65536 + pin * 2 + 1 for two pins. All ones
+// when the position is lost.
+export func kayles_move(pins: []u32) -> u64 {
+  let total = pins.kayles_game()
+  for r in pins.len {
+    let n = pins[r]
+    for o in kayles_count(n) {
+      let fresh: u32 = 0
+      let p: u32 = 0
+      loop {
+        let size = kayles_part(n, o, p)
+        break when size == 0
+        fresh ^= kayles_row(size)
+        p += 1
+      }
+      if (total ^ kayles_row(n) ^ fresh) == 0 {
+        let alone = o < n
+        let pin = if alone { o + 1 } else { o - n + 1 }
+        return (r as u64) << 16 | (pin as u64) << 1 | if alone { 0 } else { 1 }
+      }
+    }
+  }
+  return 0xFFFFFFFFFFFFFFFF
+}
+
+test "mex is the least number not seen" {
+  assert mex(0) == 0 && mex(0b1) == 1 && mex(0b11) == 2 && mex(0b111) == 3
+  assert mex(0b101) == 1 && mex(0b110) == 0 && mex(0xFFFFFFFF) == 32
+}
+
+test "subtraction games" {
+  data memo = mut [255:u8; 64]
+  fill(64, take123_count, take123_part, memo)
+  for n in 64 {
+    assert memo[n] == n % 4
+  }
+  fill(64, take25_count, take25_part, memo)
+  let cycle: *[7]u8 = &[0, 0, 1, 1, 0, 2, 1]
+  for n in 64 {
+    assert memo[n] == cycle[n % 7]
+  }
+}
+
+test "kayles, row by row" {
+  data memo = mut [255:u8; 128]
+  fill(128, kayles_count, kayles_part, memo)
+  let known: *[14]u8 = &[0, 1, 2, 3, 1, 4, 3, 2, 1, 4, 2, 6, 4, 1]
+  for n in 14 {
+    assert memo[n] == known[n]
+  }
+  // From 71 pins on, every twelve numbers repeat.
+  data numbers = mut [0:u32; 128]
+  for n in 128 {
+    numbers[n] = memo[n]
+  }
+  let (start, length) = numbers.period()
+  assert length == 12 && start == 71
+  // No row at all is the first lost position; every row up to 13 but it
+  // has a winning move.
+  assert memo[0] == 0
+  for n in 13 {
+    assert memo[n + 1] != 0
+  }
+}
+
+test "dawson's kayles" {
+  data memo = mut [255:u8; 128]
+  fill(128, dawson_count, dawson_part, memo)
+  let known: *[20]u8 = &[0, 1, 1, 2, 0, 3, 1, 1, 0, 3, 3, 2, 2, 4, 0, 5, 2, 2, 3, 3]
+  for n in 20 {
+    assert memo[n] == known[n]
+  }
+  data numbers = mut [0:u32; 128]
+  for n in 128 {
+    numbers[n] = memo[n]
+  }
+  let (start, length) = numbers.period()
+  assert length == 34 && start == 52
+}
+
+test "periods are found, or their absence" {
+  data early = mut [0:u32, 1, 2, 0, 1, 2, 0, 1, 2]
+  let (start, length) = early.period()
+  assert start == 0 && length == 3
+  data late = mut [5:u32, 0, 1, 0, 1, 0, 1]
+  let (late_start, late_length) = late.period()
+  assert late_start == 1 && late_length == 2
+  data once = mut [1:u32, 2, 3]
+  assert once.period().length == 0
+  data twice = mut [1:u32, 2, 2, 1, 1, 2, 2, 1]
+  assert twice.period().length == 4 && twice.period().start == 0
+}
+
+test "a game of several rows" {
+  assert kayles_row(0) == 0 && kayles_row(1) == 1 && kayles_row(4) == 1 && kayles_row(11) == 6
+  assert kayles_game(&[1:u32, 2]) == 3
+  assert kayles_game(&[4:u32, 4]) == 0                  // two equal rows: lost
+  assert kayles_game(&[4:u32]) == 1 && kayles_game(&[4, 2]) == 3
+  assert kayles_move(&[4:u32, 4]) == 0xFFFFFFFFFFFFFFFF
+  // A row of three: knock the middle pin, and the two left cancel out.
+  assert kayles_move(&[3:u32]) == 4                    // row 0, pin 2, alone
+  // Two single pins: either one knocked lets the other knock the last.
+  assert kayles_game(&[1:u32, 1]) == 0 && kayles_move(&[1, 1]) == 0xFFFFFFFFFFFFFFFF
+  // Two rows of two: a lost position too, with no winning move.
+  assert kayles_game(&[2:u32, 2]) == 0 && kayles_move(&[2, 2]) == 0xFFFFFFFFFFFFFFFF
+  // Two and three: the game has number 1. Knocking the end pin of the three
+  // leaves a row of one and a row of two against the row of two: 1, 2 and 2
+  // xored are 0.
+  assert kayles_game(&[2:u32, 3]) == 1
+  assert kayles_move(&[2, 3]) == 1 * 65536 + 1 * 2 + 0
+}

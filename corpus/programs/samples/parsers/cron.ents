@@ -1,0 +1,298 @@
+// Cron schedules, as crontab(5) writes them: five fields, minute, hour, day
+// of the month, month and day of the week, each a list of values, ranges
+// and steps:
+//
+//   */15 9-17 * * mon-fri     every quarter hour, 9:00 to 17:45, on weekdays
+//   0 0 1,15 * *              midnight on the 1st and the 15th
+//   @daily                    and @hourly, @weekly, @monthly, @yearly
+//
+// A schedule is a bitset for each field, one bit per value that matches, so
+// matching a moment is five bit tests, and finding the next one skips whole
+// days and hours with a count of trailing zeros. As in Vixie cron, when both
+// the day of the month and the day of the week are restricted, a day
+// matches if either does: "0 0 13 * fri" is every 13th and every Friday.
+// A field that starts with * counts as unrestricted there, */2 included.
+// Times are minutes since 1970 in UTC.
+
+type Schedule = (
+  minutes: u64,      // bit m for minute m, 0 to 59
+  hours: u64,        // 0 to 23
+  days: u64,         // 1 to 31
+  months: u64,       // 1 to 12
+  weekdays: u64,     // 0 to 6, Sunday 0
+  any_day: bool,     // the day of the month was *
+  any_weekday: bool  // the day of the week was *
+)
+
+enum Parsed {
+  Valid(s: Schedule)
+  Invalid(field: u32)  // which field is wrong, from 0; 5 where there aren't five
+}
+
+data month_names: *[12][]u8 = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+data day_names: *[7][]u8 = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
+
+type Macro = (name: []u8, fields: []u8)
+
+data macros = [
+  Macro("@yearly", "0 0 1 1 *"), Macro("@annually", "0 0 1 1 *"),
+  Macro("@monthly", "0 0 1 * *"), Macro("@weekly", "0 0 * * 0"),
+  Macro("@daily", "0 0 * * *"), Macro("@midnight", "0 0 * * *"),
+  Macro("@hourly", "0 * * * *"),
+]
+
+func lower(c: u8) -> u8 => if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+
+// Whether a is b, whose letters are lower case, in either case
+func same_name(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when lower(c) != (b[i] ?? 0)
+  }
+  return true
+}
+
+def bad = 0xFFFFFFFF:u32
+
+// A value of a field: decimal digits, or one of names, whose value is its
+// index plus first
+func value(s: []u8, names: [][]u8, first: u32) -> u32 {
+  return bad when s.len == 0 || s.len > 3
+  for i, name in names {
+    return i + first when same_name(s, name)
+  }
+  let n: u32 = 0
+  for c in s {
+    return bad when c < '0' || c > '9'
+    n = n * 10 + (c - '0')
+  }
+  return n
+}
+
+// s split at its first c
+func split(s: []u8, c: u8) -> (head: []u8, tail: []u8, found: bool) {
+  for i, x in s {
+    return (s[..i], s[i + 1..] ?? "", true) when x == c
+  }
+  return (s, "", false)
+}
+
+// The bits of one field, whose values run from lo to hi: a list of *, n,
+// a-b, each with a /step if it likes (n/step runs from n to hi). 0 where
+// the field is wrong, as no field that is right matches nothing.
+func field(text: []u8, lo: u32, hi: u32, names: [][]u8, first: u32) -> (bits: u64) {
+  bits = 0
+  loop {
+    let (head: item, tail: more, found: comma) = split(text, ',')
+    let (head: range, tail: step_text, found: stepped) = split(item, '/')
+    let (head: start, tail: end, found: dash) = split(range, '-')
+    let (low, high) = (lo, hi)
+    if range.len != 1 || range[0] != '*' {
+      low = value(start, names, first)
+      high = if dash { value(end, names, first) } elif stepped { hi } else { low }
+    }
+    let step = if stepped { value(step_text, [], 0) } else { 1 }
+    return 0 when low < lo || high > hi || low > high || step == 0 || step > hi
+    let v = low
+    while v <= high {
+      bits |= 1:u64 << v
+      v += step
+    }
+    return when !comma
+    text = more
+  }
+}
+
+// The first word of s, after any blanks, and what follows it
+func word(s: []u8) -> (w: []u8, rest: []u8) {
+  let start: u32 = 0
+  while (s[start] ?? 0) == ' ' || (s[start] ?? 0) == '\t' { start += 1 }
+  let end = start
+  while let c = s[end] {
+    break when c == ' ' || c == '\t'
+    end += 1
+  }
+  return (s[start..end] ?? "", s[end..] ?? "")
+}
+
+export func parse(line: []u8) -> Parsed {
+  let (w: first) = word(line)
+  for &m in macros {
+    if same_name(first, m.name) {
+      line = m.fields
+      break
+    }
+  }
+  let (w: minute, rest: r1) = word(line)
+  let (w: hour, rest: r2) = word(r1)
+  let (w: day, rest: r3) = word(r2)
+  let (w: month, rest: r4) = word(r3)
+  let (w: weekday, rest: r5) = word(r4)
+  let (w: extra) = word(r5)
+  return Invalid(5) when weekday.len == 0 || extra.len > 0
+
+  let minutes = field(minute, 0, 59, [], 0)
+  return Invalid(0) when minutes == 0
+  let hours = field(hour, 0, 23, [], 0)
+  return Invalid(1) when hours == 0
+  let days = field(day, 1, 31, [], 0)
+  return Invalid(2) when days == 0
+  let months = field(month, 1, 12, month_names, 1)
+  return Invalid(3) when months == 0
+  // Sunday is 0 or 7: 7 is folded into 0
+  let weekdays = field(weekday, 0, 7, day_names, 0)
+  return Invalid(4) when weekdays == 0
+  if weekdays & 0x80 != 0 { weekdays = weekdays & 0x7F | 1 }
+
+  let any_day = (day[0] ?? 0) == '*'
+  let any_weekday = (weekday[0] ?? 0) == '*'
+  return Valid(Schedule(minutes, hours, days, months, weekdays, any_day, any_weekday))
+}
+
+// The date of a day counted from 1970-01-01 (Howard Hinnant's
+// civil_from_days): the month and the day of the month are all cron needs
+func civil_from_days(z: i64) -> (month: u32, day: u32) {
+  let shifted = z + 719468
+  let era = (if shifted >= 0 { shifted } else { shifted - 146096 }) / 146097
+  let doe = shifted - era * 146097
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp = (5 * doy + 2) / 153
+  day = (doy - (153 * mp + 2) / 5 + 1) to u32
+  month = (if mp < 10 { mp + 3 } else { mp - 9 }) to u32
+}
+
+func has(bits: u64, n: u32) -> bool => bits >> n & 1 != 0
+
+// Whether the schedule runs at some time on the day counted from 1970
+func on_day(s: Schedule, day: i64) -> bool {
+  let (month, date) = civil_from_days(day)
+  return false when !has(s.months, month)
+  let weekday = ((day % 7 + 11) % 7) to u32  // 1970-01-01 was a Thursday
+  let by_date = has(s.days, date)
+  let by_weekday = has(s.weekdays, weekday)
+  return if s.any_day || s.any_weekday { by_date && by_weekday } else { by_date || by_weekday }
+}
+
+// Whether the schedule runs at minute t
+export func matches(s: Schedule, t: i64) -> bool {
+  let day = if t >= 0 { t / 1440 } else { (t - 1439) / 1440 }
+  let minute = (t - day * 1440) to u32
+  return on_day(s, day) && has(s.hours, minute / 60) && has(s.minutes, minute % 60)
+}
+
+// The first minute after t when the schedule runs; found is false when
+// there is none in the next nine years (as "0 0 31 2 *", never). Nine years
+// covers a schedule of February 29 across a century year that is no leap
+// year, as 2100 is.
+export func next_after(s: Schedule, t: i64) -> (at: i64, found: bool) {
+  let m = t + 1
+  let day = if m >= 0 { m / 1440 } else { (m - 1439) / 1440 }
+  let first = (m - day * 1440) to u32  // the first minute of the day to look at
+  for _ in 366 * 9 {
+    if on_day(s, day) {
+      let hours = s.hours & ~0:u64 << first / 60
+      while hours != 0 {
+        let h: u32 = ctz(hours)
+        let from = if h == first / 60 { first % 60 } else { 0 }
+        let minutes = s.minutes & ~0:u64 << from
+        return (day * 1440 + h as i64 * 60 + ctz(minutes), true) when minutes != 0
+        hours &= hours - 1  // on to the next hour
+      }
+    }
+    day += 1
+    first = 0
+  }
+  return (0, false)
+}
+
+test "cron" {
+  // Minutes since 1970 of a time on a day counted from 1970
+  func moment(day: i64, hour: i64, minute: i64) -> i64 => (day * 24 + hour) * 60 + minute
+
+  def jan1 = 19723  // 2024-01-01, a Monday
+
+  func schedule(line: []u8) -> Schedule {
+    if let Valid(s) = parse(line) { return s }
+    assert false
+    return Schedule(0, 0, 0, 0, 0, true, true)
+  }
+
+  func invalid_field(line: []u8) -> u32 => if let Invalid(field) = parse(line) { field } else { bad }
+
+  func next(line: []u8, t: i64) -> i64 {
+    let (at:, found:) = next_after(schedule(line), t)
+    assert found
+    return at
+  }
+
+  test "fields become bitsets" {
+    let s = schedule("*/15 9-17 1,15 jan-mar/2 mon-fri")
+    assert s.minutes == 1 | 1 << 15 | 1 << 30 | 1 << 45
+    assert s.hours == 0x3FE00
+    assert s.days == 1 << 1 | 1 << 15
+    assert s.months == 1 << 1 | 1 << 3
+    assert s.weekdays == 0b0111110
+    assert !s.any_day && !s.any_weekday
+    let sundays = schedule("0 0 * * 7,SUN")
+    assert sundays.weekdays == 1 && sundays.any_day
+    assert schedule("5/20 * * * *").minutes == 1 << 5 | 1 << 25 | 1 << 45
+    assert schedule("@hourly").minutes == 1 && schedule("@HOURLY").hours == 0xFFFFFF
+    assert schedule("  0   12  * * *  ").hours == 1 << 12
+  }
+
+  test "what is wrong, by field" {
+    assert invalid_field("60 * * * *") == 0
+    assert invalid_field("*/0 * * * *") == 0
+    assert invalid_field("5-1 * * * *") == 0
+    assert invalid_field("a * * * *") == 0
+    assert invalid_field("1,,2 * * * *") == 0
+    assert invalid_field("* 24 * * *") == 1
+    assert invalid_field("* * 0 * *") == 2
+    assert invalid_field("* * * 13 *") == 3
+    assert invalid_field("* * * jan-foo *") == 3
+    assert invalid_field("* * * * 8") == 4
+    assert invalid_field("* * * *") == 5
+    assert invalid_field("* * * * * *") == 5
+    assert invalid_field("") == 5
+    assert invalid_field("@often") == 5
+  }
+
+  test "matching a moment" {
+    let s = schedule("30 9 * * mon")
+    assert matches(s, moment(jan1, 9, 30))
+    assert !matches(s, moment(jan1, 9, 31))
+    assert !matches(s, moment(jan1 + 1, 9, 30))
+    assert matches(s, moment(jan1 + 7, 9, 30))
+    assert matches(schedule("0 0 * * thu"), 0)  // 1970-01-01
+    assert matches(schedule("59 23 31 12 *"), -1)  // the minute before
+  }
+
+  test "the next time" {
+    let friday_late = moment(jan1 + 4, 17, 50)
+    assert next("*/15 9-17 * * mon-fri", friday_late) == moment(jan1 + 7, 9, 0)
+    assert next("*/15 9-17 * * mon-fri", moment(jan1, 9, 0)) == moment(jan1, 9, 15)
+    assert next("*/15 9-17 * * mon-fri", moment(jan1, 8, 0)) == moment(jan1, 9, 0)
+    assert next("@hourly", moment(jan1, 10, 30)) == moment(jan1, 11, 0)
+    assert next("@daily", moment(jan1, 0, 0)) == moment(jan1 + 1, 0, 0)
+    assert next("0 0 * * 7", moment(jan1, 0, 0)) == moment(jan1 + 6, 0, 0)
+  }
+
+  test "a restricted date and weekday match either" {
+    assert next("0 0 13 * fri", moment(jan1, 0, 0)) == moment(jan1 + 4, 0, 0)    // Friday the 5th first
+    assert next("0 0 13 * *", moment(jan1, 0, 0)) == moment(jan1 + 12, 0, 0)     // the 13th
+    // A field that starts with * counts as *, a step or not, as in Vixie
+    // cron: so both must match, an odd day that is a Friday
+    assert next("0 0 */2 * fri", moment(jan1 + 11, 0, 0)) == moment(jan1 + 18, 0, 0)
+    assert next("0 0 1-31/2 * fri", moment(jan1 + 11, 0, 0)) == moment(jan1 + 12, 0, 0)
+  }
+
+  test "rare and impossible days" {
+    let leap_2024 = 19782  // 2024-02-29
+    assert next("0 0 29 2 *", moment(leap_2024, 1, 0)) == moment(leap_2024 + 1461, 0, 0)
+    let (found:) = next_after(schedule("0 0 31 2 *"), 0)
+    assert !found
+    let (found: far) = next_after(schedule("0 0 29 feb *"), moment(47541, 0, 0))  // 2096-03-01: 2100 is no leap year
+    assert far
+  }
+}

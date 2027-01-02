@@ -1,0 +1,107 @@
+// FNV (Fowler–Noll–Vo) hashes of bytes, at 32 and 64 bits.
+//
+// FNV is one multiply and one xor per byte: slow next to hashes that take a
+// word at a time, but tiny, with no setup and no tail to handle, so it suits
+// short keys such as identifiers. FNV-1a, which xors the byte in before the
+// multiply, spreads the last bytes better than FNV-1 and is the one to use.
+//
+// The hash is a running state, so a key that arrives in pieces hashes the
+// same as the whole: give the hash so far as the basis of the next piece.
+
+export memory
+
+def basis32 = 0x811c9dc5:u32
+def prime32 = 0x01000193:u32
+def basis64 = 0xcbf29ce484222325:u64
+def prime64 = 0x00000100000001b3:u64
+
+// FNV-1a, for any width: each byte xored into the state, then multiplied
+func fnv1a(comptime T: int, state: T, prime: T, bytes: []u8) -> (hash: T) {
+  hash = state
+  for b in bytes {
+    hash ^= b to T
+    hash *= prime
+  }
+}
+
+// FNV-1, the original order: multiplied first, then the byte xored in
+func fnv1(comptime T: int, state: T, prime: T, bytes: []u8) -> (hash: T) {
+  hash = state
+  for b in bytes {
+    hash *= prime
+    hash ^= b to T
+  }
+}
+
+export func fnv1a_32(bytes: []u8) -> u32 => fnv1a(basis32, prime32, bytes)
+export func fnv1a_64(bytes: []u8) -> u64 => fnv1a(basis64, prime64, bytes)
+export func fnv1_32(bytes: []u8) -> u32 => fnv1(basis32, prime32, bytes)
+export func fnv1_64(bytes: []u8) -> u64 => fnv1(basis64, prime64, bytes)
+
+// Goes on hashing with FNV-1a from a hash of the bytes before
+export func fnv1a_32_more(hash: u32, bytes: []u8) -> u32 => fnv1a(hash, prime32, bytes)
+
+// A hash of fewer than 32 bits, as FNV's authors fold one: the high bits
+// xored onto the low ones, rather than thrown away. The mask makes it a
+// u32#(2^bits), so it indexes a table of that many with no check.
+func fold(comptime bits: u32#32, hash: u32) -> u32#(1:u32 << bits) => ((hash >> bits) ^ hash) & ((1:u32 << bits) - 1)
+
+export func fnv1a_16(bytes: []u8) -> u16 => fold(16, fnv1a_32(bytes))
+
+// A bucket of a table of 2^bits buckets, for the key
+export func bucket(comptime bits: u32#32, key: []u8) -> u32#(1:u32 << bits) => fold(bits, fnv1a_32(key))
+
+test "fnv" {
+  test "FNV-1a of the empty key is its basis" {
+    assert fnv1a_32("") == basis32
+    assert fnv1a_64("") == basis64
+  }
+
+  test "FNV-1a 32 of known keys" {
+    assert fnv1a_32("a") == 0xe40c292c
+    assert fnv1a_32("foobar") == 0xbf9cf968
+  }
+
+  test "FNV-1a 64 of known keys" {
+    assert fnv1a_64("a") == 0xaf63dc4c8601ec8c
+    assert fnv1a_64("foobar") == 0x85944171f73967e8
+  }
+
+  test "FNV-1 of known keys" {
+    assert fnv1_32("a") == 0x050c5d7e
+    assert fnv1_32("foobar") == 0x31f0b262
+    assert fnv1_64("a") == 0xaf63bd4c8601b7be
+    assert fnv1_64("foobar") == 0x340d8765a4dda9c2
+  }
+
+  test "a key in pieces hashes as the whole" {
+    let h = fnv1a_32_more(fnv1a_32("foo"), "bar")
+    assert h == fnv1a_32("foobar")
+    assert fnv1a_32_more(fnv1a_32(""), "foobar") == fnv1a_32("foobar")
+    assert fnv1a_32_more(fnv1a_32("foobar"), "") == fnv1a_32("foobar")
+  }
+
+  test "the order of the bytes matters" {
+    assert fnv1a_32("ab") != fnv1a_32("ba")
+    assert fnv1a_64("ab") != fnv1a_64("ba")
+  }
+
+  test "folding keeps the high bits" {
+    // 0xbf9cf968 folds to 0xbf9c ^ 0xf968
+    assert fnv1a_16("foobar") == 0x46f4
+    assert fold(8, 0x12345678) == 0x56 ^ 0x78
+    assert fold(1, 0x80000001) == 1
+    assert fold(1, 0xffffffff) == 0
+  }
+
+  test "buckets index a table of their size with no check" {
+    data keys: [][]u8 = ["alpha", "beta", "gamma", "delta", "epsilon", ""]
+    data counts = mut [0:u32; 16]
+    for key in keys {
+      counts[bucket(4, key)] += 1
+    }
+    let total: u32 = 0
+    for n in counts { total += n }
+    assert total == keys.len
+  }
+}

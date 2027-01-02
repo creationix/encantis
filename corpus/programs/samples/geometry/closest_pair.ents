@@ -1,0 +1,134 @@
+// The closest pair among points on a grid, by a sweep along x.
+//
+// Sorted by x, a point need only be compared with the points before it that
+// are less than the best distance so far to its left: the others can't be
+// closer. As the best distance shrinks, so does that window, and on points
+// spread over the plane each point meets only a few others. Distances are
+// compared squared, in integers, so there is no square root and no
+// rounding: two pairs at the same distance are equal, exactly.
+
+type Point = (x: i32, y: i32)
+type Pair = (a: u32, b: u32, d2: u64)    // indexes into the points, a < b
+
+// The squared distance, exact for coordinates within ±2^30: each difference
+// is below 2^31, and the sum of their squares below 2^63.
+func dist2(p: Point, q: Point) -> u64 {
+  let dx = abs(p.x as i64 - q.x as i64) as u64
+  let dy = abs(p.y as i64 - q.y as i64) as u64
+  return dx * dx + dy * dy
+}
+
+// Sorts the indexes of ps by the x of their points, by insertion: the order
+// of the points themselves is left alone, so the pair can be given as
+// indexes into what the caller passed.
+func sort_by_x(ps: []Point, order: []mut u32) {
+  let o = order.ptr
+  let p = ps.ptr
+  for i in order.len {
+    let k = o[i]
+    let j = i
+    while j > 0 && p[o[j - 1]].x > p[k].x {
+      o[j] = o[j - 1]
+      j -= 1
+    }
+    o[j] = k
+  }
+}
+
+// The closest pair of ps, which has two points at least. order is room for
+// one index per point.
+func closest_pair(ps: []Point, order: []mut u32) -> (best: Pair) {
+  assert ps.len >= 2 && order.len == ps.len
+  let o = order.ptr
+  let p = ps.ptr
+  for i in ps.len { o[i] = i }
+  sort_by_x(ps, order)
+
+  best = (min(o[0], o[1]), max(o[0], o[1]), dist2(p[o[0]], p[o[1]]))
+  let left: u32 = 0    // the first point still within the window
+  for i in ps.len {
+    let pi = p[o[i]]
+    // Drop the points too far left to beat the best.
+    while left < i {
+      let dx = (pi.x as i64 - p[o[left]].x as i64) as u64
+      break when dx * dx < best.d2
+      left += 1
+    }
+    for j in i - left {
+      let k = o[left + j]
+      let d = dist2(pi, p[k])
+      if d < best.d2 {
+        best = (min(k, o[i]), max(k, o[i]), d)
+      }
+    }
+  }
+}
+
+// Every pair, for checking the sweep.
+func closest_pair_slowly(ps: []Point) -> (best: Pair) {
+  best = (0, 1, 0xffffffffffffffff)
+  for i, p in ps {
+    for j, q in ps {
+      if i < j {
+        let d = dist2(p, q)
+        if d < best.d2 { best = (i, j, d) }
+      }
+    }
+  }
+}
+
+// A small random number generator, xorshift32, for test points.
+global seed: u32 = 2463534242
+
+func next() -> u32 {
+  seed ^= seed << 13
+  seed ^= seed >> 17
+  seed ^= seed << 5
+  return seed
+}
+
+data order = mut [0:u32; 500]
+data cloud = mut [Point(0, 0); 500]
+
+test "a few points" {
+  let ps = &[Point(0, 0), Point(10, 10), Point(3, 4), Point(11, 12), Point(-5, 2)]
+  let best = closest_pair(ps, order[..5])
+  assert best.a == 1 && best.b == 3 && best.d2 == 5
+}
+
+test "two points" {
+  let best = closest_pair(&[Point(7, -1), Point(-2, 11)], order[..2])
+  assert best.a == 0 && best.b == 1 && best.d2 == 81 + 144
+}
+
+test "points on a vertical line share an x" {
+  let ps = &[Point(0, 0), Point(0, 10), Point(0, 3), Point(0, 7), Point(0, -9)]
+  let best = closest_pair(ps, order[..5])
+  assert best.d2 == 9
+}
+
+test "a repeated point is a pair at distance zero" {
+  let ps = &[Point(5, 5), Point(1, 2), Point(9, 0), Point(1, 2)]
+  let best = closest_pair(ps, order[..4])
+  assert best.a == 1 && best.b == 3 && best.d2 == 0
+}
+
+test "far apart coordinates don't overflow" {
+  let big = 1 << 30
+  let ps = &[Point(-big, 0), Point(big, 0), Point(0, big)]
+  let best = closest_pair(ps, order[..3])
+  assert best.a == 0 && best.b == 2 && best.d2 == 2 * (1:u64 << 60)
+}
+
+test "the sweep agrees with every pair on random points" {
+  for round in 20 {
+    let n = 50 + round * 20
+    let ps = cloud[..n] ?? cloud[..0]
+    for &p in ps {
+      p.* = Point((next() % 10000) as i32 - 5000, (next() % 10000) as i32 - 5000)
+    }
+    let fast = closest_pair(ps, order[..n] ?? order[..0])
+    let slow = closest_pair_slowly(ps)
+    assert fast.d2 == slow.d2
+  }
+}

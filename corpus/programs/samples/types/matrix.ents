@@ -1,0 +1,130 @@
+// Matrices whose sizes are part of their types. A *[n][m]T is n rows of m
+// elements lying in memory, and every function here takes its sizes as
+// comptime numbers found from its arguments' types: multiplying a 2x3 by a
+// 3x4 compiles, a 2x3 by a 2x3 does not, and every loop counts to a
+// constant, so no index is checked at run time.
+//
+// T is any integer type, for exact results (counting paths, Fibonacci
+// numbers): arithmetic wraps at T's width, as it does everywhere.
+
+func mul(comptime n: u32, comptime m: u32, comptime p: u32, comptime T: int,
+  a: *[n][m]T, b: *[m][p]T, out: *mut [n][p]T) {
+  for i in n {
+    for j in p {
+      let sum: T = 0
+      for k in m { sum += a[i][k] * b[k][j] }
+      out[i][j] = sum
+    }
+  }
+}
+
+func transpose(comptime n: u32, comptime m: u32, comptime T: type, a: *[n][m]T, out: *mut [m][n]T) {
+  for i in n {
+    for j in m { out[j][i] = a[i][j] }
+  }
+}
+
+func identity(comptime n: u32, comptime T: int, out: *mut [n][n]T) {
+  for i in n {
+    for j in n { out[i][j] = if i == j { 1 } else { 0 } }
+  }
+}
+
+func trace(comptime n: u32, comptime T: int, a: *[n][n]T) -> (sum: T) {
+  sum = 0
+  for i in n { sum += a[i][i] }
+}
+
+func apply(comptime n: u32, comptime m: u32, comptime T: int, a: *[n][m]T, v: *[m]T, out: *mut [n]T) {
+  for i in n {
+    let sum: T = 0
+    for k in m { sum += a[i][k] * v[k] }
+    out[i] = sum
+  }
+}
+
+func equal(comptime n: u32, comptime m: u32, comptime T: eq, a: *[n][m]T, b: *[n][m]T) -> bool {
+  for i in n {
+    for j in m {
+      return false when a[i][j] != b[i][j]
+    }
+  }
+  return true
+}
+
+// a raised to e, by squaring: about 2 log2(e) products. `acc` and `sq` are
+// the caller's room for the work, and the answer is left in acc.
+func power(comptime n: u32, comptime T: int, a: *[n][n]T, e: u32, acc: *mut [n][n]T, sq: *mut [n][n]T, tmp: *mut [n][n]T) {
+  identity(acc)
+  sq[..] = a
+  while e > 0 {
+    if e & 1 == 1 {
+      mul(acc, sq, tmp)
+      acc[..] = tmp
+    }
+    e >>= 1
+    if e > 0 {
+      mul(sq, sq, tmp)
+      sq[..] = tmp
+    }
+  }
+}
+
+data a23 = [[1:i32, 2, 3], [4, 5, 6]]
+data b32 = [[7:i32, 8], [9, 10], [11, 12]]
+data c22 = mut [[0:i32; 2]; 2]
+data c33 = mut [[0:i32; 3]; 3]
+data t32 = mut [[0:i32; 2]; 3]
+
+test "products follow the sizes" {
+  mul(a23, b32, c22)
+  assert c22[0][0] == 58 && c22[0][1] == 64
+  assert c22[1][0] == 139 && c22[1][1] == 154
+  mul(b32, a23, c33)                        // the other way round is 3x3
+  assert c33[0][0] == 39 && c33[2][2] == 105
+  assert trace(c33) == 39 + 68 + 105
+}
+
+test "transpose, twice, is where it started" {
+  transpose(a23, t32)
+  assert t32[0][1] == 4 && t32[2][0] == 3
+  data back = mut [[0:i32; 3]; 2]
+  transpose(t32, back)
+  assert equal(back, a23)
+  back[1][1] = 0
+  assert !equal(back, a23)
+}
+
+test "a matrix times a vector" {
+  data v = [1:i32, -1, 2]
+  data out = mut [0:i32; 2]
+  apply(a23, v, out)
+  assert out[0] == 1 - 2 + 6 && out[1] == 4 - 5 + 12
+}
+
+test "Fibonacci numbers from powers of [[1, 1], [1, 0]]" {
+  data fib = [[1:u64, 1], [1, 0]]
+  data acc = mut [[0:u64; 2]; 2]
+  data sq = mut [[0:u64; 2]; 2]
+  data tmp = mut [[0:u64; 2]; 2]
+  power(fib, 0, acc, sq, tmp)
+  assert acc[0][0] == 1 && acc[0][1] == 0   // the identity
+  power(fib, 10, acc, sq, tmp)
+  assert acc[0][1] == 55
+  power(fib, 93, acc, sq, tmp)
+  assert acc[0][1] == 12200160415121876738  // the largest that fits a u64
+}
+
+test "paths of length k in a graph, counted by a power of its adjacency" {
+  // a triangle 0-1-2 with a tail 2-3
+  data adj = [[0:u32, 1, 1, 0], [1, 0, 1, 0], [1, 1, 0, 1], [0, 0, 1, 0]]
+  data acc = mut [[0:u32; 4]; 4]
+  data sq = mut [[0:u32; 4]; 4]
+  data tmp = mut [[0:u32; 4]; 4]
+  power(adj, 2, acc, sq, tmp)
+  assert acc[0][0] == 2                     // 0-1-0 and 0-2-0
+  assert acc[0][3] == 1                     // 0-2-3
+  assert acc[3][3] == 1
+  power(adj, 3, acc, sq, tmp)
+  assert trace(acc) == 6                    // the triangle, each way round, from each corner
+}

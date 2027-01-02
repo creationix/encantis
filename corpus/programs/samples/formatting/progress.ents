@@ -1,0 +1,147 @@
+// Progress and trends drawn in text, with Unicode block elements:
+//
+//   bar        [██████▍     ]  53%     done of total, to an eighth of a cell
+//   sparkline  ▁▂▄▇█▆▃▁              a run of numbers, each as a bar height
+//
+// Everything is integer arithmetic on u32 counts widened to u64, so a bar is
+// full, and its percentage 100, only when done is total: a bar that rounds
+// up would say finished before it is.
+
+// The left part of a cell, in eighths: none, then ▏ to ▉. The full cell is █.
+data partial = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"]
+data full = "█"
+
+// The eight heights of a sparkline, lowest first.
+data heights = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"]
+
+// A bar is at most this many cells wide.
+def max_width = 1024
+
+// A writer over a caller's buffer. What doesn't fit is counted but not
+// written, and text() is then none.
+type Out = (buf: []mut u8, len: u32)
+
+func put(o: *mut Out, b: u8) {
+  if let slot = &o.buf[o.len] { slot.* = b }
+  o.len += 1
+}
+
+func put_all(o: *mut Out, s: []u8) {
+  for b in s { o.put(b) }
+}
+
+func text(o: *Out) -> ?[]u8 => o.buf[..o.len]
+
+// done of total as a share of `parts`, rounded down. Nothing of nothing is
+// all done.
+func share(done: u32, total: u32, parts: u32) -> u32 {
+  return parts when total == 0 || done >= total
+  return (done as u64 * parts / total) to u32
+}
+
+// A bar of width cells between brackets, then the percentage, right-aligned
+// in four columns so that bars drawn one under another line up.
+export func bar(o: *mut Out, done: u32, total: u32, width: u32#(max_width + 1)) {
+  let eighths = share(done, total, width * 8)
+  let cells = eighths / 8
+  o.put_all("[")
+  for _ in cells { o.put_all(full) }
+  let rest = eighths % 8
+  o.put_all(partial[rest])
+  // What's left of the width is blank; a partial cell takes one of it.
+  let used = cells + if rest > 0 { 1 } else { 0 }
+  for _ in width - used { o.put_all(" ") }
+  o.put_all("] ")
+
+  let percent = share(done, total, 100)
+  o.put_all(if percent < 10 { "  " } elif percent < 100 { " " } else { "" })
+  if percent >= 100 { o.put('1') }
+  if percent >= 10 { o.put('0' + (percent / 10 % 10) as u8) }
+  o.put('0' + (percent % 10) as u8)
+  o.put('%')
+}
+
+// The values as a sparkline, each scaled between the least and the greatest
+// of them, rounded to the nearest height. All the same, they are all the
+// fifth height, a flat line through the middle.
+export func sparkline(o: *mut Out, values: []u32) {
+  if values.len == 0 { return }
+  let lo = values[0] ?? 0
+  let hi = lo
+  for v in values {
+    lo = min(lo, v)
+    hi = max(hi, v)
+  }
+  for v in values {
+    if hi == lo {
+      o.put_all(heights[4])
+    } else {
+      // (v - lo) / (hi - lo) of the seven steps, rounded half up.
+      let span = (hi - lo) as u64
+      let level = (((v - lo) as u64 * 14 + span) / (span * 2)) to u32
+      o.put_all(heights[min(level, 7)])
+    }
+  }
+}
+
+test "progress" {
+  data space = mut [0:u8; 1024]
+  data out = mut Out(space, 0)
+
+  func same(a: ?[]u8, b: []u8) -> bool {
+    let s = a ?? "<too long>"
+    return false when s.len != b.len
+    for i, c in s {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  func drawn(done: u32, total: u32, width: u32#(max_width + 1)) -> ?[]u8 {
+    out.len = 0
+    out.bar(done, total, width)
+    return out.text()
+  }
+
+  func spark(values: []u32) -> ?[]u8 {
+    out.len = 0
+    out.sparkline(values)
+    return out.text()
+  }
+
+  test "empty, half and full" {
+    assert same(drawn(0, 10, 10), "[          ]   0%")
+    assert same(drawn(5, 10, 10), "[█████     ]  50%")
+    assert same(drawn(10, 10, 10), "[██████████] 100%")
+  }
+
+  test "eighths of a cell" {
+    assert same(drawn(1, 16, 2), "[▏ ]   6%")
+    assert same(drawn(3, 8, 1), "[▍]  37%")
+    assert same(drawn(7, 8, 1), "[▉]  87%")
+    assert same(drawn(53, 100, 12), "[██████▎     ]  53%")
+  }
+
+  test "never full before it's done" {
+    assert same(drawn(999, 1000, 10), "[█████████▉]  99%")
+    assert same(drawn(4294967294, 4294967295, 4), "[███▉]  99%")
+  }
+
+  test "nothing to do is done" {
+    assert same(drawn(0, 0, 4), "[████] 100%")
+    assert same(drawn(12, 10, 4), "[████] 100%")
+  }
+
+  test "a bar with no cells is its percentage" {
+    assert same(drawn(1, 3, 0), "[]  33%")
+  }
+
+  test "sparklines" {
+    assert same(spark(&[]), "")
+    assert same(spark(&[1, 2, 3, 4, 5, 6, 7, 8]), "▁▂▃▄▅▆▇█")
+    assert same(spark(&[0, 100]), "▁█")
+    assert same(spark(&[5, 5, 5]), "▅▅▅")
+    assert same(spark(&[0, 50, 100, 50, 0]), "▁▅█▅▁")
+    assert same(spark(&[4294967295, 0]), "█▁")
+  }
+}

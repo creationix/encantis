@@ -1,0 +1,230 @@
+// One negamax search with alpha-beta pruning, for any game whose position is
+// a value.
+//
+// A game describes itself to the search with four functions, given to it at
+// compile time, so that each game gets a search of its own in which they are
+// plain calls: moves lists the moves of a position, apply makes one, over says
+// the game has ended and score gives the position's value for the player to
+// move when it has. The position P and the move M are types, and k is the
+// most moves a position can have, which sizes the buffer moves writes into.
+//
+// The search keeps no board. Each level of recursion takes a buffer for its
+// moves from a bump stack and gives it back with defer, on every way out, so
+// a search of any depth uses k moves a level, and nothing is ever copied
+// except the position value itself.
+//
+// Two games show the same search at work. Nim, three heaps packed into a
+// u32, is played twice: with the usual rule that whoever cannot move has
+// lost, and in misère, where taking the last stone loses, which is only a
+// different score function. Tic-tac-toe is a u32 with two bits a cell.
+
+type Nim = u32
+type Take = (heap: u32#3, stones: u32)
+
+// A cell of the board, 0 to 8 along the rows.
+type Square = brand u32#9
+
+// Bits 0 to 8 are X's cells, 9 to 17 O's, and bit 18 says whose turn it is.
+type Packed = u32
+
+def win = 100
+def turn = 0x40000:u32
+
+data arena = mut [0:u8; 4096]
+global top: u32 = 0
+
+// How many positions the last search looked at.
+global nodes: u32 = 0
+
+// The bump stack the searches take their move buffers from.
+func mark() -> u32 => (arena as u32) + top
+
+func reset(scope: u32) { top = scope - (arena as u32) }
+
+// n bytes, aligned to 8. Traps when they do not fit.
+func alloc(n: u32) -> u32 {
+  top = (top + 7) & ~7:u32
+  assert n <= arena.len - top
+  let p = mark()
+  top += n
+  return p
+}
+
+// The score of p for the player to move, exactly: each reply is searched for
+// the other player and negated, and alpha and beta carry the best each can
+// already count on, so a reply that shows the mover can reach beta ends the
+// look at p: the other player would never have allowed it.
+func search(comptime P: type, comptime M: type, comptime k: u32,
+  comptime moves: (P, *mut [k]M) -> u32, comptime apply: (P, M) -> P,
+  comptime over: (P) -> bool, comptime score: (P, i32) -> i32,
+  p: P, depth: i32, alpha: i32, beta: i32) -> (best: i32) {
+  nodes += 1
+  return score(p, depth) when over(p)
+  let scope = mark()
+  defer reset(scope)
+  let out = alloc(k * sizeof(M)) as *mut [k]M
+  let n = moves(p, out)
+  assert n <= k
+  best = -win - 1
+  for i in n {
+    let found = -search(moves, apply, over, score, apply(p, out[i]), depth + 1, -beta, -alpha)
+    best = max(best, found)
+    alpha = max(alpha, found)
+    break when alpha >= beta
+  }
+}
+
+// The score of p with nothing pruned at the root.
+func solve(comptime P: type, comptime M: type, comptime k: u32,
+  comptime moves: (P, *mut [k]M) -> u32, comptime apply: (P, M) -> P,
+  comptime over: (P) -> bool, comptime score: (P, i32) -> i32, p: P) -> i32 =>
+search(moves, apply, over, score, p, 0, -win - 1, win)
+
+// The best move for the player to move and its score: the first move among
+// those that score highest. A move that cannot beat the best so far is cut
+// off and never scores higher.
+func best_move(comptime P: type, comptime M: type, comptime k: u32,
+  comptime moves: (P, *mut [k]M) -> u32, comptime apply: (P, M) -> P,
+  comptime over: (P) -> bool, comptime score: (P, i32) -> i32, p: P) -> (move: M, value: i32) {
+  assert !over(p)
+  let scope = mark()
+  defer reset(scope)
+  let out = alloc(k * sizeof(M)) as *mut [k]M
+  let n = moves(p, out)
+  assert n > 0 && n <= k
+  move = out[0]
+  value = -win - 1
+  for i in n {
+    let found = -search(moves, apply, over, score, apply(p, out[i]), 1, -win - 1, -value)
+    if found > value {
+      value = found
+      move = out[i]
+    }
+  }
+}
+
+// Nim: three heaps, a byte each, the lowest heap in the low byte.
+
+func heaps(a: Nim, b: Nim, c: Nim) -> Nim => a | b << 8 | c << 16
+
+func heap(n: Nim, h: u32#3) -> u32 => (n >> (8 * h)) & 255
+
+// Any number of stones from one heap: 21 at the most, with heaps of 7.
+func nim_moves(n: Nim, out: *mut [24]Take) -> u32 {
+  let count: u32 = 0
+  for h in 3 {
+    let size = heap(n, h)
+    for take in size {
+      assert count < out.len
+      out[count] = Take(h, take + 1)
+      count += 1
+    }
+  }
+  return count
+}
+
+func nim_apply(n: Nim, m: Take) -> Nim {
+  let shift = 8 * m.heap
+  let kept = n & ~(255:u32 << shift)
+  return kept | ((heap(n, m.heap) - m.stones) << shift)
+}
+
+func nim_over(n: Nim) -> bool => n == 0
+
+// Whoever cannot move has lost.
+func nim_score(n: Nim, depth: i32) -> i32 => depth - win
+
+// Whoever took the last stone has lost, so the player left with no move wins.
+func nim_misere(n: Nim, depth: i32) -> i32 => win - depth
+
+// Tic-tac-toe, two bits a cell.
+
+data line_masks: *[8]u32 = [
+  0b000000111:u32, 0b000111000, 0b111000000,    // the rows
+  0b001001001, 0b010010010, 0b100100100,         // the columns
+  0b100010001, 0b001010100,                      // the diagonals
+]
+
+func full(m: u32) -> bool {
+  for line in line_masks {
+    return true when m & line == line
+  }
+  return false
+}
+
+func packed(x: u32, o: u32, x_moves: u32) -> Packed => x | o << 9 | x_moves << 18
+
+func ttt_moves(p: Packed, out: *mut [9]Square) -> u32 {
+  let count: u32 = 0
+  let taken = (p & 511) | ((p >> 9) & 511)
+  for c in 9 {
+    continue when taken & (1:u32 << c) != 0
+    assert count < out.len
+    out[count] = c as Square
+    count += 1
+  }
+  return count
+}
+
+func ttt_apply(p: Packed, c: Square) -> Packed {
+  let bit = 1:u32 << (c as u32)
+  return if p & turn == 0 { p | bit | turn } else { (p | bit << 9) & ~turn }
+}
+
+func ttt_over(p: Packed) -> bool => full(p & 511) || full((p >> 9) & 511) || ((p & 511) | ((p >> 9) & 511)) == 511
+
+// The player to move has lost if the other has a line; a full board is drawn.
+func ttt_score(p: Packed, depth: i32) -> i32 {
+  let other = if p & turn == 0 { (p >> 9) & 511 } else { p & 511 }
+  return depth - win when other.full()
+  return 0
+}
+
+test "nim: the search finds the move the xor rule knows" {
+  let (move, value) = best_move(nim_moves, nim_apply, nim_over, nim_score, heaps(3, 4, 5))
+  assert move.heap == 0 && move.stones == 2      // the one move that leaves 1, 4, 5
+  assert value > 0
+  assert solve(nim_moves, nim_apply, nim_over, nim_score, heaps(1, 2, 3)) < 0   // a xor of 0: lost
+  assert solve(nim_moves, nim_apply, nim_over, nim_score, heaps(1, 1, 0)) < 0
+  assert solve(nim_moves, nim_apply, nim_over, nim_score, heaps(2, 2, 0)) < 0
+  assert solve(nim_moves, nim_apply, nim_over, nim_score, heaps(7, 7, 7)) > 0
+  assert solve(nim_moves, nim_apply, nim_over, nim_score, heaps(0, 0, 5)) == win - 1
+  let (take, _) = best_move(nim_moves, nim_apply, nim_over, nim_score, heaps(1, 1, 1))
+  assert take.heap == 0 && take.stones == 1
+}
+
+test "nim: misère play is another score, not another game" {
+  assert solve(nim_moves, nim_apply, nim_over, nim_misere, heaps(1, 1, 1)) < 0   // odd heaps of one
+  assert solve(nim_moves, nim_apply, nim_over, nim_misere, heaps(1, 1, 0)) > 0      // even
+  assert solve(nim_moves, nim_apply, nim_over, nim_misere, heaps(0, 0, 1)) < 0   // must take the last
+  assert solve(nim_moves, nim_apply, nim_over, nim_misere, heaps(2, 2, 2)) > 0   // the xor rule, with a big heap
+  assert solve(nim_moves, nim_apply, nim_over, nim_score, heaps(1, 1, 0)) < 0       // the usual rule differs
+}
+
+test "tic-tac-toe through the same search" {
+  assert solve(ttt_moves, ttt_apply, ttt_over, ttt_score, 0) == 0
+  let (take, value) = best_move(ttt_moves, ttt_apply, ttt_over, ttt_score, packed(0b011, 0b110000, 0))
+  assert take == 2 && value == win - 1
+  let (fork, quick) = best_move(ttt_moves, ttt_apply, ttt_over, ttt_score, packed(0b100000001, 0b010100, 0))
+  assert fork == 6 && quick == win - 3
+  let (reply, drawn) = best_move(ttt_moves, ttt_apply, ttt_over, ttt_score, packed(0b100000001, 0b010000, 1))
+  assert reply == 1 && drawn == 0
+}
+
+test "alpha-beta looks at fewer positions than the game has" {
+  let empty = packed(0, 0, 0)
+  nodes = 0
+  assert solve(ttt_moves, ttt_apply, ttt_over, ttt_score, empty) == 0
+  let pruned = nodes
+  func tree(p: Packed) -> u32 {
+    return 1 when ttt_over(p)
+    let total: u32 = 1
+    let taken = (p & 511) | ((p >> 9) & 511)
+    for c in 9 {
+      if taken & (1:u32 << c) == 0 { total += tree(ttt_apply(p, c as Square)) }
+    }
+    return total
+  }
+  assert pruned < tree(empty)
+  assert top == 0                                        // every level gave its buffer back
+}

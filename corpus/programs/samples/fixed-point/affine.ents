@@ -1,0 +1,155 @@
+// 2D affine transforms in Q16.16: move, turn, scale and shear points, and
+// chain them, for a game's camera or a vector drawing with no floats. A
+// transform is six numbers, held in registers like any struct:
+//
+//   | a  c  tx |   x' = a x + c y + tx
+//   | b  d  ty |   y' = b x + d y + ty
+//
+// Products are taken in i64 and rounded once, so a chain of transforms
+// drifts by at most about a bit per step.
+
+def one = 0x10000
+
+export type Point = (x: i32, y: i32)
+export type Affine = (a: i32, b: i32, c: i32, d: i32, tx: i32, ty: i32)
+
+// A transform's inverse, where there is one: a transform that flattens the
+// plane onto a line or a point has none.
+export enum Inverse {
+  Found(m: Affine)
+  Singular
+}
+
+// p * q + r * s, rounded back to Q16.16: the sum of two products is taken
+// before the one rounding
+func dot(p: i32, q: i32, r: i32, s: i32) -> i32 => ((p as i64 * q + r as i64 * s + 0x8000) >> 16) to i32
+
+export func identity() -> Affine => Affine(one, 0, 0, one, 0, 0)
+export func translation(dx: i32, dy: i32) -> Affine => Affine(one, 0, 0, one, dx, dy)
+export func scaling(sx: i32, sy: i32) -> Affine => Affine(sx, 0, 0, sy, 0, 0)
+export func shearing(kx: i32, ky: i32) -> Affine => Affine(one, ky, kx, one, 0, 0)
+
+// A turn, counterclockwise, given its sine and cosine in Q16.16: this module
+// keeps no trigonometry of its own, so any table or CORDIC serves.
+export func rotation(sin: i32, cos: i32) -> Affine => Affine(cos, sin, -sin, cos, 0, 0)
+
+export func apply(m: Affine, p: Point) -> Point {
+  let x = ((m.a as i64 * p.x + m.c as i64 * p.y + 0x8000) >> 16) + m.tx
+  let y = ((m.b as i64 * p.x + m.d as i64 * p.y + 0x8000) >> 16) + m.ty
+  return Point(x to i32, y to i32)
+}
+
+// m, then n: the transform that does m to a point and n to the result.
+// As matrices it is n times m.
+export func then(m: Affine, n: Affine) -> Affine {
+  let moved = n.apply(Point(m.tx, m.ty))
+  return Affine(
+    dot(n.a, m.a, n.c, m.b),
+    dot(n.b, m.a, n.d, m.b),
+    dot(n.a, m.c, n.c, m.d),
+    dot(n.b, m.c, n.d, m.d),
+    moved.x,
+    moved.y
+  )
+}
+
+// How the transform scales area, Q16.16: negative where it mirrors.
+export func determinant(m: Affine) -> i32 => ((m.a as i64 * m.d - m.b as i64 * m.c + 0x8000) >> 16) to i32
+
+// The transform that undoes m. Each entry of the inverse of the 2x2 part is
+// an entry of m over the determinant: with the determinant kept in Q32.32,
+// as the products give it, entry * 2^32 / det is already Q16.16.
+export func invert(m: Affine) -> Inverse {
+  let det = m.a as i64 * m.d - m.b as i64 * m.c
+  return Singular when det == 0
+  // e * 2^32 / det to the nearest, a half away from zero. The remainder
+  // decides, as adding half of det first could overflow the i64.
+  func over(e: i32) -> i32 {
+    let num = e as i64 << 32
+    let q = num / det
+    let r = abs(num % det)
+    if r >= abs(det) - r {
+      q += if (num < 0) != (det < 0) { -1 } else { 1 }
+    }
+    return q to i32
+  }
+  let a = over(m.d)
+  let b = over(-m.b)
+  let c = over(-m.c)
+  let d = over(m.a)
+  // The translation is undone after the linear part: -(inverse * t)
+  let back = Affine(a, b, c, d, 0, 0).apply(Point(m.tx, m.ty))
+  return Found(Affine(a, b, c, d, -back.x, -back.y))
+}
+
+test "affine" {
+  func same(p: Point, q: Point) -> bool => p.x == q.x && p.y == q.y
+  // Within n of the last bit in each coordinate
+  func near(p: Point, q: Point, n: i32) -> bool => abs(p.x - q.x) <= n && abs(p.y - q.y) <= n
+
+  test "each transform alone" {
+    let p = Point(3 * one, 2 * one)
+    assert same(identity().apply(p), p)
+    assert same(translation(one, -one).apply(p), Point(4 * one, one))
+    assert same(scaling(2 * one, one / 2).apply(p), Point(6 * one, one))
+    assert same(rotation(one, 0).apply(p), Point(-2 * one, 3 * one))      // a quarter turn
+    assert same(shearing(one, 0).apply(p), Point(5 * one, 2 * one))
+  }
+
+  test "order matters" {
+    let p = Point(one, 0)
+    let move = translation(10 * one, 0)
+    let grow = scaling(2 * one, 2 * one)
+    assert same(move.then(grow).apply(p), Point(22 * one, 0))            // (1 + 10) * 2
+    assert same(grow.then(move).apply(p), Point(12 * one, 0))            // 1 * 2 + 10
+  }
+
+  test "a chain is the steps one after another" {
+    let p = Point(5 * one + 1234, -7 * one)
+    let turn = rotation(46341, 46341)                                  // an eighth of a turn
+    let steps = &[translation(3 * one, one), turn, scaling(3 * one / 2, 2 * one), shearing(one / 4, 0)]
+    let chained = identity()
+    let stepped = p
+    for s in steps {
+      chained = chained.then(s)
+      stepped = s.apply(stepped)
+    }
+    assert near(chained.apply(p), stepped, 4)
+  }
+
+  test "determinant" {
+    assert determinant(identity()) == one
+    assert determinant(scaling(2 * one, 3 * one)) == 6 * one
+    assert determinant(scaling(-one, one)) == -one                       // a mirror
+    assert determinant(rotation(one, 0)) == one
+    assert determinant(translation(99 * one, 5)) == one
+  }
+
+  test "invert" {
+    let m = translation(5 * one, -3 * one).then(scaling(2 * one, 4 * one)).then(rotation(one, 0))
+    if let Found(inv) = invert(m) {
+      let q = Point(one / 3, 100 * one)
+      assert near(inv.apply(m.apply(q)), q, 1)
+      assert near(m.apply(inv.apply(q)), q, 1)
+      let both = m.then(inv)
+      assert abs(both.a - one) <= 1 && abs(both.d - one) <= 1
+      assert abs(both.b) <= 1 && abs(both.c) <= 1
+      assert abs(both.tx) <= 2 && abs(both.ty) <= 2
+    } else {
+      assert false
+    }
+    if let Found(inv) = invert(scaling(one / 2, -one / 4)) {
+      assert inv.a == 2 * one && inv.d == -4 * one
+    } else {
+      assert false
+    }
+    // 1 / 1.5 is 43690.67 of the last bit: rounded, not cut off
+    if let Found(inv) = invert(scaling(3 * one / 2, -3 * one / 2)) {
+      assert inv.a == 43691 && inv.d == -43691
+    } else {
+      assert false
+    }
+    assert if let Singular = invert(scaling(0, one)) { true } else { false }
+    assert if let Singular = invert(Affine(one, 2 * one, 2 * one, 4 * one, 0, 0)) { true } else { false }
+  }
+}

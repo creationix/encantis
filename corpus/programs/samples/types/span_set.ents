@@ -1,0 +1,165 @@
+// Sets of integers kept as sorted, disjoint, half-open spans [lo, hi): the
+// free ranges of a resource, the lines a diff touched, the busy hours of a
+// day. A Span is two i32s in registers. Adding a span merges it with every
+// span it touches, so the set stays sorted and disjoint and each question
+// is one walk over it.
+
+type Span = (lo: i32, hi: i32)
+
+enum Overlap { Apart, Shared(Span) }
+
+func span(lo: i32, hi: i32) -> Span {
+  assert lo <= hi
+  return Span(lo, hi)
+}
+
+func width(s: Span) -> u32 => (s.hi - s.lo) as u32
+func holds(s: Span, x: i32) -> bool => s.lo <= x && x < s.hi
+
+func overlap(a: Span, b: Span) -> Overlap {
+  let lo = max(a.lo, b.lo)
+  let hi = min(a.hi, b.hi)
+  return Apart when lo >= hi
+  return Shared(Span(lo, hi))
+}
+
+// Spans that overlap or meet end to start merge into one.
+func touches(a: Span, b: Span) -> bool => a.lo <= b.hi && b.lo <= a.hi
+
+// A set of at most `cap` spans, stored in `spans`.
+type SpanSet = (spans: [*]mut Span, len: u32, cap: u32)
+
+func items(table: *SpanSet) -> []Span => table.spans[..table.len]
+
+// Adds s, merging it with the spans it touches. False, with the set
+// unchanged, where the result would need more than cap spans. An empty
+// span changes nothing.
+func add(table: *mut SpanSet, s: Span) -> bool {
+  return true when s.lo == s.hi
+  let xs = table.spans
+  // The first span that ends at or after s starts: everything before it
+  // stays as it is.
+  let first: u32 = 0
+  while first < table.len && xs[first].hi < s.lo { first += 1 }
+  // The spans from first up to last touch s and merge into it.
+  let merged = s
+  let last = first
+  while last < table.len && touches(xs[last], merged) {
+    merged = Span(min(merged.lo, xs[last].lo), max(merged.hi, xs[last].hi))
+    last += 1
+  }
+  let removed = last - first
+  if removed == 0 {
+    return false when table.len == table.cap
+    // open a gap at first
+    let i = table.len
+    while i > first {
+      xs[i] = xs[i - 1]
+      i -= 1
+    }
+    table.len += 1
+  } else {
+    // close up the spans after last, keeping one slot for merged
+    for k in table.len - last {
+      xs[first + 1 + k] = xs[last + k]
+    }
+    table.len -= removed - 1
+  }
+  xs[first] = merged
+  return true
+}
+
+func contains(table: *SpanSet, x: i32) -> bool {
+  for s in table.items() {
+    return s.holds(x) when x < s.hi
+  }
+  return false
+}
+
+func covered(table: *SpanSet) -> (total: u64) {
+  total = 0
+  for s in table.items() { total += s.width() }
+}
+
+// The first gap of at least n inside the bounds `bounds`, or Apart: where
+// to put something n long.
+func first_gap(table: *SpanSet, bounds: Span, n: u32) -> Overlap {
+  let start = bounds.lo
+  for s in table.items() {
+    continue when s.hi <= start
+    break when s.lo >= bounds.hi
+    if s.lo > start && (s.lo - start) as u32 >= n {
+      return Shared(Span(start, start + n as i32))
+    }
+    start = max(start, s.hi)
+  }
+  return Apart when start >= bounds.hi || ((bounds.hi - start) as u32) < n
+  return Shared(Span(start, start + n as i32))
+}
+
+func is(o: Overlap, lo: i32, hi: i32) -> bool => if let Shared(s) = o { s.lo == lo && s.hi == hi } else { false }
+
+data slots = mut [Span(0, 0); 4]
+data busy = mut SpanSet(slots as [*]mut Span, 0, 4)
+
+func clear() { busy.len = 0 }
+
+test "overlap of two spans" {
+  assert is(overlap(span(0, 10), span(5, 20)), 5, 10)
+  assert is(overlap(span(5, 20), span(0, 10)), 5, 10)
+  assert is(overlap(span(-5, 5), span(-1, 1)), -1, 1)
+  assert if let Apart = overlap(span(0, 5), span(5, 9)) { true } else { false }
+  assert width(span(-3, 4)) == 7
+}
+
+test "adding keeps spans sorted and disjoint" {
+  clear()
+  assert busy.add(span(10, 20))
+  assert busy.add(span(30, 40))
+  assert busy.add(span(0, 5))
+  assert busy.len == 3
+  let xs = busy.items()
+  assert (xs[0] ?? span(0, 0)).lo == 0 && (xs[2] ?? span(0, 0)).lo == 30
+  assert busy.add(span(18, 32))             // bridges two spans
+  assert busy.len == 2
+  assert busy.contains(25) && busy.contains(39) && !busy.contains(40)
+  assert busy.add(span(5, 10))              // meets both ends: one span
+  assert busy.len == 1
+  assert busy.covered() == 40
+  assert busy.add(span(7, 7))               // empty: nothing changes
+  assert busy.len == 1
+}
+
+test "a full set refuses a span that needs a slot of its own" {
+  clear()
+  for i in 4 {
+    assert busy.add(span(i as i32 * 10, i as i32 * 10 + 2))
+  }
+  assert !busy.add(span(100, 101))
+  assert busy.len == 4
+  assert busy.add(span(1, 11))              // merges two: no new slot needed
+  assert busy.len == 3
+  assert busy.covered() == 12 + 2 + 2       // [0, 12), [20, 22), [30, 32)
+}
+
+test "points around the edges" {
+  clear()
+  busy.add(span(-10, -5))
+  assert !busy.contains(-11) && busy.contains(-10) && busy.contains(-6) && !busy.contains(-5)
+  assert !busy.contains(0)
+}
+
+test "the first gap that fits" {
+  clear()
+  busy.add(span(0, 3))
+  busy.add(span(5, 6))
+  busy.add(span(9, 20))
+  let day = span(0, 24)
+  assert is(first_gap(busy, day, 2), 3, 5)
+  assert is(first_gap(busy, day, 3), 6, 9)
+  assert is(first_gap(busy, day, 4), 20, 24)
+  assert if let Apart = first_gap(busy, day, 5) { true } else { false }
+  assert is(first_gap(busy, span(4, 24), 1), 4, 5)
+  clear()
+  assert is(first_gap(busy, day, 24), 0, 24)
+}

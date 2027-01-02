@@ -1,0 +1,85 @@
+// Read one netstring from a receive buffer. A short read leaves the whole
+// buffer with the caller. On success both slices borrow that same buffer.
+export enum Read {
+  Frame(body: []u8, rest: []u8)
+  Incomplete
+  Invalid(offset: u32)
+}
+
+export func read(s: []u8) -> Read {
+  let size = 0:u32
+  for i, c in s {
+    if c == ':' {
+      return Invalid(i) when i == 0
+      let tail = s[i + 1..] ?? ""
+      // Compare before adding the comma, even for a 10-digit length.
+      return Incomplete when size >= tail.len
+      return Invalid(i + 1 + size) when tail[size] != ','
+      return Frame(tail[..size], tail[size + 1..] ?? "")
+    }
+    return Invalid(i) when c < '0' || c > '9'
+    return Invalid(i) when i != 0 && s[0] == '0'
+    let digit = c - '0'
+    return Invalid(i) when size > (0xffffffff:u32 - digit) / 10
+    size = size * 10 + digit
+  }
+  return Incomplete
+}
+
+// A stream consumer can dispatch complete frames before asking for more.
+export func count(s: []u8) -> (frames: u32, pending: []u8, bad: bool) {
+  frames = 0
+  pending = s
+  bad = false
+  while pending.len > 0 {
+    let result = read(pending)
+    if let Frame(_, rest) = result {
+      frames += 1
+      pending = rest
+    } elif let Invalid(_) = result {
+      bad = true
+      return
+    } elif let Incomplete = result {
+      return
+    }
+  }
+}
+
+test "a payload may contain delimiters and zero bytes" {
+  data wire = ['3':u8, ':', ',', 0, ':', ',', '0', ':', ',']
+  let result = read(wire)
+  if let Frame(body, rest) = result {
+    assert body.ptr == wire[2..].ptr && body.len == 3
+    assert body[1] == 0
+    assert rest.ptr == wire[6..].ptr && rest.len == 3
+  } else { assert false }
+  let (frames, pending, bad) = count(wire)
+  assert frames == 2 && pending.len == 0 && !bad
+}
+
+test "all proper prefixes are incomplete" {
+  data frame = "10:0123456789,"
+  for i in frame.len {
+    let result = read(frame[..i])
+    if let Incomplete = result { continue }
+    assert false
+  }
+  let (n, tail, bad) = count("0:,1:x,2:ab")
+  assert n == 2 && tail.len == 4 && !bad
+  assert !count("4294967295:").bad
+}
+
+test "the first offending byte is relative to the current frame" {
+  func error_at(s: []u8) -> u32 {
+    let r = read(s)
+    if let Invalid(at) = r { return at }
+    return s.len
+  }
+  assert error_at(":,") == 0
+  assert error_at("-1:,") == 0
+  assert error_at("01:a,") == 1
+  assert error_at("4294967296:") == 9
+  assert error_at("1:ab,") == 3
+  let (n, tail, bad) = count("1:z,0:x")
+  assert n == 1 && tail.len == 3 && bad
+}

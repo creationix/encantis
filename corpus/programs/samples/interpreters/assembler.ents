@@ -1,0 +1,410 @@
+// A two-pass assembler for a small accumulator machine, and the machine, so
+// that what it assembles can be run.
+//
+// The machine has one 16-bit accumulator and a memory of bytes, which holds
+// both the program and its data. An instruction is an opcode byte, then a
+// 16-bit operand, low byte first, for those that take one:
+//
+//   lda #5      acc = 5               lda count   acc = the word at count
+//   add #1      acc += 1              add step    acc += the word at step
+//   sub #1      acc -= 1              sub step    acc -= the word at step
+//   sta count   the word at count = acc
+//   jmp loop    jz done    jnz loop   (jump always, when acc is 0, when not)
+//   out         append acc to the output
+//   hlt         stop
+//
+// Source is one statement a line: an optional `label:`, then an instruction
+// or a `.word n` directive, then an optional `; comment`. A number is
+// decimal, or hex after a `$`; an operand may be a label instead, defined
+// anywhere in the file.
+//
+// The first pass reads every line for its labels and its size, so that the
+// second knows every label's address when it emits the bytes. Both passes
+// read the source through the same `statement` function, so they can't
+// disagree about how long an instruction is.
+
+def op_lda_imm = 0x10:u8
+def op_lda = 0x11:u8
+def op_add_imm = 0x20:u8
+def op_add = 0x21:u8
+def op_sub_imm = 0x30:u8
+def op_sub = 0x31:u8
+def op_sta = 0x41:u8
+def op_jmp = 0x51:u8
+def op_jz = 0x61:u8
+def op_jnz = 0x71:u8
+def op_out = 0x80:u8
+def op_hlt = 0xff:u8
+
+// What a mnemonic accepts after it. `imm` is the opcode for a #value, 0
+// where there is none; `direct` the opcode for an address.
+enum Takes { Nothing, Value, Address }
+
+type Mnemonic = (name: []u8, imm: u8, direct: u8, takes: Takes)
+
+data mnemonics = [
+  Mnemonic("lda", op_lda_imm, op_lda, Value),
+  Mnemonic("add", op_add_imm, op_add, Value),
+  Mnemonic("sub", op_sub_imm, op_sub, Value),
+  Mnemonic("sta", 0, op_sta, Address),
+  Mnemonic("jmp", 0, op_jmp, Address),
+  Mnemonic("jz", 0, op_jz, Address),
+  Mnemonic("jnz", 0, op_jnz, Address),
+  Mnemonic("out", 0, op_out, Nothing),
+  Mnemonic("hlt", 0, op_hlt, Nothing),
+]
+
+type Label = (name: []u8, addr: u32)
+
+data labels = mut [Label("", 0); 64]
+global label_count: u32#(labels.len + 1) = 0
+
+enum Assembly {
+  Assembled(size: u32)
+  Error(line: u32, why: []u8)
+}
+
+// ---- Reading a line ----
+
+func is_space(c: u8) -> bool => c == ' ' || c == '\t' || c == '\r'
+func is_digit(c: u8) -> bool => c >= '0' && c <= '9'
+func is_name_start(c: u8) -> bool => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_'
+func is_name(c: u8) -> bool => is_name_start(c) || is_digit(c)
+
+func trim(s: []u8) -> []u8 {
+  let a: u32 = 0
+  let b = s.len
+  while a < b && is_space(s[a] ?? 0) { a += 1 }
+  while b > a && is_space(s[b - 1] ?? 0) { b -= 1 }
+  return s[a..b] ?? s
+}
+
+// s split at the first run of name bytes: the name and what follows.
+func take_name(s: []u8) -> (name: []u8, rest: []u8) {
+  let n: u32 = 0
+  while n < s.len && is_name(s[n] ?? 0) { n += 1 }
+  return (s[..n] ?? "", s[n..] ?? "")
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+func find_label(name: []u8) -> ?*Label {
+  for &l in labels[..label_count] {
+    return l when same(l.name, name)
+  }
+  return none
+}
+
+// A number, decimal or $hex, that a 16-bit operand holds.
+func number(s: []u8) -> (value: u32, ok: bool) {
+  let hex = (s[0] ?? 0) == '$'
+  let digits = if hex { s[1..] ?? "" } else { s }
+  return (0, false) when digits.len == 0
+  value = 0
+  for c in digits {
+    let d: u32 = if is_digit(c) { c - '0' }
+    elif hex && c >= 'a' && c <= 'f' { c - 'a' + 10 }
+    elif hex && c >= 'A' && c <= 'F' { c - 'A' + 10 }
+    else { return (0, false) }
+    value = value * if hex { 16 } else { 10 } + d
+    return (0, false) when value > 0xffff
+  }
+  ok = true
+}
+
+// What one line says, read the same way by both passes.
+enum Statement {
+  Blank
+  Instruction(op: u8, operand: []u8, has_operand: bool)
+  Word(operand: []u8)
+  Bad(why: []u8)
+}
+
+// A line without its comment and label: what it says, and the label it
+// defines, empty for none.
+func statement(line: []u8) -> (what: Statement, label: []u8) {
+  // The comment goes first: a ';' can't be part of anything else.
+  for i, c in line {
+    if c == ';' {
+      line = line[..i] ?? line
+      break
+    }
+  }
+  let s = trim(line)
+  label = ""
+  let (name, after) = take_name(s)
+  if name.len > 0 && (after[0] ?? 0) == ':' {
+    label = name
+    s = trim(after[1..] ?? "")
+  }
+  return (Blank, label) when s.len == 0
+
+  if (s[0] ?? 0) == '.' {
+    let (directive, rest) = take_name(s[1..] ?? "")
+    return (Bad("unknown directive"), label) when !same(directive, "word")
+    let operand = trim(rest)
+    return (Bad("expected a value"), label) when operand.len == 0
+    return (Word(operand), label)
+  }
+
+  let (mnemonic, rest) = take_name(s)
+  let operand = trim(rest)
+  for &m in mnemonics {
+    if same(m.name, mnemonic) {
+      if let Nothing = m.takes {
+        return (Bad("takes no operand"), label) when operand.len > 0
+        return (Instruction(m.direct, "", false), label)
+      }
+      return (Bad("expected an operand"), label) when operand.len == 0
+      if (operand[0] ?? 0) == '#' {
+        return (Bad("takes an address, not #"), label) when m.imm == 0
+        return (Instruction(m.imm, operand[1..] ?? "", true), label)
+      }
+      return (Instruction(m.direct, operand, true), label)
+    }
+  }
+  return (Bad("unknown instruction"), label)
+}
+
+func size(what: Statement) -> u32 =>
+  if let Instruction(has_operand:) = what { if has_operand { 3 } else { 1 } }
+  elif let Word(_) = what { 2 }
+  else { 0 }
+
+// The value of an operand: a number or a label's address.
+func value(operand: []u8) -> (v: u32, ok: bool) {
+  let (n, is_number) = number(operand)
+  return (n, true) when is_number
+  if is_name_start(operand[0] ?? 0) {
+    if let l = find_label(operand) { return (l.addr, true) }
+  }
+  return (0, false)
+}
+
+// The line after `at` in source, and where the one after it starts.
+func next_line(source: []u8, at: u32) -> (line: []u8, next: u32) {
+  let end = at
+  while end < source.len && (source[end] ?? 0) != '\n' { end += 1 }
+  return (source[at..end] ?? "", end + 1)
+}
+
+// ---- The passes ----
+
+// Assembles source into out, from address 0.
+export func assemble(source: []u8, out: []mut u8) -> Assembly {
+  label_count = 0
+
+  // Pass 1: every label's address.
+  let addr: u32 = 0
+  let at: u32 = 0
+  let line_no: u32 = 1
+  while at <= source.len {
+    let (line, next) = next_line(source, at)
+    let (what, label) = statement(line)
+    if let Bad(why) = what { return Error(line_no, why) }
+    if label.len > 0 {
+      return Error(line_no, "label defined twice") when find_label(label) != none
+      let n = label_count
+      return Error(line_no, "too many labels") when n >= labels.len
+      labels[n] = Label(label, addr)
+      label_count = n + 1
+    }
+    addr += size(what)
+    return Error(line_no, "program too large") when addr > out.len
+    at = next
+    line_no += 1
+  }
+
+  // Pass 2: the bytes. Every label is known now.
+  let pc: u32 = 0
+  at = 0
+  line_no = 1
+  func put(b: u8) {
+    if let slot = &out[pc] { slot.* = b }
+    pc += 1
+  }
+  while at <= source.len {
+    let (line, next) = next_line(source, at)
+    let (what:) = statement(line)
+    if let Instruction(op, operand, has_operand) = what {
+      put(op)
+      if has_operand {
+        let (v, ok) = value(operand)
+        return Error(line_no, "unknown label or bad number") when !ok
+        put(v as u8)
+        put((v >> 8) as u8)
+      }
+    } elif let Word(operand) = what {
+      let (v, ok) = value(operand)
+      return Error(line_no, "unknown label or bad number") when !ok
+      put(v as u8)
+      put((v >> 8) as u8)
+    }
+    at = next
+    line_no += 1
+  }
+  return Assembled(pc)
+}
+
+// ---- The machine ----
+
+data output = mut [0:u16; 32]
+global outputs: u32#(output.len + 1) = 0
+
+enum Run {
+  Halted(acc: u16)
+  Fault(pc: u32)
+  TooLong
+}
+
+// Runs the program in mem from address 0, for at most `limit` instructions.
+export func run(mem: []mut u8, limit: u32) -> Run {
+  outputs = 0
+  let acc: u16 = 0
+  let pc: u32 = 0
+  func word_at(a: u32) -> (w: u16, ok: bool) {
+    let lo = mem[a] ?? 0
+    let hi = mem[a + 1] ?? 0
+    return (lo | hi as u16 << 8, a + 1 < mem.len)
+  }
+  let steps: u32 = 0
+  while let op = mem[pc] {
+    return TooLong when steps == limit
+    steps += 1
+    if op == op_hlt { return Halted(acc) }
+    if op == op_out {
+      let n = outputs
+      if n < output.len {
+        output[n] = acc
+        outputs = n + 1
+      }
+      pc += 1
+      continue
+    }
+    let (operand, has) = word_at(pc + 1)
+    return Fault(pc) when !has
+    let next = pc + 3
+    if op == op_lda_imm { acc = operand }
+    elif op == op_add_imm { acc += operand }
+    elif op == op_sub_imm { acc -= operand }
+    elif op == op_jmp { next = operand }
+    elif op == op_jz { if acc == 0 { next = operand } }
+    elif op == op_jnz { if acc != 0 { next = operand } }
+    elif op == op_sta {
+      return Fault(pc) when operand as u32 + 1 >= mem.len
+      if let lo = &mem[operand] { lo.* = acc as u8 }
+      if let hi = &mem[operand + 1] { hi.* = (acc >> 8) as u8 }
+    } else {
+      let (w, ok) = word_at(operand)
+      return Fault(pc) when !ok
+      if op == op_lda { acc = w }
+      elif op == op_add { acc += w }
+      elif op == op_sub { acc -= w }
+      else { return Fault(pc) }
+    }
+    pc = next
+  }
+  return Fault(pc)                   // ran off the end of memory
+}
+
+export func printed() -> []u16 => output[..outputs]
+
+test "assembler" {
+  data mem = mut [0:u8; 256]
+
+  func assembled(source: []u8) -> u32 =>
+    if let Assembled(size) = assemble(source, mem) { size } else { 0xffffffff }
+  func error(source: []u8, line: u32, why: []u8) -> bool =>
+    if let Error(line: l, why: w) = assemble(source, mem) { l == line && same(w, why) } else { false }
+
+  test "the bytes of each form" {
+    assert assembled("lda #5\nadd $10\nout\nhlt") == 8
+    assert mem[0] == op_lda_imm && mem[1] == 5 && mem[2] == 0
+    assert mem[3] == op_add && mem[4] == 0x10 && mem[5] == 0
+    assert mem[6] == op_out && mem[7] == op_hlt
+    assert assembled("lda #$1234") == 3
+    assert mem[1] == 0x34 && mem[2] == 0x12
+    assert assembled(".word 65535") == 2
+    assert mem[0] == 0xff && mem[1] == 0xff
+  }
+
+  test "labels forward and back, comments and blank lines" {
+    let src = "; count down from 3
+start:  lda count    ; the counter
+loop:   out
+        sub #1
+        jnz loop
+        hlt
+
+count:  .word 3"
+    assert assembled(src) == 13
+    assert mem[1] == 11               // count is after 11 bytes of code
+    assert mem[7] == op_jnz
+    assert mem[8] == 3                // jnz loop: loop is at 3
+    assert mem[11] == 3 && mem[12] == 0
+    assert if let Halted(acc) = run(mem, 100) { acc == 0 } else { false }
+    let p = printed()
+    assert p.len == 3 && (p[0] ?? 0) == 3 && (p[2] ?? 0) == 1
+  }
+
+  test "multiplication by repeated addition, with variables in memory" {
+    let src = "
+        lda #0
+        sta product
+loop:   lda b
+        jz done
+        sub #1
+        sta b
+        lda product
+        add a
+        sta product
+        jmp loop
+done:   lda product
+        out
+        hlt
+a:      .word 12
+b:      .word 7
+product: .word 0"
+    assert assembled(src) != 0xffffffff
+    assert if let Halted(acc) = run(mem, 1000) { acc == 84 } else { false }
+    assert (printed()[0] ?? 0) == 84
+  }
+
+  test "a label may stand alone on its line" {
+    assert assembled("top:\n  jmp top") == 3
+    assert mem[1] == 0
+    assert if let TooLong = run(mem, 50) { true } else { false }
+  }
+
+  test "errors name their line" {
+    assert error("lda #1\nfoo 2", 2, "unknown instruction")
+    assert error("jmp nowhere", 1, "unknown label or bad number")
+    assert error("x: hlt\nx: hlt", 2, "label defined twice")
+    assert error("sta #4", 1, "takes an address, not #")
+    assert error("out 1", 1, "takes no operand")
+    assert error("lda", 1, "expected an operand")
+    assert error("lda #70000", 1, "unknown label or bad number")
+    assert error("lda #$12g", 1, "unknown label or bad number")
+    assert error(".byte 1", 1, "unknown directive")
+    assert error("\n\n.word", 3, "expected a value")
+  }
+
+  test "a program larger than memory is refused" {
+    data small = mut [0:u8; 3]
+    assert if let Error(line:, why:) = assemble("lda #1\nhlt", small) { line == 2 && same(why, "program too large") } else { false }
+    assert if let Assembled(size) = assemble("lda #1", small) { size == 3 } else { false }
+  }
+
+  test "the machine faults instead of running off" {
+    data tiny = mut [op_lda, 0xf0, 0x00, op_hlt]
+    assert if let Fault(pc) = run(tiny, 10) { pc == 0 } else { false }
+    data off = mut [op_jmp, 9, 0]
+    assert if let Fault(pc) = run(off, 10) { pc == 9 } else { false }
+  }
+}

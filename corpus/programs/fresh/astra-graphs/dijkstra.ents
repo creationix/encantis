@@ -1,0 +1,294 @@
+// Shortest routes in a small directed road network. Build it once with
+// connect, then ask for routes between any pair of junctions. The caller
+// owns the path buffer, so a later query can leave an earlier route intact.
+def capacity = 64
+type Vertex = brand u32#capacity
+type Slot = brand u32#capacity
+type Road = (end: Vertex, cost: u16, next: ?*Road)
+
+data roads = mut [Road(0, 0, none); 512]
+data first: *mut [Vertex]?*Road = mut [none; capacity]
+global used: u32#(roads.len + 1) = 0
+
+export func clear() {
+  first[..] = none
+  used = 0
+}
+
+export func connect(start: Vertex, end: Vertex, cost: u16) -> bool {
+  let i = used
+  return false when i >= roads.len
+  roads[i] = Road(end, cost, first[start])
+  first[start] = &roads[i]
+  used = i + 1
+  return true
+}
+
+// The longest simple route has only 63 edges. Even one more edge for a
+// tentative improvement fits in u32, leaving infinity unambiguous.
+def infinity = 0xffffffff
+type Label = (distance: u32, previous: Vertex, slot: Slot)
+
+data labels: *mut [Vertex]Label = mut [Label(infinity, 0, 0); capacity]
+data heap: *mut [Slot]Vertex = mut [0; capacity]
+global count: u32#(capacity + 1) = 0
+
+// Every move updates both maps. Only vertices still in the heap can
+// improve, so a settled vertex's old slot is never consulted.
+inline func place(i: Slot, v: Vertex) {
+  heap[i] = v
+  labels[v].slot = i
+}
+
+func rise(i: Slot, v: Vertex) {
+  let key = labels[v].distance
+  loop {
+    let index = i as u32#capacity
+    break when index == 0
+    let parent = ((index - 1) >> 1) as Slot
+    let other = heap[parent]
+    break when labels[other].distance <= key
+    place(i, other)
+    i = parent
+  }
+  place(i, v)
+}
+
+// First discovery inserts a vertex. Later improvements reuse its slot.
+// With at most one entry per vertex the heap can never overflow.
+func offer(v: Vertex, distance: u32, previous: Vertex) {
+  let label = &labels[v]
+  return when distance >= label.distance
+  let i = label.slot
+  if label.distance == infinity {
+    let n = count
+    assert n < capacity
+    i = n as Slot
+    count = n + 1
+  }
+  label.distance = distance
+  label.previous = previous
+  rise(i, v)
+}
+
+func pop() -> Vertex {
+  let n = count
+  assert n > 0
+  let last = n - 1
+  count = last
+  let best = heap[0]
+  return best when last == 0
+
+  // Leave a hole at the root and lift the cheaper child until the
+  // former last element fits there.
+  let v = heap[last as Slot]
+  let key = labels[v].distance
+  let hole: Slot = 0
+  loop {
+    let left = 2 * (hole as u32) + 1
+    break when left >= last
+    let child = left as Slot
+    let right = left + 1
+    if right < last {
+      let sibling = right as Slot
+      if labels[heap[sibling]].distance < labels[heap[child]].distance {
+        child = sibling
+      }
+    }
+    let other = heap[child]
+    break when labels[other].distance >= key
+    place(hole, other)
+    hole = child
+  }
+  place(hole, v)
+  return best
+}
+
+func begin(starts: []Vertex) {
+  count = 0
+  labels[..] = Label(infinity, 0, 0)
+  for start in starts { offer(start, 0, start) }
+}
+
+// Write backwards so the returned slice is already in travel order.
+func trace(end: Vertex, out: *mut [capacity]Vertex) -> []Vertex {
+  let i: u32#(capacity + 1) = capacity
+  loop {
+    assert i > 0
+    let j = i - 1
+    i = j
+    out[j] = end
+    let previous = labels[end].previous
+    return out[j..] when previous == end
+    end = previous
+  }
+}
+
+enum Route {
+  Found(cost: u32, path: []Vertex)
+  Unreachable
+}
+
+// Seed the same heap with all available depots at distance zero.
+// Each depot points to itself. Equal offers leave that marker intact.
+export func dispatch(starts: []Vertex, end: Vertex, out: *mut [capacity]Vertex) -> Route {
+  begin(starts)
+  while count > 0 {
+    let v = pop()
+    let distance = labels[v].distance
+    return Found(distance, trace(v, out)) when v == end
+    let at = first[v]
+    while let road = at {
+      offer(road.end, distance + road.cost, v)
+      at = road.next
+    }
+  }
+  return Unreachable
+}
+
+export func route(start: Vertex, end: Vertex, out: *mut [capacity]Vertex) -> Route =>
+  dispatch(&[start], end, out)
+
+test "routes" {
+  data path: *mut [capacity]Vertex = mut [0; capacity]
+
+  func check(start: Vertex, end: Vertex, cost: u32, expected: []Vertex) {
+    if let Found(total, steps) = route(start, end, path) {
+      assert total == cost && steps.len == expected.len
+      for i, v in expected {
+        assert i < steps.len
+        assert steps[i] == v
+      }
+    } else { assert false }
+  }
+
+  test "a cheaper detour decreases two keys" {
+    clear()
+    assert connect(0, 1, 9) && connect(0, 2, 2) && connect(0, 3, 10)
+    assert connect(2, 1, 1) && connect(1, 3, 3) && connect(2, 3, 6)
+    check(0, 3, 6, &[0, 2, 1, 3])
+    check(1, 3, 3, &[1, 3])
+    if let Found(_, _) = route(3, 0, path) { assert false }
+  }
+
+  test "parallel roads, a zero-cost cycle and an isolated vertex" {
+    clear()
+    assert connect(0, 1, 0) && connect(0, 1, 7)
+    assert connect(1, 0, 0) && connect(1, 2, 4)
+    check(0, 2, 4, &[0, 1, 2])
+    check(63, 63, 0, &[63])
+    if let Found(_, _) = route(0, 63, path) { assert false }
+  }
+
+  test "dispatch starts at the cheapest reachable depot" {
+    clear()
+    assert connect(0, 4, 12) && connect(1, 3, 2) && connect(3, 4, 1)
+    if let Found(cost, stops) = dispatch(&[0, 1, 1, 2], 4, path) {
+      assert cost == 3 && stops.len == 3
+      assert stops[0] == 1 && stops[1] == 3 && stops[2] == 4
+    } else { assert false }
+    if let Found(_, _) = dispatch(&[], 4, path) { assert false }
+  }
+
+  test "a depot at the destination wins even with zero-cost roads" {
+    clear()
+    assert connect(0, 1, 0)
+    if let Found(cost, stops) = dispatch(&[0, 1], 1, path) {
+      assert cost == 0 && stops.len == 1 && stops[0] == 1
+    } else { assert false }
+  }
+
+  test "every junction can lie on one path" {
+    clear()
+    for i in 63 { assert connect(i as Vertex, (i + 1) as Vertex, 65535) }
+    if let Found(cost, steps) = route(0, 63, path) {
+      assert cost == 63 * 65535 && steps.len == capacity
+      for i, v in steps { assert v == i as Vertex }
+    } else { assert false }
+  }
+
+  test "a failed insertion leaves all previous roads intact" {
+    clear()
+    for _ in roads.len { assert connect(5, 6, 17) }
+    assert !connect(5, 6, 1)
+    check(5, 6, 17, &[5, 6])
+    clear()
+    if let Found(_, _) = route(5, 6, path) { assert false }
+  }
+}
+
+test "heap order and the inverse map survive arbitrary decreases" {
+  begin(&[0])
+  for i in 63 {
+    let v = (i + 1) as Vertex
+    offer(v, 1000 - i, 0)
+  }
+  assert count == capacity
+  for i in 63 {
+    let v = (i + 1) as Vertex
+    offer(v, (i * 19) % 63 + 1, 0)
+  }
+  for expected in capacity {
+    let v = pop()
+    assert labels[v].distance == expected
+    for i in count {
+      let slot = i as Slot
+      assert labels[heap[slot]].slot == slot
+    }
+  }
+  assert count == 0
+}
+
+// Cross-check the heap search against Floyd-Warshall on a directed
+// network with one-way links, zero weights and an isolated vertex.
+test "all distances and reconstructed routes agree with the matrix" {
+  def n = 17
+  data direct = mut [[infinity:u32; n]; n]
+  data best = mut [[infinity:u32; n]; n]
+  data out: *mut [capacity]Vertex = mut [0; capacity]
+
+  clear()
+  for i in 16 {
+    for j in 16 {
+      continue when i == j || (i * 5 + j * 7) % 11 >= 4
+      let weight = (i * 3 + j * 11) % 29
+      assert connect(i as Vertex, j as Vertex, weight)
+      direct[i][j] = weight
+    }
+  }
+
+  best[..] = direct
+  for i in n { best[i][i] = 0 }
+  for k in n {
+    for i in n {
+      continue when best[i][k] == infinity
+      for j in n {
+        continue when best[k][j] == infinity
+        best[i][j] = min(best[i][j], best[i][k] + best[k][j])
+      }
+    }
+  }
+
+  for i in n {
+    for j in n {
+      let result = route(i as Vertex, j as Vertex, out)
+      if let Found(cost, stops) = result {
+        assert cost == best[i][j] && cost != infinity
+        assert stops.len > 0 && stops.len <= n
+        assert stops[0] == i as Vertex
+        let from: u32#n = i
+        let sum: u32 = 0
+        for k, stop in stops {
+          continue when k == 0
+          let v = stop as u32
+          assert v < n && direct[from][v] != infinity
+          sum += direct[from][v]
+          from = v
+        }
+        assert from == j && sum == cost
+      } elif let Unreachable = result {
+        assert best[i][j] == infinity
+      }
+    }
+  }
+}

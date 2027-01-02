@@ -1,0 +1,210 @@
+// Cryptarithms: SEND + MORE = MONEY, where each letter stands for a digit,
+// different letters for different digits, and no number of two digits or
+// more starts with 0.
+//
+// Each letter gets a weight, the sum of its place values in the words on the
+// left less those on the right: in SEND + MORE = MONEY, M is worth
+// 1000 - 10000. Digits solve the puzzle when the digits times the weights add
+// up to zero. The search gives digits to the letters heaviest first, keeping
+// that sum as it goes, and drops a choice as soon as the letters left, at
+// nine each, could no longer bring the sum back to zero.
+
+def max_letters = 10
+def max_words = 8
+
+type Letter = (name: u8, weight: i64, leading: bool, digit: u8)
+
+data letters = mut [Letter(0, 0, false, 0); max_letters]
+global letter_count: u32 = 0
+
+// For each byte, one more than the index of its letter, or 0.
+data index_of = mut [0:u8; 256]
+
+data words: *mut [max_words][]u8 = mut [""; max_words]
+global word_count: u32 = 0
+global left_count: u32 = 0       // the words before '='
+
+func is_upper(c: u8) -> bool => c >= 'A' && c <= 'Z'
+
+// The letter c names, added if it's new; none past ten letters.
+func letter(c: u8) -> ?*mut Letter {
+  if index_of[c] == 0 {
+    if let slot = &letters[letter_count] {
+      slot.* = Letter(c, 0, false, 0)
+      letter_count += 1
+      index_of[c] = letter_count as u8
+    } else {
+      return none
+    }
+  }
+  return &letters[index_of[c] - 1]
+}
+
+// Adds a word, on the left of '=' with sign 1 and on the right with -1.
+func add_word(w: []u8, sign: i64) -> bool {
+  if let slot = &words[word_count] { slot.* = w } else { return false }
+  word_count += 1
+  let place: i64 = 1
+  for k in w.len {
+    if let l = letter(w[w.len - 1 - k] ?? 0) {
+      l.weight += sign * place
+      l.leading = l.leading || (k == w.len - 1 && w.len > 1)
+    } else {
+      return false
+    }
+    place *= 10
+  }
+  return true
+}
+
+// Reads a puzzle: words of capital letters joined by '+', then '=' and one
+// word for the sum, with spaces anywhere between. False for anything else,
+// or for more than ten letters.
+export func parse(puzzle: []u8) -> bool {
+  (letter_count, word_count, left_count) = (0, 0, 0)
+  index_of[..] = 0
+  let sign: i64 = 1
+  let start: u32 = 0
+  let in_word = false
+  for i in puzzle.len + 1 {
+    let c = puzzle[i] ?? ' '       // one space past the end closes the last word
+    if is_upper(c) {
+      if !in_word { (start, in_word) = (i, true) }
+      continue
+    }
+    if in_word {
+      return false when !add_word(puzzle[start..i] ?? "", sign)
+      in_word = false
+    }
+    if c == '=' {
+      return false when sign < 0 || word_count == 0
+      (sign, left_count) = (-1, word_count)
+    } elif c != '+' && c != ' ' {
+      return false
+    }
+  }
+  return sign < 0 && word_count == left_count + 1
+}
+
+// The letters by weight, heaviest first, and for each the most the letters
+// from it on can still add: reach[k], at nine a letter.
+data reach = mut [0:i64; max_letters + 1]
+
+func sort_letters() {
+  // letter() adds none past max_letters, so the count has that range.
+  let n = letter_count as u32#(max_letters + 1)
+  for i in n {
+    let j: u32#max_letters = i
+    while j > 0 {
+      let (a, b) = (letters[j - 1], letters[j])
+      break when abs(a.weight) >= abs(b.weight)
+      letters[j - 1] = b
+      letters[j] = a
+      j -= 1
+    }
+  }
+  for k in n {
+    index_of[letters[k].name] = (k + 1) as u8
+  }
+  reach[..] = 0
+  let k: u32#(max_letters + 1) = n
+  while k > 0 {
+    let i = k - 1
+    reach[i] = reach[k] + abs(letters[i].weight) * 9
+    k = i
+  }
+}
+
+data first = mut [0:u8; max_letters]
+
+// Solves the puzzle parse read: solutions counts every assignment that
+// works, and the letters are left with the digits of the first.
+export func solve() -> (solutions: u32) {
+  solutions = 0
+  sort_letters()
+  func search(k: u32, used: u32, total: i64) {
+    if k == letter_count {
+      if total == 0 {
+        solutions += 1
+        if solutions == 1 {
+          for i, l in letters { first[i] = l.digit }
+        }
+      }
+      return
+    }
+    return when abs(total) > (reach[k] ?? 0)
+    if let l = &letters[k] {
+      for d in 10 {
+        continue when used >> d & 1 != 0 || (d == 0 && l.leading)
+        l.digit = d as u8
+        search(k + 1, used | 1:u32 << d, total + l.weight * d as i64)
+      }
+    }
+  }
+  search(0, 0, 0)
+  for i, &l in letters { l.digit = first[i] }
+}
+
+// The digit a letter stands for, after solve; 255 for a letter not in it.
+export func digit(c: u8) -> u8 {
+  return 255 when index_of[c] == 0
+  return (letters[index_of[c] - 1] ?? Letter(0, 0, false, 255)).digit
+}
+
+// The number a word spells with the digits found.
+func value(w: []u8) -> (n: u64) {
+  n = 0
+  for c in w { n = n * 10 + digit(c) }
+}
+
+// Whether the words on the left add up to the word on the right.
+func checks() -> bool {
+  let left: u64 = 0
+  for w in words[..left_count] ?? words[..0] { left += value(w) }
+  return left == value(words[left_count] ?? "")
+}
+
+test "SEND + MORE = MONEY" {
+  assert parse("SEND + MORE = MONEY")
+  assert letter_count == 8 && word_count == 3
+  assert solve() == 1
+  assert value("SEND") == 9567 && value("MORE") == 1085 && value("MONEY") == 10652
+  assert checks()
+}
+
+test "TWO + TWO = FOUR has seven answers" {
+  assert parse("TWO+TWO=FOUR")
+  assert solve() == 7
+  assert checks()
+  assert digit('F') == 1                    // a carry is at most 1
+}
+
+test "more than two words" {
+  assert parse("SIX + SEVEN + SEVEN = TWENTY")
+  assert solve() == 1 && checks()
+  assert value("SIX") == 650 && value("SEVEN") == 68782
+  // A single letter may be 0, as a number of one digit is.
+  assert parse("A + A = B")
+  assert solve() == 4                       // 1+1=2, 2+2=4, 3+3=6, 4+4=8
+  assert !parse("A + B + C + D + E + F + G + H = I")   // more than eight words
+}
+
+test "puzzles that aren't" {
+  assert !parse("SEND + MORE")              // no sum
+  assert !parse("= MONEY")
+  assert !parse("A = B = C")
+  assert !parse("A + B = C + D")
+  assert !parse("send + more = money")
+  assert parse("ABCDE + FGHI = J")          // ten letters fit
+  assert !parse("ABCDE + FGHIJ = K")        // eleven don't
+}
+
+test "answers few and many" {
+  assert parse("A = A") && solve() == 10
+  assert parse("A + B = A") && solve() == 9 // B is 0, A anything else
+  assert parse("A + A = A") && solve() == 1 && digit('A') == 0
+  // Two digits twice is under 200, so C is 1, as in 64 + 64 = 128.
+  assert parse("AB + AB = CDE")
+  assert solve() > 0 && digit('C') == 1 && checks()
+  assert parse("AA = BB") && solve() == 0   // A and B must differ
+}

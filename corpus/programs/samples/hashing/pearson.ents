@@ -1,0 +1,147 @@
+// Pearson hashing (Peter K. Pearson, 1990): a hash of bytes to a byte, with
+// one table lookup per byte and nothing else.
+//
+// The table is a permutation of the 256 bytes. Each step looks up the hash
+// so far xored with the next byte, so each step is a bijection of the hash,
+// and a change to any one byte of the input always changes the hash. Wider
+// hashes are several Pearson hashes of the same bytes, each begun with a
+// different first byte.
+//
+// The table is shuffled from a seed: a table of one's own makes the hashes
+// of a program one an attacker can't precompute.
+
+export memory
+
+data table = mut [0:u8; 256]
+
+// Fills the table with a permutation of the bytes, shuffled by Fisher and
+// Yates with xorshift32 as the source of randomness
+export func shuffle(seed: u32) {
+  for i, &slot in table {
+    slot.* = i as u8
+  }
+  let x = seed | 1    // xorshift never leaves 0
+  for k in 255 {
+    let i = 255 - k      // from 255 down to 1
+    x ^= x << 13
+    x ^= x >> 17
+    x ^= x << 5
+    let j = x % (i + 1)  // at most i
+    let (a, b) = (table[i], table[j])
+    table[i] = b
+    table[j] = a
+  }
+}
+
+// The 8-bit Pearson hash of bytes, from the byte start
+func pearson_from(start: u8, bytes: []u8) -> (h: u8) {
+  h = start
+  for b in bytes {
+    h = table[h ^ b]
+  }
+}
+
+export func pearson8(bytes: []u8) -> u8 => pearson_from(0, bytes)
+
+// A hash of n bytes, written to out: byte j is the Pearson hash of bytes
+// begun from j rather than 0, so its first step looks up the first byte
+// xored with j, as though the first byte were another
+export func pearson(comptime n: u32#257, bytes: []u8, out: *mut [n]u8) {
+  for j, &slot in out {
+    slot.* = pearson_from(j as u8, bytes)
+  }
+}
+
+data wide = mut [0:u8; 4]
+
+// The 32 bits of a 4-byte Pearson hash, as one number
+export func pearson32(bytes: []u8) -> u32 {
+  pearson(bytes, wide)
+  return wide.u32[0]
+}
+
+test "pearson" {
+  def seed = 0x2545f491
+
+  test "the table is a permutation" {
+    shuffle(seed)
+    data seen = mut [0:u8; 256]
+    for b in table {
+      seen[b] += 1
+    }
+    for count in seen {
+      assert count == 1
+    }
+  }
+
+  test "another seed shuffles another way, and the same seed the same" {
+    data first = mut [0:u8; 256]
+    shuffle(seed)
+    first[..] = table
+    shuffle(12345)
+    let moved: u32 = 0
+    for i in 256 {
+      if first[i] != table[i] { moved += 1 }
+    }
+    assert moved > 200
+    shuffle(seed)
+    for i in 256 {
+      assert first[i] == table[i]
+    }
+  }
+
+  test "single bytes hash to every value once" {
+    shuffle(seed)
+    data hits = mut [0:u8; 256]
+    data one = mut [0:u8]
+    for b in 256 {
+      one[0] = b as u8
+      hits[pearson8(one)] += 1
+    }
+    for count in hits {
+      assert count == 1
+    }
+  }
+
+  test "any change of one byte changes the hash" {
+    shuffle(seed)
+    data text = mut "a Pearson hash never misses one byte"
+    let h = pearson8(text)
+    for i in text.len {
+      let kept = text[i]
+      for k in 255 {
+        text[i] = kept + 1 + k as u8
+        assert pearson8(text) != h
+      }
+      text[i] = kept
+    }
+    assert pearson8(text) == h
+  }
+
+  test "the empty input hashes to where each hash starts" {
+    assert pearson8("") == 0
+    assert pearson32("") == 0x03020100
+  }
+
+  test "the wider hash's first byte is the 8-bit hash" {
+    shuffle(seed)
+    data out = mut [0:u8; 8]
+    pearson("hello", out)
+    assert out[0] == pearson8("hello")
+    assert out[1] != out[0] || out[2] != out[0]
+  }
+
+  test "the wide hash spreads keys evenly" {
+    // 4096 keys into 16 buckets: about 256 each
+    shuffle(seed)
+    data buckets = mut [0:u32; 16]
+    data key = mut [0:u8; 4]
+    for k in 4096 {
+      key.u32[0] = k
+      buckets[pearson32(key) >> 28] += 1
+    }
+    for count in buckets {
+      assert count > 192 && count < 320
+    }
+  }
+}

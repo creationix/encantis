@@ -1,0 +1,178 @@
+// How far a point is from a segment, and where its perpendicular lands: the
+// distance every hit test, every snap and every simplification needs.
+//
+//   let d2 = a.segment_dist2(b, p)        // the square of the distance, a fraction
+//   let d = a.segment_dist(b, p)          // the distance, an f64
+//   a.closest_on(b, p)                    // the point of the segment nearest p, in floats
+//   a.nearer(b, p, q)                     // whether p is nearer than q, compared exactly
+//
+// A distance is a square root, which is not whole; its square is, up to the
+// length of the segment, so that is what is kept: a fraction whose numerator
+// is a cross product squared and whose denominator is the segment's length
+// squared. Fractions are compared by cross multiplication, so a snap picks
+// the nearest point with no float in it at all. Only `segment_dist` and
+// `closest_on` leave the integers, and they are the last step, not the test.
+
+type Point = (x: i32, y: i32)
+
+// A fraction in lowest terms, its denominator above 0.
+type Part = (num: i64, den: i64)
+
+func sub(a: Point, b: Point) -> Point => Point(a.x - b.x, a.y - b.y)
+
+func dot(a: Point, b: Point) -> i64 => (a.x as i64) * (b.x as i64) + (a.y as i64) * (b.y as i64)
+
+// Twice the signed area of the triangle o-a-b: positive when o, a, b turn left.
+func cross(o: Point, a: Point, b: Point) -> i64 =>
+  (a.x as i64 - o.x) * (b.y as i64 - o.y) - (a.y as i64 - o.y) * (b.x as i64 - o.x)
+
+// The square of the distance from p to q.
+func dist2(p: Point, q: Point) -> i64 => sub(p, q).dot(sub(p, q))
+
+func gcd(a: u64, b: u64) -> u64 {
+  while b != 0 {
+    (a, b) = (b, a % b)
+  }
+  return a
+}
+
+func frac(num: i64, den: i64) -> Part {
+  assert den != 0
+  let n = if den < 0 { -num } else { num }
+  let d = if den < 0 { -den } else { den }
+  let g = gcd(abs(n) as u64, d as u64)
+  return Part(n / g as i64, d / g as i64)
+}
+
+// Whether u is less than v. Both denominators are positive, so the products
+// decide, with no division and no rounding.
+func less(u: Part, v: Part) -> bool => u.num * v.den < v.num * u.den
+
+func same_part(a: Part, b: Part) -> bool => a.num == b.num && a.den == b.den
+
+// Where the perpendicular from p meets the line through a and b, as a
+// fraction of the way from a to b: negative before a, above one past b.
+// Traps for a segment of no length, whose line is not one.
+func foot(a: Point, b: Point, p: Point) -> Part => frac(sub(p, a).dot(sub(b, a)), a.dist2(b))
+
+// The square of the distance from p to the segment a-b. When the
+// perpendicular falls beyond an end, the nearest point is that end and the
+// square is whole; between the ends it is the square of the distance to the
+// line.
+func segment_dist2(a: Point, b: Point, p: Point) -> Part {
+  let length2 = a.dist2(b)
+  let along = sub(p, a).dot(sub(b, a))
+  return frac(p.dist2(a), 1) when along <= 0
+  return frac(p.dist2(b), 1) when along >= length2
+  let height = a.cross(b, p)
+  return frac(height * height, length2)
+}
+
+// The distance from p to the segment a-b.
+func segment_dist(a: Point, b: Point, p: Point) -> f64 {
+  let d = segment_dist2(a, b, p)
+  return ((d.num to f64) / (d.den to f64)).sqrt()
+}
+
+// The point of the segment a-b nearest to p: the foot of the perpendicular,
+// held to the segment's ends.
+func closest_on(a: Point, b: Point, p: Point) -> (x: f64, y: f64) {
+  let f = a.foot(b, p)
+  // Held to between 0 and 1: with a positive denominator, a fraction is
+  // compared by its numerator alone.
+  let t = min(max(f.num, 0), f.den) to f64 / (f.den to f64)
+  return (a.x to f64 + (b.x to f64 - a.x to f64) * t, a.y to f64 + (b.y to f64 - a.y to f64) * t)
+}
+
+// Whether p is nearer to the segment a-b than q is, with no root taken.
+func nearer(a: Point, b: Point, p: Point, q: Point) -> bool =>
+  a.segment_dist2(b, p).less(a.segment_dist2(b, q))
+
+// Of the points, the one nearest to the segment a-b: the first of those
+// equally near. Traps for an empty slice, which has none.
+func closest_of(a: Point, b: Point, points: []Point) -> Point {
+  assert points.len > 0
+  let best = points.ptr[0]
+  let best_d2 = a.segment_dist2(b, best)
+  for p in points.ptr[1..points.len] {
+    let d2 = a.segment_dist2(b, p)
+    if d2.less(best_d2) {
+      best = p
+      best_d2 = d2
+    }
+  }
+  return best
+}
+
+test "the foot of the perpendicular, as a fraction of the way along" {
+  let a = Point(0, 0)
+  let b = Point(10, 0)
+  assert a.foot(b, Point(3, 7)).same_part(Part(3, 10))
+  assert a.foot(b, Point(-2, 1)).same_part(Part(-1, 5))
+  assert a.foot(b, Point(15, 0)).same_part(Part(3, 2))
+  assert a.foot(b, Point(0, 9)).same_part(Part(0, 1))
+  // A diagonal: the perpendicular from a corner of a square lands in its centre.
+  let c = Point(4, 4)
+  assert a.foot(c, Point(0, 4)).same_part(Part(1, 2))
+  assert a.foot(c, Point(5, 1)).same_part(Part(3, 4))
+  assert Point(2, 3).foot(Point(2, 9), Point(-4, 5)).same_part(Part(1, 3))
+}
+
+test "the squared distance to a segment, whole at the ends and a fraction between" {
+  let a = Point(0, 0)
+  let b = Point(10, 0)
+  assert a.segment_dist2(b, Point(3, 4)).same_part(Part(16, 1))
+  assert a.segment_dist2(b, Point(-3, 4)).same_part(Part(25, 1))     // beyond a: the end is nearest
+  assert a.segment_dist2(b, Point(13, 4)).same_part(Part(25, 1))     // beyond b
+  assert a.segment_dist2(b, Point(5, 0)).same_part(Part(0, 1))
+  assert a.segment_dist2(b, Point(0, 0)).same_part(Part(0, 1))
+  // A diagonal of length squared 32, and a point three-quarters along it and
+  // 8 area units to one side: 64 / 32.
+  let c = Point(4, 4)
+  assert a.segment_dist2(c, Point(3, 1)).same_part(Part(2, 1))
+  assert a.segment_dist2(c, Point(-1, -1)).same_part(Part(2, 1))
+  // Off the end of a diagonal: the end is nearest, by its own square.
+  assert a.segment_dist2(c, Point(6, 2)).same_part(Part(8, 1))
+}
+
+test "the distance, and the nearest point" {
+  let a = Point(0, 0)
+  let b = Point(10, 0)
+  assert a.segment_dist(b, Point(3, 4)) == 4.0
+  assert a.segment_dist(b, Point(-3, 4)) == 5.0
+  assert a.segment_dist(b, Point(13, 4)) == 5.0
+  assert a.segment_dist(b, Point(5, 0)) == 0.0
+  let diagonal = a.segment_dist(Point(4, 4), Point(3, 1))
+  assert diagonal > 1.4142135 && diagonal < 1.4142136
+  let (x, y) = a.closest_on(b, Point(3, 7))
+  assert x == 3.0 && y == 0.0
+  let (cx, cy) = a.closest_on(b, Point(-4, 2))
+  assert cx == 0.0 && cy == 0.0
+  let (dx, dy) = a.closest_on(b, Point(12, 2))
+  assert dx == 10.0 && dy == 0.0
+  let (ex, ey) = a.closest_on(Point(4, 4), Point(0, 4))
+  assert ex == 2.0 && ey == 2.0
+  let (fx, fy) = a.closest_on(Point(4, 4), Point(5, 1))
+  assert fx == 3.0 && fy == 3.0
+}
+
+test "distances are compared exactly, by cross multiplication" {
+  assert Part(1, 3).less(Part(1, 2)) && Part(-1, 2).less(Part(0, 1)) && Part(5, 5).less(Part(6, 5))
+  assert !Part(2, 3).less(Part(1, 2)) && !Part(3, 4).less(Part(3, 4))
+  let a = Point(0, 0)
+  let b = Point(10, 0)
+  assert a.nearer(b, Point(3, 2), Point(3, 5))
+  assert !a.nearer(b, Point(3, 5), Point(3, 2))
+  // Equally near is not nearer.
+  assert !a.nearer(b, Point(3, 2), Point(7, 2))
+  // A long thin segment, and two points whose squared distances differ by
+  // one part in a quarter of a million: the comparison is exact.
+  let thin = Point(1000, 1)
+  assert a.nearer(thin, Point(500, 1), Point(499, 1))
+  assert !a.nearer(thin, Point(499, 1), Point(500, 1))
+  let c = Point(4, 4)
+  assert a.closest_of(c, &[Point(6, 3), Point(9, 9), Point(1, 2)]).x == 1
+  assert a.closest_of(c, &[Point(6, 3), Point(0, 0), Point(6, 1)]).x == 0
+  assert a.closest_of(c, &[Point(7, 7)]).x == 7
+  assert frac(-6, -8).same_part(Part(3, 4)) && frac(6, -8).same_part(Part(-3, 4))
+}

@@ -1,0 +1,151 @@
+// Where a point is with respect to a polygon: inside, outside, or on its
+// boundary.
+//
+// Two rules are common. The even-odd rule casts a ray to the right and counts
+// the edges it crosses; the winding number counts how many times the boundary
+// goes around the point, counterclockwise minus clockwise. They agree on a
+// simple polygon and differ on one that crosses itself, such as a star drawn
+// in one stroke, whose middle the even-odd rule leaves out. Both are here, on
+// integer coordinates, so the half-open crossing rule (an edge counts where
+// it starts at or below the ray and ends above it) is exact and a vertex on
+// the ray is counted once.
+
+type Point = (x: i32, y: i32)
+
+enum Place {
+  Inside
+  Outside
+  Boundary
+}
+
+// How the boundary goes around a point: a number of times, or through it.
+enum Winding {
+  Around(times: i32)
+  Through
+}
+
+// Widened before subtracting: exact for coordinates up to ±2^30.
+func cross(o: Point, a: Point, b: Point) -> i64 =>
+  (a.x as i64 - o.x) * (b.y as i64 - o.y) - (a.y as i64 - o.y) * (b.x as i64 - o.x)
+
+func on_edge(p: Point, a: Point, b: Point) -> bool =>
+  cross(a, b, p) == 0 && p.x >= min(a.x, b.x) && p.x <= max(a.x, b.x) && p.y >= min(a.y, b.y) && p.y <= max(a.y, b.y)
+
+func winding(poly: []Point, p: Point) -> Winding {
+  let w: i32 = 0
+  let a = poly[poly.len - 1] ?? p
+  for b in poly {
+    return Through when on_edge(p, a, b)
+    if a.y <= p.y {
+      if b.y > p.y && cross(a, b, p) > 0 { w += 1 }    // upward, p on its left
+    } elif b.y <= p.y && cross(a, b, p) < 0 {
+      w -= 1                                           // downward, p on its right
+    }
+    a = b
+  }
+  return Around(w)
+}
+
+// The winding number, or fallback where the boundary goes through p.
+func times_around(poly: []Point, p: Point, fallback: i32) -> i32 {
+  if let Around(times) = winding(poly, p) { return times }
+  return fallback
+}
+
+func place_nonzero(poly: []Point, p: Point) -> Place {
+  let w = winding(poly, p)
+  return if let Around(times) = w {
+    if times != 0 { Inside } else { Outside }
+  } elif let Through = w {
+    Boundary
+  }
+}
+
+func place_even_odd(poly: []Point, p: Point) -> Place {
+  let inside = false
+  let a = poly[poly.len - 1] ?? p
+  for b in poly {
+    return Boundary when on_edge(p, a, b)
+    // The edge crosses the ray's height, half-open, and the crossing is to
+    // the right of p: the sign of the cross product says which side p is on,
+    // turned around for an edge that goes down.
+    if (a.y <= p.y) != (b.y <= p.y) {
+      let c = cross(a, b, p)
+      if (c > 0) == (b.y > a.y) { inside = !inside }
+    }
+    a = b
+  }
+  return if inside { Inside } else { Outside }
+}
+
+data square = [Point(0, 0), Point(10, 0), Point(10, 10), Point(0, 10)]
+// A U shape, open at the top.
+data cup = [Point(0, 0), Point(9, 0), Point(9, 9), Point(6, 9), Point(6, 3), Point(3, 3), Point(3, 9), Point(0, 9)]
+// A five-pointed star in one stroke, counterclockwise: the pentagon in its
+// middle is wound twice.
+data star = [Point(0, 10), Point(-6, -8), Point(10, 3), Point(-10, 3), Point(6, -8)]
+
+test "a square" {
+  assert place_nonzero(square, Point(5, 5)) == Inside
+  assert place_nonzero(square, Point(11, 5)) == Outside
+  assert place_nonzero(square, Point(-1, -1)) == Outside
+  assert place_nonzero(square, Point(10, 4)) == Boundary
+  assert place_nonzero(square, Point(0, 0)) == Boundary
+  assert place_even_odd(square, Point(5, 5)) == Inside
+  assert place_even_odd(square, Point(5, 10)) == Boundary
+  assert place_even_odd(square, Point(5, 11)) == Outside
+}
+
+test "a ray through a vertex counts once" {
+  // The ray from (1, 3) to the right passes through the corners (3, 3) and
+  // (6, 3) of the cup, and from (-3, 0) along its whole bottom edge.
+  assert place_nonzero(cup, Point(1, 3)) == Inside
+  assert place_even_odd(cup, Point(1, 3)) == Inside
+  assert place_nonzero(cup, Point(-3, 3)) == Outside
+  assert place_even_odd(cup, Point(-3, 3)) == Outside
+  assert place_even_odd(cup, Point(-3, 0)) == Outside
+  assert place_even_odd(cup, Point(-3, 9)) == Outside
+  assert place_nonzero(cup, Point(1, 8)) == Inside
+  assert place_even_odd(cup, Point(7, 8)) == Inside
+}
+
+test "inside the notch of a concave polygon is outside" {
+  assert place_nonzero(cup, Point(4, 6)) == Outside
+  assert place_even_odd(cup, Point(4, 6)) == Outside
+  assert place_nonzero(cup, Point(4, 3)) == Boundary
+  assert place_nonzero(cup, Point(4, 2)) == Inside
+}
+
+test "the winding number of a star" {
+  assert times_around(star, Point(0, 0), 99) == 2
+  assert times_around(star, Point(0, 6), 99) == 1     // in the top point
+  assert times_around(star, Point(0, 20), 99) == 0
+  assert times_around(star, Point(0, 10), 99) == 99   // a vertex
+}
+
+test "the rules differ on a star" {
+  assert place_nonzero(star, Point(0, 0)) == Inside
+  assert place_even_odd(star, Point(0, 0)) == Outside
+  assert place_nonzero(star, Point(0, 6)) == Inside
+  assert place_even_odd(star, Point(0, 6)) == Inside
+}
+
+test "direction only changes the sign" {
+  let cw = &[Point(0, 0), Point(0, 10), Point(10, 10), Point(10, 0)]
+  assert times_around(cw, Point(5, 5), 0) == -1
+  assert times_around(square, Point(5, 5), 0) == 1
+  assert place_nonzero(cw, Point(5, 5)) == Inside
+  assert place_even_odd(cw, Point(5, 5)) == Inside
+}
+
+test "no polygon holds nothing" {
+  assert place_nonzero(&[], Point(0, 0)) == Outside
+  assert place_even_odd(&[], Point(0, 0)) == Outside
+}
+
+test "a polygon wider than an i32 counts" {
+  assert cross(Point(-1073741824, 0), Point(1073741824, 0), Point(0, 1)) == 2147483648
+  let wide = &[Point(-1073741824, 0), Point(1073741824, 0), Point(0, 10)]
+  assert place_nonzero(wide, Point(0, 1)) == Inside
+  assert place_even_odd(wide, Point(0, 1)) == Inside
+}

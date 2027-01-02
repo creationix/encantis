@@ -1,0 +1,156 @@
+// A hash set of u64 keys with Robin Hood hashing: open addressing where an
+// insert that meets a key closer to its home slot than the new one is takes
+// that slot, and carries the displaced key on. Probe lengths stay even, a
+// lookup can stop as soon as it passes where its key would have been put,
+// and a removal shifts the run after it back one slot, so no tombstones.
+//
+// n slots, a power of two up to 256. `dist[i]` is 0 for an empty slot, else
+// one more than how far the key in slot i is from its home. An insert leaves
+// a slot empty, so a probe passes at most n - 2 keys and a distance is at
+// most n - 1: a u8 holds it.
+
+export func RobinSet(comptime n: u32#257) -> type =>
+  (keys: *mut [n]u64, dist: *mut [n]u8, count: u32)
+
+func home(comptime n: u32, key: u64) -> u32#n {
+  let h = key * 0x9E3779B97F4A7C15
+  return ((h >> 32) to u32) & (n - 1)
+}
+
+// Where key is, and whether it is there.
+func locate(comptime n: u32, s: *RobinSet(n), key: u64) -> (found: bool, at: u32#n) {
+  found = false
+  at = home(n, key)
+  let d: u32 = 1
+  loop {
+    let here = s.dist[at]
+    // An empty slot, or a key nearer its home than key would be here: key
+    // would have taken this slot, so it isn't in the set.
+    return when here < d
+    if here == d && s.keys[at] == key {
+      found = true
+      return
+    }
+    at = (at + 1) & (n - 1)
+    d += 1
+  }
+}
+
+export func contains(comptime n: u32, s: *RobinSet(n), key: u64) -> bool => s.locate(key).found
+
+// Adds key. False where it was there already, or the set is full but for
+// one slot (an empty slot ends every probe).
+export func insert(comptime n: u32, s: *mut RobinSet(n), key: u64) -> bool {
+  return false when s.contains(key)
+  return false when s.count + 1 >= n
+  let at: u32#n = home(n, key)
+  let d: u8 = 1
+  loop {
+    let here = s.dist[at]
+    if here == 0 {
+      s.keys[at] = key
+      s.dist[at] = d
+      s.count += 1
+      return true
+    }
+    if here < d {
+      // The richer key gives up its slot to the poorer one, and moves on.
+      let displaced = s.keys[at]
+      s.keys[at] = key
+      s.dist[at] = d
+      (key, d) = (displaced, here)
+    }
+    at = (at + 1) & (n - 1)
+    d += 1
+  }
+}
+
+// Removes key. False where it wasn't there. The keys after it that are not
+// at home each move back a slot.
+export func remove(comptime n: u32, s: *mut RobinSet(n), key: u64) -> bool {
+  let (found, at) = s.locate(key)
+  return false when !found
+  let hole: u32#n = at
+  loop {
+    let next = (hole + 1) & (n - 1)
+    let d = s.dist[next]
+    break when d <= 1                // empty, or at home: the run ends
+    s.keys[hole] = s.keys[next]
+    s.dist[hole] = d - 1
+    hole = next
+  }
+  s.dist[hole] = 0
+  s.count -= 1
+  return true
+}
+
+// The longest probe a lookup of a present key takes.
+export func longest_probe(comptime n: u32, s: *RobinSet(n)) -> (most: u8) {
+  most = 0
+  for d in s.dist { most = max(most, d) }
+}
+
+export func clear(comptime n: u32, s: *mut RobinSet(n)) {
+  s.dist[..] = 0
+  s.count = 0
+}
+
+test "keys in and out" {
+  data keys = mut [0:u64; 16]
+  data dist = mut [0:u8; 16]
+  data s: *mut RobinSet(16) = mut (keys, dist, 0)
+  assert s.insert(42)
+  assert s.insert(0)
+  assert s.insert(0xFFFFFFFFFFFFFFFF)
+  assert !s.insert(42)
+  assert s.contains(0) && s.contains(42) && s.contains(0xFFFFFFFFFFFFFFFF)
+  assert !s.contains(1)
+  assert s.count == 3
+  assert s.remove(42)
+  assert !s.remove(42)
+  assert !s.contains(42) && s.contains(0)
+  assert s.count == 2
+}
+
+test "it fills to all but one slot" {
+  data keys = mut [0:u64; 8]
+  data dist = mut [0:u8; 8]
+  data s: *mut RobinSet(8) = mut (keys, dist, 0)
+  for k in 7 { assert s.insert(k as u64 * 1000) }
+  assert !s.insert(99)
+  for k in 7 { assert s.contains(k as u64 * 1000) }
+  assert !s.contains(99)
+  s.clear()
+  assert !s.contains(0) && s.count == 0
+}
+
+test "against a plain bitmap, through many inserts and removes" {
+  data keys = mut [0:u64; 256]
+  data dist = mut [0:u8; 256]
+  data s: *mut RobinSet(256) = mut (keys, dist, 0)
+  // Half the steps insert and half remove, so about half of the 300 keys
+  // are in the set at a time: 150 keys in 256 slots.
+  data present = mut [false; 300]
+  let seed: u32 = 7
+  for _ in 4000 {
+    seed = seed * 1664525 + 1013904223
+    let k = (seed >> 8) % 300
+    if (seed >> 4) & 1 == 0 {
+      let fits = !present[k] && s.count + 1 < 256
+      assert s.insert(k) == fits
+      if fits { present[k] = true }
+    } else {
+      assert s.remove(k) == present[k]
+      present[k] = false
+    }
+  }
+  let count: u32 = 0
+  for k, p in present {
+    assert s.contains(k) == p
+    if p { count += 1 }
+  }
+  assert count == s.count
+  assert count > 100 && count < 200
+  // Robin Hood keeps probes short at this load.
+  assert s.longest_probe() < 12
+}

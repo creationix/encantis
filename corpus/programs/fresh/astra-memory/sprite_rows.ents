@@ -1,0 +1,196 @@
+// Random access to rows of a sparse indexed sprite, directly in a file.
+// Two bytes give width and height. Then height + 1 little-endian u16
+// offsets delimit the rows, relative to the start of the command stream.
+// Each command has a two-bit opcode and a six-bit count minus one.
+// Transparent runs leave the destination alone.
+//
+// Opening checks the directory once. Drawing checks just the requested
+// row, before changing any pixels. Keep the file unchanged and separate
+// from the destination for the lifetime of the sprite.
+
+export type Sprite = (width: u8, offsets: []u16, stream: []u8)
+
+export enum Image {
+  Opened(sprite: Sprite)
+  BadDirectory
+}
+
+export func open(file: []u8) -> Image {
+  return BadDirectory when file.len < 2
+  let width = file[0]
+  let height = file[1]
+  return BadDirectory when width == 0 || height == 0
+  let tail = file[2..]
+  let size = (height as u32 + 1) * 2
+  return BadDirectory when size > tail.len
+  let offsets = tail[..size].u16
+  let stream = tail[size..]
+  let previous = 0:u32
+  for i, offset in offsets {
+    return BadDirectory when i == 0 && offset != 0
+    return BadDirectory when offset < previous || offset > stream.len
+    previous = offset
+  }
+  return BadDirectory when previous != stream.len
+  return Opened(Sprite(width, offsets, stream))
+}
+
+export func row(s: Sprite, y: u32) -> ?[]u8 {
+  let offsets = s.offsets
+  return none when y >= offsets.len
+  let next = y + 1
+  return none when next >= offsets.len
+  return s.stream[offsets[y]..offsets[next]]
+}
+
+enum Command {
+  Skip(n: u8)
+  Fill(n: u8, color: u8)
+  Literal(pixels: []u8)
+  Malformed
+}
+
+// The returned slice always begins at the next command on success.
+// A literal is a borrow, even for a run of one pixel.
+func decode(src: []u8) -> (op: Command, rest: []u8) {
+  return (Malformed, src) when src.len == 0
+  let tag = src[0]
+  let n = (tag & 63) + 1
+  let tail = src[1..]
+  if tag < 64 {
+    return (Skip(n), tail)
+  } elif tag < 128 {
+    return (Malformed, src) when tail.len == 0
+    return (Fill(n, tail[0]), tail[1..])
+  } elif tag < 192 {
+    return (Malformed, src) when n > tail.len
+    return (Literal(tail[..n]), tail[n..])
+  }
+  return (Malformed, src)
+}
+
+func span(op: Command) -> u32 => if let Skip(n) = op {
+  n
+} elif let Fill(n, _) = op {
+  n
+} elif let Literal(pixels) = op {
+  pixels.len
+} elif let Malformed = op {
+  0
+}
+
+func valid(src: []u8, remaining: u32) -> bool {
+  while src.len > 0 {
+    let (op, rest) = decode(src)
+    let n = op.span()
+    return false when n == 0 || n > remaining
+    remaining -= n
+    src = rest
+  }
+  return remaining == 0
+}
+
+export func draw(s: Sprite, y: u32, dest: []mut u8) -> bool {
+  return false when dest.len < s.width
+  let bytes = s.row(y)
+  return false when bytes == none || !valid(bytes, s.width)
+  let src: []u8 = bytes
+  while src.len > 0 {
+    let (op, rest) = decode(src)
+    let n = op.span()
+    assert n > 0 && n <= dest.len
+    if let Fill(_, color) = op {
+      dest[..n] = color
+    } elif let Literal(pixels) = op {
+      dest[..n] = pixels
+    }
+    dest = dest[n..]
+    src = rest
+  }
+  return true
+}
+
+test "row directory" {
+  // Six pixels per row. The second row reuses the background entirely.
+  data file = [
+    6:u8, 2,
+    0, 0, 7, 0, 8, 0,
+    0, 0x41, 9, 0x82, 4, 0, 5,
+    5,
+  ]
+
+  func example() -> Sprite {
+    if let Opened(s) = open(file) { return s }
+    assert false
+    return Sprite(0, [], [])
+  }
+
+  test "offsets, commands and pixels point into the original bytes" {
+    let s = example()
+    assert s.stream.ptr == file[8..].ptr
+    let first = s.row(0)
+    assert first != none && first.len == 7
+    let literal = decode(first[3..]).op
+    if let Literal(pixels) = literal {
+      assert pixels.len == 3 && pixels.ptr == file[12..].ptr
+    } else { assert false }
+    assert s.row(2) == none && s.row(0xffffffff) == none
+  }
+
+  test "transparent and opaque zero have different effects" {
+    data dst = mut [77:u8; 7]
+    let s = example()
+    assert s.draw(0, dst)
+    assert dst[0] == 77 && dst[1] == 9 && dst[2] == 9
+    assert dst[3] == 4 && dst[4] == 0 && dst[5] == 5 && dst[6] == 77
+    assert s.draw(1, dst)
+    assert dst[0] == 77 && dst[1] == 9 && dst[4] == 0
+    assert !s.draw(2, dst) && !s.draw(0, dst[..5])
+  }
+
+  test "a truncated file never has a valid directory" {
+    for n in file.len {
+      if let BadDirectory = open(file[..n]) { continue }
+      assert false
+    }
+  }
+}
+
+test "offsets start at zero, never descend, and consume the stream" {
+  func rejects(file: []u8) -> bool {
+    if let BadDirectory = open(file) { return true }
+    return false
+  }
+  assert rejects(&[0, 1, 0, 0, 0, 0])
+  assert rejects(&[1, 0, 0, 0])
+  assert rejects(&[1, 1, 1, 0, 2, 0, 0, 0])
+  assert rejects(&[1, 3, 0, 0, 2, 0, 1, 0, 3, 0, 0, 0, 0])
+  assert rejects(&[1, 1, 0, 0, 1, 0, 0, 0])
+  assert rejects(&[1, 1, 0, 0, 0, 1, 0])
+}
+
+test "a bad second command leaves even the first pixel intact" {
+  data dst = mut [99:u8; 4]
+  func check(stream: []u8) {
+    let s = Sprite(4, &[0, stream.len as u16], stream)
+    assert !s.draw(0, dst)
+    for b in dst { assert b == 99 }
+  }
+  check(&[0x40, 7, 0x42])
+  check(&[0x40, 7, 0x82, 1, 2])
+  check(&[0x40, 7, 0xc2])
+  check(&[0x40, 7, 1])
+  check(&[0x40, 7, 3])
+  check(&[0x40, 7, 2, 0])
+  check("")
+}
+
+test "one broken row does not prevent drawing its neighbor" {
+  data mixed = [64:u8, 2, 0, 0, 1, 0, 3, 0, 0xff, 0x7f, 13]
+  data row_pixels = mut [0:u8; 64]
+  if let Opened(s) = open(mixed) {
+    assert !s.draw(0, row_pixels)
+    assert s.draw(1, row_pixels)
+    for b in row_pixels { assert b == 13 }
+  } else { assert false }
+}

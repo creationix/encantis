@@ -1,0 +1,162 @@
+// Magic squares: the numbers 1 to n * n in an n by n grid so that every row,
+// every column and both diagonals add up to the same sum, n (n * n + 1) / 2.
+//
+// Two constructions cover most orders. For an odd n, de la Loubère's (the
+// "Siamese") method walks up and to the right from the middle of the top
+// row, dropping down one whenever the square it would go to is taken. For n
+// a multiple of 4, write 1 to n * n in order and replace each number on the
+// diagonals of the 4 by 4 blocks with its complement, n * n + 1 - x. The
+// orders 2 mod 4 need a third method (LUX) and aren't made here. A search
+// counts the 3 by 3 squares, to show that there is only one up to turns and
+// reflections.
+
+def max_n = 16
+
+data grid = mut [0:u32; max_n * max_n]
+
+func magic_sum(n: u32) -> u32 => n * (n * n + 1) / 2
+
+func at(n: u32, r: u32, c: u32) -> u32 => grid[r * n + c] ?? 0
+
+func put(n: u32, r: u32, c: u32, v: u32) {
+  if let cell = &grid[r * n + c] { cell.* = v }
+}
+
+// Builds a magic square of order n in grid; false for the orders it can't
+// make (2 mod 4, and past max_n).
+export func build(n: u32) -> bool {
+  return false when n == 0 || n > max_n || n % 4 == 2
+  grid[..] = 0
+  if n % 2 == 1 {
+    let (r, c) = (0:u32, n / 2)
+    for k in n * n {
+      put(n, r, c, k + 1)
+      let (up, right) = ((r + n - 1) % n, (c + 1) % n)
+      if at(n, up, right) != 0 {
+        r = (r + 1) % n
+      } else {
+        (r, c) = (up, right)
+      }
+    }
+  } else {
+    for r in n {
+      for c in n {
+        let x = r * n + c + 1
+        // On a diagonal of its 4 by 4 block.
+        let (i, j) = (r % 4, c % 4)
+        put(n, r, c, if i == j || i + j == 3 { n * n + 1 - x } else { x })
+      }
+    }
+  }
+  return true
+}
+
+data seen = mut [false; max_n * max_n + 1]
+
+// Whether the first n * n cells of grid are a magic square of 1 to n * n.
+export func is_magic(n: u32) -> bool {
+  return false when n == 0 || n > max_n
+  let want = magic_sum(n)
+  // Each number once.
+  seen[..] = false
+  for i in n * n {
+    let v = grid[i] ?? 0
+    return false when v == 0 || v > n * n
+    if let mark = &seen[v] {
+      return false when mark.*
+      mark.* = true
+    }
+  }
+  let (down, up) = (0:u32, 0:u32)
+  for i in n {
+    let (across, column) = (0:u32, 0:u32)
+    for j in n {
+      across += at(n, i, j)
+      column += at(n, j, i)
+    }
+    return false when across != want || column != want
+    down += at(n, i, i)
+    up += at(n, i, n - 1 - i)
+  }
+  return down == want && up == want
+}
+
+// The number of 3 by 3 magic squares, by search: fill the cells in order,
+// each with a number not yet used, and check each line as it is completed.
+export func count_three() -> (count: u32) {
+  count = 0
+  grid[..] = 0
+  func line(a: u32, b: u32, c: u32) -> bool => at(3, a / 3, a % 3) + at(3, b / 3, b % 3) + at(3, c / 3, c % 3) == 15
+  func fill(cell: u32, used: u32) {
+    if cell == 9 {
+      if line(0, 3, 6) && line(1, 4, 7) && line(2, 5, 8) && line(0, 4, 8) && line(2, 4, 6) { count += 1 }
+      return
+    }
+    for k in 9 {
+      let bit = 1:u32 << k
+      continue when used & bit != 0
+      put(3, cell / 3, cell % 3, k + 1)
+      // A row is checked as soon as its last cell is in.
+      let row_ok = cell % 3 != 2 || line(cell - 2, cell - 1, cell)
+      if row_ok { fill(cell + 1, used | bit) }
+    }
+  }
+  fill(0, 0)
+}
+
+test "the magic sums" {
+  assert magic_sum(3) == 15
+  assert magic_sum(4) == 34
+  assert magic_sum(5) == 65
+}
+
+test "the Siamese method" {
+  assert build(3)
+  // 8 1 6 / 3 5 7 / 4 9 2
+  assert grid[0] == 8 && grid[1] == 1 && grid[2] == 6
+  assert grid[4] == 5 && grid[8] == 2
+  assert is_magic(3)
+  for k in 7 {
+    let n = 2 * k + 3
+    assert build(n) && is_magic(n)
+  }
+  assert build(1) && is_magic(1)
+}
+
+test "the doubly even method" {
+  assert build(4)
+  // Dürer's square has the same numbers in other places: this one is
+  // 16 2 3 13 / 5 11 10 8 / 9 7 6 12 / 4 14 15 1.
+  assert grid[0] == 16 && grid[3] == 13 && grid[5] == 11 && grid[15] == 1
+  assert is_magic(4)
+  assert build(8) && is_magic(8)
+  assert build(12) && is_magic(12)
+  assert build(16) && is_magic(16)
+}
+
+test "orders it won't make" {
+  assert !build(0)
+  assert !build(2)
+  assert !build(6)
+  assert !build(17)
+}
+
+test "is_magic catches a broken square" {
+  assert build(5) && is_magic(5)
+  // Swapped along a row: the row still adds up, the columns don't.
+  let (a, b) = (grid[0], grid[1])
+  grid[0] = b
+  grid[1] = a
+  assert !is_magic(5)
+  assert build(3)
+  grid[4] = 6                                // 6 twice, and no 5
+  assert !is_magic(3)
+  // Every line adds to 15 but the numbers aren't 1 to 9.
+  grid[..9] = 5
+  assert !is_magic(3)
+}
+
+test "there are 8 squares of order 3" {
+  // The Lo Shu square, turned four ways and reflected.
+  assert count_three() == 8
+}

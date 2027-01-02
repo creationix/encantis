@@ -1,0 +1,255 @@
+// A string builder over a buffer the caller owns. Nothing is allocated: the
+// builder is a header (the buffer, how much of it is used, and whether
+// anything failed to fit) and every put appends to the buffer in place.
+//
+//   data out = mut [0:u8; 64]
+//   data sb: *mut Builder = mut (out, 0, false)
+//   sb.put("x = ")
+//   sb.put_i64(-42)
+//   sb.text()                  // "x = -42"
+//
+// A put that does not fit writes nothing and sets `lost`, which stays set
+// until clear. So the text is always made of whole pieces, and a caller
+// checks once at the end rather than after every put.
+
+export type Builder = (buf: []mut u8, len: u32, lost: bool)
+
+export enum Align { Left, Right }
+
+// The text built so far.
+export func text(b: *Builder) -> []u8 => b.buf[..b.len] ?? ""
+
+// How many more bytes fit.
+export func room(b: *Builder) -> u32 => b.buf.len - b.len
+
+// Empties the builder and forgets any loss.
+export func clear(b: *mut Builder) {
+  b.len = 0
+  b.lost = false
+}
+
+// Cuts the text back to n bytes, as a mark taken with b.len. A longer n
+// changes nothing.
+export func truncate(b: *mut Builder, n: u32) {
+  b.len = min(b.len, n)
+}
+
+// n bytes at the end of the text, to be written by the caller, or none when
+// they do not fit (and then the builder has lost something). An n so large
+// that at + n wraps makes a range that ends before it starts, which the
+// range check refuses too.
+func reserve(b: *mut Builder, n: u32) -> ?[]mut u8 {
+  let at = b.len
+  if let dst = b.buf[at..at + n] {
+    b.len = at + n
+    return dst
+  }
+  b.lost = true
+  return none
+}
+
+export func put(b: *mut Builder, s: []u8) {
+  if let dst = b.reserve(s.len) {
+    dst[..] = s
+  }
+}
+
+export func put_byte(b: *mut Builder, c: u8) {
+  if let dst = b.reserve(1) {
+    dst[..] = c
+  }
+}
+
+// c, n times.
+export func put_repeat(b: *mut Builder, c: u8, n: u32) {
+  if let dst = b.reserve(n) {
+    dst[..] = c
+  }
+}
+
+// The number of decimal digits of n.
+func decimal_width(n: u64) -> (width: u32) {
+  width = 1
+  while n >= 10 {
+    n /= 10
+    width += 1
+  }
+}
+
+// Writes n's digits into dst, which is exactly as long as they are: from
+// the last digit back, so no scratch space is needed.
+func fill_decimal(dst: []mut u8, n: u64) {
+  let p = dst.ptr
+  let i = dst.len
+  while i > 0 {
+    i -= 1
+    p[i] = '0' + (n % 10) to u8
+    n /= 10
+  }
+}
+
+export func put_u64(b: *mut Builder, n: u64) {
+  if let dst = b.reserve(decimal_width(n)) {
+    fill_decimal(dst, n)
+  }
+}
+
+// A signed number. The magnitude of the most negative i64 is 2^63, which
+// a u64 holds, so -n is taken in u64 arithmetic.
+export func put_i64(b: *mut Builder, n: i64) {
+  let magnitude = if n < 0 { 0 - n as u64 } else { n as u64 }
+  let sign: u32 = if n < 0 { 1 } else { 0 }
+  if let dst = b.reserve(sign + decimal_width(magnitude)) {
+    if let digits = dst[sign..] {
+      fill_decimal(digits, magnitude)
+    }
+    if n < 0 { dst[..1] = '-' }
+  }
+}
+
+data hex_digits = "0123456789abcdef"
+
+// The low `digits` hex digits of n, zero padded: put_hex(0xbeef, 8) is
+// "0000beef". A u64 has 16.
+export func put_hex(b: *mut Builder, n: u64, digits: u32#17) {
+  if let dst = b.reserve(digits) {
+    let p = dst.ptr
+    let i = dst.len
+    while i > 0 {
+      i -= 1
+      p[i] = hex_digits[(n & 15) as u32#16]
+      n >>= 4
+    }
+  }
+}
+
+// s in a field of width bytes, filled out with spaces on the other side
+// from align. Text longer than the field is written whole.
+export func put_padded(b: *mut Builder, s: []u8, width: u32, align: Align) {
+  let pad = if s.len < width { width - s.len } else { 0 }
+  if let dst = b.reserve(s.len + pad) {
+    let p = dst.ptr
+    if let Left = align {
+      p[..s.len] = s
+      p[s.len..dst.len] = ' '
+    } else {
+      p[..pad] = ' '
+      p[pad..dst.len] = s
+    }
+  }
+}
+
+// The items joined by sep: "a, b, c".
+export func put_joined(b: *mut Builder, items: [][]u8, sep: []u8) {
+  for i, item in items {
+    if i > 0 { b.put(sep) }
+    b.put(item)
+  }
+}
+
+// Whether the text is exactly s.
+export func holds(b: *Builder, s: []u8) -> bool {
+  let t = b.text()
+  return false when t.len != s.len
+  for i, c in t {
+    return false when c != (s[i] ?? 0)
+  }
+  return true
+}
+
+test "builder" {
+  data out = mut [0:u8; 32]
+  data sb: *mut Builder = mut (out, 0, false)
+
+  test "pieces append in order" {
+    sb.clear()
+    sb.put("x")
+    sb.put_byte('=')
+    sb.put("")
+    sb.put("42")
+    assert sb.holds("x=42")
+    assert sb.room() == 28
+    assert !sb.lost
+  }
+
+  test "unsigned numbers, zero and the largest" {
+    sb.clear()
+    sb.put_u64(0)
+    sb.put_byte(' ')
+    sb.put_u64(10)
+    sb.put_byte(' ')
+    sb.put_u64(0xFFFFFFFFFFFFFFFF)
+    assert sb.holds("0 10 18446744073709551615")
+  }
+
+  test "signed numbers, to the most negative" {
+    sb.clear()
+    sb.put_i64(-7)
+    sb.put_byte(',')
+    sb.put_i64(7)
+    sb.put_byte(',')
+    sb.put_i64(-9223372036854775807 - 1)
+    assert sb.holds("-7,7,-9223372036854775808")
+  }
+
+  test "hex is zero padded to the width asked" {
+    sb.clear()
+    sb.put_hex(0xbeef, 8)
+    sb.put_byte(' ')
+    sb.put_hex(0x1234, 2)
+    sb.put_byte(' ')
+    sb.put_hex(0xFFFFFFFFFFFFFFFF, 16)
+    assert sb.holds("0000beef 34 ffffffffffffffff")
+  }
+
+  test "padding on either side, and text wider than its field" {
+    sb.clear()
+    sb.put_byte('[')
+    sb.put_padded("ab", 5, Left)
+    sb.put_byte('|')
+    sb.put_padded("ab", 5, Right)
+    sb.put_byte('|')
+    sb.put_padded("toolong", 3, Right)
+    sb.put_byte(']')
+    assert sb.holds("[ab   |   ab|toolong]")
+  }
+
+  test "repeat and join" {
+    sb.clear()
+    sb.put_repeat('-', 3)
+    sb.put_joined(&["a", "b", "c"], ", ")
+    sb.put_repeat('-', 0)
+    assert sb.holds("---a, b, c")
+    sb.clear()
+    sb.put_joined(&[], ", ")
+    assert sb.text().len == 0
+  }
+
+  test "what does not fit is not written, and is remembered" {
+    sb.clear()
+    sb.put_repeat('a', 30)
+    sb.put("abc")               // 3 more do not fit in 32
+    assert sb.lost
+    assert sb.text().len == 30
+    sb.put("ab")                // these still do
+    assert sb.text().len == 32
+    assert sb.room() == 0
+    sb.put_repeat('z', 0xFFFFFFFF)
+    sb.put_byte('z')
+    sb.put_u64(1)
+    assert sb.text().len == 32
+    sb.clear()
+    assert !sb.lost && sb.text().len == 0
+  }
+
+  test "a mark and truncate undo a piece" {
+    sb.clear()
+    sb.put("keep")
+    let mark = sb.len
+    sb.put(" drop")
+    sb.truncate(mark)
+    assert sb.holds("keep")
+    sb.truncate(100)
+    assert sb.holds("keep")
+  }
+}

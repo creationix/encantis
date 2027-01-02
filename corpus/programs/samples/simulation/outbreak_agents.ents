@@ -1,0 +1,189 @@
+// An outbreak among people, one by one, where sir_epidemic.ents treats a
+// population as smooth shares. Each person is in one state of the disease,
+// with the days left in it:
+//
+//   Susceptible -> Exposed(days) -> Infectious(days) -> Recovered
+//
+// People live on a ring, each knowing the two on either side, as neighbours
+// or colleagues do, and some also know one person far away: the "small
+// world" of Watts and Strogatz. Without the far links a disease crawls round
+// the ring; with a few it reaches everywhere in a few generations.
+//
+// A day has two passes: first every infectious person may infect each of
+// their contacts, marked as catching; then every clock moves on, and those
+// catching become exposed. So nobody caught today infects anyone today.
+
+def people = 200
+def latent = 2           // days exposed before infectious
+def sick = 4             // days infectious
+
+type Person = u32#people
+
+enum Health {
+  Susceptible
+  Exposed(days: u32)
+  Infectious(days: u32)
+  Recovered
+}
+
+data town = mut [Susceptible; people]
+data catching = mut [false; people]
+
+// Each person's far contact, or themselves where they have none.
+data far: *mut [people]Person = mut [0; people]
+
+global seed: u32 = 1
+
+func random() -> u32 {
+  seed ^= seed << 13
+  seed ^= seed >> 17
+  seed ^= seed << 5
+  return seed
+}
+
+// Everyone well, and `links` of them given a far contact at random.
+func settle(s: u32, links: u32) {
+  seed = if s == 0 { 1 } else { s }
+  town[..] = Susceptible
+  for i in people {
+    far[i] = i
+  }
+  for _ in links {
+    let a = random() % people
+    let b = random() % people
+    far[a] = b
+    far[b] = a
+  }
+}
+
+func infectious(h: Health) -> bool => if let Infectious(_) = h { true } else { false }
+func susceptible(h: Health) -> bool => if let Susceptible = h { true } else { false }
+
+// Whether person p catches it from a contact, with a chance in 256.
+func expose(p: Person, chance: u32) {
+  if susceptible(town[p]) && random() % 256 < chance {
+    catching[p] = true
+  }
+}
+
+// The state after one more day.
+func advance(h: Health) -> Health {
+  if let Exposed(days) = h {
+    return if days > 1 { Exposed(days - 1) } else { Infectious(sick) }
+  } elif let Infectious(days) = h {
+    return if days > 1 { Infectious(days - 1) } else { Recovered }
+  }
+  return h
+}
+
+func day(chance: u32) {
+  catching[..] = false
+  for p in people {
+    continue when !infectious(town[p])
+    expose((p + 1) % people, chance)
+    expose((p + 2) % people, chance)
+    expose((p + people - 1) % people, chance)
+    expose((p + people - 2) % people, chance)
+    if far[p] != p { expose(far[p], chance) }
+  }
+  for p, &h in town {
+    h.* = if catching[p] { Exposed(latent) } else { advance(h.*) }
+  }
+}
+
+type Census = (susceptible: u32, exposed: u32, infectious: u32, recovered: u32)
+
+func census() -> (c: Census) {
+  c = Census(0, 0, 0, 0)
+  for h in town {
+    if let Susceptible = h {
+      c.susceptible += 1
+    } elif let Exposed(_) = h {
+      c.exposed += 1
+    } elif let Infectious(_) = h {
+      c.infectious += 1
+    } elif let Recovered = h {
+      c.recovered += 1
+    }
+  }
+}
+
+func active(c: Census) -> u32 => c.exposed + c.infectious
+
+// Seeds one case at person 0 and runs until nobody is exposed or ill.
+// Gives the days it lasted and how many were ever ill.
+func outbreak(chance: u32) -> (days: u32, ill: u32) {
+  town[0] = Infectious(sick)
+  days = 0
+  while active(census()) > 0 {
+    day(chance)
+    days += 1
+  }
+  ill = census().recovered
+}
+
+test "outbreak agents" {
+  test "with nobody ill nothing happens" {
+    settle(1, 0)
+    day(256)
+    let c = census()
+    assert c.susceptible == people && active(c) == 0
+  }
+
+  test "the clocks run exposed, then infectious, then recovered" {
+    assert if let Infectious(days) = advance(Exposed(1)) { days == sick } else { false }
+    assert if let Exposed(days) = advance(Exposed(2)) { days == 1 } else { false }
+    assert if let Recovered = advance(Infectious(1)) { true } else { false }
+    assert if let Susceptible = advance(Susceptible) { true } else { false }
+  }
+
+  test "a sure contact on the ring spreads two people a generation each way" {
+    settle(2, 0)
+    town[100] = Infectious(sick)
+    day(256)
+    let c = census()
+    assert c.exposed == 4
+    assert if let Exposed(_) = town[98] { true } else { false }
+    assert if let Exposed(_) = town[102] { true } else { false }
+    assert susceptible(town[97]) && susceptible(town[103])
+  }
+
+  test "a certain disease reaches everyone, the ring's way round" {
+    settle(3, 0)
+    let (days:, ill:) = outbreak(256)
+    assert ill == people
+    // 100 people each way, two a generation, a generation every
+    // latent days, then the last ones' illness
+    assert days >= 50 * latent
+  }
+
+  test "far links make it reach everyone sooner" {
+    settle(3, 0)
+    let slow = outbreak(256).days
+    settle(3, 20)
+    let fast = outbreak(256).days
+    assert fast < slow
+  }
+
+  test "the recovered are never ill again, and nobody is lost" {
+    settle(4, 10)
+    town[0] = Infectious(sick)
+    let last = census()
+    for _ in 60 {
+      day(100)
+      let c = census()
+      assert c.susceptible + active(c) + c.recovered == people
+      assert c.recovered >= last.recovered
+      assert c.susceptible <= last.susceptible
+      last = c
+    }
+  }
+
+  test "a less catching disease reaches fewer" {
+    settle(5, 10)
+    let bad = outbreak(160).ill
+    settle(5, 10)
+    let mild = outbreak(25).ill
+    assert mild < bad
+  }
+}

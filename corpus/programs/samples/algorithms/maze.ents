@@ -1,0 +1,164 @@
+// The shortest way through a maze drawn as text, by breadth-first search.
+//
+// '#' is a wall, anything else open floor, S the start and E the exit. Moves
+// are up, down, left and right. The search spreads out from S one step at a
+// time, so the first time it reaches a cell is by a shortest route, and each
+// cell remembers the cell it was reached from: following those back from E
+// retraces the route, which is then drawn on the maze with '*'.
+//
+// The maze is w by h, both comptime. A cell is its number, y * w + x, a
+// u32#(w * h): its x is the number % w, a u32#w, and its y the number / w, a
+// u32#h, and they combine back with no check either.
+
+def wall = '#'
+def unseen = 0xffffffff:u32
+
+func Maze(comptime w: u32, comptime h: u32) -> type => (
+  rows: [h][w]u8,
+  dist: [w * h]u32,
+  from: [w * h]u32#(w * h),
+  queue: [w * h]u32#(w * h),
+  start: u32#(w * h),
+  exit: u32#(w * h)
+)
+
+// Reads the rows of text into the maze, one per line, finding S and E. False
+// when a line's length isn't w, there aren't h of them, or S or E is missing.
+func load(comptime w: u32, comptime h: u32, mz: *mut Maze(w, h), text: []u8) -> bool {
+  let found: u32 = 0
+  let y: u32 = 0
+  let rest = text
+  while rest.len > 0 {
+    return false when y >= h
+    // The line runs to the next newline, or to the end of the text.
+    let len: u32 = 0
+    while len < rest.len && rest[len] != '\n' {
+      len += 1
+    }
+    return false when len != w
+    for x in w {
+      let c = rest[x] ?? wall
+      mz.rows[y][x] = c
+      if c == 'S' {
+        mz.start = y * w + x
+        found |= 1
+      } elif c == 'E' {
+        mz.exit = y * w + x
+        found |= 2
+      }
+    }
+    rest = rest[len + 1..] ?? &[]
+    y += 1
+  }
+  return y == h && found == 3
+}
+
+func is_open(comptime w: u32, comptime h: u32, mz: *Maze(w, h), x: u32#w, y: u32#h) -> bool => mz.rows[y][x] != wall
+
+// The number of steps on a shortest route from S to E, or unseen when E
+// can't be reached. Leaves each reached cell's predecessor in from.
+func solve(comptime w: u32, comptime h: u32, mz: *mut Maze(w, h)) -> u32 {
+  mz.dist[..] = unseen
+  let start = mz.start
+  mz.dist[start] = 0
+  mz.from[start] = start
+  mz.queue[0] = start
+  let tail: u32#(w * h + 1) = 1
+  let head: u32 = 0
+  // Queues the cell at x, y, a step from cell, unless it's a wall or seen.
+  func visit(cell: u32#(w * h), x: u32#w, y: u32#h) {
+    let next = y * w + x
+    return when !mz.is_open(x, y) || mz.dist[next] != unseen
+    mz.dist[next] = mz.dist[cell] + 1
+    mz.from[next] = cell
+    assert tail < w * h            // each cell is queued once
+    mz.queue[tail] = next
+    tail += 1
+  }
+  while head < tail {
+    let cell = mz.queue[head]
+    head += 1
+    break when cell == mz.exit
+    let x = cell % w
+    let y = cell / w
+    let right = x + 1
+    let down = y + 1
+    if y > 0 { visit(cell, x, y - 1) }
+    if down < h { visit(cell, x, down) }
+    if x > 0 { visit(cell, x - 1, y) }
+    if right < w { visit(cell, right, y) }
+  }
+  return mz.dist[mz.exit]
+}
+
+// Draws the route solve found on the maze, '*' on each cell between S and E.
+func draw_route(comptime w: u32, comptime h: u32, mz: *mut Maze(w, h)) {
+  let exit = mz.exit
+  return when mz.dist[exit] == unseen
+  let at: u32#(w * h) = mz.from[exit]
+  while at != mz.start {
+    mz.rows[at / w][at % w] = '*'
+    at = mz.from[at]
+  }
+}
+
+// Whether row y of the maze reads as text.
+func row_is(comptime w: u32, comptime h: u32, mz: *Maze(w, h), y: u32#h, text: []u8) -> bool {
+  return false when text.len != w
+  for x in w {
+    return false when mz.rows[y][x] != text[x]
+  }
+  return true
+}
+
+data small = mut Maze(9, 5)([[0; 9]; 5], [0; 45], [0; 45], [0; 45], 0, 0)
+
+data corridors = "#########
+#S..#...#
+#.#.#.#.#
+#.#...#E#
+#########
+"
+
+data sealed = "#########
+#S......#
+#.....###
+#.....#E#
+#########"
+
+test "loading finds the start and the exit" {
+  assert small.load(corridors)
+  assert small.start == 1 * 9 + 1
+  assert small.exit == 3 * 9 + 7
+  assert small.row_is(1, "#S..#...#")
+}
+
+test "malformed mazes are refused" {
+  assert !small.load("#########\n#S..#...#\n")    // too few rows
+  assert !small.load("########\n")                 // a short row
+  assert !small.load("#########\n#...#...#\n#.#.#.#.#\n#.#...#E#\n#########\n")  // no start
+}
+
+test "the shortest route, counted and drawn" {
+  assert small.load(corridors)
+  assert small.solve() == 12
+  small.draw_route()
+  assert small.row_is(1, "#S**#***#")
+  assert small.row_is(2, "#.#*#*#*#")
+  assert small.row_is(3, "#.#***#E#")
+}
+
+test "a walled-in exit can't be reached, and nothing is drawn" {
+  assert small.load(sealed)
+  assert small.solve() == unseen
+  small.draw_route()
+  assert small.row_is(1, "#S......#")
+}
+
+test "a start beside the exit" {
+  data tiny = mut Maze(4, 1)([[0; 4]], [0; 4], [0; 4], [0; 4], 0, 0)
+  assert tiny.load("#SE#")
+  assert tiny.solve() == 1
+  tiny.draw_route()
+  assert tiny.row_is(0, "#SE#")
+}

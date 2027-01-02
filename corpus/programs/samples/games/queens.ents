@@ -1,0 +1,101 @@
+// The n queens puzzle: place n queens on an n by n board so that no two share
+// a row, a column or a diagonal.
+//
+// The search goes row by row, and three masks say which columns of the
+// current row are attacked: by a queen above in the same column, or on one of
+// the two diagonals. Moving down a row shifts the diagonal masks one place,
+// left and right, so no square is ever tested on its own.
+
+def most = 16
+
+// How many ways there are to place n queens, for n up to 16.
+func count(n: u32#(most + 1)) -> (solutions: u64) {
+  solutions = 0
+  let all = (1:u32 << n) - 1
+
+  func place(cols: u32, left: u32, right: u32) {
+    if cols == all {
+      solutions += 1
+      return
+    }
+    let free = all & ~(cols | left | right)
+    while free != 0 {
+      let bit = free & (0 - free)       // the lowest free square
+      free ^= bit
+      place(cols | bit, (left | bit) << 1, (right | bit) >> 1)
+    }
+  }
+
+  place(0, 0, 0)
+}
+
+// The first solution, trying columns from the left in each row: the column
+// of the queen in each row, in rows[0..n]. False when there is none.
+func first(n: u32#(most + 1), rows: *mut [most]u8) -> bool {
+  let all = (1:u32 << n) - 1
+
+  func search(row: u32#(most + 1), cols: u32, left: u32, right: u32) -> bool {
+    return true when cols == all
+    let free = all & ~(cols | left | right)
+    while free != 0 {
+      let bit = free & (0 - free)
+      free ^= bit
+      if row < most {
+        rows[row] = ctz(bit) as u8
+        return true when search(row + 1, cols | bit, (left | bit) << 1, (right | bit) >> 1)
+      }
+    }
+    return false
+  }
+
+  return search(0, 0, 0, 0)
+}
+
+// Whether the first n entries of rows are a solution: checked square by
+// square, the slow way, to test the fast one.
+func valid(n: u32#(most + 1), rows: *[most]u8) -> bool {
+  for i in n {                  // i is below 16: n is at most 16
+    for j in i {
+      let (a, b) = (rows[i] as i32, rows[j] as i32)
+      let gap = (i - j) as i32
+      return false when a == b || abs(a - b) == gap
+    }
+  }
+  return true
+}
+
+test "the counts are the known ones" {
+  data known = [1:u64, 1, 0, 0, 2, 10, 4, 40, 92, 352, 724, 2680, 14200]
+  for n, expected in known {
+    assert count(n) == expected
+  }
+}
+
+test "the first solution of eight is the textbook one" {
+  data rows = mut [0:u8; most]
+  assert first(8, rows)
+  data expected = [0:u8, 4, 7, 5, 2, 6, 1, 3]
+  for i, col in expected {
+    assert rows[i] == col
+  }
+  assert valid(8, rows)
+}
+
+test "every size with a solution gives a valid one" {
+  data rows = mut [0:u8; most]
+  for n in 13 {
+    let found = first(n, rows)
+    assert found == (n != 2 && n != 3)
+    if found { assert valid(n, rows) }
+  }
+}
+
+test "valid catches a clash" {
+  data rows = mut [0:u8, 2, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  assert !valid(4, rows)      // rows 1 and 2 share a diagonal
+  rows[0] = 1
+  rows[1] = 3
+  rows[2] = 0
+  rows[3] = 2
+  assert valid(4, rows)
+}

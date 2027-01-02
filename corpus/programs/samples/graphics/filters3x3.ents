@@ -1,0 +1,204 @@
+// 3 × 3 neighbourhood filters on 8-bit grayscale images: convolution with a
+// kernel, Sobel edge detection and the median.
+//
+// Each output pixel is computed from the 3 × 3 block of input pixels around
+// it. At the border, the block reaches past the image, and those samples
+// repeat the nearest edge pixel ("clamp to edge"), so a flat image stays
+// flat right to its corners. Output goes to a second image: a filter can't
+// work in place, since it reads pixels it has already replaced.
+//
+// The images' sizes are comptime, so every index, the clamped ones too, is
+// proven in range and costs no check.
+
+type Kernel = (weights: [3][3]i32, divisor: i32, offset: i32)
+
+data identity: *Kernel = ([[0, 0, 0], [0, 1, 0], [0, 0, 0]], 1, 0)
+data box: *Kernel = ([[1, 1, 1], [1, 1, 1], [1, 1, 1]], 9, 0)
+data gaussian: *Kernel = ([[1, 2, 1], [2, 4, 2], [1, 2, 1]], 16, 0)
+data sharpen: *Kernel = ([[0, -1, 0], [-1, 5, -1], [0, -1, 0]], 1, 0)
+// Relief: the difference across the diagonal, on mid grey.
+data emboss: *Kernel = ([[-1, -1, 0], [-1, 0, 1], [0, 1, 1]], 1, 128)
+
+// The column or row k - 1 away from i (k from 0 to 2), held inside 0 to n - 1.
+func near(comptime n: u32, i: u32#n, k: u32#3) -> u32#n => min(max(i + k, 1) - 1, n - 1)
+
+// a / b rounded to the nearest, halves up, for b above 0 and either sign
+// of a: signed / truncates toward zero, which would round negative sums the
+// other way from positive ones.
+func round_div(a: i32, b: i32) -> i32 {
+  let n = 2 * a + b
+  let d = 2 * b
+  return if n >= 0 { n / d } else { -((d - 1 - n) / d) }
+}
+
+func clamp_byte(v: i32) -> u8 => min(max(v, 0), 255) as u8
+
+export func convolve(comptime w: u32, comptime h: u32, src: *[h][w]u8, dst: *mut [h][w]u8, k: *Kernel) {
+  for y in h {
+    for x in w {
+      let sum = 0
+      for j in 3 {
+        let row = &src[near(h, y, j)]
+        let weights = &k.weights[j]
+        for i in 3 {
+          sum += weights[i] * row[near(w, x, i)]
+        }
+      }
+      dst[y][x] = clamp_byte(round_div(sum, k.divisor) + k.offset)
+    }
+  }
+}
+
+// The strength of the edge through each pixel: the length of the gradient
+// that Sobel's two kernels estimate, one across x and one across y.
+export func sobel(comptime w: u32, comptime h: u32, src: *[h][w]u8, dst: *mut [h][w]u8) {
+  for y in h {
+    let (up, mid, down) = (&src[near(h, y, 0)], &src[y], &src[near(h, y, 2)])
+    for x in w {
+      let (l, r) = (near(w, x, 0), near(w, x, 2))
+      let gx = (up[r] + 2 * mid[r] as i32 + down[r]) - (up[l] + 2 * mid[l] as i32 + down[l])
+      let gy = (down[l] + 2 * down[x] as i32 + down[r]) - (up[l] + 2 * up[x] as i32 + up[r])
+      dst[y][x] = min(nearest(sqrt((gx * gx + gy * gy) to f32)) within u32, 255) as u8
+    }
+  }
+}
+
+// The nine values median sorts, row by row.
+data window = mut [0:u8; 9]
+
+// The middle of the nine values around each pixel: removes specks of noise
+// that a blur would only smear, and keeps edges sharp.
+export func median(comptime w: u32, comptime h: u32, src: *[h][w]u8, dst: *mut [h][w]u8) {
+  for y in h {
+    for x in w {
+      for j in 3 {
+        let row = &src[near(h, y, j)]
+        for i in 3 {
+          window[j * 3 + i] = row[near(w, x, i)]
+        }
+      }
+      // Sorting the first five places by selection is enough: the fifth
+      // smallest of nine is the median.
+      for a in 5 {
+        let m: u32#9 = a
+        for c in 9 {
+          if c > a && window[c] < window[m] { m = c }
+        }
+        let least = window[m]
+        window[m] = window[a]
+        window[a] = least
+      }
+      dst[y][x] = window[4]
+    }
+  }
+}
+
+test "3 × 3 filters" {
+  data src = mut [[0:u8; 8]; 6]
+  data dst = mut [[0:u8; 8]; 6]
+
+  func fill(v: u8) { src[..] = [v; 8] }
+  func same() -> bool {
+    for y, &row in src {
+      for x, p in row {
+        return false when dst[y][x] != p
+      }
+    }
+    return true
+  }
+
+  test "round_div rounds both signs alike" {
+    assert round_div(7, 2) == 4 && round_div(-7, 2) == -3
+    assert round_div(5, 3) == 2 && round_div(-5, 3) == -2
+    assert round_div(4, 9) == 0 && round_div(-4, 9) == 0
+    assert round_div(0, 16) == 0
+  }
+
+  test "clamping to the edge" {
+    assert near(8, 0, 0) == 0 && near(8, 0, 1) == 0 && near(8, 0, 2) == 1
+    assert near(8, 7, 0) == 6 && near(8, 7, 2) == 7
+    assert near(1, 0, 0) == 0 && near(1, 0, 2) == 0
+  }
+
+  test "identity copies, and smoothing keeps a flat image flat" {
+    for y, &row in src {
+      for x, &p in row { p.* = (x * 31 + y * 17) as u8 }
+    }
+    convolve(src, dst, identity)
+    assert same()
+    fill(77)
+    convolve(src, dst, box)
+    assert same()
+    convolve(src, dst, gaussian)
+    assert same()
+    convolve(src, dst, sharpen)
+    assert same()
+  }
+
+  test "a single bright pixel spreads by the kernel's weights" {
+    fill(0)
+    src[2][3] = 144
+    convolve(src, dst, box)
+    assert dst[2][3] == 16 && dst[1][2] == 16 && dst[3][4] == 16
+    assert dst[0][3] == 0 && dst[2][5] == 0
+    convolve(src, dst, gaussian)
+    assert dst[2][3] == 36 && dst[2][4] == 18 && dst[1][4] == 9
+    convolve(src, dst, sharpen)
+    assert dst[2][3] == 255 && dst[2][4] == 0     // held at both ends
+  }
+
+  test "emboss is mid grey on a flat image and shades a step" {
+    fill(10)
+    convolve(src, dst, emboss)
+    assert dst[0][0] == 128 && dst[5][7] == 128
+    for &row in src {
+      row[4..] = 50
+    }
+    convolve(src, dst, emboss)
+    // by column the kernel weighs -2, 0, 2: the two pixels either side of
+    // the step see it across their outer columns
+    assert dst[2][3] == 128 + 2 * 40 && dst[2][4] == 128 + 2 * 40
+    assert dst[2][2] == 128 && dst[2][5] == 128
+  }
+
+  test "sobel finds a vertical edge and nothing in flat parts" {
+    fill(0)
+    for &row in src {
+      row[4..] = 100
+    }
+    sobel(src, dst)
+    for y in 6 {
+      assert dst[y][3] == 255 && dst[y][4] == 255
+      assert dst[y][0] == 0 && dst[y][2] == 0 && dst[y][5] == 0 && dst[y][7] == 0
+    }
+    fill(0)
+    src[3][..] = 20          // a horizontal line, 20 brighter
+    sobel(src, dst)
+    assert dst[2][4] == 80 && dst[4][4] == 80 && dst[3][4] == 0
+  }
+
+  test "a diagonal gradient's strength is its length" {
+    for y, &row in src {
+      for x, &p in row { p.* = (10 * x + 10 * y) as u8 }
+    }
+    sobel(src, dst)
+    // gx and gy are each 8 × 10, so the gradient is 80 · √2
+    assert dst[2][3] == 113
+  }
+
+  test "the median removes specks and keeps edges" {
+    fill(50)
+    src[1][1] = 255
+    src[4][6] = 0
+    median(src, dst)
+    assert !same()
+    assert dst[1][1] == 50 && dst[4][6] == 50
+    fill(50)
+    assert same()
+    for &row in src {
+      row[3..] = 200
+    }
+    median(src, dst)
+    assert same()
+  }
+}

@@ -1,0 +1,227 @@
+// Nim, by its theory rather than by search.
+//
+// A position is some heaps of stones; a move takes any number of stones from
+// one heap, and whoever takes the last stone wins. The player to move loses
+// exactly when the xor of the heaps is zero. Every move changes the xor, as
+// a heap changes; and from a non-zero xor some one move makes it zero: in a
+// heap that has the xor's top bit, leave that heap xored with the sum, which
+// is fewer stones. So from a zero position every move gives a non-zero one,
+// from which the way back to zero is open: the zero positions are the lost
+// ones.
+//
+// In misère Nim, whoever takes the last stone loses, and only the endgame
+// changes. While some heap has two stones or more, the xor rule holds as it
+// is; once every heap is down to one stone or none, the player to move wins
+// when the count of heaps is even.
+//
+// The tests check both rules against what a lost position is, a position all
+// of whose moves lead to won ones, on every position of three heaps of at
+// most three stones.
+
+// Stones taken from a heap, or no move from a lost position.
+enum Move { None, Take(heap: u32, stones: u32) }
+
+// The xor of the heaps.
+func nim_sum(heaps: []u32) -> (sum: u32) {
+  sum = 0
+  for h in heaps {
+    sum ^= h
+  }
+}
+
+// Whether the player to move wins, with best play.
+func winning(heaps: []u32) -> bool => heaps.nim_sum() != 0
+
+// The move that leaves a xor of zero, and with it a lost position.
+func winning_move(heaps: []u32) -> Move {
+  let sum = heaps.nim_sum()
+  return None when sum == 0
+  for h in heaps.len {
+    let left = heaps[h] ^ sum
+    if left < heaps[h] {
+      return Take(h, heaps[h] - left)
+    }
+  }
+  return None
+}
+
+// The heaps of two stones or more, the heaps of one, and the xor.
+func census(heaps: []u32) -> (big: u32, ones: u32, sum: u32) {
+  big = 0
+  ones = 0
+  sum = 0
+  for h in heaps {
+    if h >= 2 {
+      big += 1
+    } elif h == 1 {
+      ones += 1
+    }
+    sum ^= h
+  }
+}
+
+// Whether the player to move wins a misère game, from what the heaps hold.
+func misere_from(big: u32, ones: u32, sum: u32) -> bool => if big > 0 { sum != 0 } else { ones % 2 == 0 }
+
+// Whether the player to move wins a misère game, with best play.
+func misere_winning(heaps: []u32) -> bool {
+  let (big, ones, sum) = heaps.census()
+  return misere_from(big, ones, sum)
+}
+
+// Whether the player to move wins a misère game once heap h holds left
+// stones instead of what it holds.
+func misere_after(heaps: []u32, h: u32, left: u32) -> bool {
+  let (big, ones, sum):(u32, u32, u32) = (0, 0, 0)
+  for i in heaps.len {
+    let size = if i == h { left } else { heaps[i] }
+    if size >= 2 {
+      big += 1
+    } elif size == 1 {
+      ones += 1
+    }
+    sum ^= size
+  }
+  return misere_from(big, ones, sum)
+}
+
+// A move that leaves the other player a lost misère position, or None. Each
+// move is tried against the rule, which is surer than the exceptions the
+// xor needs in the endgame.
+func misere_move(heaps: []u32) -> Move {
+  for h in heaps.len {
+    for take in heaps[h] {
+      let stones = take + 1
+      if !misere_after(heaps, h, heaps[h] - stones) {
+        return Take(h, stones)
+      }
+    }
+  }
+  return None
+}
+
+// The board the two definitions below look at.
+data heaps = mut [0:u32; 3]
+
+// Whether the player to move loses, by the definition: every move leads to a
+// position the other player wins. Whoever cannot move has lost.
+func lost() -> bool {
+  for h in 3 {
+    for take in heaps[h] {
+      heaps[h] -= take + 1
+      let reply_loses = lost()
+      heaps[h] += take + 1
+      return false when reply_loses
+    }
+  }
+  return true
+}
+
+// The same in misère: whoever cannot move has won, the other having taken
+// the last stone.
+func misere_lost() -> bool {
+  let moves: u32 = 0
+  for h in 3 {
+    for take in heaps[h] {
+      moves += 1
+      heaps[h] -= take + 1
+      let reply_loses = misere_lost()
+      heaps[h] += take + 1
+      return false when reply_loses
+    }
+  }
+  return moves > 0
+}
+
+// Whether move m, played on the board, leaves the other player a lost
+// position, by the definition.
+func leaves_lost(m: Move, misere: bool) -> bool {
+  if let Take(h, s) = m {
+    assert h < 3 && s <= heaps[h]
+    heaps[h] -= s
+    let reply_loses = if misere { misere_lost() } else { lost() }
+    heaps[h] += s
+    return reply_loses
+  }
+  return false
+}
+
+export func nim_sum_of(heaps: []u32) -> u32 => heaps.nim_sum()
+
+// The winning move as one number, the heap in the high half and the stones
+// in the low, or all ones for none.
+export func best_take(heaps: []u32, misere: bool) -> u64 {
+  let m = if misere { heaps.misere_move() } else { heaps.winning_move() }
+  return if let Take(h, s) = m { (h as u64) << 32 | s } else { 0xFFFFFFFFFFFFFFFF }
+}
+
+test "the xor of the heaps" {
+  assert nim_sum(&[3:u32, 4, 5]) == 2 && winning(&[3, 4, 5])
+  assert nim_sum(&[1, 2, 3]) == 0 && !winning(&[1, 2, 3])
+  assert nim_sum(&[]) == 0 && !winning(&[])             // nothing to take: lost
+  assert nim_sum(&[7]) == 7 && nim_sum(&[7, 7]) == 0
+  assert nim_sum_of(&[5:u32, 5, 5]) == 5
+}
+
+test "a winning move leaves a xor of zero, and a lost position has none" {
+  assert if let Take(h, s) = winning_move(&[3:u32, 4, 5]) { h == 0 && s == 2 } else { false }
+  assert if let Take(h, s) = winning_move(&[0:u32, 0, 5]) { h == 2 && s == 5 } else { false }
+  assert if let Take(h, s) = winning_move(&[1:u32, 2]) { h == 1 && s == 1 } else { false }
+  assert if let None = winning_move(&[1:u32, 2, 3]) { true } else { false }
+  assert if let None = winning_move(&[0:u32]) { true } else { false }
+  assert best_take(&[3:u32, 4, 5], false) == 2 && best_take(&[1:u32, 2, 3], false) == 0xFFFFFFFFFFFFFFFF
+  assert best_take(&[0:u32, 5, 0], false) == (1:u64 << 32) | 5
+}
+
+test "misère play changes only the endgame" {
+  assert misere_winning(&[1:u32, 1]) && !misere_winning(&[1, 1, 1]) && !misere_winning(&[1])
+  assert !misere_winning(&[0:u32, 0, 1])                  // the last stone has to be taken
+  assert misere_winning(&[])                              // nobody can take it
+  assert misere_winning(&[2:u32, 2, 2]) && winning(&[2, 2, 2])       // a big heap: the xor rule as it is
+  assert !misere_winning(&[2:u32, 2]) && !winning(&[2, 2])
+  assert misere_winning(&[3:u32, 4, 5]) && !misere_winning(&[1, 2, 3])
+  assert if let Take(h, s) = misere_move(&[1:u32, 1]) { h == 0 && s == 1 } else { false }
+  assert if let None = misere_move(&[1:u32, 1, 1]) { true } else { false }
+  // Two stones and two single ones: the usual move would take both stones
+  // and leave an even count of single ones, so the misère move takes one.
+  assert if let Take(h, s) = winning_move(&[2:u32, 1, 1]) { h == 0 && s == 2 } else { false }
+  assert if let Take(h, s) = misere_move(&[2:u32, 1, 1]) { h == 0 && s == 1 } else { false }
+  assert best_take(&[2:u32, 1, 1], true) == 1
+}
+
+test "both rules agree with the definition on all 64 positions" {
+  let (checked, lost_count, misere_lost_count):(u32, u32, u32) = (0, 0, 0)
+  for a in 4 {
+    for b in 4 {
+      for c in 4 {
+        heaps[0] = a
+        heaps[1] = b
+        heaps[2] = c
+        checked += 1
+        let won = winning(heaps)
+        assert won != lost()                             // won exactly when not lost
+        let misere_won = misere_winning(heaps)
+        assert misere_won != misere_lost()
+        // A move is offered exactly from a won position, and it leaves a lost
+        // one. The empty board is won in misère with nothing to move.
+        let m = winning_move(heaps)
+        assert leaves_lost(m, false) == won
+        assert if let None = m { !won } else { won }
+        let mm = misere_move(heaps)
+        if a + b + c > 0 {
+          assert leaves_lost(mm, true) == misere_won
+          assert if let None = mm { !misere_won } else { misere_won }
+        }
+        if !won { lost_count += 1 }
+        if !misere_won { misere_lost_count += 1 }
+      }
+    }
+  }
+  // The xors of a and b below 4 are below 4: 16 lost positions. Misère loses
+  // the 12 of them with a big heap, and instead the single stone and the
+  // three single stones, (1, 0, 0), (0, 1, 0), (0, 0, 1) and (1, 1, 1): 16
+  // again, but not the same.
+  assert checked == 64
+  assert lost_count == 16
+  assert misere_lost_count == 16
+}

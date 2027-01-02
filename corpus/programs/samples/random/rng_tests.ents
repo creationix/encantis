@@ -1,0 +1,157 @@
+// A small battery of statistical tests for random number generators, with
+// the generator given at compile time.
+//
+// No test proves a generator good; each can only catch one kind of bad.
+//
+// - The chi-square test sorts outputs into buckets and measures how far the
+//   counts stray from even. Too far is a bias; too close is a warning sign
+//   too, as real randomness wobbles, and a counter does not.
+// - The monobit test counts one bits, which should be half, give or take
+//   the square root of the bits over 2.
+// - The serial test correlates each output with the next, which should be
+//   near 0.
+//
+// Each test takes the generator as a comptime function: every generator is
+// its own copy of the test, calling it directly, with no table of functions.
+
+type Verdict = (statistic: f64, passed: bool)
+
+// Chi-square with 15 degrees of freedom: 99.9% of truly random samples fall
+// between these.
+def chi_low = 3.483
+def chi_high = 37.697
+
+data counts = mut [0:u32; 16]
+
+// The chi-square statistic of n outputs' top four bits in 16 buckets.
+func chi_square(comptime next: (*mut u64) -> u32, state: *mut u64, n: u32) -> Verdict {
+  counts[..] = 0
+  for _ in n {
+    counts[next(state) >> 28] += 1
+  }
+  let expected = n to f64 / 16.0
+  let sum = 0.0
+  for c in counts {
+    let d = c to f64 - expected
+    sum += d * d / expected
+  }
+  return Verdict(sum, sum > chi_low && sum < chi_high)
+}
+
+// The number of standard deviations the ones of n outputs are from half
+// their bits. Within 4 passes.
+func monobit(comptime next: (*mut u64) -> u32, state: *mut u64, n: u32) -> Verdict {
+  let ones: u64 = 0
+  for _ in n {
+    ones += popcnt(next(state))
+  }
+  let bits = n to f64 * 32.0
+  let z = (ones to f64 - bits / 2.0) / sqrt(bits / 4.0)
+  return Verdict(z, abs(z) < 4.0)
+}
+
+// The correlation of each output with the next, as numbers in [0, 1). Its
+// standard error is about 1 / sqrt(n): within 4 of those passes.
+func serial(comptime next: (*mut u64) -> u32, state: *mut u64, n: u32) -> Verdict {
+  let (sx, sxx, sxy) = (0.0, 0.0, 0.0)
+  let previous = next(state) to f64 / 4294967296.0
+  for _ in n {
+    let x = next(state) to f64 / 4294967296.0
+    sx += previous
+    sxx += previous * previous
+    sxy += previous * x
+    previous = x
+  }
+  let count = n to f64
+  let mean = sx / count
+  let variance = sxx / count - mean * mean
+  let r = if variance > 0.0 { (sxy / count - mean * mean) / variance } else { 1.0 }
+  return Verdict(r, abs(r) < 4.0 / sqrt(count))
+}
+
+// === Generators to judge ===
+
+// splitmix64's top half: good.
+func splitmix(s: *mut u64) -> u32 {
+  s.* += 0x9e3779b97f4a7c15
+  let z = s.*
+  z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+  z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+  return ((z ^ (z >> 31)) >> 32) to u32
+}
+
+// A counter stepped by a large odd number: it visits the buckets in turn,
+// far more evenly than chance would.
+func weyl(s: *mut u64) -> u32 {
+  s.* += 0x9e3779b9
+  return s.* to u32
+}
+
+// A generator with a thumb on the scale: a third of its outputs are forced
+// into the top bucket.
+func loaded(s: *mut u64) -> u32 {
+  let r = splitmix(s)
+  return if r % 3 == 0 { r | 0xf0000000 } else { r }
+}
+
+// Each output the last shifted down one, under one new bit: each is half
+// the one before, plus a coin of a half, so neighbours correlate by about a
+// half.
+global sticky_last: u32 = 0
+
+func sticky(s: *mut u64) -> u32 {
+  let fresh = splitmix(s)
+  sticky_last = (sticky_last >> 1) | (fresh & 0x80000000)
+  return sticky_last
+}
+
+// IBM's RANDU: x -> 65539 x mod 2^31. Its outputs pass these tests, yet
+// every three in a row satisfy x2 = 6 x1 - 9 x0 (mod 2^31), so in three
+// dimensions its points fall on just 15 planes.
+func randu(s: *mut u64) -> u32 {
+  s.* = (s.* *65539) & 0x7fffffff
+  return (s.* << 1) to u32
+}
+
+test "rng tests" {
+  data state = mut 1:u64
+
+  test "a good generator passes all three" {
+    state[0] = 12345
+    assert chi_square(splitmix, state, 16000).passed
+    assert monobit(splitmix, state, 10000).passed
+    assert serial(splitmix, state, 10000).passed
+  }
+
+  test "a counter is too even for chance" {
+    state[0] = 0
+    let v = chi_square(weyl, state, 16000)
+    assert !v.passed
+    assert v.statistic < chi_low
+  }
+
+  test "a loaded generator fails chi-square, and monobit sees the extra ones" {
+    state[0] = 1
+    let v = chi_square(loaded, state, 16000)
+    assert !v.passed && v.statistic > chi_high
+    assert !monobit(loaded, state, 10000).passed
+  }
+
+  test "a sticky generator fails the serial test" {
+    state[0] = 7
+    let v = serial(sticky, state, 10000)
+    assert !v.passed && v.statistic > 0.3
+  }
+
+  test "RANDU passes these, but not the test of its planes" {
+    state[0] = 1
+    assert chi_square(randu, state, 16000).passed
+    assert serial(randu, state, 10000).passed
+    let (x0, x1) = (randu(state) >> 1, randu(state) >> 1)
+    for _ in 1000 {
+      let x2 = randu(state) >> 1
+      assert x2 == (6 * x1 - 9 * x0) & 0x7fffffff
+      (x0, x1) = (x1, x2)
+    }
+  }
+}

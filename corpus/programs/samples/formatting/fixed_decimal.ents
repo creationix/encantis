@@ -1,0 +1,181 @@
+// An f64 written as a decimal with a fixed number of places, as printf's %.Nf
+// writes it, rounded correctly, a tie to the even digit.
+//
+// The integer part of a finite f64 below 2^64 fits a u64, and its fraction is
+// exact as an f64 (x - trunc(x) loses nothing). Scaled by 2^64 the fraction
+// becomes a u64 of binary places, and each decimal digit is then the high
+// word of that times 10 (mul_hi), the low word the fraction left. No digit
+// comes from float arithmetic, so none is off by one. Fraction bits below
+// 2^-64 are dropped, which can only move a result that is a tie at them.
+
+data pow10 = [
+  1:u64, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000,
+  10000000000, 100000000000, 1000000000000, 10000000000000, 100000000000000,
+  1000000000000000, 10000000000000000, 100000000000000000, 1000000000000000000,
+  10000000000000000000,
+]
+
+// Places run from 0 to 19: the fraction's digits are gathered in a u64, and
+// 10^19 is the largest power of ten one holds.
+type Places = u32#20
+
+def two_to_64 = 18446744073709551616.0
+
+// There is no literal for infinity, but a constant that overflows rounds to it.
+def infinity = 1.0e308 * 10.0
+
+// The number of decimal digits of n, at least 1.
+func digit_count(n: u64) -> (count: u32#21) {
+  count = 1
+  for k in 19 {
+    return when n < pow10[k + 1]
+    count = k + 2
+  }
+}
+
+// Writes x with `places` digits after the point (none, and no point, for 0)
+// into out, and returns what was written: nan, inf or -inf for those, and a
+// minus sign for every negative x, -0.0 and what rounds to zero among them,
+// as C does. none when |x| is 2^64 or more, where the caller wants another
+// notation, or out is too short.
+export func fixed(x: f64, places: Places, out: []mut u8) -> ?[]u8 {
+  let n: u32 = 0
+  func put(b: u8) {
+    if let slot = &out[n] { slot.* = b }
+    n += 1
+  }
+  func put_all(s: []u8) {
+    for b in s { put(b) }
+  }
+  // The last d digits of v, zero-padded on the left.
+  func put_digits(v: u64, d: u32#21) {
+    if d > 0 {
+      let unit = pow10[d - 1]
+      loop {
+        put('0' + ((v / unit) % 10) as u8)
+        break when unit == 1
+        unit /= 10
+      }
+    }
+  }
+
+  if x != x {
+    put_all("nan")
+  } else {
+    if x asbits u64 >> 63 != 0 { put('-') }
+    let a = abs(x)
+    if a == infinity {
+      put_all("inf")
+    } else {
+      return none when a >= two_to_64
+      let whole = trunc(a)
+      let int_part = whole to u64
+      // The fraction as a 64-bit binary fixed-point number: exact scaling by
+      // a power of two, then a truncation of what lies below 2^-64.
+      let frac = ((a - whole) * two_to_64) to u64
+
+      let digits: u64 = 0
+      for _ in places {
+        digits = digits * 10 + mul_hi(frac, 10)
+        frac *= 10
+      }
+      // frac is now what was left after the last digit, in units of 2^-64 of
+      // one last-place digit: half of one is 2^63.
+      // With no places, the last digit kept is the integer part's.
+      let half = 0x8000000000000000:u64
+      let odd = (if places == 0 { int_part } else { digits }) % 2 == 1
+      if frac > half || (frac == half && odd) {
+        digits += 1
+        if digits == pow10[places] {
+          digits = 0
+          int_part += 1
+        }
+      }
+
+      put_digits(int_part, digit_count(int_part))
+      if places > 0 {
+        put('.')
+        put_digits(digits, places)
+      }
+    }
+  }
+  return out[..n]
+}
+
+test "fixed" {
+  data buf = mut [0:u8; 64]
+
+  func same(a: ?[]u8, b: []u8) -> bool {
+    let s = a ?? "<none>"
+    return false when s.len != b.len
+    for i, c in s {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  test "whole numbers" {
+    assert same(fixed(0.0, 0, buf), "0")
+    assert same(fixed(0.0, 2, buf), "0.00")
+    assert same(fixed(42.0, 0, buf), "42")
+    assert same(fixed(42.0, 3, buf), "42.000")
+    assert same(fixed(-7.0, 1, buf), "-7.0")
+  }
+
+  test "fractions" {
+    assert same(fixed(3.14159, 2, buf), "3.14")
+    assert same(fixed(3.14159, 4, buf), "3.1416")
+    assert same(fixed(0.5, 1, buf), "0.5")
+    assert same(fixed(0.001, 3, buf), "0.001")
+    assert same(fixed(-0.25, 2, buf), "-0.25")
+    assert same(fixed(1.0 / 3.0, 10, buf), "0.3333333333")
+  }
+
+  test "the digits of the binary value, not of the literal" {
+    // 0.1 is 0.1000000000000000055511151231257827... in binary.
+    assert same(fixed(0.1, 17, buf), "0.10000000000000001")
+    assert same(fixed(0.1, 19, buf), "0.1000000000000000056")
+    // 2.675 is 2.67499999999999982236431605997495353221893310546875.
+    assert same(fixed(2.675, 2, buf), "2.67")
+  }
+
+  test "exact ties round to even" {
+    assert same(fixed(0.5, 0, buf), "0")
+    assert same(fixed(1.5, 0, buf), "2")
+    assert same(fixed(2.5, 0, buf), "2")
+    assert same(fixed(0.125, 2, buf), "0.12")
+    assert same(fixed(0.375, 2, buf), "0.38")
+  }
+
+  test "a carry runs into the integer part" {
+    assert same(fixed(9.995, 2, buf), "9.99")
+    assert same(fixed(9.9951, 2, buf), "10.00")
+    assert same(fixed(0.96, 0, buf), "1")
+    assert same(fixed(999.9999, 3, buf), "1000.000")
+  }
+
+  test "negative zero and what rounds to it keep their sign" {
+    assert same(fixed(-0.0, 2, buf), "-0.00")
+    assert same(fixed(-0.001, 2, buf), "-0.00")
+  }
+
+  test "large values" {
+    assert same(fixed(1.0e15, 1, buf), "1000000000000000.0")
+    assert same(fixed(9007199254740993.0, 0, buf), "9007199254740992")
+    assert same(fixed(18446744073709549568.0, 0, buf), "18446744073709549568")
+    assert fixed(18446744073709551616.0, 0, buf) == none
+    assert fixed(-1.0e300, 2, buf) == none
+  }
+
+  test "nan and infinities" {
+    assert same(fixed(infinity - infinity, 2, buf), "nan")
+    assert same(fixed(infinity, 2, buf), "inf")
+    assert same(fixed(-infinity, 2, buf), "-inf")
+  }
+
+  test "out too short" {
+    data tiny = mut [0:u8; 4]
+    assert fixed(12.5, 2, tiny) == none
+    assert same(fixed(1.5, 2, tiny), "1.50")
+  }
+}

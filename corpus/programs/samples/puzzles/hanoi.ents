@@ -1,0 +1,129 @@
+// The Towers of Hanoi: move a tower of n disks from one peg to another, one
+// disk at a time, never a larger disk on a smaller one.
+//
+// The recursive solution is the classic; the formula beside it gives move k
+// of the 2^n - 1 with no recursion and no state, from the bits of k: the disk
+// that moves is the number of trailing zeros of k, and the pegs it moves
+// between follow from k's bits too. A peg is a bit set of the disks on it,
+// disk 0 the smallest, so the disk on top is the lowest bit.
+
+type Move = (disk: u8, from: u8#3, dest: u8#3)
+
+// The pegs: bit d of pegs[p] is disk d.
+data pegs = mut [0:u32; 3]
+
+func reset(n: u32) {
+  pegs[..] = 0
+  pegs[0] = (1:u32 << n) - 1
+}
+
+// Makes a move if it is legal: the disk is on top of from, and smaller than
+// the disk on top of dest.
+func apply(m: Move) -> bool {
+  let bit = 1:u32 << m.disk
+  let source = pegs[m.from]
+  let target = pegs[m.dest]
+  return false when m.from == m.dest || source & bit == 0
+  return false when source & (bit - 1) != 0      // a smaller disk is on it
+  return false when target & (bit - 1) != 0      // a smaller disk is there
+  pegs[m.from] = source & ~bit
+  pegs[m.dest] = target | bit
+  return true
+}
+
+// The peg that is neither a nor b.
+func other(a: u8#3, b: u8#3) -> u8#3 => if a != 0 && b != 0 { 0 } elif a != 1 && b != 1 { 1 } else { 2 }
+
+// The moves of the tower of disks 0 to n - 1, from one peg to another, into
+// moves: the count of them, though only as many as moves holds are written.
+export func solve(n: u32, from: u8#3, dest: u8#3, moves: []mut Move) -> (count: u32) {
+  assert from != dest
+  count = 0
+  func tower(k: u32, a: u8#3, b: u8#3) {
+    return when k == 0
+    tower(k - 1, a, other(a, b))
+    if let m = &moves[count] { m.* = Move((k - 1) as u8, a, b) }
+    count += 1
+    tower(k - 1, other(a, b), b)
+  }
+  tower(n, from, dest)
+}
+
+// Move k, from 1, of the tower moved from peg 0: to peg 2 when it has an
+// odd number of disks and to peg 1 when an even number, as solve(n, 0, 2)
+// and solve(n, 0, 1) do. The smallest disk always moves the same way round,
+// 0 to 2 to 1, and which peg the tower ends on follows from the parity.
+export func move_number(k: u32) -> Move => Move(ctz(k), (k & (k - 1)) % 3, ((k | (k - 1)) + 1) % 3)
+
+// After k moves of the tower of n disks, the peg each disk is on, as
+// base-3 digits: disk d's peg is the digit d from the bottom.
+export func position(n: u32, k: u32) -> (pegs_of: u32) {
+  assert k < 1:u32 << n
+  reset(n)
+  for i in k {
+    let legal = apply(move_number(i + 1))
+    assert legal
+  }
+  pegs_of = 0
+  let place: u32 = 1
+  for d in n {
+    let bit = 1:u32 << d
+    let p: u32 = if pegs[1] & bit != 0 { 1 } elif pegs[2] & bit != 0 { 2 } else { 0 }
+    pegs_of += p * place
+    place *= 3
+  }
+}
+
+data moves = mut [Move(0, 0, 0); 1023]
+
+test "the recursive moves are legal and finish" {
+  for n in 11 {
+    let count = solve(n, 0, 2, moves)
+    assert count == (1:u32 << n) - 1
+    reset(n)
+    for m in moves[..count] ?? moves[..0] {
+      assert apply(m)
+    }
+    assert pegs[0] == 0 && pegs[1] == 0 && pegs[2] == (1:u32 << n) - 1
+  }
+}
+
+test "the formula agrees with the recursion" {
+  for n in 11 {
+    let dest: u8#3 = if n % 2 == 1 { 2 } else { 1 }
+    let count = solve(n, 0, dest, moves)
+    for i, m in moves[..count] ?? moves[..0] {
+      let f = move_number(i + 1)
+      assert f.disk == m.disk && f.from == m.from && f.dest == m.dest
+    }
+  }
+}
+
+test "the smallest disk moves every other time" {
+  assert move_number(1).disk == 0
+  assert move_number(2).disk == 1
+  assert move_number(16).disk == 4        // the largest of five, once, in the middle
+  assert move_number(31).disk == 0
+  let m = move_number(1)
+  assert m.from == 0 && m.dest == 2
+}
+
+test "illegal moves are refused" {
+  reset(3)
+  assert !apply(Move(1, 0, 1))            // disk 0 is on it
+  assert !apply(Move(0, 1, 2))            // not on peg 1
+  assert !apply(Move(0, 0, 0))
+  assert apply(Move(0, 0, 2))
+  assert !apply(Move(1, 0, 2))            // onto a smaller disk
+  assert apply(Move(1, 0, 1))
+}
+
+test "where the disks are part way" {
+  assert position(3, 0) == 0
+  // After 4 of the 7 moves: the largest has gone to 2, the others wait on 1.
+  assert position(3, 4) == 1 + 1 * 3 + 2 * 9
+  assert position(3, 6) == 0 + 2 * 3 + 2 * 9
+  // Four disks, an even tower, end on peg 1 after 15.
+  assert position(4, 15) == 1 + 1 * 3 + 1 * 9 + 1 * 27
+  assert position(0, 0) == 0
+}

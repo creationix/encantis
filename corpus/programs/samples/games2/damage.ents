@@ -1,0 +1,126 @@
+// The damage formula of a small turn-based RPG.
+//
+// A hit's damage is worked out in fixed point, in hundredths, so that every
+// client of a networked game computes the same number: no float rounding
+// differs between machines. The steps, in order:
+//
+//   base    = power * attack / (attack + defense), at least 1
+//   element = base * the chart's multiplier of the attack's element on the
+//             target's
+//   crit    = half as much again on a critical hit
+//   guard   = half, when the target guards
+//   spread  = 90% to 110%, from the roll the caller made
+//
+// and each step rounds down. A hit never does less than 1, except where the
+// chart says the target is immune.
+
+enum Element { Neutral, Fire, Water, Earth, Air }
+
+// How one element fares against another, in percent: row attacker, column
+// defender. Fire melts Earth's plants, Water puts out Fire, Earth soaks up
+// Water and walls Air, and Air fans... nothing: it is fast, not strong.
+def element_count = 5
+data chart: *[element_count][element_count]u16 = [
+  //  Neu  Fire Water Earth Air
+  [100, 100, 100, 100, 100],   // Neutral
+  [100, 50, 50, 200, 100],     // Fire
+  [100, 200, 50, 50, 100],     // Water
+  [100, 100, 200, 100, 0],     // Earth: Air flies over it
+  [100, 100, 100, 50, 100],    // Air
+]
+
+func index(e: Element) -> u32#element_count => if let Neutral = e {
+  0
+} elif let Fire = e {
+  1
+} elif let Water = e {
+  2
+} elif let Earth = e {
+  3
+} elif let Air = e {
+  4
+}
+
+export func multiplier(attack: Element, target: Element) -> u16 => chart[index(attack)][index(target)]
+
+type Attacker = (attack: u32, element: Element)
+type Defender = (defense: u32, element: Element, guarding: bool)
+
+// What the caller decided before asking: whether the hit is critical, and
+// the spread, a roll from 0 to 20 (90% plus that many percent).
+type Luck = (crit: bool, spread: u32#21)
+
+export func damage(power: u32, a: Attacker, d: Defender, luck: Luck) -> u32 {
+  let pct: u32 = multiplier(a.element, d.element)
+  return 0 when pct == 0
+  // In u64: a strong attacker's power * attack * 100 can pass 2^32.
+  let base = power as u64 * a.attack / max(a.attack as u64 + d.defense, 1)
+  let x = max(base, 1) * 100               // hundredths from here on
+  x = x * pct / 100
+  if luck.crit { x = x * 3 / 2 }
+  if d.guarding { x /= 2 }
+  x = x * (90 + luck.spread) / 100
+  return max(x / 100, 1) to u32
+}
+
+// The average of the 21 spreads, for a tooltip that shows what a hit does.
+export func expected(power: u32, a: Attacker, d: Defender) -> (avg: u32) {
+  let sum: u32 = 0
+  for s in 21 {
+    sum += damage(power, a, d, Luck(false, s))
+  }
+  avg = sum / 21
+}
+
+test "the chart" {
+  assert multiplier(Fire, Earth) == 200
+  assert multiplier(Water, Fire) == 200
+  assert multiplier(Fire, Fire) == 50
+  assert multiplier(Earth, Air) == 0
+  assert multiplier(Neutral, Water) == 100
+  for row in chart {
+    assert row[0] == 100      // nothing resists a plain hit
+  }
+}
+
+test "equal attack and defense halve the power" {
+  let a = Attacker(50, Neutral)
+  let d = Defender(50, Neutral, false)
+  assert damage(40, a, d, Luck(false, 10)) == 20
+  assert damage(40, a, d, Luck(false, 0)) == 18
+  assert damage(40, a, d, Luck(false, 20)) == 22
+}
+
+test "element, crit and guard stack in order" {
+  let a = Attacker(60, Fire)
+  let d = Defender(20, Earth, false)
+  // base 30 * 60 / 80 = 22, doubled 44, crit 66
+  assert damage(30, a, d, Luck(false, 10)) == 44
+  assert damage(30, a, d, Luck(true, 10)) == 66
+  assert damage(30, a, Defender(20, Earth, true), Luck(true, 10)) == 33
+  assert damage(30, a, Defender(20, Water, true), Luck(false, 10)) == 5
+}
+
+test "a hit does at least 1, except on an immune target" {
+  let weak = Attacker(1, Neutral)
+  let wall = Defender(1000000, Neutral, true)
+  assert damage(1, weak, wall, Luck(false, 0)) == 1
+  assert damage(500, Attacker(999, Earth), Defender(0, Air, false), Luck(true, 20)) == 0
+}
+
+test "large numbers don't wrap" {
+  let a = Attacker(4000000000, Neutral)
+  let d = Defender(0, Neutral, false)
+  assert damage(4000000000, a, d, Luck(false, 10)) == 4000000000
+}
+
+test "the average lies between the least and the most" {
+  let a = Attacker(70, Water)
+  let d = Defender(30, Fire, false)
+  let lo = damage(100, a, d, Luck(false, 0))
+  let hi = damage(100, a, d, Luck(false, 20))
+  let avg = expected(100, a, d)
+  assert lo < avg && avg < hi
+  // 140 at 100%, but each roll rounds down: 2932 over the 21 is 139
+  assert avg == 139
+}

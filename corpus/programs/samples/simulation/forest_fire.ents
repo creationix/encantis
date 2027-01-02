@@ -1,0 +1,170 @@
+// A fire spreading through a forest, and the percolation threshold it shows.
+//
+// Trees are planted at random on a grid, each cell holding one with a chance
+// `density`. The fire is lit along the west edge and spreads each minute from
+// every burning tree to the trees north, south, east and west of it; a
+// burning tree is ash the minute after. Below a density of about 0.593 (the
+// site-percolation threshold of the square grid) fires die out near where
+// they started; above it they almost always cross the whole forest.
+//
+// The fire front is a queue: a tree joins it when it catches, and each
+// minute burns the trees that joined the minute before. Each cell joins at
+// most once, so a queue as long as the grid never overflows.
+
+def width = 48
+def height = 48
+def cells = width * height
+
+type Index = u32#cells
+
+enum Ground {
+  Bare
+  Tree
+  Burning
+  Ash
+}
+
+data forest = mut [Bare; cells]
+data front: *mut [cells]Index = mut [0; cells]
+
+global seed: u32 = 1
+
+func random() -> u32 {
+  seed ^= seed << 13
+  seed ^= seed >> 17
+  seed ^= seed << 5
+  return seed
+}
+
+// Plants a new forest, each cell a tree with a chance of density_in_1000 in
+// 1000.
+func plant(s: u32, density_in_1000: u32) -> (trees: u32) {
+  seed = if s == 0 { 1 } else { s }
+  trees = 0
+  for &cell in forest {
+    let tree = random() % 1000 < density_in_1000
+    cell.* = if tree { Tree } else { Bare }
+    if tree { trees += 1 }
+  }
+}
+
+type Fire = (burned: u32, minutes: u32, crossed: bool)
+
+// Lights every tree on the west edge and lets the fire run out.
+func burn() -> (f: Fire) {
+  f = Fire(0, 0, false)
+  let head: u32 = 0
+  let tail: u32 = 0
+
+  // Sets the tree at i alight, if there is one there.
+  func catch(i: Index) {
+    return when forest[i] != Tree
+    forest[i] = Burning
+    if let slot = &front[tail] {
+      slot.* = i
+      tail += 1
+    }
+    f.burned += 1
+    f.crossed = f.crossed || i % width == width - 1
+  }
+
+  for y in height {
+    catch(y * width)
+  }
+  while head < tail {
+    f.minutes += 1
+    let end = tail
+    while head < end {
+      let i: Index = front[head] ?? 0
+      head += 1
+      forest[i] = Ash
+      // the neighbours from the column and row, whose ranges prove each
+      // one is in the forest
+      let x = i % width
+      let y = i / width
+      if x > 0 { catch(y * width + (x - 1)) }
+      if x < width - 1 { catch(y * width + (x + 1)) }
+      if y > 0 { catch((y - 1) * width + x) }
+      if y < height - 1 { catch((y + 1) * width + x) }
+    }
+  }
+}
+
+func count(kind: Ground) -> (n: u32) {
+  n = 0
+  for g in forest {
+    if g == kind { n += 1 }
+  }
+}
+
+// Of `trials` forests at the given density, how many burned right across.
+func crossings(density_in_1000: u32, trials: u32) -> (crossed: u32) {
+  crossed = 0
+  for t in trials {
+    plant(1000 + t * 77, density_in_1000)
+    if burn().crossed { crossed += 1 }
+  }
+}
+
+test "forest fire" {
+  test "a full forest burns like a wave, one column a minute" {
+    forest[..] = Tree
+    let f = burn()
+    assert f.burned == cells
+    assert f.crossed
+    assert f.minutes == width
+    assert count(Ash) == cells
+  }
+
+  test "a bare forest has nothing to burn" {
+    forest[..] = Bare
+    let f = burn()
+    assert f.burned == 0 && f.minutes == 0 && !f.crossed
+  }
+
+  test "a firebreak stops the fire" {
+    forest[..] = Tree
+    for y in height {
+      forest[y * width + 20] = Bare
+    }
+    let f = burn()
+    assert !f.crossed
+    assert f.burned == 20 * height
+    assert count(Tree) == (width - 21) * height
+  }
+
+  test "a gap in the firebreak lets it through, the long way round" {
+    forest[..] = Tree
+    for y in height - 1 {
+      forest[y * width + 20] = Bare
+    }
+    let f = burn()
+    assert f.crossed
+    assert f.burned == cells - (height - 1)
+    assert f.minutes > width
+  }
+
+  test "every tree burns or is left, and nothing burns for ever" {
+    let trees = plant(42, 600)
+    let f = burn()
+    assert count(Burning) == 0
+    assert count(Tree) + count(Ash) == trees
+    assert f.burned == count(Ash)
+  }
+
+  test "the same seed plants the same forest" {
+    let a = plant(7, 500)
+    let first = burn()
+    let b = plant(7, 500)
+    let second = burn()
+    assert a == b
+    assert first.burned == second.burned && first.minutes == second.minutes
+  }
+
+  test "sparse forests stop, dense ones burn through" {
+    assert crossings(450, 20) == 0
+    assert crossings(750, 20) == 20
+    let near_threshold = crossings(593, 20)
+    assert near_threshold > 0 && near_threshold < 20
+  }
+}

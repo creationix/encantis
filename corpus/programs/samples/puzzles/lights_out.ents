@@ -1,0 +1,122 @@
+// Lights Out: a grid of lights, where pressing one toggles it and its four
+// neighbours. Turn every light off.
+//
+// A board of up to 8 by 8 is a u64, bit r * n + c for the light at row r and
+// column c, so a press is one xor with a mask. Presses commute and pressing
+// twice undoes, so a solution is a set of presses, also a u64.
+//
+// The solver chases the lights: once the first row's presses are chosen, a
+// light still on in row r can only be put out by the press below it, so
+// every later row is forced. Trying each of the 2^n first rows finds every
+// solution, and it keeps the one with fewest presses.
+
+// The lights a press at row r, column c toggles.
+func press_mask(comptime n: u32, r: u32, c: u32) -> (mask: u64) {
+  let i = r * n + c
+  mask = 1:u64 << i
+  if r > 0 { mask |= 1:u64 << (i - n) }
+  if r + 1 < n { mask |= 1:u64 << (i + n) }
+  if c > 0 { mask |= 1:u64 << (i - 1) }
+  if c + 1 < n { mask |= 1:u64 << (i + 1) }
+}
+
+// The board after the presses, each bit of presses one press.
+export func apply(comptime n: u32, board: u64, presses: u64) -> u64 {
+  for i in n * n {
+    if presses >> i & 1 != 0 {
+      board ^= press_mask(n, i / n, i % n)
+    }
+  }
+  return board
+}
+
+func row(comptime n: u32, board: u64, r: u32) -> u64 => board >> (r * n) & ((1:u64 << n) - 1)
+
+// The fewest presses that put every light out, as a set; found is false
+// where no presses do.
+export func solve(comptime n: u32, board: u64) -> (presses: u64, found: bool) {
+  assert n >= 1 && n <= 8
+  (presses, found) = (0, false)
+  let best: u8 = 65
+  for first in 1:u32 << n {
+    let lights = board
+    let chosen: u64 = 0
+    for c in n {
+      if first >> c & 1 != 0 {
+        chosen |= 1:u64 << c
+        lights ^= press_mask(n, 0, c)
+      }
+    }
+    // Each light on in a row is put out by the press below it.
+    for r in n - 1 {
+      let on = row(n, lights, r)
+      for c in n {
+        if on >> c & 1 != 0 {
+          chosen |= 1:u64 << ((r + 1) * n + c)
+          lights ^= press_mask(n, r + 1, c)
+        }
+      }
+    }
+    if lights == 0 && popcnt(chosen) < best {
+      (presses, found, best) = (chosen, true, popcnt(chosen))
+    }
+  }
+}
+
+// Reads a board from rows of '#' (on) and '.' (off); other bytes are skipped.
+export func board_of(text: []u8) -> (board: u64) {
+  board = 0
+  let i: u32 = 0
+  for ch in text {
+    continue when ch != '#' && ch != '.'
+    if ch == '#' { board |= 1:u64 << i }
+    i += 1
+  }
+}
+
+def all_on_5 = 0x1ffffff:u64
+
+test "a press toggles a plus" {
+  assert apply(3, 0, board_of("... .#. ...")) == board_of(".#. ### .#.")
+  assert apply(3, 0, board_of("#.. ... ...")) == board_of("##. #.. ...")
+  assert apply(5, all_on_5, 0) == all_on_5
+  let p = board_of("..... .#... ..... ...#. .....")
+  assert apply(5, apply(5, 0, p), p) == 0         // twice undoes
+}
+
+test "every light on" {
+  // 3 by 3: the four corners and the middle.
+  let (three, found3) = solve(3, 0x1ff)
+  assert found3 && three == board_of("#.# .#. #.#")
+  // 5 by 5: the least is 15 presses.
+  let (five, found5) = solve(5, all_on_5)
+  assert found5 && popcnt(five) == 15
+  assert apply(5, all_on_5, five) == 0
+}
+
+test "a single light" {
+  // On 3 by 3 every board can be solved, and a corner takes 5 presses.
+  let (p, found) = solve(3, board_of("#.. ... ..."))
+  assert found && popcnt(p) == 5 && apply(3, board_of("#.. ... ..."), p) == 0
+  // On 5 by 5 only a quarter of the boards can: a single corner can't.
+  assert !solve(5, board_of("#.... ..... ..... ..... .....")).found
+}
+
+test "presses that change nothing" {
+  // 5 by 5 has two patterns of presses that toggle every light an even
+  // number of times: any solution plus either is another solution.
+  let quiet1 = board_of(".###. #.#.# ##.## #.#.# .###.")
+  let quiet2 = board_of("#.#.# #.#.# ..... #.#.# #.#.#")
+  assert apply(5, 0, quiet1) == 0 && apply(5, 0, quiet2) == 0
+  // So a board can be solved only if both touch an even number of its lights.
+  let b = board_of("##... #.... ..... ..... .....")
+  assert popcnt(b & quiet1) % 2 == 0 && popcnt(b & quiet2) % 2 == 0
+  assert solve(5, b).found
+}
+
+test "the smallest and the largest" {
+  assert solve(1, 1).presses == 1 && solve(1, 0).presses == 0
+  let all_on_8 = 0xffffffffffffffff:u64
+  let (p, found) = solve(8, all_on_8)
+  assert found && apply(8, all_on_8, p) == 0
+}

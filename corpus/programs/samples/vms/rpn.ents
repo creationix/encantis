@@ -1,0 +1,140 @@
+// A reverse Polish calculator, generic over its integer type: the same
+// source evaluates "3 4 + 2 *" in u8, i32 or i64, each a copy compiled for
+// its type, with that type's wrapping and its signed or unsigned division.
+//
+// A stack machine needs no parser beyond splitting words: each number is
+// pushed, and each operator pops its operands and pushes its result. The
+// stack is a generic type of a capacity and an element type; its depth is
+// ranged by its capacity, so every push and pop is a proven index.
+
+export func Stack(comptime n: u32, comptime T: type) -> type => (depth: u32#(n + 1), items: [n]T)
+
+// What a calculation gives: a value of its type, or why there is none.
+export func Calc(comptime T: type) -> type => (value: T, status: Status)
+
+enum Status {
+  Ok
+  Underflow       // an operator with too few operands
+  Overflow        // more than the stack holds
+  DivideByZero
+  BadWord         // neither a number nor an operator
+  Leftover        // more than one value at the end, or none
+}
+
+export func push(comptime n: u32, comptime T: type, s: *mut Stack(n, T), v: T) -> bool {
+  let i = s.depth
+  return false when i >= n
+  s.items[i] = v
+  s.depth = i + 1
+  return true
+}
+
+export func pop(comptime n: u32, comptime T: int, s: *mut Stack(n, T)) -> (v: T, ok: bool) {
+  let d = s.depth
+  return (0, false) when d == 0
+  let i = d - 1
+  s.depth = i
+  return (s.items[i], true)
+}
+
+// The words of text, split at spaces, one at a time: the next word and the
+// text after it. An empty word means there are no more.
+func next_word(text: []u8) -> (word: []u8, rest: []u8) {
+  while text.len > 0 && text[0] == ' ' { text = text[1..] }
+  let n: u32 = 0
+  while n < text.len && text[n] != ' ' { n += 1 }
+  return (text[..n] ?? "", text[n..] ?? "")
+}
+
+// The number a word of decimal digits spells, in T, wrapping as T does.
+func parse(comptime T: int, word: []u8) -> (v: T, ok: bool) {
+  v = 0
+  ok = word.len > 0
+  for d in word {
+    return (0, false) when d < '0' || d > '9'
+    v = v * 10 + (d - '0') to T
+  }
+}
+
+// Evaluates text on the stack s, which it empties first.
+export func evaluate(comptime n: u32, comptime T: int, s: *mut Stack(n, T), text: []u8) -> Calc(T) {
+  s.depth = 0
+  let rest = text
+  loop {
+    let (word, after) = next_word(rest)
+    rest = after
+    break when word.len == 0
+    let c = word[0] ?? 0
+    if word.len == 1 && (c == '+' || c == '-' || c == '*' || c == '/' || c == '%') {
+      let (b, has_b) = s.pop()
+      let (a, has_a) = s.pop()
+      return Calc(T)(0, Underflow) when !has_a || !has_b
+      return Calc(T)(0, DivideByZero) when (c == '/' || c == '%') && b == 0
+      // Pushing one after popping two always has room
+      s.push(if c == '+' {
+          a + b
+        } elif c == '-' {
+          a - b
+        } elif c == '*' {
+          a * b
+        } elif c == '/' {
+          a / b
+        } else {
+          a % b
+      })
+    } else {
+      let (v, ok) = parse(T, word)
+      return Calc(T)(0, BadWord) when !ok
+      return Calc(T)(0, Overflow) when !s.push(v)
+    }
+  }
+  let (v, ok) = s.pop()
+  return Calc(T)(0, Leftover) when !ok || s.depth != 0
+  return Calc(T)(v, Ok)
+}
+
+data small: *mut Stack(4, u8) = mut (0, [0; 4])
+data signed: *mut Stack(16, i32) = mut (0, [0; 16])
+data wide: *mut Stack(16, i64) = mut (0, [0; 16])
+
+test "the same expression in three types" {
+  let a = evaluate(small, "3 4 + 2 *")
+  let b = evaluate(signed, "3 4 + 2 *")
+  let c = evaluate(wide, "3 4 + 2 *")
+  assert a.status == Ok && a.value == 14
+  assert b.status == Ok && b.value == 14
+  assert c.status == Ok && c.value == 14
+}
+
+test "each type wraps and divides as it does" {
+  // 200 + 100 wraps at 256 in a u8
+  assert evaluate(small, "200 100 +").value == 44
+  assert evaluate(signed, "200 100 +").value == 300
+  // 0 - 7 is 249 in a u8 and -7 in an i32; divided by 2, 124 and -3
+  assert evaluate(small, "0 7 - 2 /").value == 124
+  assert evaluate(signed, "0 7 - 2 /").value == -3
+  assert evaluate(signed, "0 7 - 2 %").value == -1
+  // Past 2^31 in an i64, and wrapping in an i32
+  assert evaluate(wide, "65536 65536 *").value == 4294967296
+  assert evaluate(signed, "65536 65536 *").value == 0
+}
+
+test "operators take their operands in order" {
+  assert evaluate(signed, "10 3 -").value == 7
+  assert evaluate(signed, "10 3 /").value == 3
+  assert evaluate(signed, "  1   2 3 * +  ").value == 7
+  assert evaluate(signed, "1 2 + 3 4 + *").value == 21
+}
+
+test "what goes wrong" {
+  assert evaluate(signed, "1 +").status == Underflow
+  assert evaluate(signed, "+").status == Underflow
+  assert evaluate(signed, "1 0 /").status == DivideByZero
+  assert evaluate(signed, "1 0 %").status == DivideByZero
+  assert evaluate(signed, "1 x +").status == BadWord
+  assert evaluate(signed, "12a").status == BadWord
+  assert evaluate(signed, "1 2").status == Leftover
+  assert evaluate(signed, "").status == Leftover
+  assert evaluate(small, "1 2 3 4").status == Leftover
+  assert evaluate(small, "1 2 3 4 5").status == Overflow
+}

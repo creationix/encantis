@@ -1,0 +1,163 @@
+// Decoding UTF-8 one codepoint at a time, strictly, by RFC 3629: no overlong
+// forms, no surrogates (U+D800 to U+DFFF) and nothing past U+10FFFF.
+//
+// Bad input is reported the way the WHATWG and Unicode recommend: each
+// "maximal subpart" of a broken sequence, the longest run of bytes that could
+// still have begun a valid one, is one error. So a decoder that puts a U+FFFD
+// for each error agrees with every browser on how many it puts.
+
+enum Step {
+  Char(cp: u32)   // one codepoint
+  Bad             // bytes that are no UTF-8, one error's worth
+  End             // nothing left
+}
+
+// The first codepoint of s, or the error it begins with, and what follows.
+export func decode(s: []u8) -> (step: Step, rest: []u8) {
+  let b0 = if let b = s[0] { b } else { return (End, s) }
+  return (Char(b0), s[1..] ?? "") when b0 < 0x80
+
+  let need: u32        // continuation bytes after the lead
+  let cp: u32          // the lead's bits of the codepoint
+  // The second byte's range: narrower than 80..BF after the four leads whose
+  // next byte could make an overlong form, a surrogate or a codepoint too large
+  let lo: u8 = 0x80
+  let hi: u8 = 0xBF
+  if b0 < 0xC2 {
+    // a continuation byte with no lead, or C0 and C1, which only begin
+    // overlong forms of ASCII
+    return (Bad, s[1..] ?? "")
+  } elif b0 < 0xE0 {
+    need = 1
+    cp = b0 & 0x1F
+  } elif b0 < 0xF0 {
+    need = 2
+    cp = b0 & 0x0F
+    if b0 == 0xE0 { lo = 0xA0 } elif b0 == 0xED { hi = 0x9F }
+  } elif b0 < 0xF5 {
+    need = 3
+    cp = b0 & 0x07
+    if b0 == 0xF0 { lo = 0x90 } elif b0 == 0xF4 { hi = 0x8F }
+  } else {
+    return (Bad, s[1..] ?? "")
+  }
+
+  for k in need {
+    // past the end reads 0, which no range takes: a truncated sequence
+    let b = s[k + 1] ?? 0
+    let low: u8 = if k == 0 { lo } else { 0x80 }
+    let high: u8 = if k == 0 { hi } else { 0xBF }
+    // the bytes so far are one error; the byte that broke it starts afresh
+    return (Bad, s[k + 1..] ?? "") when b < low || b > high
+    cp = (cp << 6) | (b & 0x3F)
+  }
+  return (Char(cp), s[need + 1..] ?? "")
+}
+
+// The codepoints in s, and the errors among them.
+export func scan(s: []u8) -> (chars: u32, errors: u32) {
+  chars = 0
+  errors = 0
+  loop {
+    let (step:, rest:) = decode(s)
+    if let Char(_) = step {
+      chars += 1
+    } elif let Bad = step {
+      errors += 1
+    } elif let End = step {
+      break
+    }
+    s = rest
+  }
+}
+
+export func is_valid(s: []u8) -> bool => scan(s).errors == 0
+
+// s from the codepoint numbered n on (an error counting as one), or none when
+// s has fewer than n + 1 of them. Cutting text "at the 3rd character" needs
+// this, not s[3..].
+export func from_char(s: []u8, n: u32) -> ?[]u8 {
+  loop {
+    let (step:, rest:) = decode(s)
+    if let End = step { return none }
+    return s when n == 0
+    n -= 1
+    s = rest
+  }
+}
+
+test "decoding" {
+  // The codepoint s begins with, or 0xFFFFFFFF for an error or the end
+  func first(s: []u8) -> u32 {
+    let (step:) = decode(s)
+    return if let Char(cp) = step { cp } else { 0xFFFFFFFF }
+  }
+
+  // The number of bytes the first step of s takes
+  func width(s: []u8) -> u32 => s.len - decode(s).rest.len
+
+  test "each length of sequence" {
+    assert first("A") == 'A' && width("A") == 1
+    assert first("é") == 0xE9 && width("é") == 2
+    assert first("€") == 0x20AC && width("€") == 3
+    assert first("😀") == 0x1F600 && width("😀") == 4
+    assert first("\x7F") == 0x7F
+    assert first(x"DFBF") == 0x7FF
+    assert first(x"EFBFBF") == 0xFFFF
+    assert first(x"F48FBFBF") == 0x10FFFF
+  }
+
+  test "the end" {
+    let (step:, rest:) = decode("")
+    assert if let End = step { true } else { false }
+    assert rest.len == 0
+  }
+
+  test "overlong forms are errors" {
+    assert first(x"C0AF") == 0xFFFFFFFF && width(x"C0AF") == 1
+    assert first(x"E080AF") == 0xFFFFFFFF && width(x"E080AF") == 1
+    assert first(x"F08080AF") == 0xFFFFFFFF && width(x"F08080AF") == 1
+  }
+
+  test "surrogates and codepoints past U+10FFFF are errors" {
+    assert width(x"EDA080") == 1
+    assert scan(x"EDA080").errors == 3
+    assert scan(x"F4908080").errors == 4
+    assert scan(x"F5").errors == 1
+    assert scan(x"FF").errors == 1
+  }
+
+  test "a truncated sequence is one error" {
+    assert width(x"E282") == 2
+    let (chars:, errors:) = scan(x"E28241")   // € cut short, then A
+    assert chars == 1 && errors == 1
+    assert scan(x"F09F98").errors == 1
+  }
+
+  test "a stray continuation byte is one error each" {
+    assert scan(x"8080").errors == 2
+  }
+}
+
+test "counting and validating" {
+  let (chars:, errors:) = scan("naïve café ☕")
+  assert chars == 12 && errors == 0
+  assert is_valid("")
+  assert is_valid("日本語")
+  assert !is_valid("caf\xE9")         // Latin-1, not UTF-8
+  assert scan("日本語").chars == 3
+}
+
+test "cutting at a codepoint" {
+  func offset(s: []u8, n: u32) -> u32 => s.len - (from_char(s, n) ?? "").len
+
+  let s = "aé€😀"
+  assert offset(s, 0) == 0
+  assert offset(s, 1) == 1
+  assert offset(s, 2) == 3
+  assert offset(s, 3) == 6
+  assert scan(from_char(s, 3) ?? "").chars == 1
+  assert from_char(s, 4) == none
+  assert from_char("", 0) == none
+  assert offset(x"80 41", 1) == 1    // an error counts as one
+}

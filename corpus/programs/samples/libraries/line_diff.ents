@@ -1,0 +1,367 @@
+// A line diff in the unified format, for a test whose output is a whole
+// text and came out different from what was expected:
+//
+//   @@ -2,3 +2,3 @@
+//    two
+//   -three
+//   +THREE
+//    four
+//
+// The lines the two texts share are found as their longest common
+// subsequence, from a table of lengths, and the differences are printed in
+// hunks with `context` unchanged lines around each change, as diff -u prints
+// them; hunks whose context would touch are one hunk.
+//
+// The table and the lists of lines are scratch memory, taken from a bump
+// arena and given back on every way out by a defer, so a diff leaves nothing
+// behind. The table holds (lines of one + 1) * (lines of the other + 1)
+// u16s, which limits each text to max_lines.
+//
+// A text's last line needs no "\n": "a\nb" and "a\nb\n" have the same lines.
+
+export def max_lines = 256
+
+// The arena: a bump pointer, and a mark to go back to.
+data arena = mut [0:u8; 262144]
+global top: u32 = 0
+
+func release(mark: u32) {
+  top = mark
+}
+
+// Room for n Ts, 8-byte aligned. The most a diff takes, with both texts of
+// max_lines, is the table's 257 * 257 u16s, 512 lines and 512 ops, about
+// 141 KB: it always fits, and the assert says so.
+func alloc_n(comptime T: type, n: u32) -> []mut T {
+  let at = (top + 7) & ~7:u32
+  let bytes = n as u64 * sizeof(T)
+  assert at <= arena.len && bytes <= arena.len - at
+  top = at + bytes to u32
+  let p = ((arena as u32) + at) as [*]mut T
+  return p[..n]
+}
+
+// Each step of the path through the two texts: a line they share, one only
+// the old text has, or one only the new text has, by its index there.
+enum Op {
+  Keep(a: u32, b: u32)
+  Remove(a: u32)
+  Add(b: u32)
+}
+
+export enum Diff {
+  Same
+  Changed(text: []u8, hunks: u32)
+  TooBig          // a text of more than max_lines, or out too short
+}
+
+export func count_lines(text: []u8) -> (n: u32) {
+  n = 0
+  for i, c in text {
+    if c == '\n' || i + 1 == text.len { n += 1 }
+  }
+}
+
+// The lines of text into lines, which is count_lines(text) long.
+func split_lines(text: []u8, lines: []mut []u8) {
+  let start: u32 = 0
+  let k: u32 = 0
+  for i, c in text {
+    if c == '\n' || i + 1 == text.len {
+      let end = if c == '\n' { i } else { i + 1 }
+      if let slot = &lines[k] { slot.* = text[start..end] ?? "" }
+      k += 1
+      start = i + 1
+    }
+  }
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+// The shortest edit script from a to b, as ops. The table has at row i and
+// column j the length of the longest common subsequence of a[i..] and
+// b[j..]; walking it from (0, 0) keeps a line where the two agree, and
+// otherwise goes the way that keeps more. Removals come before additions
+// where either would do, as diff prints them.
+//
+// Everything is allocated in the arena, the lines of each text too, which
+// script's ops index: the caller takes a mark first and releases it when it
+// is done with them. Each text has at most max_lines.
+func edit_script(old: []u8, new: []u8) -> (a: [][]u8, b: [][]u8, script: []Op) {
+  let (n, m) = (count_lines(old), count_lines(new))
+  let (lines_a, lines_b) = (alloc_n([]u8, n), alloc_n([]u8, m))
+  split_lines(old, lines_a)
+  split_lines(new, lines_b)
+  (a, b) = (lines_a, lines_b)
+  let width = m + 1
+  let cells = alloc_n(u16, (n + 1) * width).ptr
+  // Row n and column m are 0: nothing is common to an empty text.
+  let i = n + 1
+  while i > 0 {
+    i -= 1
+    let j = m + 1
+    while j > 0 {
+      j -= 1
+      let here = i * width + j
+      if i == n || j == m {
+        cells[here] = 0
+      } elif same(a[i] ?? "", b[j] ?? "") {
+        cells[here] = cells[here + width + 1] + 1
+      } else {
+        cells[here] = max(cells[here + width], cells[here + 1])
+      }
+    }
+  }
+  let ops = alloc_n(Op, n + m)
+  let count: u32 = 0
+  let (x, y):(u32, u32) = (0, 0)
+  while x < n || y < m {
+    let op = if x < n && y < m && same(a[x] ?? "", b[y] ?? "") {
+      (x, y) = (x + 1, y + 1)
+      Keep(x - 1, y - 1)
+    } elif y == m || x < n && cells[(x + 1) * width + y] >= cells[x * width + y + 1] {
+      x += 1
+      Remove(x - 1)
+    } else {
+      y += 1
+      Add(y - 1)
+    }
+    if let slot = &ops[count] { slot.* = op }
+    count += 1
+  }
+  script = ops[..count] ?? []
+}
+
+func is_change(op: Op) -> bool => if let Keep(_, _) = op { false } else { true }
+
+type Writer = (out: []mut u8, used: u32, ok: bool)
+
+func put(w: Writer, s: []u8) -> Writer {
+  return w when !w.ok
+  if let dst = w.out[w.used..w.used + s.len] {
+    dst[..] = s
+    w.used += s.len
+  } else {
+    w.ok = false
+  }
+  return w
+}
+
+func put_byte(w: Writer, c: u8) -> Writer {
+  return w when !w.ok
+  if let slot = &w.out[w.used] {
+    slot.* = c
+    w.used += 1
+  } else {
+    w.ok = false
+  }
+  return w
+}
+
+func put_number(w: Writer, n: u32) -> Writer {
+  let scale: u32 = 1
+  while n / scale >= 10 { scale *= 10 }
+  while scale > 0 {
+    w = w.put_byte('0' + (n / scale % 10) to u8)
+    scale /= 10
+  }
+  return w
+}
+
+// One side of a hunk's header: its first line, counted from 1, and how many
+// lines it has, with ",count" left out when it is 1. A side with no lines
+// names the line before where they would be.
+func put_range(w: Writer, first: u32, count: u32) -> Writer {
+  w = w.put_number(if count == 0 { first } else { first + 1 })
+  if count != 1 { w = w.put(",").put_number(count) }
+  return w
+}
+
+// How many lines of the old text and of the new one an op passes.
+func sides(op: Op) -> (old: u32, new: u32) => if let Keep(_, _) = op {
+  (1, 1)
+} elif let Remove(_) = op {
+  (1, 0)
+} elif let Add(_) = op {
+  (0, 1)
+}
+
+// The ops start..end of the script as a hunk: its header, then each line
+// with its mark.
+func hunk(w: Writer, script: []Op, start: u32, end: u32, a: [][]u8, b: [][]u8) -> Writer {
+  // Where the hunk starts in each text is how many of its lines the ops
+  // before the hunk pass; then how many lines of each the hunk has.
+  let (a_first, b_first, a_count, b_count):(u32, u32, u32, u32) = (0, 0, 0, 0)
+  for k, op in script[..end] ?? [] {
+    let (old:, new:) = sides(op)
+    if k < start {
+      (a_first, b_first) = (a_first + old, b_first + new)
+    } else {
+      (a_count, b_count) = (a_count + old, b_count + new)
+    }
+  }
+  w = w.put("@@ -").put_range(a_first, a_count).put(" +").put_range(b_first, b_count).put(" @@\n")
+  for op in script[start..end] ?? [] {
+    if let Keep(i, _) = op {
+      w = w.put(" ").put(a[i] ?? "")
+    } elif let Remove(i) = op {
+      w = w.put("-").put(a[i] ?? "")
+    } elif let Add(j) = op {
+      w = w.put("+").put(b[j] ?? "")
+    }
+    w = w.put("\n")
+  }
+  return w
+}
+
+// The unified diff from old to new, with `context` unchanged lines around
+// each change, in out.
+export func diff(old: []u8, new: []u8, context: u32, out: []mut u8) -> Diff {
+  return TooBig when count_lines(old) > max_lines || count_lines(new) > max_lines
+  let mark = top
+  defer release(mark)
+  let (a:, b:, script:) = edit_script(old, new)
+  let count = script.len
+  let w = Writer(out, 0, true)
+  let hunks: u32 = 0
+  let k: u32 = 0
+  while k < count {
+    if !is_change(script[k] ?? Keep(0, 0)) {
+      k += 1
+      continue
+    }
+    // A change at k: the hunk starts context ops before it, and runs on
+    // while the next change is near enough that the context would touch.
+    let start = k - min(k, context)
+    let last = k
+    let j = k + 1
+    while j < count && j <= last + 2 * context + 1 {
+      if is_change(script[j] ?? Keep(0, 0)) { last = j }
+      j += 1
+    }
+    let end = min(count, last + context + 1)
+    w = hunk(w, script, start, end, a, b)
+    hunks += 1
+    k = end
+  }
+  return Same when hunks == 0
+  return TooBig when !w.ok
+  return Changed(out[..w.used] ?? [], hunks)
+}
+
+// How many lines differ: those removed plus those added, the least any
+// edit from one text to the other needs.
+export func distance(old: []u8, new: []u8) -> (changes: u32) {
+  return 0xFFFFFFFF when count_lines(old) > max_lines || count_lines(new) > max_lines
+  let mark = top
+  defer release(mark)
+  changes = 0
+  for op in edit_script(old, new).script {
+    if is_change(op) { changes += 1 }
+  }
+}
+
+test "diffs" {
+  data out = mut [0:u8; 1024]
+
+  func shows(old: []u8, new: []u8, context: u32, want: []u8) -> bool {
+    if let Changed(text, _) = diff(old, new, context, out) { return same(text, want) }
+    return false
+  }
+
+  test "counting lines" {
+    assert count_lines("") == 0
+    assert count_lines("a") == 1
+    assert count_lines("a\n") == 1
+    assert count_lines("a\nb") == 2
+    assert count_lines("\n\n") == 2
+  }
+
+  test "the same text has no diff, and the arena is given back" {
+    let before = top
+    assert if let Same = diff("one\ntwo\n", "one\ntwo", 3, out) { true } else { false }
+    assert if let Same = diff("", "", 3, out) { true } else { false }
+    assert top == before
+  }
+
+  test "one line changed, with context" {
+    assert shows("one\ntwo\nthree\nfour\nfive\n", "one\ntwo\nTHREE\nfour\nfive\n", 1, "@@ -2,3 +2,3 @@
+ two
+-three
++THREE
+ four
+")
+  }
+
+  test "added and removed at the ends" {
+    assert shows("b\nc\n", "a\nb\nc\nd\n", 0, "@@ -0,0 +1 @@
++a
+@@ -2,0 +4 @@
++d
+")
+    assert shows("a\nb\nc\n", "b\n", 0, "@@ -1 +0,0 @@
+-a
+@@ -3 +1,0 @@
+-c
+")
+  }
+
+  test "from nothing and to nothing" {
+    assert shows("", "x\ny\n", 3, "@@ -0,0 +1,2 @@\n+x\n+y\n")
+    assert shows("x\n", "", 3, "@@ -1 +0,0 @@\n-x\n")
+  }
+
+  test "changes close together share a hunk; far apart they do not" {
+    let old = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n"
+    let near = "1\nA\n3\n4\nB\n6\n7\n8\n9\n10\n"
+    let far = "1\nA\n3\n4\n5\n6\n7\n8\nB\n10\n"
+    assert if let Changed(_, hunks) = diff(old, near, 1, out) { hunks == 1 } else { false }
+    assert if let Changed(_, hunks) = diff(old, far, 1, out) { hunks == 2 } else { false }
+    assert shows(old, far, 1, "@@ -1,3 +1,3 @@
+ 1
+-2
++A
+ 3
+@@ -8,3 +8,3 @@
+ 8
+-9
++B
+ 10
+")
+  }
+
+  test "the shortest edit is found" {
+    assert distance("a\nb\nc\nd\n", "a\nc\nd\nb\n") == 2
+    assert distance("x\n", "y\n") == 2
+    assert distance("same\n", "same") == 0
+    assert distance("", "a\nb\nc") == 3
+    assert distance("a\nb\na\nb\n", "b\na\nb\na\n") == 2
+  }
+
+  test "too many lines, or too little room" {
+    data many = [0x0A:u8; 257]
+    assert if let TooBig = diff(many, "", 3, out) { true } else { false }
+    data small = mut [0:u8; 8]
+    assert if let TooBig = diff("a\n", "b\n", 3, small) { true } else { false }
+  }
+
+  test "the largest texts fit the arena" {
+    // 256 empty lines, and 256 lines where every other one is "x": the
+    // empty lines the second keeps are half of the first's.
+    data lines_a = [0x0A:u8; 256]
+    data lines_b = mut [0x0A:u8; 384]
+    for i in 128 {
+      lines_b[i * 3] = 'x'
+    }
+    let before = top
+    assert count_lines(lines_b) == 256
+    assert distance(lines_a, lines_b) == 256
+    assert top == before
+  }
+}

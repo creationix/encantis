@@ -1,0 +1,46 @@
+// ASCII case, for names that compare without it: header names, options,
+// keywords. Bytes outside A-Z and a-z, UTF-8 ones included, are left alone.
+
+export func to_lower(c: u8) -> u8 => if c >= 'A' && c <= 'Z' { c | 0x20 } else { c }
+
+export func to_upper(c: u8) -> u8 => if c >= 'a' && c <= 'z' { c & ~0x20:u8 } else { c }
+
+// Changes s in place.
+export func lower_in_place(s: []mut u8) {
+  for &c in s { c.* = to_lower(c.*) }
+}
+
+// Whether a and b are the same but for case.
+export func equal_fold(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when to_lower(c) != to_lower(b[i] ?? 0)
+  }
+  return true
+}
+
+test "single bytes" {
+  assert to_lower('A') == 'a' && to_lower('Z') == 'z' && to_lower('a') == 'a'
+  assert to_upper('a') == 'A' && to_upper('z') == 'Z' && to_upper('Q') == 'Q'
+  // Around the letters: '@' is before 'A', '[' after 'Z', '`' and '{'
+  // around 'a' to 'z'.
+  for c in &['@', '[', '`', '{', '0', ' ', 0xC3:u8, 0xE9:u8] {
+    assert to_lower(c) == c && to_upper(c) == c
+  }
+}
+
+test "in place" {
+  data word = mut "Content-Type: É"
+  lower_in_place(word)
+  assert equal_fold(word, "content-type: É")
+  assert word[0] == 'c' && word[8] == 't'
+  assert word[14] == 0xC3          // the É is two bytes, not letters to ASCII
+}
+
+test "comparing without case" {
+  assert equal_fold("Content-Length", "content-length")
+  assert equal_fold("", "")
+  assert !equal_fold("abc", "abd")
+  assert !equal_fold("abc", "ab")
+  assert !equal_fold("@", "`")     // 0x40 and 0x60 differ only in the case bit
+}

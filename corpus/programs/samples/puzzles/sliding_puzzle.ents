@@ -1,0 +1,209 @@
+// The sliding puzzles: the 8-puzzle on a 3 by 3 tray and the 15-puzzle on a
+// 4 by 4 one. Tiles slide into the one empty square until they read in order,
+// with the empty square last.
+//
+// A position is a u64 of four bits a square, the tile on square p in bits
+// 4p to 4p + 3 and 0 for the empty square, so a position lives in one
+// register and a move is an add and a subtract. The width is a comptime
+// parameter: each width is its own copy of each function, with its sizes
+// written in.
+//
+// solve is IDA*: depth-first searches bounded by moves made plus the Manhattan
+// distance of the tiles still to go, each bound the least that the last
+// search went past. It keeps nothing but the path, and it finds a shortest
+// solution, since the Manhattan distance never overestimates.
+
+data letters = "UDLR"      // the way the empty square moves
+
+func tile(s: u64, p: u32) -> u64 => (s >> (p * 4)) & 15
+
+// The solved position: tile p + 1 on square p, and the empty square last.
+export func goal(comptime w: u32) -> (s: u64) {
+  s = 0
+  for p in w * w - 1 {
+    s |= (p + 1:u64) << (p * 4)
+  }
+}
+
+// Reads a position, a hex digit a square, row by row ('0' the empty square):
+// "123456780" is the solved 8-puzzle. False unless each tile is there once.
+export func parse(comptime w: u32, text: []u8) -> (s: u64, ok: bool) {
+  s = 0
+  return (0, false) when text.len != w * w
+  let seen: u32 = 0
+  for p, c in text {
+    let t: u64 = if c >= '0' && c <= '9' { c - '0' } elif c >= 'a' && c <= 'f' { c - 'a' + 10 } else { 16 }
+    return (0, false) when t >= w * w
+    let bit = 1:u32 << (t to u32)
+    return (0, false) when seen & bit != 0
+    seen |= bit
+    s |= t << (p * 4)
+  }
+  ok = true
+}
+
+export func blank(comptime w: u32, s: u64) -> u32 {
+  for p in w * w {
+    return p when tile(s, p) == 0
+  }
+  return w * w
+}
+
+// How far each tile is from its square, in rows and columns, summed.
+export func manhattan(comptime w: u32, s: u64) -> (total: u32) {
+  total = 0
+  for p in w * w {
+    let t = tile(s, p) to u32
+    continue when t == 0
+    let g = t - 1
+    total += abs((p / w) as i32 - (g / w) as i32) as u32 + abs((p % w) as i32 - (g % w) as i32) as u32
+  }
+}
+
+// Whether the goal can be reached. Counting the pairs of tiles out of order,
+// a slide along a row changes nothing, and a slide along a column moves one
+// tile past w - 1 others: on an odd width the count stays even, and on an
+// even one its parity changes with the row of the empty square.
+export func solvable(comptime w: u32, s: u64) -> bool {
+  let inversions: u32 = 0
+  for p in w * w {
+    let a = tile(s, p)
+    continue when a == 0
+    for q in w * w - 1 - p {
+      let b = tile(s, p + 1 + q)
+      if b != 0 && b < a { inversions += 1 }
+    }
+  }
+  return if w % 2 == 1 {
+    inversions % 2 == 0
+  } else {
+    (inversions + blank(w, s) / w) % 2 == (w - 1) % 2
+  }
+}
+
+// Where the empty square at b goes by move k ('U', 'D', 'L', 'R'), or none
+// where it would leave the tray.
+func target(comptime w: u32, b: u32, k: u32#4) -> (dest: u32, ok: bool) {
+  if k == 0 {
+    return (b - w, b >= w)
+  } elif k == 1 {
+    return (b + w, b + w < w * w)
+  } elif k == 2 {
+    return (b - 1, b % w != 0)
+  }
+  return (b + 1, b % w != w - 1)
+}
+
+// s with the empty square at b moved to dest, the tile there sliding back.
+func slide(s: u64, b: u32, dest: u32) -> u64 {
+  let t = tile(s, dest)
+  return s + (t << (b * 4)) - (t << (dest * 4))
+}
+
+// The position after the moves, or ok false at the first that leaves the tray
+// or isn't a move.
+export func play(comptime w: u32, s: u64, moves: []u8) -> (after: u64, ok: bool) {
+  let b = blank(w, s)
+  for m in moves {
+    let k: u32#4 = if m == 'U' { 0 } elif m == 'D' { 1 } elif m == 'L' { 2 } elif m == 'R' { 3 } else { return (s, false) }
+    let (dest, fits) = target(w, b, k)
+    return (s, false) when !fits
+    s = slide(s, b, dest)
+    b = dest
+  }
+  return (s, true)
+}
+
+// A shortest solution, as letters written into moves: length of them, and
+// solved false where s can't be solved or moves is too short to hold one.
+export func solve(comptime w: u32, start: u64, moves: []mut u8) -> (length: u32, solved: bool) {
+  return (0, false) when !solvable(w, start)
+  let done = goal(w)
+  // Searches below the path so far, of g moves. next is the least bound past
+  // this one that a position went over.
+  func search(s: u64, b: u32, g: u32, bound: u32, back: u32) -> (found: bool, next: u32) {
+    let f = g + manhattan(w, s)
+    return (false, f) when f > bound
+    return (true, g) when s == done
+    next = 0xffffffff
+    for k in 4 {
+      continue when k == back
+      let (dest, fits) = target(w, b, k)
+      continue when !fits
+      if let m = &moves[g] { m.* = letters[k] } else { return (false, 0xffffffff) }
+      let (hit, over) = search(slide(s, b, dest), dest, g + 1, bound, k ^ 1)
+      return (true, over) when hit
+      next = min(next, over)
+    }
+    found = false
+  }
+  let bound = manhattan(w, start)
+  loop {
+    let (found, next) = search(start, blank(w, start), 0, bound, 4)
+    return (next, true) when found
+    return (0, false) when next == 0xffffffff
+    bound = next
+  }
+}
+
+data moves = mut [0:u8; 64]
+
+test "the goal and parsing" {
+  assert goal(3) == parse(3, "123456780").s
+  assert goal(4) == parse(4, "123456789abcdef0").s
+  assert manhattan(3, goal(3)) == 0 && manhattan(4, goal(4)) == 0
+  assert !parse(3, "12345678").ok          // too short
+  assert !parse(3, "123456788").ok         // a tile twice
+  assert !parse(3, "12345678a").ok         // a tile past 8
+  assert blank(3, parse(3, "123405678").s) == 4
+}
+
+test "the distance and solvability" {
+  let s = parse(3, "812043765").s
+  // Tiles 8 to 1 in the order they're read: 8 is three away, 6 and 5 two.
+  assert manhattan(3, s) == 3 + 1 + 1 + 1 + 1 + 0 + 2 + 2
+  assert solvable(3, goal(3)) && solvable(4, goal(4))
+  assert !solvable(3, parse(3, "213456780").s)    // two tiles swapped
+  // Sam Loyd's 14-15 puzzle, offered for a prize that was safe to offer.
+  assert !solvable(4, parse(4, "123456789abcdfe0").s)
+  assert solvable(4, parse(4, "123456789abc0def").s)
+  // Nine pairs out of order, and the empty square on the last row.
+  assert !solvable(4, parse(4, "12345678d9bf0aec").s)
+}
+
+test "an 8-puzzle, solved shortest" {
+  let s = parse(3, "123405786").s
+  let (length, solved) = solve(3, s, moves)
+  assert solved && length == 2
+  assert moves[0] == 'R' && moves[1] == 'D'
+  assert play(3, s, moves[..2]).after == goal(3)
+}
+
+test "the hardest 8-puzzles take 31 moves" {
+  let s = parse(3, "867254301").s
+  let (length, solved) = solve(3, s, moves)
+  assert solved && length == 31
+  let (after, ok) = play(3, s, moves[..31])
+  assert ok && after == goal(3)
+}
+
+test "a 15-puzzle" {
+  // Scrambled by 24 moves from the goal, so it takes 24 at most to undo.
+  let (s, ok) = play(4, goal(4), "ULULDLURRDLDRULURDLLDRUU")
+  assert ok && solvable(4, s)
+  let (length, solved) = solve(4, s, moves)
+  assert solved && length >= manhattan(4, s) && length <= 24
+  assert play(4, s, moves[..length] ?? moves).after == goal(4)
+  assert solve(4, goal(4), moves).length == 0
+}
+
+test "what solve and play refuse" {
+  assert !solve(3, parse(3, "213456780").s, moves).solved
+  data short = mut [0:u8; 4]
+  assert !solve(3, parse(3, "867254301").s, short).solved
+  assert !play(3, goal(3), "D").ok          // off the bottom
+  assert !play(3, goal(3), "X").ok
+  // Round a 2 by 2 square, the empty square turns three tiles a third.
+  assert play(3, goal(3), "ULDR").after != goal(3)
+  assert play(3, goal(3), "ULDRULDRULDR").after == goal(3)
+}

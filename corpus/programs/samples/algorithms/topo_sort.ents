@@ -1,0 +1,158 @@
+// Ordering tasks that depend on each other, and how long they take together.
+//
+// There are at most 32 tasks, so a set of tasks is one u32, bit t for task
+// t, and the dependencies are an array of sets: needs[t] holds the tasks that
+// must be done before t. A task is ready when its needs are all done, which
+// is one AND: needs[t] & ~done == 0.
+//
+// Kahn's algorithm takes a ready task, marks it done, and repeats. Taking
+// the lowest-numbered ready task each time gives the one order that is
+// first alphabetically, so the result never depends on how the tasks were
+// stored. When no task is ready but some are left, those left all wait on a
+// cycle, and the enum says which they are.
+//
+// With the order known, the earliest time each task can finish is its own
+// duration after the latest finish among its needs: one pass in order, as
+// each task's needs come before it. The latest finish of all is how long the
+// whole project takes (its critical path).
+
+def all = 0xffffffff:u32
+
+enum Order {
+  // Every task, in an order that respects their needs.
+  Sorted
+  // No order exists: these tasks wait, directly or not, on a cycle.
+  Stuck(left: u32)
+}
+
+// The set of tasks 0 to n - 1.
+func tasks(n: u32#33) -> u32 => if n == 32 { all } else { (1:u32 << n) - 1 }
+
+// Writes the tasks of needs into order, each after everything it needs.
+func topo_sort(comptime n: u32, needs: *[n]u32, order: *mut [n]u32#n) -> Order {
+  assert n <= 32
+  let left = tasks(n)
+  for k in n {
+    // The tasks left whose needs are all done (none of them still left).
+    let ready: u32 = 0
+    let rest = left
+    while rest != 0 {
+      let t = ctz(rest)
+      if t < n && needs[t] & left == 0 {
+        ready |= 1:u32 << t
+      }
+      rest &= rest - 1
+    }
+    return Stuck(left) when ready == 0
+    let first = ctz(ready)
+    assert first < n
+    order[k] = first
+    left &= ~(1:u32 << first)
+  }
+  return Sorted
+}
+
+// Each task's earliest finish, given how long each takes and an order from
+// topo_sort; gives the time the last one finishes.
+func schedule(comptime n: u32, needs: *[n]u32, takes: *[n]u32, order: *[n]u32#n, finish: *mut [n]u32) -> (span: u32) {
+  span = 0
+  for t in order {
+    let start: u32 = 0
+    let rest = needs[t]
+    while rest != 0 {
+      let before = ctz(rest)
+      if before < n { start = max(start, finish[before]) }
+      rest &= rest - 1
+    }
+    finish[t] = start + takes[t]
+    span = max(span, finish[t])
+  }
+}
+
+// A set of task numbers.
+func set_of(ts: []u32) -> (s: u32) {
+  s = 0
+  for t in ts { s |= 1:u32 << t }
+}
+
+// Getting dressed: 0 socks, 1 shoes, 2 trousers, 3 belt, 4 shirt, 5 tie,
+// 6 jacket, 7 watch.
+data dressing: *[8]u32 = [
+  0,
+  0b00000101,
+  0,
+  0b00010100,
+  0,
+  0b00010000,
+  0b00101000,
+  0,
+]
+
+test "the set of the first n tasks" {
+  assert tasks(0) == 0
+  assert tasks(3) == 0b111
+  assert tasks(32) == all
+  assert set_of(&[0, 2, 31]) == 0x80000005
+}
+
+test "getting dressed" {
+  data order: *mut [8]u32#8 = mut [0; 8]
+  assert if let Sorted = topo_sort(dressing, order) { true } else { false }
+  data expect = [0:u32, 2, 1, 4, 3, 5, 6, 7]
+  for i, t in order {
+    assert t == expect[i]
+  }
+}
+
+test "every task comes after what it needs" {
+  data order: *mut [8]u32#8 = mut [0; 8]
+  topo_sort(dressing, order)
+  let done: u32 = 0
+  for t in order {
+    assert dressing[t] & ~done == 0
+    done |= 1:u32 << t
+  }
+  assert done == 0xff
+}
+
+test "a cycle leaves its tasks, and those waiting on them, stuck" {
+  // 0 needs 1, 1 needs 2, 2 needs 1; 3 needs 0; 4 needs nothing.
+  data needs: *[5]u32 = [0b00010, 0b00100, 0b00010, 0b00001, 0]
+  data order: *mut [5]u32#5 = mut [0; 5]
+  if let Stuck(left) = topo_sort(needs, order) {
+    assert left == 0b01111
+  } else {
+    assert false
+  }
+  assert order[0] == 4
+}
+
+test "a task that needs itself" {
+  data needs: *[1]u32 = [0b1]
+  data order: *mut [1]u32#1 = mut [0]
+  assert if let Stuck(left) = topo_sort(needs, order) { left == 1 } else { false }
+}
+
+test "how long the project takes" {
+  // 0 design (3), 1 build (5, after design), 2 docs (2, after design),
+  // 3 test (4, after build), 4 ship (1, after test and docs).
+  data needs: *[5]u32 = [0, 0b00001, 0b00001, 0b00010, 0b01100]
+  data takes = [3:u32, 5, 2, 4, 1]
+  data order: *mut [5]u32#5 = mut [0; 5]
+  data finish = mut [0:u32; 5]
+  assert if let Sorted = topo_sort(needs, order) { true } else { false }
+  assert schedule(needs, takes, order, finish) == 13
+  assert finish[0] == 3 && finish[1] == 8 && finish[2] == 5 && finish[3] == 12
+}
+
+test "all 32 tasks in a chain" {
+  data needs = mut [0:u32; 32]
+  for t in 31 {
+    needs[t + 1] = 1:u32 << t
+  }
+  data order: *mut [32]u32#32 = mut [0; 32]
+  assert if let Sorted = topo_sort(needs, order) { true } else { false }
+  for i, t in order {
+    assert t == i
+  }
+}

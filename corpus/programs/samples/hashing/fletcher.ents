@@ -1,0 +1,140 @@
+// Fletcher's checksums, Fletcher-16, -32 and -64.
+//
+// Fletcher-n keeps two sums of the input's words of n/2 bits, modulo
+// 2^(n/2) - 1: the first of the words, the second of the first sum after each
+// word. The second sum weighs each word by how far from the end it is, so
+// the checksum catches words swapped or shifted, which a plain sum misses,
+// at nearly a plain sum's cost.
+//
+// The words are little-endian, and a last word the input doesn't fill is
+// padded with zero bytes. Fletcher-16 on bytes is the one in use, in
+// formats such as OSI's transport protocols; it also gives two check bytes
+// that, appended, make a message's checksum zero.
+
+export memory
+
+// Words taken between reductions. Starting below 2^32, after 4096 words of
+// 32 bits the second sum is below 4097 * 4098 / 2 * 2^32, under 2^56: well
+// within a u64.
+def block = 4096
+
+// The two sums of Fletcher on words of W, each reduced modulo 2^bits - 1
+func sums(comptime W: int, bytes: []u8) -> (lo: u64, hi: u64) {
+  let modulus = (1:u64 << (sizeof(W) * 8)) - 1
+  lo = 0
+  hi = 0
+
+  let words = view(W, bytes)
+  let left = words.len
+  let at = words.ptr
+  while left > 0 {
+    let n = min(left, block)
+    for i in n {
+      lo += at[i] to u64
+      hi += lo
+    }
+    lo %= modulus
+    hi %= modulus
+    at += n
+    left -= n
+  }
+
+  // A last word of 1 to sizeof(W) - 1 bytes, zero-padded
+  let whole = words.len * sizeof(W)
+  let tail = bytes.ptr + whole
+  let rest = bytes.len - whole
+  if rest != 0 {
+    let word: u64 = 0
+    for i in rest {
+      word |= tail[i]:u64 << (i * 8)
+    }
+    lo = (lo + word) % modulus
+    hi = (hi + lo) % modulus
+  }
+}
+
+export func fletcher16(bytes: []u8) -> u16 {
+  let (lo, hi) = sums(u8, bytes)
+  return (hi << 8 | lo) to u16
+}
+
+export func fletcher32(bytes: []u8) -> u32 {
+  let (lo, hi) = sums(u16, bytes)
+  return (hi << 16 | lo) to u32
+}
+
+export func fletcher64(bytes: []u8) -> u64 {
+  let (lo, hi) = sums(u32, bytes)
+  return hi << 32 | lo
+}
+
+// The two bytes that, appended to bytes, make its Fletcher-16 zero: the
+// first makes the first sum a multiple of 255, the second the second sum
+export func check_bytes(bytes: []u8) -> (c0: u8, c1: u8) {
+  let (lo, hi) = sums(u8, bytes)
+  c0 = (255 - (lo + hi) % 255) to u8
+  c1 = (255 - (lo + c0) % 255) to u8
+}
+
+test "fletcher" {
+  test "the known checksums of abcde, abcdef and abcdefgh" {
+    assert fletcher16("abcde") == 0xc8f0
+    assert fletcher16("abcdef") == 0x2057
+    assert fletcher16("abcdefgh") == 0x0627
+    assert fletcher32("abcde") == 0xf04fc729
+    assert fletcher32("abcdef") == 0x56502d2a
+    assert fletcher32("abcdefgh") == 0xebe19591
+    assert fletcher64("abcde") == 0xc8c6c527646362c6
+    assert fletcher64("abcdef") == 0xc8c72b276463c8c6
+    assert fletcher64("abcdefgh") == 0x312e2b28cccac8c6
+  }
+
+  test "nothing sums to zero" {
+    assert fletcher16("") == 0
+    assert fletcher32("") == 0
+    assert fletcher64("") == 0
+  }
+
+  test "a swap that a plain sum misses is caught" {
+    assert fletcher16("ab") != fletcher16("ba")
+    assert fletcher32("abcd") != fletcher32("cdab")
+    assert fletcher64("abcdefgh") != fletcher64("efghabcd")
+  }
+
+  test "the sums are reduced, not wrapped" {
+    // 255 is 0 modulo 255, so a byte of 255 and a byte of 0 sum the same
+    assert fletcher16(x"ff") == fletcher16(x"00")
+    assert fletcher16(x"ffff") == 0
+  }
+
+  test "input longer than a block sums as if reduced each word" {
+    data ones = mut [0xff:u8; 20000]
+    ones[7] = 1
+    // Every word is 0 modulo 255 but the one 1, at index 7: the first sum
+    // ends 1, and the second adds 1 for it and each word after it
+    assert fletcher16(ones) == ((20000 - 7) % 255 << 8) | 1
+    // 0xffff is 0 modulo 65535, and word 3, bytes 6 and 7, is 0x01ff: the
+    // first sum ends 511, and the second adds it for each of 9997 words
+    assert fletcher32(ones) == ((9997 * 511 % 65535) << 16) | 511
+  }
+
+  test "appending the check bytes makes the checksum zero" {
+    data msg = mut [0:u8; 64]
+
+    // text with its check bytes after it, in msg
+    func sealed(text: []u8) -> []u8 {
+      let (c0, c1) = check_bytes(text)
+      let n = text.len
+      msg[..n] = text
+      msg[n..n + 2] = &[c0, c1]
+      return msg[..n + 2] ?? ""
+    }
+
+    data texts: [][]u8 = ["", "a", "abcde", "\xff\xff", "The quick brown fox jumps over"]
+    for text in texts {
+      let whole = sealed(text)
+      assert whole.len == text.len + 2
+      assert fletcher16(whole) == 0
+    }
+  }
+}

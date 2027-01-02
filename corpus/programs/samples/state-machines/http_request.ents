@@ -1,0 +1,324 @@
+// An incremental parser of HTTP/1.x requests, for a server that reads its
+// socket in whatever pieces the network gives. Each piece is fed to `feed`
+// as it arrives; the parser remembers where it was, even in the middle of
+// a word, and says when the request is whole.
+//
+// It keeps what a small server needs: the method, the target, the version,
+// the Host header and the body's length, which it reads from
+// Content-Length and then counts off. Other headers are counted and
+// skipped. Every field has a fixed room, so a request can't make the
+// parser use more memory than it was given: one that doesn't fit is
+// refused, not truncated.
+//
+// Lines end with \n, and a \r is skipped wherever it is, so both CRLF, as
+// the standard says, and a bare LF, as people type, are taken.
+
+enum Method { Get, Head, Post, Put, Delete }
+
+enum Why { BadMethod, BadVersion, BadHeader, BadLength, TooLong, TooMany }
+
+enum Phase {
+  InMethod
+  InTarget
+  InVersion
+  InName          // a header's name, or the blank line that ends them
+  BeforeValue     // the spaces after the colon
+  InValue
+  InBody(left: u32)
+  Done
+  Failed(why: Why)
+}
+
+// The headers it keeps; every other is counted and skipped.
+enum Known { Other, Host, Length }
+
+def room = 64
+def most_headers = 32
+
+type Request = (
+  phase: Phase,
+  method: Method,
+  minor: u8,              // 0 for HTTP/1.0, 1 for HTTP/1.1
+  known: Known,           // the header whose value is being read
+  headers: u32,
+  length: u32,            // of the body, from Content-Length
+  word: u32#(room + 1),   // bytes of the word being read, in `scratch`
+  target: u32#(room + 1),
+  host: u32#(room + 1)
+)
+
+data req: *mut Request = mut (InMethod, Get, 0, Other, 0, 0, 0, 0, 0)
+data scratch = mut [0:u8; room]
+data target_bytes = mut [0:u8; room]
+data host_bytes = mut [0:u8; room]
+
+// Starts a new request.
+export func reset() {
+  req.* = Request(InMethod, Get, 0, Other, 0, 0, 0, 0, 0)
+}
+
+export func target() -> []u8 => target_bytes[..req.target]
+export func host() -> []u8 => host_bytes[..req.host]
+
+func word() -> []u8 => scratch[..req.word]
+
+func lower(c: u8) -> u8 => if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+
+// Whether a and b are the same, ignoring the case of letters.
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  let other = b[..a.len]
+  for i, c in a {
+    return false when lower(c) != lower(other[i])
+  }
+  return true
+}
+
+// Whether a and b hold the same bytes.
+func eq(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  let other = b[..a.len]
+  for i, c in a {
+    return false when c != other[i]
+  }
+  return true
+}
+
+// Adds c to the word being read; false when it has no room.
+func keep(c: u8) -> bool {
+  let n = req.word
+  return false when n >= room
+  scratch[n] = c
+  req.word = n + 1
+  return true
+}
+
+// Goes on to the next phase, with an empty word.
+func enter(phase: Phase) {
+  req.phase = phase
+  req.word = 0
+}
+
+func fail(why: Why) {
+  req.phase = Failed(why)
+}
+
+// The method the word names.
+func end_method() {
+  let w = word()
+  if eq(w, "GET") {
+    req.method = Get
+  } elif eq(w, "HEAD") {
+    req.method = Head
+  } elif eq(w, "POST") {
+    req.method = Post
+  } elif eq(w, "PUT") {
+    req.method = Put
+  } elif eq(w, "DELETE") {
+    req.method = Delete
+  } else {
+    return fail(BadMethod)
+  }
+  enter(InTarget)
+}
+
+func end_target() {
+  let w = word()
+  target_bytes[..w.len] = w
+  req.target = req.word
+  enter(InVersion)
+}
+
+func end_version() {
+  let w = word()
+  if eq(w, "HTTP/1.1") {
+    req.minor = 1
+  } elif eq(w, "HTTP/1.0") {
+    req.minor = 0
+  } else {
+    return fail(BadVersion)
+  }
+  enter(InName)
+}
+
+func end_name() {
+  let w = word()
+  req.known = if same(w, "host") { Host } elif same(w, "content-length") { Length } else { Other }
+  req.headers += 1
+  return fail(TooMany) when req.headers > most_headers
+  enter(BeforeValue)
+}
+
+// The end of a header's value: keep it where the header is one we keep.
+func end_value() {
+  let w = word()
+  if req.known == Host {
+    host_bytes[..w.len] = w
+    req.host = req.word
+  } elif req.known == Length {
+    return fail(BadLength) when w.len == 0
+    let n: u64 = 0
+    for c in w {
+      return fail(BadLength) when c < '0' || c > '9'
+      n = n * 10 + (c - '0')
+      return fail(BadLength) when n > 0xffffffff
+    }
+    req.length = n to u32
+  }
+  enter(InName)
+}
+
+// The blank line: the headers are over.
+func end_headers() {
+  if req.length == 0 {
+    enter(Done)
+  } elif req.method == Get || req.method == Head {
+    // a body on GET means nothing to this server: refuse it
+    fail(BadLength)
+  } else {
+    enter(InBody(req.length))
+  }
+}
+
+// One byte of the request, outside its body.
+func byte(c: u8) {
+  return when c == '\r'
+  let phase = req.phase
+  if let InMethod = phase {
+    return end_method() when c == ' '
+  } elif let InTarget = phase {
+    return end_target() when c == ' '
+    return fail(BadVersion) when c == '\n'
+  } elif let InVersion = phase {
+    return end_version() when c == '\n'
+  } elif let InName = phase {
+    if c == '\n' {
+      return fail(BadHeader) when req.word > 0
+      return end_headers()
+    }
+    return end_name() when c == ':'
+    return fail(BadHeader) when c == ' '
+  } elif let BeforeValue = phase {
+    return when c == ' '
+    req.phase = InValue
+  }
+  if let InValue = req.phase {
+    return end_value() when c == '\n'
+    // a value nobody keeps may be longer than the room: it is skipped
+    return when req.known == Other
+  }
+  if !keep(c) { fail(TooLong) }
+}
+
+enum Progress {
+  NeedMore
+  Complete(used: u32)     // the bytes of this piece the request used
+  Error(why: Why)
+}
+
+// Feeds the next piece of the request.
+export func feed(piece: []u8) -> Progress {
+  for i, c in piece {
+    if let InBody(left) = req.phase {
+      // the body is counted off, not read byte by byte
+      let take = min(left, piece.len - i)
+      if take < left {
+        req.phase = InBody(left - take)
+        return NeedMore
+      }
+      enter(Done)
+      return Complete(i + take)
+    }
+    byte(c)
+    let phase = req.phase
+    if let Done = phase {
+      return Complete(i + 1)
+    } elif let Failed(why) = phase {
+      return Error(why)
+    }
+  }
+  return NeedMore
+}
+
+test "http requests" {
+  func used(p: Progress) -> u32 => if let Complete(n) = p { n } else { 0 }
+  func why(p: Progress) -> Why => if let Error(w) = p { w } else { TooMany }
+  func more(p: Progress) -> bool => if let NeedMore = p { true } else { false }
+
+  test "a whole GET in one piece" {
+    reset()
+    let text = "GET /index.html HTTP/1.1\r\nHost: example.com\r\nAccept: */*\r\n\r\n"
+    assert used(feed(text)) == text.len
+    assert req.method == Get && req.minor == 1
+    assert eq(target(), "/index.html")
+    assert eq(host(), "example.com")
+    assert req.headers == 2 && req.length == 0
+  }
+
+  test "a POST with a body, fed a byte at a time" {
+    reset()
+    let text = "POST /form HTTP/1.0\nContent-Length: 5\nhost:x\n\nhello"
+    for c in text[..text.len - 1] {
+      assert more(feed(&[c]))
+    }
+    assert used(feed("o")) == 1
+    assert req.method == Post && req.minor == 0
+    assert req.length == 5 && eq(host(), "x")
+  }
+
+  test "a body split across pieces, and the next request after it" {
+    reset()
+    assert more(feed("PUT /f HTTP/1.1\r\nCONTENT-LENGTH:  10\r\n\r\n0123"))
+    assert more(feed("456"))
+    assert used(feed("789GET / HTTP/1.1\r\n\r\n")) == 3
+    reset()
+    assert used(feed("GET / HTTP/1.1\r\n\r\n")) == 18
+    assert eq(target(), "/") && host().len == 0
+  }
+
+  test "what it refuses" {
+    reset()
+    assert why(feed("FETCH / HTTP/1.1\r\n")) == BadMethod
+    reset()
+    assert why(feed("GET / HTTP/2\r\n")) == BadVersion
+    reset()
+    assert why(feed("GET /\r\n")) == BadVersion
+    reset()
+    assert why(feed("POST / HTTP/1.1\r\nContent-Length: 1x\r\n")) == BadLength
+    reset()
+    assert why(feed("POST / HTTP/1.1\r\nContent-Length: 99999999999\r\n")) == BadLength
+    reset()
+    assert why(feed("POST / HTTP/1.1\r\nContent-Length:\r\n")) == BadLength
+    reset()
+    assert why(feed("GET / HTTP/1.1\r\nContent-Length: 3\r\n\r\n")) == BadLength
+    reset()
+    assert why(feed("GET / HTTP/1.1\r\nno colon\r\n")) == BadHeader
+    reset()
+    assert why(feed("GET / HTTP/1.1\r\nNoColon\r\n")) == BadHeader
+  }
+
+  test "the rooms are not overrun" {
+    data long = "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    reset()
+    assert more(feed("GET "))
+    assert why(feed(long)) == TooLong
+    reset()
+    assert more(feed("GET / HTTP/1.1\r\nHost: "))
+    assert why(feed(long)) == TooLong
+    // a long value of a header nobody keeps is skipped
+    reset()
+    assert more(feed("GET / HTTP/1.1\r\nCookie: "))
+    assert more(feed(long))
+    assert more(feed(long))
+    assert used(feed("\r\n\r\n")) == 4
+  }
+
+  test "too many headers" {
+    reset()
+    assert more(feed("GET / HTTP/1.1\r\n"))
+    for _ in most_headers {
+      assert more(feed("X: y\r\n"))
+    }
+    assert why(feed("X: y\r\n")) == TooMany
+  }
+}

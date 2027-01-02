@@ -1,0 +1,202 @@
+// Gaussian elimination with partial pivoting, on matrices whose size is known
+// only when the program runs: a host hands over n and the n rows of a system
+// in one slice of f64s, row after row. The elimination works in place.
+//
+// Each function checks once, at its start, that the slice holds the matrix
+// it says it does. After that its many-pointer indexes the cells with no
+// checks: every index below is a row times the stride plus a column, and
+// both are in range by the loops that count them.
+
+enum Outcome {
+  // The unique solution is in x; det is the determinant of the matrix.
+  Solved(det: f64)
+  // No pivot larger than the tolerance was left for this column: the rows are
+  // linearly dependent, and there is no unique solution.
+  Singular(column: u32)
+}
+
+// Swaps rows r and s of a matrix of the given width.
+func swap_rows(m: [*]mut f64, width: u32, r: u32, s: u32) {
+  for j in width {
+    let t = m[r * width + j]
+    m[r * width + j] = m[s * width + j]
+    m[s * width + j] = t
+  }
+}
+
+// Solves a x = b for the n x (n + 1) augmented matrix [a | b], row-major in
+// ab, writing x into its n elements. ab is left in upper-triangular form.
+// Pivots whose size is at most eps count as zero.
+func solve(n: u32, ab: []mut f64, x: []mut f64, eps: f64) -> Outcome {
+  let w = n + 1
+  assert ab.len == n * w && x.len == n
+  let m = ab.ptr
+  let det = 1.0
+  for col in n {
+    // The row with the largest entry in this column, at or below the diagonal:
+    // dividing by the largest keeps the multipliers at most 1, so rounding
+    // errors are not magnified.
+    let best = col
+    for r in n - col - 1 {
+      let row = col + 1 + r
+      if abs(m[row * w + col]) > abs(m[best * w + col]) { best = row }
+    }
+    let pivot = m[best * w + col]
+    return Singular(col) when abs(pivot) <= eps
+    if best != col {
+      swap_rows(m, w, best, col)
+      det = -det    // each swap flips the determinant's sign
+    }
+    det *= pivot
+    for r in n - col - 1 {
+      let row = col + 1 + r
+      let f = m[row * w + col] / pivot
+      m[row * w + col] = 0.0
+      for j in w - col - 1 {
+        let k = col + 1 + j
+        m[row * w + k] -= f * m[col * w + k]
+      }
+    }
+  }
+  // Back substitution, from the last row up.
+  let out = x.ptr
+  for step in n {
+    let i = n - 1 - step
+    let sum = m[i * w + n]
+    for j in n - i - 1 {
+      let k = i + 1 + j
+      sum -= m[i * w + k] * out[k]
+    }
+    out[i] = sum / m[i * w + i]
+  }
+  return Solved(det)
+}
+
+// The rank of a rows x cols matrix: the number of linearly independent rows,
+// found by reducing it to row echelon form in place. Entries of size at most
+// eps count as zero, which is what decides rank in floating point.
+func rank(rows: u32, cols: u32, a: []mut f64, eps: f64) -> (r: u32) {
+  assert a.len == rows * cols
+  let m = a.ptr
+  r = 0
+  for col in cols {
+    break when r == rows
+    let best = r
+    for k in rows - r - 1 {
+      let row = r + 1 + k
+      if abs(m[row * cols + col]) > abs(m[best * cols + col]) { best = row }
+    }
+    let pivot = m[best * cols + col]
+    continue when abs(pivot) <= eps
+    swap_rows(m, cols, best, r)
+    for k in rows - r - 1 {
+      let row = r + 1 + k
+      let f = m[row * cols + col] / pivot
+      for j in cols - col {
+        m[row * cols + col + j] -= f * m[r * cols + col + j]
+      }
+    }
+    r += 1
+  }
+}
+
+func close(a: f64, b: f64) -> bool => abs(a - b) < 1.0e-9
+
+test "a 3 x 3 system" {
+  // 2x + y - z = 8, -3x - y + 2z = -11, -2x + y + 2z = -3
+  data ab = mut [2.0:f64, 1.0, -1.0, 8.0, -3.0, -1.0, 2.0, -11.0, -2.0, 1.0, 2.0, -3.0]
+  data x = mut [0.0:f64; 3]
+  if let Solved(det) = solve(3, ab, x, 1.0e-12) {
+    assert close(x[0], 2.0) && close(x[1], 3.0) && close(x[2], -1.0)
+    assert close(det, -1.0)
+  } else {
+    assert false
+  }
+}
+
+test "a zero on the diagonal needs a pivot" {
+  // y = 3, x = 2: the first row has no x, so a naive elimination divides by 0.
+  data ab = mut [0.0:f64, 1.0, 3.0, 1.0, 0.0, 2.0]
+  data x = mut [0.0:f64; 2]
+  if let Solved(det) = solve(2, ab, x, 1.0e-12) {
+    assert x[0] == 2.0 && x[1] == 3.0
+    assert det == -1.0
+  } else {
+    assert false
+  }
+}
+
+test "a singular system says where it failed" {
+  // The third row is the sum of the first two.
+  data ab = mut [1.0:f64, 2.0, 3.0, 1.0, 4.0, 5.0, 6.0, 2.0, 5.0, 7.0, 9.0, 3.0]
+  data x = mut [0.0:f64; 3]
+  if let Singular(column) = solve(3, ab, x, 1.0e-12) {
+    assert column == 2
+  } else {
+    assert false
+  }
+  data zero = mut [0.0:f64, 0.0]
+  data one = mut [0.0:f64]
+  if let Singular(column) = solve(1, zero, one, 1.0e-12) {
+    assert column == 0
+  } else {
+    assert false
+  }
+}
+
+test "one equation and none" {
+  data ab = mut [4.0:f64, 10.0]
+  data x = mut [0.0:f64]
+  if let Solved(det) = solve(1, ab, x, 1.0e-12) {
+    assert x[0] == 2.5 && det == 4.0
+  } else {
+    assert false
+  }
+  // The empty system has the empty solution, and the determinant of the
+  // empty matrix is 1.
+  data nothing: []mut f64 = mut []
+  if let Solved(det) = solve(0, nothing, nothing, 1.0e-12) {
+    assert det == 1.0
+  } else {
+    assert false
+  }
+}
+
+test "a larger, well-conditioned system" {
+  // A diagonally dominant 5 x 5 with x = (1, 2, 3, 4, 5): each right-hand
+  // side is computed from the matrix, and elimination has to find x again.
+  data ab = mut [0.0:f64; 30]
+  for i in 5 {
+    let rhs = 0.0
+    for j in 5 {
+      let v = if i == j { 10.0 } else { (i + 2 * j) to f64 * 0.1 }
+      if let cell = &ab[i * 6 + j] { cell.* = v }
+      rhs += v * (j + 1) to f64
+    }
+    if let cell = &ab[i * 6 + 5] { cell.* = rhs }
+  }
+  data x = mut [0.0:f64; 5]
+  if let Solved(det) = solve(5, ab, x, 1.0e-12) {
+    for i in 5 { assert close(x[i], (i + 1) to f64) }
+  } else {
+    assert false
+  }
+}
+
+test "rank" {
+  data full = mut [1.0:f64, 0.0, 0.0, 1.0]
+  assert rank(2, 2, full, 1.0e-12) == 2
+  data zero = mut [0.0:f64; 6]
+  assert rank(2, 3, zero, 1.0e-12) == 0
+  // Three rows in a plane: the third is twice the second less the first.
+  data plane = mut [1.0:f64, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
+  assert rank(3, 3, plane, 1.0e-9) == 2
+  // Wide and tall: at most the smaller side.
+  data wide = mut [1.0:f64, 2.0, 3.0, 4.0, 2.0, 4.0, 6.0, 9.0]
+  assert rank(2, 4, wide, 1.0e-12) == 2
+  data tall = mut [1.0:f64, 2.0, 2.0, 4.0, 3.0, 6.0]
+  assert rank(3, 2, tall, 1.0e-12) == 1
+  // A column of zeros is skipped, and the next column pivots.
+  data skip = mut [0.0:f64, 1.0, 5.0, 0.0, 2.0, 7.0]
+  assert rank(2, 3, skip, 1.0e-12) == 2
+}

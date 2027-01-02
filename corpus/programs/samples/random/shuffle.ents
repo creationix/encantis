@@ -1,0 +1,192 @@
+// Shuffling in place: Fisher-Yates, Sattolo's cycles, and a partial shuffle
+// that draws a random sample from the front.
+//
+// Fisher-Yates walks from the back, swapping each slot with one at or before
+// it, chosen uniformly: every one of the n! orders comes out equally often,
+// as long as the choice itself has no bias. So the choice uses Lemire's
+// method, which multiplies a 32-bit output by the bound and keeps the high
+// half, throwing away the few products that would favour some values.
+//
+// Sattolo's algorithm differs by one character: the slot is chosen strictly
+// before the current one. What comes out is a uniformly random single cycle,
+// a permutation in which following i -> xs[i] visits every index.
+
+// A wyrand-style generator, small and good enough for games and tests.
+type Rng = (state: u64)
+
+func next(g: *mut Rng) -> u32 {
+  g.state += 0xa0761d6478bd642f
+  let t = g.state ^ 0xe7037ed1a0b428db
+  return (mul_hi(g.state, t) ^ (g.state * t)) to u32
+}
+
+// A number below n, unbiased. n is at least 1.
+func below(g: *mut Rng, n: u32) -> u32 {
+  let m = g.next() as u64 * n
+  if (m to u32) < n {
+    // The low half is below 2^32 mod n for exactly the products that
+    // would be counted once too often: draw again for those.
+    let threshold = (0 - n) % n
+    while (m to u32) < threshold {
+      m = g.next() as u64 * n
+    }
+  }
+  return (m >> 32) to u32
+}
+
+// Swaps two elements. The shuffles below call it only with i and j below
+// the length of what p points into, so p is indexed unchecked.
+inline func swap(comptime T: type, p: [*]mut T, i: u32, j: u32) {
+  let t = p[i]
+  p[i] = p[j]
+  p[j] = t
+}
+
+// Fisher-Yates, from the back.
+func shuffle(comptime T: type, xs: []mut T, g: *mut Rng) {
+  let i = xs.len
+  while i > 1 {
+    let j = g.below(i)
+    i -= 1
+    xs.ptr.swap(i, j)
+  }
+}
+
+// Sattolo: as Fisher-Yates, but j is never i, so nothing stays where it was
+// and the result is one cycle through every element.
+func sattolo(comptime T: type, xs: []mut T, g: *mut Rng) {
+  let i = xs.len
+  while i > 1 {
+    i -= 1
+    xs.ptr.swap(i, g.below(i))
+  }
+}
+
+// Moves a uniform random sample of k elements, in random order, to the
+// front, and returns it: Fisher-Yates from the front, stopped after k. The
+// rest of xs keeps what was not chosen.
+func sample(comptime T: type, xs: []mut T, k: u32, g: *mut Rng) -> []mut T {
+  let n = xs.len
+  let take = min(k, n)
+  for i in take {
+    xs.ptr.swap(i, i + g.below(n - i))
+  }
+  return xs.ptr[..take]
+}
+
+// 0, 1, ..., n - 1 in random order.
+func permutation(out: []mut u32, g: *mut Rng) {
+  for i, &x in out {
+    x.* = i
+  }
+  shuffle(out, g)
+}
+
+test "shuffles" {
+  data g = mut Rng(1)
+  data xs = mut [0:u32; 10]
+
+  func total(s: []u32) -> (sum: u32) {
+    sum = 0
+    for x in s { sum += x }
+  }
+
+  // Whether s holds each of 0 to s.len - 1 once.
+  data seen = mut [false; 64]
+  func is_permutation(s: []u32) -> bool {
+    seen[..] = false
+    for x in s {
+      if let flag = &seen[x] {
+        return false when flag.* || x >= s.len
+        flag.* = true
+      } else {
+        return false
+      }
+    }
+    return true
+  }
+
+  test "below stays below and is not stuck" {
+    g.state = 3
+    for n in 50 {
+      let bound = n + 1
+      assert g.below(bound) < bound
+    }
+    assert g.below(1) == 0
+  }
+
+  test "a shuffle keeps every element" {
+    permutation(xs, g)
+    assert is_permutation(xs)
+    assert total(xs) == 45
+    shuffle(xs, g)
+    assert is_permutation(xs)
+  }
+
+  test "the same seed gives the same shuffle" {
+    data ys = mut [0:u32; 10]
+    g.state = 99
+    permutation(xs, g)
+    g.state = 99
+    permutation(ys, g)
+    for i in 10 {
+      assert xs[i] == ys[i]
+    }
+  }
+
+  test "empty and single slices are left alone" {
+    shuffle(xs[..0], g)
+    data one = mut [7:u32]
+    shuffle(one, g)
+    sattolo(one, g)
+    assert one[0] == 7
+  }
+
+  test "every order of three comes out about equally often" {
+    data counts = mut [0:u32; 6]
+    data three = mut [0:u8, 1, 2]
+    g.state = 5
+    for _ in 6000 {
+      three[..] = [0, 1, 2]
+      shuffle(three, g)
+      // The order, numbered by its first two elements.
+      let code = three[0] * 2 + (if three[1] > three[2] { 1 } else { 0 })
+      if let c = &counts[code] {
+        c.* += 1
+      }
+    }
+    for c in counts {
+      assert c > 850 && c < 1150
+    }
+  }
+
+  test "Sattolo gives one cycle through every index" {
+    g.state = 11
+    for _ in 20 {
+      for i, &x in xs {
+        x.* = i
+      }
+      sattolo(xs, g)
+      let at: u32 = 0
+      let steps: u32 = 0
+      loop {
+        at = xs[at % 10]
+        steps += 1
+        break when at == 0
+      }
+      assert steps == 10
+      for i, x in xs {
+        assert x != i
+      }
+    }
+  }
+
+  test "sample moves k chosen elements to the front" {
+    permutation(xs, g)
+    let s = sample(xs, 3, g)
+    assert s.len == 3
+    assert is_permutation(xs)
+    assert sample(xs, 20, g).len == 10
+    assert sample(xs, 0, g).len == 0
+  }
+}

@@ -1,0 +1,183 @@
+// Splitting text into pieces without copying it: every piece is a slice of
+// the input. Each splitter takes the text and gives back one piece and the
+// rest, so a loop holds its whole state in two registers and needs no
+// iterator in memory:
+//
+//   while s.len > 0 {
+//     let (piece:, rest:) = s.next_line()
+//     ...
+//     s = rest
+//   }
+
+// A set of bytes, a bit for each, held in four registers. (An array in
+// registers takes no index known only at run time, so the words are fields,
+// and a byte picks one by its top two bits.)
+type ByteSet = (w0: u64, w1: u64, w2: u64, w3: u64)
+
+export func set_of(chars: []u8) -> (bits: ByteSet) {
+  bits = ByteSet(0, 0, 0, 0)
+  for c in chars {
+    let bit = 1:u64 << (c & 63)
+    if c < 64 { bits.w0 |= bit } elif c < 128 { bits.w1 |= bit } elif c < 192 { bits.w2 |= bit } else { bits.w3 |= bit }
+  }
+}
+
+export func has(bits: ByteSet, c: u8) -> bool {
+  let word = if c < 64 { bits.w0 } elif c < 128 { bits.w1 } elif c < 192 { bits.w2 } else { bits.w3 }
+  return word & (1:u64 << (c & 63)) != 0
+}
+
+// The piece before the first sep, and what follows it; when there's no sep,
+// all of s, and a rest of none, so a caller can tell "a," (a last, empty
+// piece follows) from "a" (nothing follows).
+export func split_at(s: []u8, sep: u8) -> (piece: []u8, rest: ?[]u8) {
+  for i, c in s {
+    return (s[..i], s[i + 1..]) when c == sep
+  }
+  return (s, none)
+}
+
+// The same, split at the last sep: "a.tar.gz" at '.' is "a.tar" and "gz".
+export func split_last(s: []u8, sep: u8) -> (piece: []u8, rest: ?[]u8) {
+  let i = s.len
+  while i > 0 {
+    i -= 1
+    if (s[i] ?? 0) == sep { return (s[..i] ?? s, s[i + 1..]) }
+  }
+  return (s, none)
+}
+
+// The first line of s without its ending, \n or \r\n, and what follows.
+export func next_line(s: []u8) -> (line: []u8, rest: []u8) {
+  let (piece:, rest: after) = split_at(s, '\n')
+  if (piece[piece.len - 1] ?? 0) == '\r' {
+    piece = piece[..piece.len - 1] ?? piece
+  }
+  return (piece, after ?? "")
+}
+
+// The first run of bytes not in seps, after any that are, and what follows
+// it: words between spaces, tokens between delimiters. Empty when none is left.
+export func next_token(s: []u8, seps: ByteSet) -> (token: []u8, rest: []u8) {
+  let start = s.len
+  for i, c in s {
+    if !seps.has(c) {
+      start = i
+      break
+    }
+  }
+  let body = s[start..] ?? ""
+  for i, c in body {
+    return (body[..i], body[i..]) when seps.has(c)
+  }
+  return (body, "")
+}
+
+// The number of pieces split_at would give, empty ones included: one more
+// than the separators.
+export func count_pieces(s: []u8, sep: u8) -> (n: u32) {
+  n = 1
+  for c in s {
+    if c == sep { n += 1 }
+  }
+}
+
+// The piece numbered k (from 0) between seps, or none when there are fewer.
+export func nth_piece(s: []u8, sep: u8, k: u32) -> ?[]u8 {
+  let left: ?[]u8 = s
+  while let rest = left {
+    let (piece:, rest: after) = split_at(rest, sep)
+    return piece when k == 0
+    k -= 1
+    left = after
+  }
+  return none
+}
+
+// The number of words between blanks: spaces, tabs and line breaks.
+export func count_words(s: []u8) -> (n: u32) {
+  let blanks = set_of(" \t\r\n")
+  n = 0
+  loop {
+    let (token:, rest:) = s.next_token(blanks)
+    break when token.len == 0
+    n += 1
+    s = rest
+  }
+}
+
+test "splitting" {
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    let other = b[..a.len]
+    for i, c in a {
+      return false when c != other[i]
+    }
+    return true
+  }
+
+  test "a byte set" {
+    let vowels = set_of("aeiou")
+    assert vowels.has('a') && vowels.has('u')
+    assert !vowels.has('b') && !vowels.has(0) && !vowels.has(255)
+    let high = set_of(x"FF 00")
+    assert high.has(255) && high.has(0) && !high.has(254)
+  }
+
+  test "at the first separator" {
+    let (piece:, rest:) = split_at("key=value=more", '=')
+    assert same(piece, "key")
+    assert same(rest ?? "", "value=more")
+    let (piece: p2, rest: r2) = split_at("novalue", '=')
+    assert same(p2, "novalue") && r2 == none
+    let (piece: p3, rest: r3) = split_at("trailing=", '=')
+    assert same(p3, "trailing") && r3 != none && (r3 ?? "x").len == 0
+  }
+
+  test "at the last separator" {
+    let (piece:, rest:) = split_last("archive.tar.gz", '.')
+    assert same(piece, "archive.tar")
+    assert same(rest ?? "", "gz")
+    assert split_last("README", '.').rest == none
+    assert same(split_last(".hidden", '.').piece, "")
+  }
+
+  test "lines, of either ending" {
+    let s: []u8 = "one\r\ntwo\n\nthree"
+    let (line: a, rest: r1) = s.next_line()
+    let (line: b, rest: r2) = r1.next_line()
+    let (line: c, rest: r3) = r2.next_line()
+    let (line: d, rest: r4) = r3.next_line()
+    assert same(a, "one") && same(b, "two") && c.len == 0 && same(d, "three")
+    assert r4.len == 0
+    assert next_line("\r").line.len == 0
+  }
+
+  test "tokens between separators" {
+    let seps = set_of(" ,;")
+    let (token: a, rest: r1) = next_token("  alpha, beta;;gamma ", seps)
+    let (token: b, rest: r2) = next_token(r1, seps)
+    let (token: c, rest: r3) = next_token(r2, seps)
+    let (token: d) = next_token(r3, seps)
+    assert same(a, "alpha") && same(b, "beta") && same(c, "gamma") && d.len == 0
+    assert next_token("", seps).token.len == 0
+    assert next_token(" ,; ", seps).token.len == 0
+  }
+
+  test "counting and picking pieces" {
+    assert count_pieces("a,b,,c", ',') == 4
+    assert count_pieces("", ',') == 1
+    assert same(nth_piece("a,b,,c", ',', 1) ?? "?", "b")
+    assert same(nth_piece("a,b,,c", ',', 2) ?? "?", "")
+    assert same(nth_piece("a,b,,c", ',', 3) ?? "?", "c")
+    assert nth_piece("a,b,,c", ',', 4) == none
+    assert same(nth_piece("a,", ',', 1) ?? "?", "")
+  }
+
+  test "words" {
+    assert count_words("") == 0
+    assert count_words("   ") == 0
+    assert count_words("one") == 1
+    assert count_words("  the quick\tbrown\n\nfox ") == 4
+  }
+}

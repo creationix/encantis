@@ -1,0 +1,39 @@
+// A braille cell is a two by four monochrome tile. The fourth row was
+// added later, so its bits come after both of the original columns.
+export type Row = brand u32#4
+export type Column = brand u32#2
+
+data dots: *[Row][Column]u8 = [[1, 8], [2, 16], [4, 32], [64, 128]]
+
+export func plot(tile: *mut u8, x: Column, y: Row) {
+  tile.* |= dots[y][x]
+}
+
+// Every character in this block takes three bytes of UTF-8.
+export func render(tile: u8, out: *mut [3]u8) {
+  out[0] = 0xe2
+  out[1] = 0xa0 | (tile >> 6)
+  out[2] = 0x80 | (tile & 63)
+}
+
+test "the two bottom dots survive an overdraw" {
+  data cell = mut 0:u8
+  data glyph = mut [0:u8; 3]
+  cell.plot(1, 3)
+  cell.plot(0, 3)
+  cell.plot(1, 3)
+  render(cell.*, glyph)
+  assert glyph[0] == 0xe2 && glyph[1] == 0xa3 && glyph[2] == 0x80
+}
+
+test "every position contributes a different bit" {
+  data mask = mut 0:u8
+  for y, &row in dots {
+    for x, bit in row {
+      assert popcnt(bit) == 1 && (mask.* &bit) == 0
+      mask.plot(x, y)
+    }
+  }
+  assert mask.* == 255
+  assert dots[2][0] == 4 && dots[0][1] == 8
+}

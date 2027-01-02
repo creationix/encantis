@@ -1,0 +1,203 @@
+// Text tables: rows of cells laid out in columns as wide as their widest cell,
+// either boxed in ASCII or as a Markdown table.
+//
+// The number of columns is a comptime parameter, so a table of three columns
+// takes its header and each row as a [3][]u8. It is at most max_columns, the
+// room in the array the widths are measured into, so every index, below the
+// column count, is proven and none is checked.
+
+enum Align { Left, Right, Center }
+
+enum Style { Boxed, Markdown }
+
+// The columns a cell takes: its bytes, less UTF-8 continuation bytes.
+func columns(s: []u8) -> (n: u32) {
+  n = 0
+  for b in s {
+    if b & 0xC0 != 0x80 { n += 1 }
+  }
+}
+
+// A writer over a caller's buffer. What doesn't fit is counted but not
+// written, so len is always what the whole table needed.
+type Out = (buf: []mut u8, len: u32)
+
+func put(o: *mut Out, b: u8) {
+  if let slot = &o.buf[o.len] { slot.* = b }
+  o.len += 1
+}
+
+func put_all(o: *mut Out, s: []u8) {
+  for b in s { o.put(b) }
+}
+
+func repeat(o: *mut Out, b: u8, n: u32) {
+  for _ in n { o.put(b) }
+}
+
+// A table has at most this many columns: their widths are kept in `width`.
+def max_columns = 16
+
+data width = mut [0:u32; max_columns]
+
+// Measures the widest cell of each column, the header included, into width.
+// Markdown needs three dashes under each header, so no column is narrower
+// than that there.
+func measure(comptime n: u32#(max_columns + 1), header: *[n][]u8, rows: [][n][]u8, least: u32) {
+  for k in n {
+    width[k] = max(columns(header[k]), least)
+  }
+  for &row in rows {
+    for k in n {
+      width[k] = max(width[k], columns(row[k]))
+    }
+  }
+}
+
+// One cell, padded to width as align says, between single spaces.
+func cell(o: *mut Out, text: []u8, width: u32, align: Align) {
+  let room = width - min(columns(text), width)
+  let before = if let Right = align { room } elif let Center = align { room / 2 } else { 0 }
+  o.put(' ')
+  o.repeat(' ', before)
+  o.put_all(text)
+  o.repeat(' ', room - before)
+  o.put(' ')
+}
+
+func row(comptime n: u32#(max_columns + 1), o: *mut Out, cells: *[n][]u8, aligns: *[n]Align) {
+  o.put('|')
+  for k in n {
+    o.cell(cells[k], width[k], aligns[k])
+    o.put('|')
+  }
+  o.put('\n')
+}
+
+// +------+-----+, the rule of a boxed table.
+func rule(comptime n: u32#(max_columns + 1), o: *mut Out) {
+  o.put('+')
+  for k in n {
+    o.repeat('-', width[k] + 2)
+    o.put('+')
+  }
+  o.put('\n')
+}
+
+// |:-----|----:|:---:|, Markdown's line under the header, which says how each
+// column is aligned.
+func markdown_rule(comptime n: u32#(max_columns + 1), o: *mut Out, aligns: *[n]Align) {
+  o.put('|')
+  for k in n {
+    let a = aligns[k]
+    let left_colon = if let Right = a { false } else { true }
+    let right_colon = if let Left = a { false } else { true }
+    o.put(if left_colon { ':' } else { '-' })
+    o.repeat('-', width[k])
+    o.put(if right_colon { ':' } else { '-' })
+    o.put('|')
+  }
+  o.put('\n')
+}
+
+// Writes the table to o.
+export func table(comptime n: u32#(max_columns + 1), o: *mut Out, style: Style, header: *[n][]u8, aligns: *[n]Align, rows: [][n][]u8) {
+  let markdown = if let Markdown = style { true } else { false }
+  measure(header, rows, if markdown { 3 } else { 0 })
+  if markdown {
+    row(o, header, aligns)
+    markdown_rule(o, aligns)
+    for &r in rows { row(o, r, aligns) }
+  } else {
+    rule(n, o)
+    row(o, header, aligns)
+    rule(n, o)
+    for &r in rows { row(o, r, aligns) }
+    rule(n, o)
+  }
+}
+
+test "table" {
+  data space = mut [0:u8; 1024]
+  data out = mut Out(space, 0)
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  func written() -> []u8 => out.buf[..out.len] ?? "<too long>"
+
+  data fruit_header = ["fruit", "qty", "price"]
+  data fruit_aligns = [Left, Right, Right]
+  data fruit = [
+    ["apple", "3", "0.50"],
+    ["banana", "12", "0.25"],
+    ["kiwi", "100", "1.75"],
+  ]
+
+  test "a boxed table" {
+    out.len = 0
+    table(out, Boxed, fruit_header, fruit_aligns, fruit)
+    assert same(written(), "+--------+-----+-------+
+| fruit  | qty | price |
++--------+-----+-------+
+| apple  |   3 |  0.50 |
+| banana |  12 |  0.25 |
+| kiwi   | 100 |  1.75 |
++--------+-----+-------+
+")
+  }
+
+  test "a Markdown table" {
+    out.len = 0
+    table(out, Markdown, fruit_header, fruit_aligns, fruit)
+    assert same(written(), "| fruit  | qty | price |
+|:-------|----:|------:|
+| apple  |   3 |  0.50 |
+| banana |  12 |  0.25 |
+| kiwi   | 100 |  1.75 |
+")
+  }
+
+  test "centered, narrow and multibyte columns" {
+    out.len = 0
+    table(out, Markdown, &["a", "ü"], &[Center, Left], &[["x", "café"]])
+    assert same(written(), "|  a  | ü    |
+|:---:|:-----|
+|  x  | café |
+")
+  }
+
+  test "a table with no rows is its header" {
+    out.len = 0
+    table(out, Boxed, &["only"], &[Left], &[])
+    assert same(written(), "+------+
+| only |
++------+
++------+
+")
+  }
+
+  test "empty cells" {
+    out.len = 0
+    table(out, Boxed, &["", "b"], &[Left, Right], &[["", ""]])
+    assert same(written(), "+--+---+
+|  | b |
++--+---+
+|  |   |
++--+---+
+")
+  }
+
+  test "a buffer too short still counts the whole table" {
+    data small = mut [0:u8; 8]
+    data tight = mut Out(small, 0)
+    table(tight, Boxed, fruit_header, fruit_aligns, fruit)
+    assert tight.len == 7 * 25
+    assert same(small, "+-------")
+  }
+}

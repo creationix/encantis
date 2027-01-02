@@ -1,0 +1,209 @@
+// A backtracking regular-expression matcher, in the manner of the one Rob
+// Pike wrote for "The Practice of Programming", grown to take classes and
+// more operators:
+//
+//   c       the byte c            .       any byte
+//   [abc]   one of a, b, c        [a-z]   a range;  [^...] none of them
+//   \c      c itself, for an operator or a class's ] (and \d \w \s)
+//   x*      x, any number of times, as many as can be
+//   x+      x, once or more       x?      x, or nothing
+//   ^       at the start only     $       at the end only
+//
+// The pattern is interpreted directly, a step at a time: an atom, then
+// what comes after it, trying the longest run of a repeated atom first and
+// giving back one at a time until the rest matches. Backtracking is what
+// makes some matchers take exponential time, on patterns like (a*)*b; this
+// grammar has no groups, so each repeat is of one atom, and each repeat in
+// a pattern multiplies the worst case by the text's length at most.
+
+enum Match {
+  Found(start: u32, end: u32)
+  Missing
+  BadPattern(at: u32)
+}
+
+func is_digit(c: u8) -> bool => c >= '0' && c <= '9'
+func is_word(c: u8) -> bool => is_digit(c) || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_'
+func is_space(c: u8) -> bool => c == ' ' || c == '\t' || c == '\n' || c == '\r'
+
+// The length of the atom at the start of re: 1 for a byte or a dot, 2 for
+// an escape, the whole of a class. 0 where it is no atom: an unfinished
+// escape or class, or an operator with nothing before it.
+func atom_len(re: []u8) -> u32 {
+  let c = re[0] ?? 0
+  if c == '\\' { return if re.len >= 2 { 2 } else { 0 } }
+  if c == '*' || c == '+' || c == '?' { return 0 }
+  if c != '[' { return 1 }
+  let i: u32 = 1
+  if (re[i] ?? 0) == '^' { i += 1 }
+  // A ] straight after the [ (or [^) is part of the class.
+  if (re[i] ?? 0) == ']' { i += 1 }
+  while let b = re[i] {
+    return i + 1 when b == ']'
+    i += if b == '\\' { 2 } else { 1 }
+  }
+  return 0
+}
+
+// The byte an escape stands for, where it stands for one.
+func escaped(e: u8, c: u8) -> bool {
+  if e == 'd' { return is_digit(c) }
+  if e == 'w' { return is_word(c) }
+  if e == 's' { return is_space(c) }
+  return c == e
+}
+
+// Whether c is in the class whose bytes, between [ and ], are `members`.
+func in_class(members: []u8, c: u8) -> bool {
+  let i: u32 = 0
+  while let b = members[i] {
+    if b == '\\' {
+      return true when escaped(members[i + 1] ?? 0, c)
+      i += 2
+    } elif (members[i + 1] ?? 0) == '-' && i + 2 < members.len {
+      let hi = members[i + 2] ?? 0
+      return true when c >= b && c <= hi
+      i += 3
+    } else {
+      return true when c == b
+      i += 1
+    }
+  }
+  return false
+}
+
+// Whether the atom `atom` (atom_len bytes of the pattern) matches c.
+func matches(atom: []u8, c: u8) -> bool {
+  let a = atom[0] ?? 0
+  if a == '.' { return true }
+  if a == '\\' { return escaped(atom[1] ?? 0, c) }
+  if a != '[' { return a == c }
+  let body = atom[1..atom.len - 1] ?? ""
+  if (body[0] ?? 0) == '^' { return !in_class(body[1..] ?? "", c) }
+  return in_class(body, c)
+}
+
+// Where a match of re starting at text[at] ends, or none.
+func here(re: []u8, text: []u8, at: u32) -> (end: u32, ok: bool) {
+  return (at, true) when re.len == 0
+  if re.len == 1 && re[0] == '$' { return (at, at == text.len) }
+  let n = atom_len(re)
+  return (0, false) when n == 0
+  let atom = re[..n] ?? ""
+  let op = re[n] ?? 0
+  if op == '*' || op == '+' || op == '?' {
+    let rest = re[n + 1..] ?? ""
+    let least: u32 = if op == '+' { 1 } else { 0 }
+    let most: u32 = if op == '?' { 1 } else { 0xffffffff }
+    // The longest run first, then one shorter at a time.
+    let run: u32 = 0
+    while run < most && at + run < text.len && matches(atom, text[at + run] ?? 0) { run += 1 }
+    loop {
+      break when run < least
+      (end, ok) = here(rest, text, at + run)
+      return when ok
+      break when run == 0
+      run -= 1
+    }
+    return (0, false)
+  }
+  let c = text[at] ?? 0
+  return (0, false) when at >= text.len || !matches(atom, c)
+  return here(re[n..] ?? "", text, at + 1)
+}
+
+// Whether every atom of re is whole, and every operator follows one. Where
+// one is not, the offset in re of what is wrong.
+func check(re: []u8) -> (ok: bool, at: u32) {
+  let i: u32 = if (re[0] ?? 0) == '^' { 1 } else { 0 }
+  while i < re.len {
+    let rest = re[i..] ?? ""
+    if rest.len == 1 && rest[0] == '$' { return (true, 0) }
+    let n = atom_len(rest)
+    return (false, i) when n == 0
+    i += n
+    let op = re[i] ?? 0
+    if op == '*' || op == '+' || op == '?' { i += 1 }
+  }
+  return (true, 0)
+}
+
+// The leftmost match of re in text; of those that start there, the one the
+// greedy operators find.
+export func search(re: []u8, text: []u8) -> Match {
+  let (ok, at) = check(re)
+  return BadPattern(at) when !ok
+  if (re[0] ?? 0) == '^' {
+    let (end, found) = here(re[1..] ?? "", text, 0)
+    return if found { Found(0, end) } else { Missing }
+  }
+  for start in text.len + 1 {
+    let (end, found) = here(re, text, start)
+    return Found(start, end) when found
+  }
+  return Missing
+}
+
+// Whether re matches somewhere in text.
+export func test_match(re: []u8, text: []u8) -> bool => if let Found(_, _) = search(re, text) { true } else { false }
+
+test "regex" {
+  func span(re: []u8, text: []u8, s: u32, e: u32) -> bool =>
+    if let Found(start, end) = search(re, text) { start == s && end == e } else { false }
+
+  test "literals and dots" {
+    assert span("cat", "concatenate", 3, 6)
+    assert span("c.t", "the cut", 4, 7)
+    assert !test_match("dog", "concatenate")
+    assert span("", "abc", 0, 0)
+    assert span("", "", 0, 0)
+  }
+
+  test "anchors" {
+    assert test_match("^abc", "abcdef")
+    assert !test_match("^bcd", "abcdef")
+    assert span("def$", "abcdef", 3, 6)
+    assert !test_match("abc$", "abcdef")
+    assert span("^$", "", 0, 0)
+    assert !test_match("^$", "x")
+    assert span("^a.*z$", "abcz", 0, 4)
+  }
+
+  test "repetition is greedy, and gives back" {
+    assert span("a*", "aaab", 0, 3)
+    assert span("a*b", "xaab", 1, 4)
+    assert span("a+", "baaa", 1, 4)
+    assert !test_match("a+", "bbb")
+    assert span("colou?r", "my color", 3, 8)
+    assert span("colou?r", "my colour", 3, 9)
+    assert span(".*x", "abxcdx", 0, 6)
+    assert span("a.*b.*c", "a1b2c3", 0, 5)
+    assert span("x*", "abc", 0, 0)
+  }
+
+  test "classes" {
+    assert span("[0-9]+", "abc 2024!", 4, 8)
+    assert span("[^ ]+", "  word ", 2, 6)
+    assert span("[a-cx]+", "zzbaxcd", 2, 6)
+    assert span("[]]", "a]b", 1, 2)
+    assert span("[\\]a]+", "x]a]", 1, 4)
+    assert span("[-a]+", "b-a-", 1, 4)
+    assert span("[a-]+", "b-a-", 1, 4)
+  }
+
+  test "escapes" {
+    assert span("\\d+", "id 42", 3, 5)
+    assert span("\\w+", "  hi_9 ", 2, 6)
+    assert span("\\s", "a b", 1, 2)
+    assert span("1\\+1", "1+1=2", 0, 3)
+    assert span("\\.", "a.b", 1, 2)
+    assert span("[\\d.]+", "v1.25b", 1, 5)
+  }
+
+  test "bad patterns say where" {
+    assert if let BadPattern(at) = search("*a", "a") { at == 0 } else { false }
+    assert if let BadPattern(at) = search("ab[c", "a") { at == 2 } else { false }
+    assert if let BadPattern(at) = search("a\\", "a") { at == 1 } else { false }
+    assert if let BadPattern(at) = search("a**", "a") { at == 2 } else { false }
+  }
+}

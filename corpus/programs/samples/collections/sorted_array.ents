@@ -1,0 +1,172 @@
+// A set of at most n ordered values, kept sorted in one array: binary search
+// to find, and one memory.copy to open or close a gap. For small sets this is
+// faster and smaller than any tree, and its members are always a sorted slice.
+//
+//   data ids: *mut SortedArray(64, u32) = mut (0, [0; 64])
+//   ids.insert(42)
+//   ids.rank(40)        // how many members are below 40
+
+export func SortedArray(comptime n: u32, comptime T: ord) -> type => (len: u32#(n + 1), items: [n]T)
+
+// The members, ascending: valid until the next insert or remove.
+export func members(comptime n: u32, comptime T: ord, s: *SortedArray(n, T)) -> []T => s.items[0..s.len]
+
+// How many members are below x, which is also where x is or would go.
+export func rank(comptime n: u32, comptime T: ord, s: *SortedArray(n, T), x: T) -> (lo: u32) {
+  let xs = s.members()
+  lo = 0
+  let hi = xs.len
+  while lo < hi {
+    // lo <= mid < hi <= xs.len: in range, so the many-pointer reads it unchecked
+    let mid = lo + (hi - lo) / 2
+    if xs.ptr[mid] < x {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+}
+
+export func contains(comptime n: u32, comptime T: ord, s: *SortedArray(n, T), x: T) -> bool {
+  let xs = s.members()
+  let i = s.rank(x)
+  return i < xs.len && xs[i] == x
+}
+
+// Adds x in its place. True where it is new; false where it was already a
+// member, or the array is full.
+export func insert(comptime n: u32, comptime T: ord, s: *mut SortedArray(n, T), x: T) -> bool {
+  let xs = s.members()
+  let i = s.rank(x)
+  return false when i < xs.len && xs[i] == x
+  let len = s.len
+  return false when len >= n
+  // i is at most len, below n, so the slot is always there.
+  if let slot = &s.items[i] {
+    // Everything from i up moves one place along, then x goes in the gap.
+    s.items[i + 1..len + 1] = s.items[i..len]
+    slot.* = x
+    s.len = len + 1
+  }
+  return true
+}
+
+// Removes x. True where it was a member.
+export func remove(comptime n: u32, comptime T: ord, s: *mut SortedArray(n, T), x: T) -> bool {
+  let len = s.len
+  let xs = s.items[..len]
+  let i = s.rank(x)
+  return false when i >= xs.len || xs[i] != x
+  s.items[i..len - 1] = s.items[i + 1..len]
+  s.len = len - 1
+  return true
+}
+
+// The smallest member, or none when it is empty.
+export func first(comptime n: u32, comptime T: ord, s: *SortedArray(n, T)) -> ?*T {
+  let len = s.len
+  return none when len == 0
+  return &s.items[0]
+}
+
+// The largest member, or none when it is empty.
+export func last(comptime n: u32, comptime T: ord, s: *SortedArray(n, T)) -> ?*T {
+  let len = s.len
+  return none when len == 0
+  return &s.items[len - 1]
+}
+
+// The members from lo up to hi, hi left out.
+export func between(comptime n: u32, comptime T: ord, s: *SortedArray(n, T), lo: T, hi: T) -> []T {
+  let m = s.members()
+  let a = s.rank(lo)
+  let b = max(a, s.rank(hi))
+  return m[a..b] ?? m[..0]
+}
+
+test "inserts land in order" {
+  data s: *mut SortedArray(8, i32) = mut (0, [0; 8])
+  for x in &[5:i32, -2, 9, 0, 5, 3] {
+    s.insert(x)
+  }
+  assert s.len == 5
+  let m = s.members()
+  assert (m[0] ?? 0) == -2 && (m[1] ?? 0) == 0 && (m[2] ?? 0) == 3
+  assert (m[3] ?? 0) == 5 && (m[4] ?? 0) == 9
+  assert !s.insert(3)
+  assert s.contains(9) && s.contains(-2)
+  assert !s.contains(4) && !s.contains(10) && !s.contains(-3)
+}
+
+test "rank counts what is below" {
+  data s: *mut SortedArray(8, u32) = mut (0, [0; 8])
+  assert s.rank(100) == 0
+  for x in &[10:u32, 20, 30] {
+    s.insert(x)
+  }
+  assert s.rank(0) == 0
+  assert s.rank(10) == 0
+  assert s.rank(11) == 1
+  assert s.rank(30) == 2
+  assert s.rank(31) == 3
+}
+
+test "removing closes the gap" {
+  data s: *mut SortedArray(4, u8) = mut (0, [0; 4])
+  for x in &[4:u8, 1, 3, 2] {
+    assert s.insert(x)
+  }
+  assert !s.insert(9)
+  assert s.remove(1)
+  assert s.remove(4)
+  assert !s.remove(4)
+  assert !s.remove(7)
+  assert s.len == 2
+  assert ((s.first() ?? &0).*) == 2
+  assert ((s.last() ?? &0).*) == 3
+  assert s.insert(9)
+  assert ((s.last() ?? &0).*) == 9
+  assert s.remove(2) && s.remove(3) && s.remove(9)
+  assert s.first() == none && s.last() == none
+  assert s.members().len == 0
+}
+
+test "the members in a range" {
+  data s: *mut SortedArray(16, u64) = mut (0, [0; 16])
+  for i in 10 {
+    s.insert((i * 10) as u64)
+  }
+  let r = s.between(25, 60)
+  assert r.len == 3
+  assert (r[0] ?? 0) == 30 && (r[2] ?? 0) == 50
+  assert s.between(60, 61).len == 1
+  assert s.between(61, 69).len == 0
+  assert s.between(50, 20).len == 0
+  assert s.between(0, 1000).len == 10
+}
+
+test "full, then against a running check" {
+  data s: *mut SortedArray(32, u32) = mut (0, [0; 32])
+  let r: u32 = 7
+  for _ in 200 {
+    r = r * 1664525 + 1013904223
+    let x = (r >> 20) % 50
+    if r & 1 == 0 {
+      s.insert(x)
+    } else {
+      s.remove(x)
+    }
+    // Each member is above the one before it.
+    let m = s.members()
+    for i, next in m[1..] ?? m {
+      assert m.ptr[i] < next
+    }
+  }
+  s.len = 0
+  for i in 32 {
+    assert s.insert(i * 2)
+  }
+  assert !s.insert(1)
+  assert !s.contains(1)
+  assert s.contains(62)
+}

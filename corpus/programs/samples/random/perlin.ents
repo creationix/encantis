@@ -1,0 +1,149 @@
+// Ken Perlin's improved noise (2002), in three dimensions, and fractal
+// noise summed from octaves of it.
+//
+// Space is cut into unit cubes. Each corner gets a pseudorandom gradient,
+// picked by hashing its coordinates through a fixed permutation of 0..255,
+// and the noise at a point is the corners' gradients dotted with the offsets
+// to it, blended by a quintic fade, whose first and second derivatives are 0
+// at the corners so no seams show. It is 0 at every lattice point, smooth
+// everywhere, and about within [-1, 1].
+//
+// The reference doubles its permutation to 512 entries so that p[X] + Y
+// never runs off the end. Here the coordinates are u8s, whose sums wrap at
+// 256 as the doubled table repeats, so one table of 256 serves, and every
+// index is a u8, which a *[256]u8 takes with no check.
+
+data perm: *[256]u8 = [
+  151, 160, 137, 91, 90, 15, 131, 13, 201, 95, 96, 53, 194, 233, 7, 225,
+  140, 36, 103, 30, 69, 142, 8, 99, 37, 240, 21, 10, 23, 190, 6, 148,
+  247, 120, 234, 75, 0, 26, 197, 62, 94, 252, 219, 203, 117, 35, 11, 32,
+  57, 177, 33, 88, 237, 149, 56, 87, 174, 20, 125, 136, 171, 168, 68, 175,
+  74, 165, 71, 134, 139, 48, 27, 166, 77, 146, 158, 231, 83, 111, 229, 122,
+  60, 211, 133, 230, 220, 105, 92, 41, 55, 46, 245, 40, 244, 102, 143, 54,
+  65, 25, 63, 161, 1, 216, 80, 73, 209, 76, 132, 187, 208, 89, 18, 169,
+  200, 196, 135, 130, 116, 188, 159, 86, 164, 100, 109, 198, 173, 186, 3, 64,
+  52, 217, 226, 250, 124, 123, 5, 202, 38, 147, 118, 126, 255, 82, 85, 212,
+  207, 206, 59, 227, 47, 16, 58, 17, 182, 189, 28, 42, 223, 183, 170, 213,
+  119, 248, 152, 2, 44, 154, 163, 70, 221, 153, 101, 155, 167, 43, 172, 9,
+  129, 22, 39, 253, 19, 98, 108, 110, 79, 113, 224, 232, 178, 185, 112, 104,
+  218, 246, 97, 228, 251, 34, 242, 193, 238, 210, 144, 12, 191, 179, 162, 241,
+  81, 51, 145, 235, 249, 14, 239, 107, 49, 192, 214, 31, 181, 199, 106, 157,
+  184, 84, 204, 176, 115, 121, 50, 45, 127, 4, 150, 254, 138, 236, 205, 93,
+  222, 114, 67, 29, 24, 72, 243, 141, 128, 195, 78, 66, 215, 61, 156, 180,
+]
+
+// 6t^5 - 15t^4 + 10t^3.
+inline func fade(t: f64) -> f64 => t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+
+inline func lerp(t: f64, a: f64, b: f64) -> f64 => a + t * (b - a)
+
+// The dot product of one of twelve edge gradients (and four repeats, to make
+// sixteen) with (x, y, z), chosen by the low four bits of hash.
+func grad(hash: u8, x: f64, y: f64, z: f64) -> f64 {
+  let h = hash & 15
+  let u = if h < 8 { x } else { y }
+  let v = if h < 4 { y } elif h == 12 || h == 14 { x } else { z }
+  return (if h & 1 == 0 { u } else { -u }) + (if h & 2 == 0 { v } else { -v })
+}
+
+export func noise(x: f64, y: f64, z: f64) -> f64 {
+  let (fx, fy, fz) = (floor(x), floor(y), floor(z))
+  // The unit cube's corner, wrapped to 0..255: the low byte of the integer,
+  // negative ones included.
+  let cx = (fx to i32) as u8
+  let cy = (fy to i32) as u8
+  let cz = (fz to i32) as u8
+  // Where the point is in its cube.
+  (x, y, z) = (x - fx, y - fy, z - fz)
+  let (u, v, w) = (fade(x), fade(y), fade(z))
+
+  // The hashes of the eight corners.
+  let a = perm[cx] + cy
+  let aa = perm[a] + cz
+  let ab = perm[a + 1] + cz
+  let b = perm[cx + 1] + cy
+  let ba = perm[b] + cz
+  let bb = perm[b + 1] + cz
+
+  let near = lerp(v, lerp(u, grad(perm[aa], x, y, z), grad(perm[ba], x - 1.0, y, z)),
+    lerp(u, grad(perm[ab], x, y - 1.0, z), grad(perm[bb], x - 1.0, y - 1.0, z)))
+  let far = lerp(v, lerp(u, grad(perm[aa + 1], x, y, z - 1.0), grad(perm[ba + 1], x - 1.0, y, z - 1.0)),
+    lerp(u, grad(perm[ab + 1], x, y - 1.0, z - 1.0), grad(perm[bb + 1], x - 1.0, y - 1.0, z - 1.0)))
+  return lerp(w, near, far)
+}
+
+// Fractal Brownian motion: octaves of noise, each at twice the frequency
+// (lacunarity 2) and `gain` times the amplitude of the one before, divided by
+// the sum of the amplitudes so the result stays about within [-1, 1].
+export func fbm(x: f64, y: f64, z: f64, octaves: u32, gain: f64) -> (total: f64) {
+  total = 0.0
+  let amplitude = 1.0
+  let frequency = 1.0
+  let weight = 0.0
+  for _ in octaves {
+    total += amplitude * noise(x * frequency, y * frequency, z * frequency)
+    weight += amplitude
+    amplitude *= gain
+    frequency *= 2.0
+  }
+  if weight > 0.0 { total /= weight }
+}
+
+test "Perlin noise" {
+  test "the table is a permutation of 0..255" {
+    data seen = mut [false; 256]
+    for b in perm {
+      assert !seen[b]
+      seen[b] = true
+    }
+  }
+
+  test "the reference value: noise(3.14, 42, 7)" {
+    let n = noise(3.14, 42.0, 7.0)
+    assert abs(n - 0.13691995878400012) < 0.000000000001
+  }
+
+  test "noise is 0 at every lattice point" {
+    for i in 20 {
+      let k = i to f64
+      assert noise(k, 0.0, 0.0) == 0.0
+      assert noise(-k, k * 3.0, 17.0 - k) == 0.0
+    }
+  }
+
+  test "noise stays within [-1, 1] and takes both signs" {
+    let lo = 0.0
+    let hi = 0.0
+    for i in 2000 {
+      let t = i to f64 * 0.0731
+      let n = noise(t, t * 0.61 + 0.3, 5.5 - t * 0.37)
+      lo = min(lo, n)
+      hi = max(hi, n)
+    }
+    assert lo >= -1.0 && hi <= 1.0
+    assert lo < -0.3 && hi > 0.3
+  }
+
+  test "noise is continuous: a tiny step changes it a tiny bit" {
+    for i in 200 {
+      let t = i to f64 * 0.173 - 11.0
+      let d = noise(t, 1.7, -t) - noise(t + 0.000001, 1.7, -t)
+      assert abs(d) < 0.00001
+    }
+  }
+
+  test "the lattice repeats every 256 cubes" {
+    assert noise(1.5, 2.25, 3.75) == noise(257.5, 2.25, 3.75)
+    assert noise(-0.5, 0.5, 0.5) == noise(255.5, 0.5, 0.5)
+  }
+
+  test "fbm of one octave is noise, and more octaves stay in range" {
+    assert fbm(3.14, 42.0, 7.0, 1, 0.5) == noise(3.14, 42.0, 7.0)
+    assert fbm(1.0, 2.0, 3.0, 0, 0.5) == 0.0
+    for i in 100 {
+      let t = i to f64 * 0.31
+      let f = fbm(t, -t, 0.5, 6, 0.5)
+      assert f >= -1.0 && f <= 1.0
+    }
+  }
+}

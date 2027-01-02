@@ -1,0 +1,246 @@
+// A save game packed into as few bytes as it takes, for a password-style
+// save a player can copy, or a slot in a small flash chip.
+//
+// Each field is written with exactly the bits its range needs, least
+// significant bit first: a position on a 64 by 64 map is 6 + 6 bits, not 8
+// bytes. Gold, which is usually small but can be large, is a varint of
+// 7-bit groups. The save starts with a version byte and ends with a
+// Fletcher-16 checksum of everything before it, so a mistyped or truncated
+// save is refused rather than loaded as nonsense.
+//
+// The bit cursor of `save` and `load` is a local, changed by the nested
+// functions that write and read: it lives in a register, and the nested
+// calls are plain calls that pass it in and back.
+
+def version = 3
+
+// What is saved. Four inventory slots: a kind (0 to 15, 0 for none) and a
+// count up to 999.
+type Slot = (kind: u32#16, count: u32#1000)
+
+type Hero = (
+  x: u32#64, y: u32#64,
+  hp: u8, max_hp: u8,
+  level: u32#100,
+  gold: u32,
+  quests: u32,            // one bit a quest: done or not
+  slots: [4]Slot
+)
+
+// Fletcher-16: two running sums, so a swapped pair of bytes changes it,
+// which a plain sum would miss.
+func fletcher16(bytes: []u8) -> u16 {
+  let a: u32 = 0
+  let b: u32 = 0
+  for c in bytes {
+    a = (a + c) % 255
+    b = (b + a) % 255
+  }
+  return (b << 8 | a) as u16
+}
+
+// Packs hero into out, and returns the bytes used, or 0 where out is too
+// short.
+export func save(h: *Hero, out: []mut u8) -> u32 {
+  out[..] = 0
+  let bit: u32 = 0
+  let ok = true
+
+  // The low `bits` bits of value. A write past the end is dropped and
+  // remembered, so the caller checks once at the end.
+  func put(value: u32, bits: u32#33) {
+    for i in bits {
+      if let b = &out[bit >> 3] {
+        b.* |= (((value >> i) & 1) << (bit & 7)) as u8
+      } else {
+        ok = false
+      }
+      bit += 1
+    }
+  }
+
+  // 7 bits at a time, low first, each group with a bit that says more
+  // follow.
+  func put_varint(value: u32) {
+    loop {
+      let more = value >= 0x80
+      put(value & 0x7f, 7)
+      put(more as u32, 1)
+      break when !more
+      value >>= 7
+    }
+  }
+
+  put(version, 8)
+  put(h.x, 6)
+  put(h.y, 6)
+  put(h.hp, 8)
+  put(h.max_hp, 8)
+  put(h.level, 7)
+  put_varint(h.gold)
+  put(h.quests, 32)
+  for s in h.slots {
+    put(s.kind, 4)
+    if s.kind != 0 { put(s.count, 10) }   // an empty slot has no count
+  }
+  let body = (bit + 7) >> 3
+  bit = body * 8
+  put(fletcher16(out[..body] ?? ""), 16)
+  return if ok { body + 2 } else { 0 }
+}
+
+// Why a save was refused.
+enum Load { Loaded, Truncated, WrongVersion, BadChecksum, OutOfRange }
+
+// What load reads into, before it knows the save is good.
+data staging: *mut Hero = mut (0, 0, 0, 0, 0, 0, 0, [Slot(0, 0); 4])
+
+// Unpacks a save into hero. Nothing is written to hero unless the whole
+// save is good.
+export func load(bytes: []u8, hero: *mut Hero) -> Load {
+  return Truncated when bytes.len < 3
+  let body = bytes.len - 2
+  let sum = ((bytes[body + 1] ?? 0) as u16) << 8 | (bytes[body] ?? 0)
+  let packed = bytes[..body] ?? ""
+  let bit: u32 = 0
+  let ok = true
+
+  // A read past the end gives 0 and clears ok.
+  func get(bits: u32#33) -> (value: u32) {
+    value = 0
+    for i in bits {
+      if let b = packed[bit >> 3] {
+        value |= ((b >> (bit & 7)) & 1) as u32 << i
+      } else {
+        ok = false
+      }
+      bit += 1
+    }
+  }
+
+  func get_varint() -> (value: u32) {
+    value = 0
+    for group in 5 {
+      value |= get(7) << (group * 7)
+      return when get(1) == 0
+    }
+    ok = false           // a sixth group: no u32 is that long
+  }
+
+  return WrongVersion when get(8) != version
+  return BadChecksum when fletcher16(packed) != sum
+  let h = staging
+  h.x = get(6) & 63
+  h.y = get(6) & 63
+  h.hp = get(8) as u8
+  h.max_hp = get(8) as u8
+  let level = get(7)
+  h.gold = get_varint()
+  h.quests = get(32)
+  for &s in h.slots {
+    let kind = get(4) & 15
+    let count = if kind != 0 { get(10) } else { 0 }
+    return OutOfRange when count >= 1000
+    s.* = Slot(kind, count)
+  }
+  return Truncated when !ok
+  return OutOfRange when level >= 100 || h.hp > h.max_hp
+  h.level = level
+  hero.* = h.*
+  return Loaded
+}
+
+test "saves" {
+  data hero: *mut Hero = mut (
+    x: 41, y: 7, hp: 30, max_hp: 45, level: 12, gold: 123456, quests: 0b1011,
+    slots: [Slot(3, 20), Slot(0, 0), Slot(15, 999), Slot(0, 0)]
+  )
+  data buf = mut [0:u8; 32]
+  data back: *mut Hero = mut (0, 0, 0, 0, 0, 0, 0, [Slot(0, 0); 4])
+
+  test "the size is the bits it needs" {
+    // 8 + 6 + 6 + 8 + 8 + 7 + 3 * 8 (gold) + 32 + 4 * 4 + 2 * 10 = 135 bits:
+    // 17 bytes, and 2 of checksum
+    assert save(hero, buf) == 19
+  }
+
+  test "and it comes back" {
+    let n = save(hero, buf)
+    assert load(buf[..n] ?? "", back) == Loaded
+    assert back.x == 41 && back.y == 7
+    assert back.hp == 30 && back.max_hp == 45 && back.level == 12
+    assert back.gold == 123456 && back.quests == 0b1011
+    assert back.slots[0].kind == 3 && back.slots[0].count == 20
+    assert back.slots[1].kind == 0
+    assert back.slots[2].kind == 15 && back.slots[2].count == 999
+  }
+
+  test "a changed byte is caught" {
+    let n = save(hero, buf)
+    buf[5] ^= 0x10
+    assert load(buf[..n] ?? "", back) == BadChecksum
+    buf[5] ^= 0x10
+    assert load(buf[..n] ?? "", back) == Loaded
+  }
+
+  test "a short save or another version is refused" {
+    let n = save(hero, buf)
+    assert load(buf[..n - 1] ?? "", back) == BadChecksum
+    assert load(buf[..2], back) == Truncated
+    assert load("", back) == Truncated
+    buf[0] = version + 1
+    assert load(buf[..n] ?? "", back) == WrongVersion
+  }
+
+  test "nothing is written when a load fails" {
+    back.gold = 77
+    assert load(&[version, 0, 0, 0], back) != Loaded
+    assert back.gold == 77
+  }
+
+  test "a buffer too short for the save" {
+    data tiny = mut [0:u8; 10]
+    assert save(hero, tiny) == 0
+  }
+}
+
+test "the largest values and an empty pack" {
+  data rich: *Hero = (63, 63, 255, 255, 99, 0xffffffff, 0xffffffff, [Slot(0, 0); 4])
+  data buf = mut [0:u8; 32]
+  data back: *mut Hero = mut (0, 0, 0, 0, 0, 0, 0, [Slot(0, 0); 4])
+  // 43 + 5 * 8 (gold) + 32 + 4 * 4 = 131 bits: 17 bytes, and 2 of checksum
+  let n = save(rich, buf)
+  assert n == 19
+  assert load(buf[..n] ?? "", back) == Loaded
+  assert back.gold == 0xffffffff && back.quests == 0xffffffff
+  assert back.x == 63 && back.level == 99 && back.hp == 255
+}
+
+test "gold of every varint length comes back" {
+  data hero: *mut Hero = mut (1, 1, 1, 1, 1, 0, 0, [Slot(0, 0); 4])
+  data buf = mut [0:u8; 32]
+  data back: *mut Hero = mut (0, 0, 0, 0, 0, 0, 0, [Slot(0, 0); 4])
+  let last: u32 = 0
+  for v in &[0:u32, 1, 127, 128, 300, 16383, 16384, 2097152, 0xffffffff] {
+    hero.gold = v
+    let n = save(hero, buf)
+    assert n >= last          // a larger amount never takes fewer bytes
+    last = n
+    assert load(buf[..n] ?? "", back) == Loaded
+    assert back.gold == v
+  }
+}
+
+test "a save that claims more hp than its maximum is refused" {
+  data bad: *Hero = (1, 1, 50, 40, 1, 0, 0, [Slot(0, 0); 4])
+  data buf = mut [0:u8; 32]
+  data back: *mut Hero = mut (0, 0, 0, 0, 0, 0, 0, [Slot(0, 0); 4])
+  let n = save(bad, buf)
+  assert load(buf[..n] ?? "", back) == OutOfRange
+}
+
+test "fletcher16 sees order" {
+  assert fletcher16("abcde") == 0xc8f0
+  assert fletcher16("ab") != fletcher16("ba")
+  assert fletcher16("") == 0
+}

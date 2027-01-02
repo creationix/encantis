@@ -1,0 +1,125 @@
+// The Grundy number of every vertex of a graph without cycles.
+//
+// Put a token on a vertex; a move takes it along an edge, and whoever cannot
+// move has lost. The Grundy number of a vertex is the mex of the numbers of
+// the vertices its edges lead to, which is the definition of the numbers in
+// its general form: the row games of grundy.ents are a graph of the kind,
+// each row length a vertex. The number is 0 exactly for the lost vertices,
+// and several tokens on the graph, a move taking one of them, play as a sum:
+// the xor of their numbers decides, and a winning move takes some token to a
+// vertex with the number that makes the xor 0.
+//
+// The numbers are found by following edges and remembering them. A vertex
+// met again while its own number is being worked out lies on a cycle, which
+// the game cannot have, and the search stops with a trap.
+
+// A token, and the vertex it goes to; or no move from a lost position.
+enum Move { None, Slide(token: u32, dest: u32) }
+
+// The least number among none of the bits set.
+func mex(seen: u32) -> u8 => ctz(~seen)
+
+def unknown = 255:u8
+def visiting = 254:u8
+
+// The Grundy number of v, with every vertex's number remembered in memo.
+func grundy(comptime vertices: u32, comptime edge_count: u32, edges: *[edge_count][2]u32#vertices, memo: *mut [vertices]u8, v: u32#vertices) -> u32 {
+  let known = memo[v]
+  assert known != visiting                          // an edge back into the vertex being valued: a cycle
+  return known when known != unknown
+  memo[v] = visiting
+  let seen: u32 = 0
+  for i in edge_count {
+    continue when edges[i][0] != v
+    let g = grundy(vertices, edge_count, edges, memo, edges[i][1])
+    assert g < 32
+    seen |= 1:u32 << g
+  }
+  let g = mex(seen)
+  memo[v] = g
+  return g
+}
+
+// A graph: the edges, each from one vertex to another.
+data edges: *[17][2]u32#10 = [
+  [1:u32#10, 0], [2, 1], [2, 0], [3, 2], [4, 3], [4, 1], [5, 4], [5, 2], [5, 0],
+  [6, 5], [7, 6], [7, 3], [8, 7], [8, 4], [9, 8], [9, 5], [9, 2],
+]
+data memo = mut [unknown; 10]
+
+// The Grundy number of a vertex of the graph, found and remembered.
+export func number(v: u32) -> u32 {
+  assert v < 10
+  return grundy(edges, memo, v)
+}
+
+// A move in a game of tokens on the graph that leaves the other player a
+// xor of 0, or None when the position is lost.
+func winning_move(tokens: []u32) -> Move {
+  let total: u32 = 0
+  for t in tokens {
+    assert t < 10
+    total ^= grundy(edges, memo, t)
+  }
+  return None when total == 0
+  for i in tokens.len {
+    let from = tokens[i]
+    assert from < 10
+    for e in 17 {
+      continue when edges[e][0] != from
+      let there = edges[e][1]
+      if (total ^ grundy(edges, memo, from) ^ grundy(edges, memo, there)) == 0 {
+        return Slide(i, there)
+      }
+    }
+  }
+  return None
+}
+
+test "the Grundy numbers of the graph, vertex by vertex" {
+  let known: *[10]u8 = &[0, 1, 2, 0, 2, 1, 0, 1, 0, 3]
+  for v in 10 {
+    assert number(v) == known[v]
+  }
+  // Each number is the least one missing among the successors': no edge
+  // leads to a vertex of the same number, and every smaller one is reached.
+  for v in 10 {
+    let seen: u32 = 0
+    for e in 17 {
+      if edges[e][0] == v { seen |= 1:u32 << number(edges[e][1]) }
+    }
+    assert number(v) == mex(seen)
+    assert seen & (1:u32 << number(v)) == 0
+  }
+}
+
+test "a game of tokens is their xor" {
+  assert if let Slide(i, dest) = winning_move(&[2:u32, 5]) { i == 0 && dest == 1 } else { false }
+  assert if let None = winning_move(&[3:u32, 6]) { true } else { false }
+  assert if let None = winning_move(&[8:u32, 3, 0]) { true } else { false }
+  // From 9, a token on 8 has the number 0: the only move that leaves a lost
+  // vertex is to 8, as 5 and 2 have the numbers 1 and 2.
+  assert if let Slide(i, dest) = winning_move(&[9]) { i == 0 && dest == 8 } else { false }
+  // Two tokens on 2 and one on 5: the xor is 1, and the token on 5 goes to 0.
+  assert if let Slide(i, dest) = winning_move(&[2:u32, 2, 5]) { i == 2 && dest == 0 } else { false }
+}
+
+test "the subtraction game is a graph too" {
+  // Take one, two or three from a heap of up to 15: edges down the line, 42
+  // of them.
+  data lines: *mut [42][2]u32#16 = mut [[0:u32#16; 2]; 42]
+  let e: u32 = 0
+  for v in 16 {
+    for k in min(v, 3) {
+      assert e < 42
+      lines[e][0] = v
+      lines[e][1] = (v - k - 1) as u32#16      // k is below v: a vertex, not a wrap
+      e += 1
+    }
+  }
+  assert e == 42
+  data memo16 = mut [255:u8; 16]
+  for v in 16 {
+    assert grundy(lines, memo16, v) == v % 4
+  }
+}

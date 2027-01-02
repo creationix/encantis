@@ -1,0 +1,154 @@
+// Audio in Q1.15: 16-bit samples read as fractions from -1 up to just under
+// 1, the format of CD audio and of most DSP chips. Sums are taken wide and
+// saturated at the end: a sample that clips flattens, where one that
+// wrapped would jump from loud positive to loud negative, a crack in the
+// sound.
+
+def full = 32767
+def lowest = -32768
+
+// The nearest sample to a wide value, pinned at the ends
+func clip(x: i64) -> i16 => max(min(x, full), lowest) to i16
+
+// a * b, rounded to the nearest. -1 * -1 is the one product that doesn't
+// fit, and pins just under 1.
+export func mul_q15(a: i16, b: i16) -> i16 => clip((a as i32 * b + 0x4000) >> 15)
+
+// Two signals mixed: summed, and pinned rather than wrapped.
+export func mix(a: i16, b: i16) -> i16 => clip(a as i32 + b)
+
+// Every sample scaled by g, in place
+export func apply_gain(samples: []mut i16, g: i16) {
+  for &s in samples {
+    s.* = mul_q15(s.*, g)
+  }
+}
+
+// A FIR filter of n taps over a block: each output is the sum of the last n
+// inputs, each by its coefficient, the samples before the block taken as 0.
+// The sum is kept in i64 at 30 fraction bits and rounded once at the end,
+// so n roundings don't add up.
+export func fir(comptime n: u32, coeffs: *[n]i16, input: []i16, out: []mut i16) {
+  for i, &y in out {
+    let acc: i64 = 0
+    for k, c in coeffs {
+      break when k > i
+      acc += c as i32 * (input[i - k] ?? 0)
+    }
+    y.* = clip((acc + 0x4000) >> 15)
+  }
+}
+
+// A one-pole low-pass: y moves a fraction a of the way toward each input.
+// The state keeps 16 bits below the sample's last, or a quiet tail would
+// stop short of silence, stuck where (x - y) * a rounds to nothing.
+type Lowpass = (a: i16, state: i32)
+
+export func lowpass_step(f: *mut Lowpass, x: i16) -> i16 {
+  let target = x as i32 << 16
+  f.state += ((target as i64 - f.state) * f.a >> 15) to i32
+  return clip((f.state as i64 + 0x8000) >> 16)
+}
+
+// The root mean square of a block, its loudness, as a Q1.15: the integer
+// square root of the mean of the squares, which are Q2.30.
+export func rms(samples: []i16) -> u16 {
+  return 0 when samples.len == 0
+  let sum: u64 = 0
+  for s in samples {
+    sum += (s as i32 * s) as u32
+  }
+  let mean = sum / samples.len
+  // Digit by digit: the mean is below 2^30, so its root is below 2^15
+  let root: u64 = 0
+  let rem = mean
+  let bit: u64 = 1 << 30
+  while bit != 0 {
+    if rem >= root + bit {
+      rem -= root + bit
+      root = (root >> 1) + bit
+    } else {
+      root >>= 1
+    }
+    bit >>= 2
+  }
+  return root to u16
+}
+
+test "mul_q15" {
+  assert mul_q15(0x4000, 0x4000) == 0x2000          // 0.5 * 0.5
+  assert mul_q15(lowest, lowest) == full             // -1 * -1 pins
+  assert mul_q15(lowest, full) == -32767
+  assert mul_q15(full, full) == 32766
+  assert mul_q15(1, 0x4000) == 1                     // half the last bit: up
+  assert mul_q15(-1, 0x4000) == 0
+  assert mul_q15(12345, 0) == 0
+}
+
+test "mix clips" {
+  assert mix(20000, 20000) == full
+  assert mix(-20000, -20000) == lowest
+  assert mix(20000, -5000) == 15000
+}
+
+test "apply_gain" {
+  data block = mut [1000:i16, -1000, 32767, -32768, 0]
+  apply_gain(block, 0x4000)
+  assert block[0] == 500 && block[1] == -500
+  assert block[2] == 16384 && block[3] == -16384 && block[4] == 0
+}
+
+test "fir" {
+  data average: *[4]i16 = [8192, 8192, 8192, 8192]        // a quarter each
+  data step = [16000:i16, 16000, 16000, 16000, 16000, 16000]
+  data out = mut [0:i16; 6]
+  fir(average, step, out)
+  assert out[0] == 4000 && out[1] == 8000 && out[2] == 12000
+  assert out[3] == 16000 && out[5] == 16000
+
+  // An impulse gives the coefficients back, in order, each times the
+  // impulse's 32767 / 32768 and rounded: -2999.91, 19999.39, 6.9998
+  data taps: *[3]i16 = [-3000, 20000, 7]
+  data impulse = [32767:i16, 0, 0, 0, 0]
+  data response = mut [0:i16; 5]
+  fir(taps, impulse, response)
+  assert response[0] == -3000 && response[1] == 19999 && response[2] == 7
+  assert response[3] == 0 && response[4] == 0
+
+  // A sum past full scale clips, rather than wrapping
+  data boost: *[2]i16 = [32767, 32767]
+  data loud = [30000:i16, 30000, 30000]
+  data clipped = mut [0:i16; 3]
+  fir(boost, loud, clipped)
+  assert clipped[0] == 29999 && clipped[1] == full && clipped[2] == full
+}
+
+test "lowpass settles on its input, and back to silence" {
+  data cell = mut [Lowpass(0x1000, 0)]                // an eighth of the way each step
+  let p = &cell[0]
+  let y: i16 = 0
+  for _ in 200 {
+    y = lowpass_step(p, 10000)
+  }
+  assert y == 10000
+  for _ in 400 {
+    y = lowpass_step(p, 0)
+  }
+  assert y == 0
+  // Each step moves an eighth of the way: the first output is 1250
+  p.state = 0
+  assert lowpass_step(p, 10000) == 1250
+  assert lowpass_step(p, 10000) == 2344                // 1250 + 8750 / 8 = 2343.75
+}
+
+test "rms" {
+  data silence = [0:i16; 8]
+  data square = [16384:i16, -16384, 16384, -16384]
+  data peak = [-32768:i16; 3]
+  assert rms(silence) == 0
+  assert rms(square) == 16384
+  assert rms(peak) == 32768                           // full scale, held at -1
+  assert rms(&[]) == 0
+  data mixed = [3:i16, 4]
+  assert rms(mixed) == 3                              // sqrt(12.5) = 3.54, rounded down
+}

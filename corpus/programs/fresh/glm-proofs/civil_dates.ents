@@ -1,0 +1,170 @@
+// Dates of the civil (Gregorian) calendar: the names and lengths of the
+// months, where a day lies in its year, and the weekday of a date.
+//
+//   let may = month(5)                      // May, as a Month
+//   assert may.days(2024) == 31
+//   assert weekday(2027, month(1), 1) == Friday
+//
+// A month and a weekday are brands: a Month is one of 12 and a Weekday one
+// of 7, and each indexes the tables that hold its kind and no others. The
+// lengths and the weekdays come from tables rather than chains of branches:
+// a table indexed by a value whose type says it fits is a plain load.
+//
+// Months and weekdays are counted from 0 in these types, January and Sunday,
+// as the tables are. `month(n)` makes a Month of the number a person writes,
+// 1 to 12, and traps on any other.
+
+type Month = brand u32#12
+type Weekday = brand u32#7
+
+data month_names: *[Month][]u8 = ["January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December"]
+data weekday_names: *[Weekday][]u8 = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+
+// The days of each month in a common year, and the days in the months before
+// each one. February's extra day is added where it matters.
+data month_days: *[Month]u8 = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+data days_before: *[Month]u16 = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
+
+// Sakamoto's table: the weekday of the first of each month relative to that
+// of the first of March, which is taken as the year's. With it a date's
+// weekday is one sum and one remainder.
+data first_weekday: *[Month]u8 = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4]
+
+// Whether the year has a February 29.
+export func is_leap(y: u32) -> bool => y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+
+// The month counted from 1, January being 1. Traps on any other number.
+export func month(n: u32) -> Month {
+  assert n >= 1 && n <= 12
+  return (n - 1) as Month
+}
+
+// The name of a month, and of a weekday.
+export func month_name(m: Month) -> []u8 => month_names[m]
+export func weekday_name(w: Weekday) -> []u8 => weekday_names[w]
+
+// The days of a month in a year.
+export func days(m: Month, y: u32) -> u8 {
+  if m == 1 && is_leap(y) {
+    return 29
+  }
+  return month_days[m]
+}
+
+// The days of a year.
+export func days_in_year(y: u32) -> u32 => if is_leap(y) { 366 } else { 365 }
+
+// The day of the year a date is, counted from 1. Traps on a date that
+// doesn't exist, such as February 30.
+export func day_of_year(y: u32, m: Month, d: u32) -> u32 {
+  assert d >= 1 && d <= m.days(y)
+  let n = d + days_before[m]
+  if m >= 2 && is_leap(y) {
+    n += 1
+  }
+  return n
+}
+
+// The month and day of the n-th day of a year, counted from 1: the inverse of
+// day_of_year. Traps when n is past the end of the year.
+export func from_day_of_year(y: u32, n: u32) -> (month: Month, day: u32) {
+  assert n >= 1 && n <= days_in_year(y)
+  for k in 12 {
+    let length = (k as Month).days(y)
+    if n <= length {
+      return (k as Month, n)
+    }
+    n -= length
+  }
+  assert false
+}
+
+// The weekday of a date, by Sakamoto's method. January and February are
+// taken as the last two months of the year before, so that a year's extra
+// day, when it has one, falls at its end and the table stays the same.
+export func weekday(y: u32, m: Month, d: u32) -> Weekday {
+  assert d >= 1 && d <= m.days(y)
+  let shifted = if m < 2 { y - 1 } else { y }
+  let t = shifted + shifted / 4 - shifted / 100 + shifted / 400 + first_weekday[m] + d
+  return (t % 7) as Weekday
+}
+
+test "the civil calendar" {
+  // Whether two slices of bytes hold the same bytes. The lengths are compared
+  // first, so the second is read through its pointer, as long as the first.
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != b.ptr[i]
+    }
+    return true
+  }
+
+  test "months by name and by length" {
+    assert month(1).month_name().len == 7
+    assert same(month(9).month_name(), "September")
+    assert same(month(12).month_name(), "December")
+    assert month(1).days(2023) == 31
+    assert month(2).days(2023) == 28
+    assert month(2).days(2024) == 29
+    assert month(2).days(1900) == 28
+    assert month(2).days(2000) == 29
+    assert month(4).days(2024) == 30
+    assert month(12).days(2024) == 31
+    let common: u32 = 0
+    for k in 12 {
+      common += month(k + 1).days(2023)
+    }
+    assert common == 365
+    assert days_in_year(2023) == 365
+    assert days_in_year(2024) == 366
+    assert days_in_year(2100) == 365
+  }
+
+  test "a day of the year, and back" {
+    assert day_of_year(2023, month(1), 1) == 1
+    assert day_of_year(2023, month(3), 1) == 60
+    assert day_of_year(2024, month(3), 1) == 61
+    assert day_of_year(2024, month(2), 29) == 60
+    assert day_of_year(2023, month(12), 31) == 365
+    assert day_of_year(2024, month(12), 31) == 366
+    // Every day of a common year and of a leap year comes back from its number.
+    for y in 2 {
+      let year = 2023 + y
+      for n in days_in_year(year) {
+        let (m, d) = from_day_of_year(year, n + 1)
+        assert day_of_year(year, m, d) == n + 1
+        assert d >= 1 && d <= m.days(year)
+      }
+    }
+    let (month: m, day: d) = from_day_of_year(2024, 60)
+    assert m == 1 && d == 29
+    let (month: late, day: last) = from_day_of_year(2023, 365)
+    assert late == 11 && last == 31
+  }
+
+  test "the weekday of dates known" {
+    // The first of January, 2027 is a Friday.
+    assert same(weekday(2027, month(1), 1).weekday_name(), "Friday")
+    assert same(weekday(2000, month(1), 1).weekday_name(), "Saturday")
+    assert same(weekday(1970, month(1), 1).weekday_name(), "Thursday")
+    assert same(weekday(1969, month(7), 20).weekday_name(), "Sunday")
+    assert same(weekday(2024, month(2), 29).weekday_name(), "Thursday")
+    assert same(weekday(2024, month(3), 1).weekday_name(), "Friday")
+    assert weekday(2027, month(1), 1) == weekday(2027, month(1), 8)
+  }
+
+  test "a weekday advances by one each day, and by two over a leap day" {
+    // 2024-02-28 is a Wednesday: the 29th is the next weekday, and March 1
+    // follows that. A year on from the 28th, with the leap day in between,
+    // is two weekdays later.
+    let eve = weekday(2024, month(2), 28)
+    assert same(eve.weekday_name(), "Wednesday")
+    let leap = weekday(2024, month(2), 29)
+    assert (leap as u32) == (eve as u32 + 1) % 7
+    assert same(leap.weekday_name(), "Thursday")
+    assert same(weekday(2024, month(3), 1).weekday_name(), "Friday")
+    assert (weekday(2025, month(2), 28) as u32) == (eve as u32 + 2) % 7
+  }
+}

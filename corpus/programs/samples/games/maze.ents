@@ -1,0 +1,251 @@
+// Mazes: carving a random one, and finding the shortest way through.
+//
+// A maze is a grid of w by h cells, a byte each, whose low four bits say which
+// sides are open: north, east, south and west. An opening is recorded on
+// both of the cells it joins.
+//
+// Carving is the recursive backtracker: walk to a random unvisited
+// neighbour, knocking down the wall between, and back up when there is none.
+// It makes a perfect maze, one path between any two cells, with long winding
+// corridors. The walk keeps its trail on a stack in memory, as a maze of a
+// few thousand cells would recurse too deep otherwise.
+//
+// Solving is a breadth-first search from the start, which gives every cell
+// its distance; the path is then read backwards from the goal, each step to
+// a neighbour one nearer.
+
+enum Dir { North, East, South, West }
+
+data dirs = [North, East, South, West]
+
+func side(d: Dir) -> u8 => if d == North { 1 } elif d == East { 2 } elif d == South { 4 } else { 8 }
+
+func opposite(d: Dir) -> Dir =>
+  if d == North { South } elif d == East { West } elif d == South { North } else { East }
+
+def visited = 0x80:u8
+def most_cells = 4096
+
+// The cell beside (x, y) in direction d, if it is on the grid.
+func beside(comptime w: u32, comptime h: u32, x: u32#w, y: u32#h, d: Dir) -> (nx: u32#w, ny: u32#h, ok: bool) {
+  (nx, ny, ok) = (x, y, false)
+  if d == North && y > 0 {
+    (ny, ok) = (y - 1, true)
+  } elif d == South && y < h - 1 {
+    (ny, ok) = (y + 1, true)
+  } elif d == West && x > 0 {
+    (nx, ok) = (x - 1, true)
+  } elif d == East && x < w - 1 {
+    (nx, ok) = (x + 1, true)
+  }
+}
+
+global seed: u32 = 1
+
+func rand() -> u32 {
+  seed ^= seed << 13
+  seed ^= seed >> 17
+  seed ^= seed << 5
+  return seed
+}
+
+data trail = mut [0:u16; most_cells]
+
+// Carves a new maze into grid from the top left corner. The same seed carves
+// the same maze.
+func carve(comptime w: u32, comptime h: u32, grid: *mut [h][w]u8, from_seed: u32) {
+  assert w * h <= most_cells && from_seed != 0
+  seed = from_seed
+  for &row in grid { row.* [..] = 0 }
+  grid[0][0] = visited
+  trail[0] = 0
+  let depth: u32 = 1
+  while depth > 0 {
+    let k = (trail[depth - 1] ?? 0) as u32 % (w * h)
+    let (x, y) = (k % w, k / w)
+    // How many ways lead to a cell not yet visited, then a random one of them.
+    let choices: u32 = 0
+    for d in dirs {
+      let (nx, ny, ok) = beside(w, h, x, y, d)
+      if ok && grid[ny][nx] & visited == 0 { choices += 1 }
+    }
+    if choices == 0 {
+      depth -= 1                // a dead end: back up
+      continue
+    }
+    let pick = rand() % choices
+    for d in dirs {
+      let (nx, ny, ok) = beside(w, h, x, y, d)
+      continue when !ok || grid[ny][nx] & visited != 0
+      if pick == 0 {
+        grid[y][x] |= side(d)
+        grid[ny][nx] |= side(opposite(d)) | visited
+        if let slot = &trail[depth] { slot.* = (ny * w + nx) as u16 }
+        depth += 1
+        break
+      }
+      pick -= 1
+    }
+  }
+  for &row in grid {
+    for &c in row { c.* &= ~visited }
+  }
+}
+
+def unreached = 0xffff:u16
+data distance = mut [0:u16; most_cells]
+data queue = mut [0:u16; most_cells]
+
+// The distance of every cell from (0, 0), in distance[y * w + x], unreached
+// for a cell the start can't reach. Gives the distance to the far corner.
+func explore(comptime w: u32, comptime h: u32, grid: *[h][w]u8) -> u16 {
+  assert w * h <= most_cells
+  distance[..] = unreached
+  distance[0] = 0
+  queue[0] = 0
+  let (head, tail) = (0:u32, 1:u32)
+  while head < tail {
+    let k = (queue[head] ?? 0) as u32 % (w * h)
+    head += 1
+    let (x, y) = (k % w, k / w)
+    let here = distance[k] ?? 0
+    for d in dirs {
+      continue when grid[y][x] & side(d) == 0
+      let (nx, ny, ok) = beside(w, h, x, y, d)
+      continue when !ok
+      let n = ny * w + nx
+      if let dn = &distance[n] {
+        if dn.* == unreached {
+          dn.* = here + 1
+          if let slot = &queue[tail] { slot.* = n as u16 }
+          tail += 1
+        }
+      }
+    }
+  }
+  return distance[w * h - 1] ?? unreached
+}
+
+// Walks back from the far corner to the start, always to an open neighbour
+// one nearer, after explore. Gives the number of steps, which is the
+// distance when the maze is connected.
+func walk_back(comptime w: u32, comptime h: u32, grid: *[h][w]u8) -> (steps: u32) {
+  steps = 0
+  let x: u32#w = w - 1
+  let y: u32#h = h - 1
+  while x != 0 || y != 0 {
+    let here = distance[y * w + x] ?? 0
+    let moved = false
+    for d in dirs {
+      continue when grid[y][x] & side(d) == 0
+      let (nx, ny, ok) = beside(w, h, x, y, d)
+      if ok && (distance[ny * w + nx] ?? unreached) + 1 == here {
+        (x, y, moved) = (nx, ny, true)
+        break
+      }
+    }
+    return when !moved          // walled in: no way back
+    steps += 1
+  }
+}
+
+// The number of openings, each counted once.
+func passages(comptime w: u32, comptime h: u32, grid: *[h][w]u8) -> (n: u32) {
+  n = 0
+  for &row in grid {
+    for c in row { n += popcnt(c & 15) }
+  }
+  n /= 2
+}
+
+test "beside stops at the edges" {
+  assert !beside(4, 3, 0, 0, North).ok
+  assert !beside(4, 3, 0, 0, West).ok
+  assert !beside(4, 3, 3, 2, East).ok && !beside(4, 3, 3, 2, South).ok
+  let (nx, ny, ok) = beside(4, 3, 1, 1, East)
+  assert ok && nx == 2 && ny == 1
+  assert opposite(North) == South && opposite(West) == East
+  assert side(North) | side(East) | side(South) | side(West) == 15
+}
+
+test "mazes" {
+  data grid = mut [[0:u8; 16]; 12]
+  data other = mut [[0:u8; 16]; 12]
+
+  test "a carved maze is perfect" {
+    for s in 20 {
+      carve(grid, s + 1)
+      // A tree on 192 cells has 191 edges: no loops, nothing cut off.
+      assert passages(grid) == 16 * 12 - 1
+      assert explore(grid) != unreached
+      for k in 16 * 12 {
+        assert distance[k] != unreached
+      }
+    }
+  }
+
+  test "every opening is on both sides, and none goes through the frame" {
+    carve(grid, 99)
+    for y in 12 {
+      for x in 16 {
+        let c = grid[y][x]
+        assert c & visited == 0
+        for d in dirs {
+          let (nx, ny, ok) = beside(16, 12, x, y, d)
+          if c & side(d) != 0 {
+            assert ok
+            assert grid[ny][nx] & side(opposite(d)) != 0
+          }
+        }
+      }
+    }
+  }
+
+  test "the same seed carves the same maze" {
+    carve(grid, 7)
+    carve(other, 7)
+    let differ: u32 = 0
+    for y in 12 {
+      for x in 16 {
+        if grid[y][x] != other[y][x] { differ += 1 }
+      }
+    }
+    assert differ == 0
+    carve(other, 8)
+    for y in 12 {
+      for x in 16 {
+        if grid[y][x] != other[y][x] { differ += 1 }
+      }
+    }
+    assert differ > 0
+  }
+
+  test "the way back is as long as the distance" {
+    for s in 10 {
+      carve(grid, s + 100)
+      let d = explore(grid)
+      assert walk_back(grid) == d
+      assert d >= 16 + 12 - 2          // at least the straight way
+    }
+  }
+}
+
+test "a maze drawn by hand" {
+  // A snake through a 3 by 3: right along the top, left along the middle,
+  // right along the bottom. From the corner it is 8 steps.
+  data snake = mut [
+    [2:u8, 2 | 8, 8 | 4],
+    [2 | 4, 2 | 8, 8 | 1],
+    [1 | 2, 2 | 8, 8],
+  ]
+  assert passages(snake) == 8
+  assert explore(snake) == 8
+  assert walk_back(snake) == 8
+  // Brick up the middle row's way down: the bottom row is cut off.
+  snake[1][0] &= ~4:u8
+  snake[2][0] &= ~1:u8
+  assert explore(snake) == unreached
+  assert distance[1] == 1 && distance[3] == 5        // the middle row's left end
+  assert distance[6] == unreached && distance[8] == unreached
+  assert walk_back(snake) == 0
+}

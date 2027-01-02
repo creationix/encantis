@@ -1,0 +1,91 @@
+// MurmurHash3, x86 32-bit variant, by Austin Appleby: a fast, well-mixed
+// non-cryptographic hash of bytes, the one many hash tables and Bloom
+// filters use. The input is read four bytes at a time, little-endian, as
+// wasm loads them.
+
+export memory
+
+def c1 = 0xcc9e2d51:u32
+def c2 = 0x1b873593:u32
+
+// Scrambles one 32-bit block before it is mixed into the state
+func scramble(k: u32) -> u32 => ((k * c1) <<< 15) * c2
+
+// The finalizer: forces every bit of h to affect every bit of the result
+export func fmix32(h: u32) -> u32 {
+  h ^= h >> 16
+  h *= 0x85ebca6b
+  h ^= h >> 13
+  h *= 0xc2b2ae35
+  h ^= h >> 16
+  return h
+}
+
+// The MurmurHash3_x86_32 of key, with seed
+export func murmur3_32(key: []u8, seed: u32) -> (h: u32) {
+  h = seed
+
+  for k in key.u32 {
+    h ^= scramble(k)
+    h = (h <<< 13) * 5 + 0xe6546b64
+  }
+
+  // The 1 to 3 bytes after the whole blocks make one more block, with no
+  // rotation of h after it
+  let rest = key.len & 3
+  if rest != 0 {
+    let tail = key.ptr + (key.len - rest)
+    let k: u32 = 0
+    for i in rest {
+      k |= tail[i]:u32 << (i * 8)
+    }
+    h ^= scramble(k)
+  }
+
+  h ^= key.len
+  h = fmix32(h)
+}
+
+test "murmur3_32" {
+  def seed = 0x9747b28c
+
+  test "the empty key hashes to its seed's value" {
+    assert murmur3_32("", 0) == 0
+    assert murmur3_32("", 1) == 0x514e28b7
+    assert murmur3_32("", 0xffffffff) == 0x81f16f39
+  }
+
+  test "zero bytes, whole and in a tail" {
+    assert murmur3_32(x"00000000", 0) == 0x2362f9de
+    assert murmur3_32(x"000000", 0) == 0x85f0b427
+    assert murmur3_32(x"0000", 0) == 0x30f4c306
+    assert murmur3_32(x"00", 0) == 0x514e28b7
+  }
+
+  test "blocks are read little-endian" {
+    assert murmur3_32(x"ffffffff", 0) == 0x76293b50
+    assert murmur3_32(x"21436587", 0) == 0xf55b516b
+    assert murmur3_32(x"21436587", 0x5082edee) == 0x2362f9de
+    assert murmur3_32(x"214365", 0) == 0x7e4a8634
+    assert murmur3_32(x"2143", 0) == 0xa0f7b07a
+    assert murmur3_32(x"21", 0) == 0x72661cf4
+  }
+
+  test "text with a seed" {
+    assert murmur3_32("aaaa", seed) == 0x5a97808a
+    assert murmur3_32("aaa", seed) == 0x283e0130
+    assert murmur3_32("aa", seed) == 0x5d211726
+    assert murmur3_32("a", seed) == 0x7fa09ea6
+    assert murmur3_32("abcd", seed) == 0xf0478627
+    assert murmur3_32("abc", seed) == 0xc84a62dd
+    assert murmur3_32("ab", seed) == 0x74875592
+    assert murmur3_32("Hello, world!", seed) == 0x24884cba
+    assert murmur3_32("The quick brown fox jumps over the lazy dog", seed) == 0x2fa826cd
+  }
+
+  test "fmix32 keeps 0 and moves everything else" {
+    assert fmix32(0) == 0
+    assert fmix32(1) != 1
+    assert fmix32(1) != fmix32(2)
+  }
+}

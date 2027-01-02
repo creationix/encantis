@@ -1,0 +1,198 @@
+// Unit quaternions as 3D rotations, in f64. A rotation by angle t about the
+// unit axis n is q = (cos t/2, n sin t/2), and it turns v into q v q*.
+// Quaternions compose by multiplication, interpolate smoothly and drift from
+// length 1 slowly, which is why a physics step or a camera keeps its
+// orientation as one rather than as a matrix.
+
+type Vec3 = (x: f64, y: f64, z: f64)
+
+// w is the real part, (x, y, z) the vector part.
+type Quat = (w: f64, x: f64, y: f64, z: f64)
+
+// The rows of a 3x3 matrix.
+type Mat3 = (r0: Vec3, r1: Vec3, r2: Vec3)
+
+def pi = 3.141592653589793
+def tau = 6.283185307179586
+
+func dot3(a: Vec3, b: Vec3) -> f64 => a.x * b.x + a.y * b.y + a.z * b.z
+func cross(a: Vec3, b: Vec3) -> Vec3 => Vec3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+func add3(a: Vec3, b: Vec3) -> Vec3 => Vec3(a.x + b.x, a.y + b.y, a.z + b.z)
+func scale3(v: Vec3, k: f64) -> Vec3 => Vec3(v.x * k, v.y * k, v.z * k)
+
+// sin and cos of x together, from their Taylor series after x is brought into
+// [-pi, pi]. Thirteen terms of each are within 1e-15 there, so the module needs
+// no trigonometry from the host.
+func sincos(x: f64) -> (s: f64, c: f64) {
+  x -= tau * nearest(x / tau)
+  let x2 = x * x
+  let term_s = x
+  let term_c = 1.0
+  s = 0.0
+  c = 0.0
+  for k in 13 {
+    s += term_s
+    c += term_c
+    let n = (2 * k + 2) to f64
+    term_s *= -x2 / (n * (n + 1.0))
+    term_c *= -x2 / ((n - 1.0) * n)
+  }
+}
+
+func identity() -> Quat => Quat(1.0, 0.0, 0.0, 0.0)
+
+// The rotation by angle radians about axis, which need not have length 1.
+func from_axis_angle(axis: Vec3, angle: f64) -> Quat {
+  let (s:, c:) = sincos(angle * 0.5)
+  let n = axis.scale3(s / dot3(axis, axis).sqrt())
+  return Quat(c, n.x, n.y, n.z)
+}
+
+// The Hamilton product: the rotation q after the rotation p.
+func mul(q: Quat, p: Quat) -> Quat => Quat(
+  q.w * p.w - q.x * p.x - q.y * p.y - q.z * p.z,
+  q.w * p.x + q.x * p.w + q.y * p.z - q.z * p.y,
+  q.w * p.y - q.x * p.z + q.y * p.w + q.z * p.x,
+  q.w * p.z + q.x * p.y - q.y * p.x + q.z * p.w
+)
+
+// For a unit quaternion the conjugate is the inverse: the rotation back.
+func conjugate(q: Quat) -> Quat => Quat(q.w, -q.x, -q.y, -q.z)
+
+func dot(q: Quat, p: Quat) -> f64 => q.w * p.w + q.x * p.x + q.y * p.y + q.z * p.z
+
+func norm(q: Quat) -> f64 => q.dot(q).sqrt()
+
+// q brought back to length 1, as it is after many products have let rounding
+// stretch it.
+func normalize(q: Quat) -> Quat {
+  let k = 1.0 / q.norm()
+  return Quat(q.w * k, q.x * k, q.y * k, q.z * k)
+}
+
+// v turned by the unit quaternion q. q v q* expands to two cross products,
+// with t = 2 (u × v) for the vector part u: v + w t + u × t.
+func rotate(q: Quat, v: Vec3) -> Vec3 {
+  let u = Vec3(q.x, q.y, q.z)
+  let t = u.cross(v).scale3(2.0)
+  return v.add3(t.scale3(q.w)).add3(u.cross(t))
+}
+
+// The rotation matrix of the unit quaternion q, acting on column vectors.
+func to_matrix(q: Quat) -> Mat3 {
+  let (w:, x:, y:, z:) = q
+  return Mat3(
+    Vec3(1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - w * z), 2.0 * (x * z + w * y)),
+    Vec3(2.0 * (x * y + w * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - w * x)),
+    Vec3(2.0 * (x * z - w * y), 2.0 * (y * z + w * x), 1.0 - 2.0 * (x * x + y * y))
+  )
+}
+
+func apply(m: Mat3, v: Vec3) -> Vec3 => Vec3(dot3(m.r0, v), dot3(m.r1, v), dot3(m.r2, v))
+
+// Normalized linear interpolation from q to p, the short way round: q and -q
+// are the same rotation, and the one nearer q is chosen. Cheaper than slerp,
+// and as good for the small steps of an animation.
+func nlerp(q: Quat, p: Quat, t: f64) -> Quat {
+  let k = if q.dot(p) < 0.0 { -t } else { t }
+  let r = 1.0 - t
+  return Quat(q.w * r + p.w * k, q.x * r + p.x * k, q.y * r + p.y * k, q.z * r + p.z * k).normalize()
+}
+
+func close(a: f64, b: f64) -> bool => abs(a - b) < 1.0e-12
+
+func same(a: Vec3, b: Vec3) -> bool => close(a.x, b.x) && close(a.y, b.y) && close(a.z, b.z)
+
+// The same rotation: q and -q both count.
+func same_rotation(q: Quat, p: Quat) -> bool => close(abs(q.dot(p)), 1.0)
+
+test "sincos" {
+  let (s:, c:) = sincos(0.0)
+  assert s == 0.0 && c == 1.0
+  let right = sincos(pi / 2.0)
+  assert close(right.s, 1.0) && close(right.c, 0.0)
+  let half = sincos(pi)
+  assert close(half.s, 0.0) && close(half.c, -1.0)
+  let sixth = sincos(pi / 6.0)
+  assert close(sixth.s, 0.5)
+  // Far from zero, reduced to the same angle.
+  let far = sincos(pi / 6.0 + 10.0 * tau)
+  assert abs(far.s - 0.5) < 1.0e-12
+  let neg = sincos(-pi / 2.0)
+  assert close(neg.s, -1.0)
+}
+
+test "a quarter turn about z takes x to y" {
+  let q = from_axis_angle(Vec3(0.0, 0.0, 1.0), pi / 2.0)
+  assert close(q.norm(), 1.0)
+  assert same(q.rotate(Vec3(1.0, 0.0, 0.0)), Vec3(0.0, 1.0, 0.0))
+  assert same(q.rotate(Vec3(0.0, 1.0, 0.0)), Vec3(-1.0, 0.0, 0.0))
+  // The axis stays put.
+  assert same(q.rotate(Vec3(0.0, 0.0, 3.0)), Vec3(0.0, 0.0, 3.0))
+}
+
+test "the axis need not have length 1" {
+  let q = from_axis_angle(Vec3(0.0, 5.0, 0.0), pi / 2.0)
+  assert same(q.rotate(Vec3(0.0, 0.0, 1.0)), Vec3(1.0, 0.0, 0.0))
+}
+
+test "products compose rotations" {
+  let z90 = from_axis_angle(Vec3(0.0, 0.0, 1.0), pi / 2.0)
+  let z180 = from_axis_angle(Vec3(0.0, 0.0, 1.0), pi)
+  assert same_rotation(z90.mul(z90), z180)
+  // x then z: (1, 0, 0) goes to (1, 0, 0) about x, then to (0, 1, 0) about z,
+  // and (0, 1, 0) to (0, 0, 1), which z leaves.
+  let x90 = from_axis_angle(Vec3(1.0, 0.0, 0.0), pi / 2.0)
+  let both = z90.mul(x90)
+  assert same(both.rotate(Vec3(1.0, 0.0, 0.0)), Vec3(0.0, 1.0, 0.0))
+  assert same(both.rotate(Vec3(0.0, 1.0, 0.0)), Vec3(0.0, 0.0, 1.0))
+  // The other order is another rotation.
+  assert !same_rotation(both, x90.mul(z90))
+  assert same_rotation(identity().mul(both), both)
+}
+
+test "the conjugate rotates back" {
+  let q = from_axis_angle(Vec3(1.0, 2.0, 3.0), 0.7)
+  let v = Vec3(-2.0, 0.5, 4.0)
+  assert same(q.conjugate().rotate(q.rotate(v)), v)
+  assert same_rotation(q.mul(q.conjugate()), identity())
+}
+
+test "rotation keeps lengths and angles" {
+  let q = from_axis_angle(Vec3(-1.0, 1.0, 0.5), 2.2)
+  let a = Vec3(1.0, 2.0, 3.0)
+  let b = Vec3(0.0, -1.0, 4.0)
+  assert close(dot3(q.rotate(a), q.rotate(b)), dot3(a, b))
+}
+
+test "the matrix does what the quaternion does" {
+  let q = from_axis_angle(Vec3(0.3, -0.2, 0.9), 1.3)
+  let m = q.to_matrix()
+  let v = Vec3(1.5, -2.0, 0.25)
+  assert same(m.apply(v), q.rotate(v))
+  assert close(dot3(m.r0, m.r0), 1.0)
+  assert close(dot3(m.r0, m.r1), 0.0)
+}
+
+test "normalize repairs drift" {
+  let step = from_axis_angle(Vec3(0.0, 1.0, 0.0), 0.001)
+  let q = identity()
+  for _ in 1000 {
+    q = q.mul(step)
+  }
+  let n = q.normalize()
+  assert close(n.norm(), 1.0)
+  assert same_rotation(n, from_axis_angle(Vec3(0.0, 1.0, 0.0), 1.0))
+}
+
+test "nlerp runs between its ends the short way" {
+  let a = identity()
+  let b = from_axis_angle(Vec3(0.0, 0.0, 1.0), pi / 2.0)
+  assert same_rotation(nlerp(a, b, 0.0), a)
+  assert same_rotation(nlerp(a, b, 1.0), b)
+  // Halfway between two rotations about one axis is the half angle.
+  assert same_rotation(nlerp(a, b, 0.5), from_axis_angle(Vec3(0.0, 0.0, 1.0), pi / 4.0))
+  // -b is b: the result is the same, not the long way round.
+  let minus_b = Quat(-b.w, -b.x, -b.y, -b.z)
+  assert same_rotation(nlerp(a, minus_b, 0.5), nlerp(a, b, 0.5))
+}

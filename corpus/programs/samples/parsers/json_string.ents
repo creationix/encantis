@@ -1,0 +1,310 @@
+// JSON strings, both ways: the body of a string literal decoded to the
+// UTF-8 text it stands for, and text encoded as a literal.
+//
+// Decoding turns escapes into bytes, \u escapes into UTF-8, and a pair of
+// \u escapes for the two halves of a surrogate pair into the one character
+// they make. A lone half is no character UTF-8 can hold: it becomes U+FFFD,
+// the replacement character, as a browser's TextEncoder would make it.
+//
+// Encoding takes a policy, a comptime function that says which characters
+// may be written as themselves. Each policy is its own copy of encode, with
+// the test compiled in, so the choice costs nothing per character.
+
+enum Decoded {
+  Text(len: u32)
+  Bad(at: u32)  // a raw control character, or an escape JSON doesn't have
+}
+
+def replacement = 0xFFFD:u32
+
+// The value of a hex digit; for any other byte, more than four digits
+// make, so that one bad digit shows in the sum
+func hex_value(c: u8) -> u32 {
+  let d: u32 = c
+  return if d >= '0' && d <= '9' { d - '0' }
+  elif d >= 'a' && d <= 'f' { d - 'a' + 10 }
+  elif d >= 'A' && d <= 'F' { d - 'A' + 10 }
+  else { 0x10000 }
+}
+
+// The four hex digits of a \u escape that starts at i, or above 0xFFFF
+// where they aren't four hex digits
+func escape_u(s: []u8, i: u32) -> u32 {
+  return 0x10000 when (s[i] ?? 0) != '\\' || (s[i + 1] ?? 0) != 'u'
+  let value: u32 = 0
+  for k in 4 {
+    value = value << 4 | hex_value(s[i + 2 + k] ?? 0)
+  }
+  return if value > 0xFFFF { 0x10000 } else { value }
+}
+
+func is_high(u: u32) -> bool => u >= 0xD800 && u <= 0xDBFF
+
+func is_low(u: u32) -> bool => u >= 0xDC00 && u <= 0xDFFF
+
+// The byte a one-character escape stands for, 0 for none
+func simple_escape(e: u8) -> u8 =>
+  if e == '"' || e == '\\' || e == '/' { e }
+  elif e == 'b' { 8 } elif e == 'f' { 12 } elif e == 'n' { '\n' }
+  elif e == 'r' { '\r' } elif e == 't' { '\t' } else { 0 }
+
+// Decodes body, the bytes between a string literal's quotes, into out.
+// Nothing decodes to more bytes than it was written in (\uFFFF is six bytes
+// and its UTF-8 three, a surrogate pair twelve and four), so out needs no
+// more room than body.
+export func decode(body: []u8, out: []mut u8) -> Decoded {
+  assert out.len >= body.len
+  let dst = out.ptr  // never more than body.len bytes: within out
+  let n: u32 = 0
+
+  func put_utf8(cp: u32) {
+    if cp < 0x80 {
+      dst[n] = cp as u8
+      n += 1
+    } elif cp < 0x800 {
+      dst[n] = (0xC0 | cp >> 6) as u8
+      dst[n + 1] = (0x80 | cp & 0x3F) as u8
+      n += 2
+    } elif cp < 0x10000 {
+      dst[n] = (0xE0 | cp >> 12) as u8
+      dst[n + 1] = (0x80 | cp >> 6 & 0x3F) as u8
+      dst[n + 2] = (0x80 | cp & 0x3F) as u8
+      n += 3
+    } else {
+      dst[n] = (0xF0 | cp >> 18) as u8
+      dst[n + 1] = (0x80 | cp >> 12 & 0x3F) as u8
+      dst[n + 2] = (0x80 | cp >> 6 & 0x3F) as u8
+      dst[n + 3] = (0x80 | cp & 0x3F) as u8
+      n += 4
+    }
+  }
+
+  let i: u32 = 0
+  while i < body.len {
+    let c = body[i]
+    return Bad(i) when c < 0x20
+    if c != '\\' {
+      dst[n] = c
+      n += 1
+      i += 1
+      continue
+    }
+    let e = body[i + 1] ?? 0
+    if e != 'u' {
+      let b = simple_escape(e)
+      return Bad(i) when b == 0
+      dst[n] = b
+      n += 1
+      i += 2
+      continue
+    }
+    let u = escape_u(body, i)
+    return Bad(i) when u > 0xFFFF
+    i += 6
+    if is_high(u) {
+      let low = escape_u(body, i)
+      if is_low(low) {
+        put_utf8(0x10000 + ((u - 0xD800) << 10 | low - 0xDC00))
+        i += 6
+      } else {
+        put_utf8(replacement)  // the next escape, if any, is read on its own
+      }
+    } elif is_low(u) {
+      put_utf8(replacement)
+    } else {
+      put_utf8(u)
+    }
+  }
+  return Text(n)
+}
+
+// The character whose UTF-8 starts at s[i], and its length in bytes; for
+// bytes that are not UTF-8, U+FFFD and a length of 1
+func code_point(s: []u8, i: u32) -> (cp: u32, len: u32) {
+  let c: u32 = s[i] ?? 0
+  return (c, 1) when c < 0x80
+  // The length the first byte says, and the least character that needs it
+  let (size, lowest) = (0:u32, 0:u32)
+  if c >= 0xF0 && c <= 0xF4 {
+    (size, lowest) = (4, 0x10000)
+  } elif c >= 0xE0 && c <= 0xEF {
+    (size, lowest) = (3, 0x800)
+  } elif c >= 0xC2 && c <= 0xDF {
+    (size, lowest) = (2, 0x80)
+  } else {
+    return (replacement, 1)
+  }
+  cp = c & (0x7F:u32 >> size)  // the first byte's bits: 5, 4 or 3 of them
+  for k in size - 1 {
+    let b = s[i + 1 + k] ?? 0
+    return (replacement, 1) when b & 0xC0 != 0x80
+    cp = cp << 6 | b & 0x3F
+  }
+  let surrogate = cp >= 0xD800 && cp <= 0xDFFF
+  return (replacement, 1) when cp < lowest || cp > 0x10FFFF || surrogate
+  len = size
+}
+
+// JSON being written; len counts what didn't fit too
+type Out = (buf: []mut u8, len: u32)
+
+func put(o: *mut Out, c: u8) {
+  if let p = &o.buf[o.len] { p.* = c }
+  o.len += 1
+}
+
+data hex_digits = "0123456789abcdef"
+
+func put_u_escape(o: *mut Out, u: u32) {
+  o.put('\\')
+  o.put('u')
+  for k in 4 {
+    o.put(hex_digits[u >> (12 - 4 * k) & 15])
+  }
+}
+
+// Writes text as a JSON string literal, quotes and all. The quote, the
+// backslash and the control characters are always escaped, the common ones
+// as \n, \t and the like; any other character is written as itself where
+// keep says so, and as \u escapes where it doesn't. Bytes that are not
+// UTF-8 are written as U+FFFD.
+export func encode(text: []u8, o: *mut Out, comptime keep: (u32) -> bool) {
+  o.put('"')
+  let i: u32 = 0
+  while i < text.len {
+    let (cp, len) = code_point(text, i)
+    let short = if cp == '"' || cp == '\\' { cp as u8 } elif cp == 8 { 'b' } elif cp == 12 { 'f' }
+    elif cp == '\n' { 'n' } elif cp == '\r' { 'r' } elif cp == '\t' { 't' } else { 0 }
+    if short != 0 {
+      o.put('\\')
+      o.put(short)
+    } elif cp < 0x20 {
+      o.put_u_escape(cp)
+    } elif keep(cp) {
+      if cp == replacement && len == 1 {
+        for b in "\xEF\xBF\xBD" { o.put(b) }  // what stood here was no UTF-8
+      } else {
+        for b in text[i..i + len] ?? "" { o.put(b) }
+      }
+    } elif cp > 0xFFFF {
+      let v = cp - 0x10000
+      o.put_u_escape(0xD800 + (v >> 10))
+      o.put_u_escape(0xDC00 + (v & 0x3FF))
+    } else {
+      o.put_u_escape(cp)
+    }
+    i += len
+  }
+  o.put('"')
+}
+
+// Policies for encode
+export func everything(cp: u32) -> bool => true
+export func ascii(cp: u32) -> bool => cp < 0x7F
+// U+2028 and U+2029 end a line in JavaScript source before ES2019: escaped,
+// JSON is safe to put in a <script>, where "</" is escaped as "<\/" too
+export func script_safe(cp: u32) -> bool => cp != 0x2028 && cp != 0x2029 && cp != '/'
+
+test "json strings" {
+  data space = mut [0:u8; 256]
+  data written = mut [0:u8; 256]
+  data out: *mut Out = mut (written, 0)
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  // What body decodes to, or "<bad>"
+  func decoded(body: []u8) -> []u8 => if let Text(len) = decode(body, space) { space[..len] ?? [] } else { "<bad>" }
+
+  func bad_at(body: []u8) -> u32 => if let Bad(at) = decode(body, space) { at } else { 0xFFFFFFFF }
+
+  test "plain text and one-character escapes" {
+    assert same(decoded(""), "")
+    assert same(decoded("hello"), "hello")
+    assert same(decoded("a\\\"b\\\\c\\/d"), "a\"b\\c/d")
+    assert same(decoded("\\b\\f\\n\\r\\t"), "\x08\x0C\n\r\t")
+  }
+
+  test "\\u escapes become UTF-8" {
+    assert same(decoded("\\u0041"), "A")
+    assert same(decoded("caf\\u00e9"), "café")
+    assert same(decoded("\\u00E9"), "é")
+    assert same(decoded("\\u2603"), "☃")
+    assert same(decoded("\\uD83D\\uDE00"), "😀")
+    assert same(decoded("\\u0000"), "\x00")
+  }
+
+  test "a lone surrogate is U+FFFD" {
+    assert same(decoded("\\uD83D"), "\xEF\xBF\xBD")
+    assert same(decoded("\\uDE00x"), "\xEF\xBF\xBDx")
+    assert same(decoded("\\uD83D\\u0041"), "\xEF\xBF\xBDA")
+    assert same(decoded("\\uD83D\\uD83D\\uDE00"), "\xEF\xBF\xBD😀")
+  }
+
+  test "what is no JSON string" {
+    assert bad_at("ab\\x") == 2
+    assert bad_at("\\u12") == 0
+    assert bad_at("\\u12g4") == 0
+    assert bad_at("tab\there") == 3
+    assert bad_at("end\\") == 3
+  }
+
+  // text encoded with a policy
+  func encoded_all(text: []u8) -> []u8 {
+    out.len = 0
+    encode(text, out, everything)
+    return written[..out.len] ?? []
+  }
+
+  func encoded_ascii(text: []u8) -> []u8 {
+    out.len = 0
+    encode(text, out, ascii)
+    return written[..out.len] ?? []
+  }
+
+  func encoded_script(text: []u8) -> []u8 {
+    out.len = 0
+    encode(text, out, script_safe)
+    return written[..out.len] ?? []
+  }
+
+  test "encoding escapes what it must" {
+    assert same(encoded_all(""), "\"\"")
+    assert same(encoded_all("say \"hi\"\n"), "\"say \\\"hi\\\"\\n\"")
+    assert same(encoded_all("a\\b\x01\x7F"), "\"a\\\\b\\u0001\x7F\"")
+    assert same(encoded_all("café ☃ 😀"), "\"café ☃ 😀\"")
+    assert same(encoded_all("</b>"), "\"</b>\"")
+  }
+
+  test "each policy" {
+    assert same(encoded_ascii("café ☃ 😀"), "\"caf\\u00e9 \\u2603 \\ud83d\\ude00\"")
+    assert same(encoded_ascii("\x7F"), "\"\\u007f\"")
+    assert same(encoded_script("</script>\xE2\x80\xA8"), "\"<\\u002fscript>\\u2028\"")
+  }
+
+  test "bytes that are not UTF-8 are written as U+FFFD" {
+    assert same(encoded_all("a\xFFb"), "\"a\xEF\xBF\xBDb\"")
+    assert same(encoded_all("\xC0\xAF"), "\"\xEF\xBF\xBD\xEF\xBF\xBD\"")  // overlong
+    assert same(encoded_ascii("\xED\xA0\x80"), "\"\\ufffd\\ufffd\\ufffd\"")  // a surrogate
+  }
+
+  test "what is encoded decodes back" {
+    data samples = ["", "plain", "quote \" and \\", "tab\tline\n", "😀 and ☃", "\x01\x1F"]
+    // Whether the literal decodes to text (each encoding reuses `written`,
+    // so each is checked before the next is made)
+    func reads_back(literal: []u8, text: []u8) -> bool {
+      let body = literal[1..literal.len - 1] ?? ""
+      return if let Text(n) = decode(body, space) { same(space[..n] ?? [], text) } else { false }
+    }
+    for text in samples {
+      assert reads_back(encoded_all(text), text)
+      assert reads_back(encoded_ascii(text), text)
+      assert reads_back(encoded_script(text), text)
+    }
+  }
+}

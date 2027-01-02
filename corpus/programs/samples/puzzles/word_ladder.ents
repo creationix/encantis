@@ -1,0 +1,148 @@
+// Word ladders, Lewis Carroll's "doublets": turn one word into another by
+// changing one letter at a time, each step a word of the dictionary. HEAD,
+// HEAL, TEAL, TELL, TALL, TAIL.
+//
+// A breadth-first search over the dictionary finds a shortest ladder. The
+// dictionary is rows of size letters each, size a comptime parameter, so a
+// word is a *[size]u8 and comparing two is a loop with every index proven. Two
+// words are a step apart when exactly one letter differs; the search tests
+// that against every word at each step, which for a few thousand words is
+// quicker than building the graph first.
+
+def max_words = 512
+
+// For each word, the word before it on the ladder, or none yet.
+data parent = mut [0:u16; max_words]
+data reached = mut [false; max_words]
+data queue = mut [0:u16; max_words]
+
+// The number of places where a and b differ.
+func distance(comptime size: u32, a: *[size]u8, b: *[size]u8) -> (count: u32) {
+  count = 0
+  for i in size {
+    if a[i] != b[i] { count += 1 }
+  }
+}
+
+// The index of word in dict, or dict.len.
+func find(comptime size: u32, dict: [][size]u8, word: []u8) -> u32 {
+  return dict.len when word.len != size
+  for i, &w in dict {
+    do differ {
+      for k, c in w {
+        break differ when c != (word[k] ?? 0)
+      }
+      return i
+    }
+  }
+  return dict.len
+}
+
+// A shortest ladder from one word to the other, both in dict: the indexes of
+// its words, the first word's to the last's, written into path. steps is
+// the number of changes, one less than the words. found is false where there
+// is no ladder, where a word isn't in dict, or where path can't hold it.
+export func ladder(comptime size: u32, dict: [][size]u8, from: []u8, goal: []u8, path: []mut u16) -> (steps: u32, found: bool) {
+  // Every index below is of a word of dict, and every count of the queue at
+  // most the number of words, so each is below max_words: the casts say so.
+  assert dict.len <= max_words
+  let start = find(dict, from) as u32#max_words
+  let end = find(dict, goal) as u32#max_words
+  return (0, false) when start >= dict.len || end >= dict.len
+  reached[..] = false
+  // Search back from the goal, so that following parents from the start
+  // reads the ladder in order.
+  let (head, tail) = (0:u32, 1:u32)
+  queue[0] = end
+  reached[end] = true
+  while head < tail && !reached[start] {
+    let at = queue[head as u32#max_words]
+    head += 1
+    if let here = &dict[at] {
+      for i, &w in dict {
+        let k = i as u32#max_words
+        continue when reached[k] || distance(here, w) != 1
+        reached[k] = true
+        parent[k] = at
+        queue[tail as u32#max_words] = k
+        tail += 1
+      }
+    }
+  }
+  return (0, false) when !reached[start]
+  steps = 0
+  let i: u32#max_words = start
+  loop {
+    if let p = &path[steps] { p.* = i } else { return (steps, false) }
+    break when i == end
+    i = parent[i] as u32#max_words
+    steps += 1
+  }
+  found = true
+}
+
+// A short dictionary of four-letter words, enough for a few ladders.
+data four: [][4]u8 = [
+  "cold", "cord", "card", "ward", "warm", "word", "worm", "wore", "core",
+  "head", "heal", "teal", "tell", "tall", "tail", "hail", "hall", "heat",
+]
+
+data three: [][3]u8 = ["ape", "apt", "opt", "oat", "mat", "man", "mad", "cat", "cot", "dog", "dot", "cog", "elk"]
+
+data path = mut [0:u16; 16]
+
+// Whether word i of dict is word.
+func is_word(comptime size: u32, dict: [][size]u8, i: u16, word: []u8) -> bool => find(dict, word) == i
+
+// Whether words a and b of dict are one step apart.
+func linked(comptime size: u32, dict: [][size]u8, a: u16, b: u16) -> bool {
+  if let x = &dict[a] {
+    if let y = &dict[b] { return distance(x, y) == 1 }
+  }
+  return false
+}
+
+test "one letter at a time" {
+  assert distance(&four[0], &four[1]) == 1
+  assert distance(&four[0], &four[4]) == 4
+  assert find(four, "tail") == 14
+  assert find(four, "tale") == four.len
+  assert find(four, "tails") == four.len
+  assert find(four, "col") == four.len
+}
+
+test "cold to warm" {
+  let (steps, found) = ladder(four, "cold", "warm", path)
+  assert found && steps == 4
+  assert is_word(four, path[0], "cold") && is_word(four, path[4], "warm")
+  for i in 4 {
+    assert linked(four, path[i], path[i + 1])
+  }
+}
+
+test "Carroll's head to tail" {
+  let (steps, found) = ladder(four, "head", "tail", path)
+  assert found && steps == 5
+  assert is_word(four, path[1], "heal")
+  assert is_word(four, path[5], "tail")
+}
+
+test "ape to man" {
+  // Carroll's "evolve man": APE APT OPT OAT MAT MAN.
+  let (steps, found) = ladder(three, "ape", "man", path)
+  assert found && steps == 5
+  assert is_word(three, path[2], "opt")
+  assert ladder(three, "cat", "dog", path).steps == 3
+  // ape apt opt oat cat cot dot dog: oat to cat is one letter, not by mat.
+  let (long, reachable) = ladder(three, "ape", "dog", path)
+  assert reachable && long == 7 && is_word(three, path[4], "cat")
+  assert !ladder(three, "ape", "elk", path).found      // elk has no neighbour
+}
+
+test "the edges" {
+  let (steps, found) = ladder(four, "cold", "cold", path)
+  assert found && steps == 0 && path[0] == 0
+  assert !ladder(four, "cold", "hot", path).found    // not in the dictionary
+  data short = mut [0:u16; 3]
+  assert !ladder(four, "cold", "warm", short).found  // four steps don't fit in 3
+}

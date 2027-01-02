@@ -1,0 +1,207 @@
+// Rabin-Karp search, and what a rolling hash makes easy besides.
+//
+// A window of m bytes is hashed as a polynomial in `base`, modulo a prime.
+// Sliding the window by one byte takes the outgoing byte's term away and adds
+// the incoming one, in constant time, so every window of the text is hashed
+// in O(n). Equal hashes are only a hint: every candidate is compared byte by
+// byte before it is reported.
+//
+// The hash of one window is what makes it fit finding any of several
+// patterns of one length at once, and finding the longest substring that
+// occurs twice, below.
+
+def prime = 2147483647:u64       // 2^31 - 1: a product of two is below 2^62
+def base = 257:u64
+
+type Roll = (hash: u64, high: u64)
+
+// The hash of s, and base^(len - 1) mod prime: what the first byte of a
+// window of that length is multiplied by, to take it out again.
+func hash_of(s: []u8) -> Roll {
+  let hash: u64 = 0
+  let high: u64 = 1
+  for i, c in s {
+    hash = (hash * base + c) % prime
+    if i > 0 { high = high * base % prime }
+  }
+  return Roll(hash, high)
+}
+
+// The hash after the window loses `gone` at its start and gains `added` at
+// its end.
+inline func slide(r: Roll, gone: u8, added: u8) -> u64 {
+  let without = (r.hash + prime - gone * r.high % prime) % prime
+  return (without * base + added) % prime
+}
+
+// Whether a and b hold the same bytes.
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  let other = b[..a.len]
+  for i, c in a {
+    return false when c != other[i]
+  }
+  return true
+}
+
+// The first index of pattern in text, or -1.
+export func find(text: []u8, pattern: []u8) -> i32 {
+  let m = pattern.len
+  return 0 when m == 0
+  return -1 when m > text.len
+  let want = hash_of(pattern).hash
+  let r = hash_of(text[..m])
+  let at: u32 = 0
+  loop {
+    let window = text[at..at + m] ?? ""
+    return at as i32 when r.hash == want && same(window, pattern)
+    let next = at + m
+    break when next >= text.len
+    r.hash = slide(r, text[at] ?? 0, text[next] ?? 0)
+    at += 1
+  }
+  return -1
+}
+
+// How many windows of text have the same hash as pattern but other bytes: the
+// comparisons the hash did not save. With a good hash it is almost always 0.
+export func false_hits(text: []u8, pattern: []u8) -> (n: u32) {
+  n = 0
+  let m = pattern.len
+  return when m == 0 || m > text.len
+  let want = hash_of(pattern).hash
+  for at in text.len - m + 1 {
+    let window = text[at..at + m] ?? ""
+    if hash_of(window).hash == want && !same(window, pattern) { n += 1 }
+  }
+}
+
+// The first place any of patterns occurs in text, all of them of one length,
+// and which one it was: (-1, -1) where none does. Each pattern is hashed
+// once, and so is each window, whose hash is compared with the patterns':
+// that is where the method beats running one search per pattern. There may
+// be at most `most_patterns` patterns.
+def most_patterns = 16
+data wanted = mut [0:u64; most_patterns]
+
+export func find_any(text: []u8, patterns: [][]u8) -> (at: i32, which: i32) {
+  let m = (patterns[0] ?? "").len
+  return (-1, -1) when m == 0 || m > text.len
+  let count = patterns.len
+  assert count <= most_patterns
+  for k in count {
+    let p = patterns[k]
+    assert p.len == m
+    wanted[k] = hash_of(p).hash
+  }
+  let r = hash_of(text[..m])
+  let start: u32 = 0
+  loop {
+    let window = text[start..start + m] ?? ""
+    for k in count {
+      if wanted[k] == r.hash && same(window, patterns[k]) {
+        return (start as i32, k as i32)
+      }
+    }
+    let next = start + m
+    break when next >= text.len
+    r.hash = slide(r, text[start] ?? 0, text[next] ?? 0)
+    start += 1
+  }
+  return (-1, -1)
+}
+
+// A table of window hashes for longest_repeat: open addressing over `slots`
+// entries, each the window's start plus one (0 for an empty slot).
+def slots = 1024
+data table = mut [0:u32; slots]
+
+// Where a window of length m that occurs earlier in text also starts, or -1.
+func repeat_of(text: []u8, m: u32) -> i32 {
+  return -1 when m == 0 || m >= text.len
+  table[..] = 0
+  let r = hash_of(text[..m])
+  let at: u32 = 0
+  loop {
+    let window = text[at..at + m] ?? ""
+    let slot = (r.hash % slots) as u32
+    loop {
+      let i = slot % slots
+      let seen = table[i]
+      if seen == 0 {
+        table[i] = at + 1
+        break
+      }
+      let earlier = text[seen - 1..seen - 1 + m] ?? ""
+      return at as i32 when same(earlier, window)
+      slot += 1
+    }
+    let next = at + m
+    break when next >= text.len
+    r.hash = slide(r, text[at] ?? 0, text[next] ?? 0)
+    at += 1
+  }
+  return -1
+}
+
+// The longest substring that occurs at least twice in text (overlaps
+// allowed), as the slice of its second occurrence. A repeat of length m
+// contains one of every shorter length, so the length is found by a binary
+// search. text may be at most `slots` / 2 bytes, to keep the table sparse.
+export func longest_repeat(text: []u8) -> []u8 {
+  assert text.len <= slots / 2
+  let (lo, hi) = (0:u32, text.len)   // a repeat of lo exists, of hi none
+  let found: []u8 = ""
+  while lo + 1 < hi {
+    let mid = lo + (hi - lo) / 2
+    let at = repeat_of(text, mid)
+    if at >= 0 {
+      lo = mid
+      found = text[at as u32..at as u32 + mid] ?? ""
+    } else {
+      hi = mid
+    }
+  }
+  return found
+}
+
+test "a rolled hash is the hash of the window" {
+  let text = "the quick brown fox"
+  let r = hash_of(text[0..5])
+  for at in 10 {
+    let window = text[at..at + 5] ?? ""
+    assert r.hash == hash_of(window).hash
+    r.hash = slide(r, text[at] ?? 0, text[at + 5] ?? 0)
+  }
+}
+
+test "find" {
+  assert find("the quick brown fox", "brown") == 10
+  assert find("the quick brown fox", "fox") == 16
+  assert find("the quick brown fox", "the") == 0
+  assert find("the quick brown fox", "cat") == -1
+  assert find("aaaaab", "aab") == 3
+  assert find("abc", "") == 0
+  assert find("ab", "abc") == -1
+  assert false_hits("the quick brown fox jumps over the lazy dog", "the") == 0
+}
+
+test "find any of several patterns" {
+  let (at:, which:) = find_any("she sells sea shells", &["sea", "ell", "zzz"])
+  assert at == 5 && which == 1
+  let (at: a2, which: w2) = find_any("she sells sea shells", &["sea", "zzz"])
+  assert a2 == 10 && w2 == 0
+  let (at: a3, which: w3) = find_any("abc", &["xyz"])
+  assert a3 == -1 && w3 == -1
+  let (at: a4) = find_any("abc", &[])
+  assert a4 == -1
+}
+
+test "the longest repeated substring" {
+  assert same(longest_repeat("banana"), "ana")
+  assert same(longest_repeat("abcdefg"), "")
+  assert same(longest_repeat("aaaa"), "aaa")
+  assert same(longest_repeat("to be or not to be"), "to be")
+  assert same(longest_repeat(""), "")
+  assert longest_repeat("mississippi").len == 4    // "issi"
+}

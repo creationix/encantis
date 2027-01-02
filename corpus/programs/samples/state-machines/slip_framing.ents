@@ -1,0 +1,181 @@
+// SLIP, RFC 1055: packets over a serial line that is only a stream of
+// bytes. Each frame ends with the byte END; an END or an ESC inside the
+// packet is sent as ESC and a second byte, so END never appears except
+// where a frame ends.
+//
+// The receiver is the state machine: normal, just after an ESC, or
+// throwing bytes away until the next END after a frame went wrong (too
+// long for the buffer, or an ESC followed by a byte no escape has). A
+// frame that goes wrong is dropped whole, never delivered cut short, and
+// the next one is read as if nothing happened: on a serial line, noise is
+// normal.
+
+def end = 0xc0
+def esc = 0xdb
+def esc_end = 0xdc
+def esc_esc = 0xdd
+def mtu = 32
+
+enum Lex { Normal, Escaped, Discarding }
+
+enum Why { Overflow, BadEscape }
+
+enum Got {
+  Nothing
+  Frame(bytes: []u8)      // good until the next byte is fed
+  Dropped(why: Why)
+}
+
+type Receiver = (lex: Lex, len: u32#(mtu + 1))
+
+data rx: *mut Receiver = mut (Normal, 0)
+data frame = mut [0:u8; mtu]
+
+// Adds a byte of the packet to the frame.
+func put(b: u8) -> Got {
+  let n = rx.len
+  if n >= mtu {
+    rx.lex = Discarding
+    return Dropped(Overflow)
+  }
+  frame[n] = b
+  rx.len = n + 1
+  rx.lex = Normal
+  return Nothing
+}
+
+// One byte off the line.
+export func receive(b: u8) -> Got {
+  let lex = rx.lex
+  if b == end {
+    let n = rx.len
+    rx.* = Receiver(Normal, 0)
+    if lex == Escaped { return Dropped(BadEscape) }
+    // an empty frame is the END a sender puts first, to flush line noise
+    if lex == Discarding || n == 0 { return Nothing }
+    return Frame(frame[..n])
+  }
+  if lex == Discarding { return Nothing }
+  if lex == Escaped {
+    if b == esc_end { return put(end) }
+    if b == esc_esc { return put(esc) }
+    rx.lex = Discarding
+    return Dropped(BadEscape)
+  }
+  if b == esc {
+    rx.lex = Escaped
+    return Nothing
+  }
+  return put(b)
+}
+
+// The frame that carries `packet`, written into `out`: an END first, then
+// the packet with its ENDs and ESCs escaped, then an END. None where out
+// has no room for it.
+export func encode(packet: []u8, out: []mut u8) -> ?[]u8 {
+  let n: u32 = 0
+  func send(b: u8) -> bool {
+    if let slot = &out[n] {
+      slot.* = b
+      n += 1
+      return true
+    }
+    return false
+  }
+  return none when !send(end)
+  for b in packet {
+    let ok = if b == end {
+      send(esc) && send(esc_end)
+    } elif b == esc {
+      send(esc) && send(esc_esc)
+    } else {
+      send(b)
+    }
+    return none when !ok
+  }
+  return none when !send(end)
+  return out[..n]
+}
+
+test "slip framing" {
+  data wire = mut [0:u8; 80]
+
+  func eq(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    let other = b[..a.len]
+    for i, c in a {
+      return false when c != other[i]
+    }
+    return true
+  }
+
+  // Feeds the bytes in, and gives the last frame they completed. Counts
+  // what was dropped.
+  data dropped = mut [0:u32]
+  func feed(bytes: []u8) -> []u8 {
+    let last: []u8 = ""
+    for b in bytes {
+      let got = receive(b)
+      if let Frame(bytes: f) = got {
+        last = f
+      } elif let Dropped = got {
+        dropped[0] += 1
+      }
+    }
+    return last
+  }
+
+  test "a packet with nothing to escape" {
+    let sent = encode("hello", wire) ?? ""
+    assert sent.len == 7
+    assert (sent[0] ?? 0) == end && (sent[6] ?? 0) == end
+    assert eq(feed(sent), "hello")
+  }
+
+  test "END and ESC inside a packet are escaped, and come back" {
+    let packet = &[1:u8, end, 2, esc, end, 3]
+    let sent = encode(packet, wire) ?? ""
+    assert sent.len == 2 + 6 + 3
+    for b in sent[1..sent.len - 1] ?? "" {
+      assert b != end
+    }
+    assert eq(feed(sent), packet)
+  }
+
+  test "frames one after another, split anywhere" {
+    let a = encode("one", wire) ?? ""
+    assert eq(feed(a[..3] ?? ""), "")
+    assert eq(feed(a[3..] ?? ""), "one")
+    assert eq(feed(&[end, end, 't', 'w', 'o', end]), "two")
+  }
+
+  test "a frame too long is dropped, and the next is read" {
+    let before = dropped[0]
+    for _ in mtu + 5 { feed("x") }
+    assert eq(feed(&[end]), "")
+    assert dropped[0] == before + 1
+    assert eq(feed(&['o', 'k', end]), "ok")
+  }
+
+  test "a bad escape drops the frame" {
+    let before = dropped[0]
+    assert eq(feed(&['a', esc, 'b', 'c', end]), "")
+    assert dropped[0] == before + 1
+    assert eq(feed(&['a', esc, end]), "")
+    assert dropped[0] == before + 2
+    assert eq(feed(&['f', 'i', 'n', 'e', end]), "fine")
+  }
+
+  test "a frame exactly the size of the buffer fits" {
+    data full = mut [7:u8; mtu]
+    let sent = encode(full, wire) ?? ""
+    assert eq(feed(sent), full)
+  }
+
+  test "no room to encode" {
+    data small = mut [0:u8; 4]
+    assert encode("abc", small) == none
+    assert encode(&[end, end], small) == none
+    assert (encode("ab", small) ?? "").len == 4
+  }
+}

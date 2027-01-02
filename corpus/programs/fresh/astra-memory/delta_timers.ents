@@ -1,0 +1,110 @@
+// An intrusive timer queue for a device with a single countdown register.
+// Only the head delay changes as time passes. Later delays are relative
+// to their predecessors, so equal deadlines cost zero ticks between them.
+
+export type Timer = (event: u8, delay: u32, armed: bool, next: ?*mut Timer)
+export type Queue = (first: ?*mut Timer)
+
+// Keep the address of the link to replace. This makes an insertion at
+// the head and one in the middle exactly the same operation.
+export func arm(q: *mut Queue, timer: *mut Timer, after: u32) -> bool {
+  return false when timer.armed
+  let link = &q.first
+  while let at = link.* {
+    if after < at.delay {
+      at.delay -= after
+      break
+    }
+    after -= at.delay
+    link = &at.next
+  }
+  timer.* = Timer(timer.event, after, true, link.*)
+  link.* = timer
+  return true
+}
+
+func unlink(link: *mut ?*mut Timer, timer: *mut Timer) {
+  link.* = timer.next
+  timer.next = none
+  timer.armed = false
+  timer.delay = 0
+}
+
+export func cancel(q: *mut Queue, timer: *mut Timer) -> bool {
+  let link = &q.first
+  while let at = link.* {
+    if at == timer {
+      // The two delays together are at most the original deadline.
+      if let next = at.next { next.delay += at.delay }
+      unlink(link, at)
+      return true
+    }
+    link = &at.next
+  }
+  return false
+}
+
+// Give unused ticks back with the event. Poll again even with zero
+// ticks to collect the rest of a batch due at the same instant.
+export func poll(q: *mut Queue, ticks: u32) -> (fired: ?*mut Timer, unused: u32) {
+  let head = q.first
+  return (none, 0) when head == none
+  if ticks < head.delay {
+    head.delay -= ticks
+    return (none, 0)
+  }
+  let left = ticks - head.delay
+  unlink(&q.first, head)
+  return (head, left)
+}
+
+test "out of order deadlines and FIFO ties" {
+  data q = mut Queue(none)
+  data a = mut Timer('a', 0, false, none)
+  data b = mut Timer('b', 0, false, none)
+  data c = mut Timer('c', 0, false, none)
+  assert q.arm(a, 10)
+  assert q.arm(b, 3)
+  assert q.arm(c, 3)
+  assert !q.arm(a, 1)
+  assert q.poll(2).fired == none
+  assert b.delay == 1 && c.delay == 0 && a.delay == 7
+  let (first, rest) = q.poll(1)
+  assert first == b && rest == 0
+  assert q.poll(rest).fired == c
+  assert q.poll(6).fired == none
+  assert q.poll(1).fired == a
+  assert q.first == none && !a.armed && b.next == none
+}
+
+test "cancelling a middle timer preserves the absolute time of the tail" {
+  data list = mut Queue(none)
+  data early = mut Timer(1, 0, false, none)
+  data middle = mut Timer(2, 0, false, none)
+  data late = mut Timer(3, 0, false, none)
+  list.arm(early, 2)
+  list.arm(late, 20)
+  list.arm(middle, 8)
+  assert list.cancel(middle) && !list.cancel(middle)
+  let (fired, unused) = list.poll(23)
+  assert fired == early && unused == 21
+  let (last, excess) = list.poll(unused)
+  assert last == late && excess == 3
+  assert list.poll(excess).fired == none
+  assert list.arm(middle, 0)
+  assert list.poll(0).fired == middle
+}
+
+test "a timer belongs to one queue until detached" {
+  data left = mut Queue(none)
+  data right = mut Queue(none)
+  data near = mut Timer('x', 0, false, none)
+  data far = mut Timer('y', 0, false, none)
+  assert left.arm(far, 0xffffffff)
+  assert left.arm(near, 0xfffffffe)
+  assert !right.arm(near, 1) && !right.cancel(near)
+  assert left.cancel(near)
+  assert far.delay == 0xffffffff
+  assert right.arm(near, 1) && right.cancel(near)
+  assert left.cancel(far) && left.first == none
+}

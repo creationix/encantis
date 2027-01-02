@@ -1,0 +1,139 @@
+// Strongly connected components, by Tarjan's algorithm, without recursion.
+//
+// Two vertices are in one component when each can reach the other. A
+// depth-first search numbers vertices in the order it first reaches them,
+// and keeps the visited vertices that are not yet placed in a component on a
+// stack. low[v] is the smallest number reachable from v's subtree through at
+// most one edge back to a vertex still on that stack. When the search leaves
+// v with low[v] equal to v's own number, nothing below v reaches above it:
+// v and everything above it on the stack form a component, which is popped
+// off whole. Components come out in reverse topological order, so the first
+// one found has no edge to any later one.
+//
+// The search keeps its own stack of frames, a vertex and how many of its
+// edges it has followed, so a long chain can't overflow wasm's call stack.
+//
+// The graph is a slice of slices: graph[v] lists the vertices v has an edge
+// to.
+
+def unvisited = 0xffffffff:u32
+
+func Frame(comptime n: u32) -> type => (v: u32#n, edge: u32)
+
+func Tarjan(comptime n: u32) -> type => (
+  number: [n]u32,
+  low: [n]u32,
+  on_stack: [n]bool,
+  stack: [n]u32#n,
+  frames: [n]Frame(n),
+  comp: [n]u32
+)
+
+// Fills t.comp with each vertex's component, numbered in the order they are
+// found, and gives how many there are; unvisited when the graph doesn't have
+// n vertices or an edge names one it doesn't have.
+func components(comptime n: u32, t: *mut Tarjan(n), graph: [][]u32) -> u32 {
+  return unvisited when graph.len != n
+  let lists = graph[..n]             // n long, so a vertex indexes it
+  t.number[..] = unvisited
+  t.on_stack[..] = false
+  let counter: u32 = 0
+  let found: u32 = 0
+  let held: u32#(n + 1) = 0          // vertices on the stack
+
+  for root in n {
+    continue when t.number[root] != unvisited
+    let depth: u32#(n + 1) = 0       // frames in use
+
+    // Visiting v: number it, push it, and open a frame for its edges.
+    func visit(v: u32#n) {
+      t.number[v] = counter
+      t.low[v] = counter
+      counter += 1
+      assert held < n && depth < n   // each vertex is pushed and framed once
+      t.stack[held] = v
+      held += 1
+      t.on_stack[v] = true
+      t.frames[depth] = Frame(n)(v, 0)
+      depth += 1
+    }
+
+    visit(root)
+    while depth > 0 {
+      let top = depth - 1
+      let f = t.frames[top]
+      let v = f.v
+      if let w = lists[v][f.edge] {
+        // Follow the next edge.
+        return unvisited when w >= n
+        t.frames[top].edge = f.edge + 1
+        if t.number[w] == unvisited {
+          visit(w)
+        } elif t.on_stack[w] {
+          t.low[v] = min(t.low[v], t.number[w])
+        }
+        continue
+      }
+      // Every edge followed: v is finished, and its parent's low takes its.
+      depth = top
+      if top > 0 {
+        let parent = t.frames[top - 1].v
+        t.low[parent] = min(t.low[parent], t.low[v])
+      }
+      if t.low[v] == t.number[v] {
+        // v roots a component: pop down to it.
+        loop {
+          assert held > 0
+          let at = held - 1
+          held = at
+          let w = t.stack[at]
+          t.on_stack[w] = false
+          t.comp[w] = found
+          break when w == v
+        }
+        found += 1
+      }
+    }
+  }
+  return found
+}
+
+data t = mut Tarjan(8)([0; 8], [0; 8], [false; 8], [0; 8], [Frame(8)(0, 0); 8], [0; 8])
+
+test "components, found in reverse topological order" {
+  // {0, 1, 2} is a cycle, it leads to {3, 4}, which leads to {5}; 6 and 7
+  // stand alone.
+  data graph: [][]u32 = [[1], [2], [0, 3], [4], [3, 5], [], [], []]
+  assert t.components(graph) == 5
+  assert t.comp[0] == t.comp[1] && t.comp[1] == t.comp[2]
+  assert t.comp[3] == t.comp[4]
+  assert t.comp[0] != t.comp[3] && t.comp[3] != t.comp[5]
+  // A component is found before every component that leads to it.
+  assert t.comp[5] < t.comp[3] && t.comp[3] < t.comp[0]
+}
+
+test "one big cycle is one component" {
+  data graph: [][]u32 = [[1], [2], [3], [4], [5], [6], [7], [0]]
+  assert t.components(graph) == 1
+  for c in t.comp { assert c == 0 }
+}
+
+test "a chain is all separate" {
+  data graph: [][]u32 = [[1], [2], [3], [4], [5], [6], [7], []]
+  assert t.components(graph) == 8
+  // The end of the chain is found first.
+  assert t.comp[7] == 0 && t.comp[0] == 7
+}
+
+test "self-loops and repeated edges" {
+  data graph: [][]u32 = [[0, 0, 1], [0, 1], [2], [], [], [], [], []]
+  assert t.components(graph) == 7
+  assert t.comp[0] == t.comp[1]
+}
+
+test "bad graphs are refused" {
+  data short: [][]u32 = [[1], [0]]
+  assert t.components(short) == unvisited
+  data wild: [][]u32 = [[9], [], [], [], [], [], [], []]
+  assert t.components(wild) == unvisited
+}

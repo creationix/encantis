@@ -1,0 +1,162 @@
+// Shell-style wildcard matching: * for any run of bytes, ? for any one byte,
+// [abc] and [a-z] for one of a set, [!a-z] for one outside it, and \ before
+// any of those for itself.
+//
+// The match is the classic one-star backtracking loop: on a mismatch, go back
+// to just after the last * and let it swallow one more byte. That is linear
+// in practice and never worse than pattern length times text length, where
+// a recursive matcher can take exponential time on patterns like a*a*a*a*b.
+
+// One token of a pattern: what it matches at one place in the text
+enum Token {
+  Star                // *
+  Any                 // ?
+  Byte(c: u8)         // a byte that must be itself
+  Class(members: []u8, negated: bool)   // the inside of [...], without the !
+  Broken              // a [ that is never closed, or a \ at the end
+}
+
+// The token at the start of p, and the pattern after it. p is not empty.
+func token(p: []u8) -> (tok: Token, rest: []u8) {
+  let c = p[0] ?? 0
+  if c == '*' { return (Star, p[1..] ?? "") }
+  if c == '?' { return (Any, p[1..] ?? "") }
+  if c == '\\' {
+    let e = if let e = p[1] { e } else { return (Broken, "") }
+    return (Byte(e), p[2..] ?? "")
+  }
+  if c == '[' {
+    let negated = (p[1] ?? 0) == '!'
+    let start: u32 = if negated { 2 } else { 1 }
+    // a ] right after the [ (or [!) is part of the set, not its end
+    let i = start + 1
+    while let b = p[i] {
+      if b == ']' {
+        return (Class(p[start..i] ?? "", negated), p[i + 1..] ?? "")
+      }
+      i += 1
+    }
+    return (Broken, "")
+  }
+  return (Byte(c), p[1..] ?? "")
+}
+
+// Whether c is in the inside of a [...]: single bytes and ranges a-z.
+func in_class(members: []u8, c: u8) -> bool {
+  let i: u32 = 0
+  while let lo = members[i] {
+    let dash = (members[i + 1] ?? 0) == '-'
+    if let hi = members[i + 2] {
+      if dash {
+        return true when c >= lo && c <= hi
+        i += 3
+        continue
+      }
+    }
+    return true when c == lo
+    i += 1
+  }
+  return false
+}
+
+// Whether the token, which is not a Star, matches c.
+func takes(tok: Token, c: u8) -> bool =>
+  if let Any = tok { true }
+  elif let Byte(b) = tok { b == c }
+  elif let Class(members:, negated:) = tok { in_class(members, c) != negated }
+  else { false }
+
+// Whether all of text matches the pattern.
+export func glob(pattern: []u8, text: []u8) -> bool {
+  let p = pattern
+  let t = text
+  // where to go back to: the pattern after the last *, and the text that *
+  // has not yet swallowed. No * yet: back_t is none.
+  let back_p = pattern
+  let back_t: ?[]u8 = none
+  loop {
+    if p.len > 0 {
+      let (tok:, rest:) = token(p)
+      if let Star = tok {
+        p = rest
+        back_p = rest
+        back_t = t
+        continue
+      }
+      if let c = t[0] {
+        if takes(tok, c) {
+          p = rest
+          t = t[1..] ?? ""
+          continue
+        }
+      }
+    } elif t.len == 0 {
+      return true
+    }
+    // a mismatch: let the last * swallow one more byte, if any are left
+    let swallowed = if let s = back_t { s } else { return false }
+    let shorter = if let s = swallowed[1..] { s } else { return false }
+    back_t = shorter
+    p = back_p
+    t = shorter
+  }
+}
+
+test "glob" {
+  test "literal bytes" {
+    assert glob("abc", "abc")
+    assert !glob("abc", "abd")
+    assert !glob("abc", "ab")
+    assert !glob("ab", "abc")
+    assert glob("", "")
+    assert !glob("", "a")
+  }
+
+  test "? is one byte" {
+    assert glob("a?c", "abc")
+    assert !glob("a?c", "ac")
+    assert glob("???", "xyz")
+  }
+
+  test "* is any run" {
+    assert glob("*", "")
+    assert glob("*", "anything")
+    assert glob("*.txt", "notes.txt")
+    assert !glob("*.txt", "notes.txt.bak")
+    assert glob("a*b*c", "aXXbYYc")
+    assert glob("a*b*c", "abc")
+    assert !glob("a*b*c", "acb")
+    assert glob("**x", "abx")
+    assert glob("*ab", "aab")
+  }
+
+  test "classes" {
+    assert glob("[abc]x", "bx")
+    assert !glob("[abc]x", "dx")
+    assert glob("file[0-9].log", "file7.log")
+    assert !glob("file[0-9].log", "fileA.log")
+    assert glob("[!0-9]*", "readme")
+    assert !glob("[!0-9]*", "1st")
+    assert glob("[]]", "]")
+    assert glob("[a-]", "-")
+    assert glob("[A-Za-z_]*", "_private")
+  }
+
+  test "escapes" {
+    assert glob("\\*", "*")
+    assert !glob("\\*", "a")
+    assert glob("what\\?", "what?")
+    assert !glob("what\\?", "whatx")
+  }
+
+  test "a broken pattern matches nothing" {
+    assert !glob("[abc", "a")
+    assert !glob("abc\\", "abc")
+  }
+
+  test "no blow-up on many stars" {
+    let text = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert !glob("a*a*a*a*a*a*a*a*a*a*a*a*b", text)
+    assert glob("a*a*a*a*a*a*a*a*a*a*a*a*a", text)
+  }
+}

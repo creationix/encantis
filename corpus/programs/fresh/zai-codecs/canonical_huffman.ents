@@ -1,0 +1,474 @@
+// Canonical Huffman codes, the code of deflate, JPEG and MP3: frequent bytes
+// get short codes, and the code is stored as one length per symbol.
+//
+// A Huffman code is a tree whose leaves are the symbols, made by merging the
+// two least frequent nodes until one is left; a symbol's code is the path to
+// it, a 0 for a left branch and a 1 for a right one. The code is canonical
+// when, at each length, the symbols' codes are consecutive numbers in order
+// of symbol, and the first code of a length is the one after the last of the
+// length before, shifted left. Then the tree is not needed to decode: the
+// decoder reads a bit at a time, and after n bits asks whether what it has
+// read is one of the length-n codes, which two small tables answer.
+//
+//   build(input)                       count, grow the tree, assign the codes
+//   let packed = encode(input, buf)    the bytes of input as their codes, MSB first
+//   decode(packed, input.len, out)     input.len symbols back
+//
+// The code's lengths are kept to 15 bits. A tree with deeper leaves is grown
+// again from halved counts, each kept above zero, until it fits: the rare
+// symbols lose a little, and the frequent ones nothing they notice.
+//
+// One symbol alone gets a code of one bit, 0, so that it has a code at all;
+// that code is not complete, and a 1 bit is no code. A byte the code was
+// not built from has length 0 and encodes to nothing.
+
+def symbols = 256
+def max_len = 15
+def nodes = 511                      // 256 leaves and one node per merge, 255
+def rooted = 511                     // the parent of a root
+
+// What the code is built from, and what it becomes
+data freq = mut [0:u32; symbols]                               // how often each byte came up
+// The lengths are typed with their range, so that a length read from the
+// table is known to be below 16 and indexes the tables by length with no check
+data length: *mut [symbols]u8#(max_len + 1) = mut [0; symbols]   // a byte's code length: 0 when it is not in the code
+data code = mut [0:u16; symbols]                               // its code, in the low length bits
+
+// The tree as it grows: each node's weight and parent, and whether it still has to be merged
+data weight = mut [0:u32; nodes]
+data parent = mut [0:u16; nodes]
+data live = mut [false; nodes]
+
+// The decoder's tables, by code length
+data count = mut [0:u16; max_len + 1]                          // the codes of each length
+data first_code = mut [0:u16; max_len + 1]                     // the first code of each length
+data next_code = mut [0:u16; max_len + 1]                      // the next code to give out, as they are assigned
+data first_at = mut [0:u16; max_len + 1]                       // where that length's symbols start, in order
+data order = mut [0:u8; symbols]                               // the symbols by length, then by value
+
+// How often each byte is in input.
+func tally(input: []u8) {
+  freq[..] = 0
+  for b in input {
+    freq[b] += 1                 // a byte never misses a table of 256
+  }
+}
+
+// Merges the two live nodes of least weight, the lower number first on a
+// tie, into the new node numbered symbols + merge: false when fewer than two
+// are live, which is the tree done.
+func merge_least(merge: u32#(nodes - symbols)) -> bool {
+  let a: u32#nodes = 0
+  let b: u32#nodes = 0
+  let found: u32 = 0
+  for i in nodes {
+    continue when !live[i]
+    if found == 0 || weight[i] < weight[a] {
+      b = a
+      a = i
+    } elif found == 1 || weight[i] < weight[b] {
+      b = i
+    }
+    found += 1
+  }
+  return false when found < 2
+  let node = symbols + merge
+  weight[node] = weight[a] + weight[b]
+  live[node] = true
+  parent[node] = rooted               // until a later merge takes it
+  live[a] = false
+  live[b] = false
+  parent[a] = node as u16
+  parent[b] = node as u16
+  return true
+}
+
+// Merges the nodes of freq's counts into a tree, in weight, live and parent:
+// every node is started afresh, as a tree may be grown again.
+func grow_tree() {
+  for i in nodes {
+    live[i] = false
+    parent[i] = rooted
+  }
+  for s in symbols {
+    live[s] = freq[s] > 0
+    weight[s] = freq[s]
+  }
+  for merge in nodes - symbols {
+    break when !merge_least(merge)
+  }
+}
+
+// Each symbol's depth in the tree, kept to max_len, as its code length: the
+// deepest depth reached, which may be more.
+func measure() -> (deepest: u32) {
+  deepest = 0
+  for s in symbols {
+    length[s] = 0
+    continue when freq[s] == 0
+    let depth: u32 = 0
+    let at: u32 = s
+    loop {
+      let up = parent[at] ?? rooted
+      break when up == rooted             // at is the root, depth steps above s
+      at = up
+      depth += 1
+    }
+    length[s] = min(depth, max_len)
+    deepest = max(deepest, depth)
+  }
+}
+
+// Gives the symbols their canonical codes, and fills the decoder's tables.
+func assign_codes() {
+  count[..] = 0
+  for s in symbols {
+    count[length[s]] += 1                      // a length is below 16 by its type
+  }
+  count[0] = 0
+
+  // The symbols by length, then by value: at is below 256 while one is left
+  let at: u32 = 0
+  for l in max_len + 1 {
+    first_at[l] = at as u16
+    for s in symbols {
+      if l > 0 && length[s] == l {
+        order[at as u8] = s as u8
+        at += 1
+      }
+    }
+  }
+
+  // The first code of each length: the one after the last of the length before
+  let first: u16 = 0
+  for bits in max_len {
+    first = (first + count[bits]) << 1
+    first_code[bits + 1] = first
+  }
+  next_code[..] = first_code[..]
+  for s in symbols {
+    if length[s] > 0 {
+      code[s] = next_code[length[s]]
+      next_code[length[s]] += 1
+    }
+  }
+}
+
+// Builds the code of input's bytes.
+func build(input: []u8) {
+  tally(input)
+  let used: u32 = 0
+  let lone: u32#symbols = 0           // the one symbol, if there is exactly one
+  for s in symbols {
+    if freq[s] > 0 {
+      used += 1
+      lone = s
+    }
+  }
+  length[..] = 0
+  code[..] = 0
+  count[..] = 0
+  first_code[..] = 0
+  first_at[..] = 0
+  if used == 1 {
+    length[lone] = 1
+  } elif used > 1 {
+    grow_tree()
+    let deep: u32 = measure()
+    while deep > max_len {
+      for s in symbols {
+        freq[s] = (freq[s] + 1) / 2      // halved, and never to zero
+      }
+      grow_tree()
+      deep = measure()
+    }
+  }
+  assign_codes()
+}
+
+// Whether the code is complete: every string of max_len bits begins with
+// exactly one code. The one-symbol code is not.
+func complete() -> bool {
+  let kraft: u32 = 0
+  for s in symbols {
+    continue when length[s] == 0           // not in the code: no code word
+    kraft += 1:u32 << (max_len - length[s])
+  }
+  return kraft == 1:u32 << max_len
+}
+
+// Bits written most significant first, into a byte string: the bits of the
+// byte being filled are the low ones of acc, the first of them its highest.
+// The codes are at most 15 bits, and fewer than 8 wait, so both fit a u32.
+type BitOut = (out: []mut u8, rest: []mut u8, acc: u32, held: u32, overflow: bool)
+
+func bitout(out: []mut u8) -> BitOut => (out, out, 0, 0, false)
+
+func flush(w: BitOut) -> BitOut {
+  loop {
+    return w when w.overflow || w.held < 8
+    return (w.out, w.rest[w.rest.len..], w.acc, w.held, true) when w.rest.len == 0
+    let byte = w.rest[..1]
+    byte[0] = (w.acc >> (w.held - 8)) to u8
+    w = (w.out, w.rest[1..], w.acc & ((1:u32 << (w.held - 8)) - 1), w.held - 8, false)
+  }
+}
+
+// w with the low n bits of value added at its end.
+func put(w: BitOut, value: u32, n: u32#(max_len + 1)) -> BitOut {
+  return w when w.overflow || n == 0
+  let mask = (1:u32 << n) - 1
+  return flush((w.out, w.rest, w.acc << n | (value & mask), w.held + n, false))
+}
+
+// The bytes written, the last of them ending in zero bits: none when the
+// bytes ran out.
+func finish(w: BitOut) -> ?[]mut u8 {
+  let done = put(w, 0, (8 - w.held % 8) % 8)
+  return none when done.overflow
+  return done.out[..done.out.len - done.rest.len]
+}
+
+// input's bytes as their codes: none, when out has no room for them.
+func encode(input: []u8, out: []mut u8) -> ?[]mut u8 {
+  let w = bitout(out)
+  for b in input {
+    w = put(w, code[b], length[b])
+  }
+  return finish(w)
+}
+
+// Bits read most significant first. The bits read and not taken yet are the
+// low ones of acc, the next of them its highest: fewer than 8 wait, and a
+// byte's 8 more fit a u32.
+type BitIn = (all: []u8, rest: []u8, acc: u32, held: u32, overflow: bool)
+
+func bitin(bytes: []u8) -> BitIn => (bytes, bytes, 0, 0, false)
+
+// The next bit, and r after it: 0, with r marked and at its end, when the
+// bytes are done.
+func take_bit(r: BitIn) -> (BitIn, u32) {
+  loop {
+    return (r, 0) when r.overflow && r.held == 0
+    return read(r) when r.held > 0
+    return ((r.all, r.rest[r.rest.len..], r.acc, r.held, true), 0) when r.rest.len == 0
+    r = (r.all, r.rest[1..], r.acc << 8 | (r.rest[0] as u32), r.held + 8, false)
+  }
+}
+
+// The top bit of r, which has one.
+func read(r: BitIn) -> (BitIn, u32) {
+  let bit = (r.acc >> (r.held - 1)) & 1
+  return ((r.all, r.rest, r.acc & ((1:u32 << (r.held - 1)) - 1), r.held - 1, r.overflow), bit)
+}
+
+// What is at the start of some bits.
+enum Decoded {
+  Symbol(byte: u8, rest: BitIn)      // a symbol, and the bits after its code
+  NoCode                             // no symbol has the code: the code is not complete
+  EndOfBits                          // the bytes end inside a code
+}
+
+// The symbol whose code the bits of r start with, by its length: after n bits,
+// is what has been read one of the length-n codes?
+func decode_one(r: BitIn) -> Decoded {
+  let word: u32 = 0
+  let len: u32 = 0
+  loop {
+    let (after, bit) = take_bit(r)
+    return EndOfBits when after.overflow
+    r = after
+    word = word << 1 | bit
+    len += 1
+    return NoCode when len > max_len
+    if word >= first_code[len] && word - first_code[len] < count[len] {
+      let at = (first_at[len] + word - first_code[len]) as u8
+      return Symbol(order[at], r)
+    }
+  }
+}
+
+enum Status {
+  Whole
+  NoRoom                              // out filled before n symbols
+  BadInput                            // the bits are no code, or end inside one
+}
+
+// n symbols read from input into out: the bytes written, and how it ended.
+func decode(input: []u8, n: u32, out: []mut u8) -> (written: u32, status: Status) {
+  let r = bitin(input)
+  written = 0
+  while written < n {
+    return (written, NoRoom) when written >= out.len
+    let step = decode_one(r)
+    if let Symbol(sym, after) = step {
+      out[written] = sym
+      written += 1
+      r = after
+    } elif let NoCode = step {
+      return (written, BadInput)
+    } elif let EndOfBits = step {
+      return (written, BadInput)
+    }
+  }
+  return (written, Whole)
+}
+
+test "canonical Huffman codes" {
+  data buf = mut [0:u8; 20000]
+  data back = mut [0:u8; 20000]
+
+  // Whether a and b hold the same bytes
+  func eq(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  // Whether the code is canonical: at each length, consecutive codes from the
+  // first one, in order of symbol, and every symbol in the order table once
+  func canonical() -> bool {
+    let seen: u32 = 0
+    for l in max_len + 1 {
+      for k in count[l] {
+        let sym = order[(first_at[l] + k) as u8] ?? 0
+        if length[sym] != l || code[sym] != first_code[l] + k as u16 {
+          return false
+        }
+        seen += 1
+      }
+    }
+    let used: u32 = 0
+    for s in symbols {
+      if length[s] > 0 {
+        used += 1
+      }
+    }
+    return seen == used
+  }
+
+  // Packs input with a code of its own and unpacks it: whole, and the same
+  func round_trips(input: []u8) -> bool {
+    build(input)
+    let packed = encode(input, buf) ?? []
+    let (n, s) = decode(packed, input.len, back)
+    return complete() == (input.len > 0) && canonical() && s == Whole && n == input.len && eq(back[..n] ?? [], input)
+  }
+
+  test "the textbook tree gives the textbook lengths" {
+    build("aaaabbcd")                   // a 4, b 2, c 1, d 1: c and d join, then b, then a
+    assert length['a'] == 1 && length['b'] == 2 && length['c'] == 3 && length['d'] == 3
+    assert code['a'] == 0 && code['b'] == 2 && code['c'] == 6 && code['d'] == 7
+    assert count[1] == 1 && count[2] == 1 && count[3] == 2 && count[4] == 0
+    assert first_code[3] == 6 && first_at[3] == 2
+    assert order[0] == 'a' && order[1] == 'b' && order[2] == 'c' && order[3] == 'd'
+    assert complete() && canonical()
+    // 0 10 110 111: nine bits, the last byte ending in zeros
+    let packed = encode("abcd", buf) ?? []
+    assert eq(packed, x"5b80")
+    let (n, s) = decode(x"5b80", 4, back)
+    assert s == Whole && n == 4 && eq(back[..n] ?? [], "abcd")
+  }
+
+  test "the bits are read most significant first, code by code" {
+    build("aaaabbcd")
+    let packed = encode("da", buf) ?? []     // 111 0
+    assert eq(packed, x"e0")
+    let (n, s) = decode(x"e0", 2, back)
+    assert s == Whole && n == 2 && eq(back[..n] ?? [], "da")
+  }
+
+  test "256 symbols equally often: every code is the byte" {
+    data all = mut [0:u8; 256]
+    for i in all.len {
+      all[i] = i as u8
+    }
+    build(all)
+    for s in symbols {
+      assert length[s] == 8
+      assert code[s] == s
+    }
+    let packed = encode(all, buf) ?? []
+    assert eq(packed, all)                 // the identity, by chance of the lengths
+    assert complete() && canonical() && round_trips(all)
+  }
+
+  test "two symbols have one bit each, and one has a single 0" {
+    build("ab")
+    assert length['a'] == 1 && length['b'] == 1 && code['a'] == 0 && code['b'] == 1
+    assert eq(encode("ab", buf) ?? [], x"40") && complete()
+    build("aaaa")
+    assert length['a'] == 1 && code['a'] == 0 && length['b'] == 0
+    assert !complete()                     // its 1 bit is no code
+    assert eq(encode("aaaa", buf) ?? [], x"00")
+    let (n, s) = decode(x"00", 4, back)
+    assert s == Whole && n == 4 && eq(back[..n] ?? [], "aaaa")
+    let (m, t) = decode(x"80", 1, back)
+    assert t == BadInput && m == 0         // the 1 bit
+    // A byte outside the code encodes to nothing
+    assert eq(encode("b", buf) ?? [], "")
+  }
+
+  test "nothing in, nothing out" {
+    build("")
+    for s in symbols {
+      assert length[s] == 0
+    }
+    assert !complete() && (encode("", buf) ?? []).len == 0
+    let (n, s) = decode("", 0, back)
+    assert s == Whole && n == 0
+  }
+
+  test "texts round trip, and pack" {
+    assert round_trips("the quick brown fox jumps over the lazy dog")
+    assert round_trips("mississippi")
+    assert round_trips(x"0001020304050607 08090a0b0c0d0e0f")
+    build("the quick brown fox jumps over the lazy dog")
+    let packed = encode("the quick brown fox jumps over the lazy dog", buf) ?? []
+    assert packed.len < 35                   // 43 bytes, in fewer than 280 bits
+    assert complete()
+  }
+
+  test "a tree too deep for 15 bits is grown again from halved counts" {
+    // Counts of 1, 1, 2, 3, 5, ... make the deepest tree there is: a chain
+    let a: u32 = 1
+    let b: u32 = 1
+    data deep = mut [0:u8; 20000]
+    let at: u32 = 0
+    for s in 20 {
+      for _ in a {
+        assert at < deep.len            // 20000 bytes hold the 17710 of them
+        deep[at] = 'a' + s as u8
+        at += 1
+      }
+      (a, b) = (b, a + b)
+    }
+    assert at == 17710                      // the sum of 1, 1, 2, ..., 4181
+    tally(deep[..at] ?? [])
+    grow_tree()
+    let raw = measure()
+    assert raw > max_len                     // the tree of these counts is too deep
+    build(deep[..at] ?? [])                  // built again from halved counts, it fits
+    let longest: u8 = 0
+    for s in symbols {
+      assert length[s] <= max_len
+      longest = max(longest, length[s])
+    }
+    assert longest > 8                       // still skewed, but it fits
+    assert complete() && canonical() && round_trips(deep[..at] ?? [])
+  }
+
+  test "bad input: bits that are no code, or end inside one" {
+    build("aaaabbcd")
+    let (n, s) = decode(x"5b", 4, back)     // 01011011: a, b, c, then one bit of d's 111
+    assert s == BadInput && n == 3 && eq(back[..n] ?? [], "abc")
+    let (m, t) = decode("", 1, back)
+    assert t == BadInput && m == 0
+    let (k, u) = decode(x"5b80", 4, back[..3] ?? [])
+    assert u == NoRoom && k == 3
+    assert encode("abcd", buf[..1] ?? []) == none
+    assert (encode("abcd", buf[..2] ?? []) ?? []).len == 2
+  }
+}

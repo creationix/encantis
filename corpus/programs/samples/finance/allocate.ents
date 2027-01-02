@@ -1,0 +1,128 @@
+// Splitting an amount into shares that add up to it exactly.
+//
+// $100.00 split three ways is not three times $33.33: a cent is left over,
+// and it has to go to someone, or the books are a cent short. These split an
+// amount by weights with the largest-remainder method: each share is first
+// rounded down, then the cents left over go one each to the shares that lost
+// the most to rounding, the earlier share winning a tie. The shares always
+// add up to the total, and none is more than a cent from its exact value.
+//
+// The number of shares is a compile-time parameter, so the weights and the
+// shares are fixed arrays and every index is proven.
+
+// A share of total for weight w out of sum: the whole cents, and the
+// remainder that says how close it came to another. total * w could overflow
+// a u64, so total is taken apart as whole multiples of sum and what's left,
+// which is below sum: with sum below 2^32 and w below 2^16, neither product
+// can overflow.
+func share(total: u64, w: u16, sum: u64) -> (cents: u64, rem: u64) {
+  let (whole, part) = (total / sum, total % sum)
+  let scaled = part * w
+  return (whole * w + scaled / sum, scaled % sum)
+}
+
+// Splits total into n shares in proportion to weights. At least one weight
+// must be above 0.
+export func allocate(comptime n: u32, total: u64, weights: *[n]u16, out: *mut [n]u64) {
+  let sum: u64 = 0
+  for w in weights { sum += w }
+  assert sum > 0
+  let given: u64 = 0
+  for i, w in weights {
+    out[i] = share(total, w, sum).cents
+    given += out[i]
+  }
+  // Fewer than n cents are left, as each share lost less than one.
+  for _ in (total - given) to u32 {
+    let best: u32#n = 0
+    let best_rem: u64 = 0
+    let found = false
+    for i, w in weights {
+      let (cents:, rem:) = share(total, w, sum)
+      // A share that has had its extra cent is passed over.
+      if out[i] == cents && (!found || rem > best_rem) {
+        (best, best_rem, found) = (i, rem, true)
+      }
+    }
+    out[best] += 1
+  }
+}
+
+// Splits total into n equal shares: the first total % n of them get the odd
+// cents.
+export func split_even(comptime n: u32, total: u64, out: *mut [n]u64) {
+  let base = total / n
+  let odd = total % n
+  for i in n {
+    out[i] = base + if i < odd { 1 } else { 0 }
+  }
+}
+
+func sum(comptime n: u32, xs: *[n]u64) -> (total: u64) {
+  total = 0
+  for x in xs { total += x }
+}
+
+test "three ways" {
+  data out = mut [0:u64; 3]
+  allocate(10000, &[1, 1, 1], out)
+  assert out[0] == 3334 && out[1] == 3333 && out[2] == 3333
+  split_even(10000, out)
+  assert out[0] == 3334 && out[1] == 3333 && out[2] == 3333
+  split_even(2, out)
+  assert out[0] == 1 && out[1] == 1 && out[2] == 0
+}
+
+test "the largest remainder gets the cent, not the first share" {
+  data out = mut [0:u64; 3]
+  // 100 cents at 20%, 35%, 45%: exact 20, 35, 45
+  allocate(100, &[20, 35, 45], out)
+  assert out[0] == 20 && out[1] == 35 && out[2] == 45
+  // 101 cents: exact 20.2, 35.35, 45.45: the cent goes to the .45
+  allocate(101, &[20, 35, 45], out)
+  assert out[0] == 20 && out[1] == 35 && out[2] == 46
+  // 102 cents: exact 20.4, 35.7, 45.9: .9 and .7 win
+  allocate(102, &[20, 35, 45], out)
+  assert out[0] == 20 && out[1] == 36 && out[2] == 46
+}
+
+test "a zero weight gets nothing, and nothing is lost" {
+  data out = mut [0:u64; 4]
+  allocate(999, &[0, 3, 0, 4], out)
+  assert out[0] == 0 && out[2] == 0
+  assert out[1] == 428 && out[3] == 571
+  assert sum(out) == 999
+}
+
+test "nothing to split" {
+  data out = mut [7:u64; 2]
+  allocate(0, &[5, 5], out)
+  assert out[0] == 0 && out[1] == 0
+}
+
+test "large amounts don't overflow" {
+  data out = mut [0:u64; 3]
+  def most = 18446744073709551615:u64
+  allocate(most, &[65535, 65535, 1], out)
+  assert sum(out) == most
+  // Equal weights differ by at most the odd cent, which the first one gets.
+  assert out[0] - out[1] <= 1
+  let third = most / 131071
+  assert out[2] == third || out[2] == third + 1
+  allocate(most, &[1, 1, 1], out)
+  assert out[0] == 6148914691236517205 && sum(out) == most
+}
+
+test "every split adds up" {
+  data out = mut [0:u64; 5]
+  data weights = [3:u16, 14, 15, 9, 26]
+  for total in 500 {
+    allocate(total, weights, out)
+    assert sum(out) == total
+    for i, x in out {
+      // No share is a cent or more away from its exact value.
+      let exact = total * weights[i]
+      assert x * 67 + 67 > exact && x * 67 < exact + 67
+    }
+  }
+}

@@ -1,0 +1,293 @@
+// The 24 game: make 24 from four numbers with +, -, * and /, each number
+// used once. (Any target, and up to four numbers.)
+//
+// Division is exact, so the arithmetic is on fractions: 8 / (3 - 8 / 3) is
+// 24, though no step of it is a whole number. The search takes any two of
+// the numbers, puts one result of them in place of the pair, and goes on with
+// one number fewer, until one is left.
+//
+// Each number carries the expression that made it, written into a bump arena
+// and given back by defer when the search backs out of a choice. The answer
+// found is copied out before the arena is reset, and eval reads it back, to
+// check the search by a route that shares nothing with it.
+
+type Frac = (num: i32, den: i32)
+
+func gcd(a: i32, b: i32) -> i32 {
+  (a, b) = (abs(a), abs(b))
+  while b != 0 {
+    (a, b) = (b, a % b)
+  }
+  return a
+}
+
+// a / b in lowest terms, with the sign on top. b is not 0.
+func frac(a: i32, b: i32) -> Frac {
+  let g = gcd(a, b)
+  let s = if b < 0 { -1 } else { 1 }
+  return Frac(s * a / g, s * b / g)
+}
+
+func add(a: Frac, b: Frac) -> Frac => frac(a.num * b.den + b.num * a.den, a.den * b.den)
+func sub(a: Frac, b: Frac) -> Frac => frac(a.num * b.den - b.num * a.den, a.den * b.den)
+func mul(a: Frac, b: Frac) -> Frac => frac(a.num * b.num, a.den * b.den)
+func div(a: Frac, b: Frac) -> Frac => frac(a.num * b.den, a.den * b.num)
+
+// === Expressions in an arena ===
+
+data arena = mut [0:u8; 2048]
+global used: u32 = 0
+
+func release(mark: u32) {
+  used = mark
+}
+
+// The parts one after another, in the arena. What doesn't fit is left off.
+func join(parts: [][]u8) -> []u8 {
+  let start = used
+  for p in parts {
+    let end = used + p.len
+    if let room = arena[used..end] {
+      room[..] = p
+      used = end
+    }
+  }
+  return arena[start..used] ?? arena[..0]
+}
+
+// n in decimal, in the arena.
+func decimal(n: u32) -> []u8 {
+  let len: u32 = 1
+  let rest = n / 10
+  while rest > 0 {
+    len += 1
+    rest /= 10
+  }
+  let start = used
+  if let room = arena[start..start + len] {
+    let i = len
+    while i > 0 {
+      i -= 1
+      if let d = &room[i] { d.* = '0' + (n % 10) as u8 }
+      n /= 10
+    }
+    used = start + len
+    return room
+  }
+  return arena[..0]
+}
+
+// === The search ===
+
+type Val = (value: Frac, expr: []u8)
+
+data vals = mut [Val(Frac(0, 1), ""); 4]
+
+data answer_buf = mut [0:u8; 128]
+global answer: []u8 = ""
+
+// Whether the numbers make target, with answer the expression that does.
+export func solve(numbers: []u32, target: i32) -> bool {
+  answer = ""
+  return false when numbers.len == 0 || numbers.len > vals.len
+  let mark = used
+  defer release(mark)
+  for i, n in numbers {
+    if let v = &vals[i] { v.* = Val(Frac(n as i32, 1), decimal(n)) }
+  }
+  // Searches the first n of vals; each choice is undone before the next.
+  func search(n: u32#5) -> bool {
+    if n == 1 {
+      let v = vals[0]
+      return false when v.value.num != target || v.value.den != 1
+      // The outermost parentheses are dropped, and the rest kept.
+      let e = v.expr
+      if e.len > 2 && (e[0] ?? 0) == '(' {
+        e = e[1..e.len - 1] ?? e
+      }
+      if let out = answer_buf[..e.len] {
+        out[..] = e
+        answer = out
+      }
+      return true
+    }
+    return false when n == 0
+    let last = n - 1
+    for i in n {
+      for j in n {
+        continue when j <= i
+        let (a, b) = (vals[i], vals[j])
+        let moved = vals[last]
+        // Six results of the pair: both orders of - and /, one of + and *.
+        for op in 6 {
+          let held = used
+          defer release(held)
+          let value: Frac
+          let expr: []u8
+          if op == 0 {
+            (value, expr) = (add(a.value, b.value), join(&["(", a.expr, "+", b.expr, ")"]))
+          } elif op == 1 {
+            (value, expr) = (sub(a.value, b.value), join(&["(", a.expr, "-", b.expr, ")"]))
+          } elif op == 2 {
+            (value, expr) = (sub(b.value, a.value), join(&["(", b.expr, "-", a.expr, ")"]))
+          } elif op == 3 {
+            (value, expr) = (mul(a.value, b.value), join(&["(", a.expr, "*", b.expr, ")"]))
+          } elif op == 4 {
+            continue when b.value.num == 0
+            (value, expr) = (div(a.value, b.value), join(&["(", a.expr, "/", b.expr, ")"]))
+          } else {
+            continue when a.value.num == 0
+            (value, expr) = (div(b.value, a.value), join(&["(", b.expr, "/", a.expr, ")"]))
+          }
+          vals[i] = Val(value, expr)
+          vals[j] = moved
+          let hit = search(last)
+          vals[i] = a
+          vals[j] = b
+          return true when hit
+        }
+      }
+    }
+    return false
+  }
+  return search(numbers.len as u32#5)
+}
+
+// === Reading an answer back ===
+
+global src: []u8 = ""
+global pos: u32 = 0
+
+func peek() -> u8 => src[pos] ?? 0
+
+// sum := product (('+' | '-') product)*
+func sum() -> Frac {
+  let v = product()
+  loop {
+    let c = peek()
+    break when c != '+' && c != '-'
+    pos += 1
+    let w = product()
+    v = if c == '+' { add(v, w) } else { sub(v, w) }
+  }
+  return v
+}
+
+// product := atom (('*' | '/') atom)*
+func product() -> Frac {
+  let v = atom()
+  loop {
+    let c = peek()
+    break when c != '*' && c != '/'
+    pos += 1
+    let w = atom()
+    assert c == '*' || w.num != 0
+    v = if c == '*' { mul(v, w) } else { div(v, w) }
+  }
+  return v
+}
+
+// atom := digits | '(' sum ')'
+func atom() -> Frac {
+  if peek() == '(' {
+    pos += 1
+    let v = sum()
+    assert peek() == ')'
+    pos += 1
+    return v
+  }
+  let n: i32 = 0
+  while peek() >= '0' && peek() <= '9' {
+    n = n * 10 + (peek() - '0')
+    pos += 1
+  }
+  return Frac(n, 1)
+}
+
+// The value of an expression of whole numbers, +, -, *, / and parentheses.
+export func eval(text: []u8) -> Frac {
+  (src, pos) = (text, 0)
+  let v = sum()
+  assert pos == text.len
+  return v
+}
+
+func is_digit(c: u8) -> bool => c >= '0' && c <= '9'
+
+// Whether the numbers written in text are the numbers given, each once.
+func uses(text: []u8, numbers: []u32) -> bool {
+  let taken: u32 = 0       // bit k: numbers[k] has been seen
+  let i: u32 = 0
+  while i < text.len {
+    if !is_digit(text[i] ?? 0) {
+      i += 1
+      continue
+    }
+    let n: u32 = 0
+    while is_digit(text[i] ?? 0) {
+      n = n * 10 + ((text[i] ?? 0) - '0')
+      i += 1
+    }
+    do matched {
+      for k, m in numbers {
+        let bit = 1:u32 << k
+        if m == n && taken & bit == 0 {
+          taken |= bit
+          break matched
+        }
+      }
+      return false
+    }
+  }
+  return taken == (1:u32 << numbers.len) - 1
+}
+
+func check(numbers: []u32, target: i32) -> bool {
+  return false when !solve(numbers, target)
+  let v = eval(answer)
+  return v.num == target && v.den == 1 && uses(answer, numbers)
+}
+
+test "fractions" {
+  let f = div(Frac(8, 1), sub(Frac(3, 1), Frac(8, 3)))
+  assert f.num == 24 && f.den == 1
+  let g = frac(6, -4)
+  assert g.num == -3 && g.den == 2
+  assert eval("8/(3-8/3)").num == 24
+  assert eval("1+2*3").num == 7
+  assert eval("(1+2)*3").num == 9
+  assert eval("7-4-2").num == 1            // left to right
+  let h = eval("1/3+1/6")
+  assert h.num == 1 && h.den == 2
+}
+
+test "hands that make 24" {
+  assert check(&[4, 7, 8, 8], 24)
+  assert check(&[1, 2, 3, 4], 24)
+  assert check(&[13, 13, 13, 12], 24)
+  assert check(&[6, 6, 6, 6], 24)
+}
+
+test "hands that need a fraction on the way" {
+  assert check(&[3, 3, 8, 8], 24)           // 8 / (3 - 8 / 3)
+  assert check(&[1, 5, 5, 5], 24)           // (5 - 1 / 5) * 5
+  assert check(&[1, 3, 4, 6], 24)           // 6 / (1 - 3 / 4)
+}
+
+test "hands that can't" {
+  assert !solve(&[1, 1, 1, 1], 24)
+  assert !solve(&[1, 1, 1, 2], 24)
+  assert !solve(&[13, 13, 13, 13], 24)
+  assert answer.len == 0
+  assert used == 0                          // every expression given back
+}
+
+test "other counts and targets" {
+  assert check(&[24], 24)
+  assert answer.len == 2
+  assert check(&[5, 5], 10) && check(&[2, 3, 4], 9)
+  assert check(&[10, 10, 10, 10], 0)
+  assert !solve(&[], 24)
+  assert !solve(&[1, 2, 3, 4, 5], 24)       // more than four
+  assert used == 0
+}

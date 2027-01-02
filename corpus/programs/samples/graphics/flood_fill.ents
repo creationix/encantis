@@ -1,0 +1,186 @@
+// Flood fill, the paint bucket: repaint the region of one colour that
+// contains a seed pixel, through 4-connected neighbours (a diagonal gap is
+// a wall).
+//
+// It works a span at a time: from a seed it runs left and right to the
+// ends of its row's region and fills that span, then looks along the rows
+// above and below the span and pushes one new seed for each separate run of
+// the old colour there. The stack holds seeds, not pixels, so it stays
+// small, and there is no recursion to overflow the wasm stack.
+//
+// The stack is the caller's, of a capacity fixed at compile time. If it
+// fills, the seeds that don't fit are dropped and the result says the fill
+// is incomplete; filling again from the same seed carries on, since what's
+// done no longer has the old colour.
+
+type Seed = (x: u32, y: u32)
+
+func Stack(comptime n: u32) -> type => (len: u32#(n + 1), items: [n]Seed)
+
+func push(comptime n: u32, s: *mut Stack(n), seed: Seed) -> bool {
+  let i = s.len
+  return false when i >= n
+  s.items[i] = seed
+  s.len = i + 1
+  return true
+}
+
+enum Popped {
+  Got(seed: Seed)
+  Empty
+}
+
+func pop(comptime n: u32, s: *mut Stack(n)) -> Popped {
+  let i = s.len
+  return Empty when i == 0
+  s.len = i - 1
+  return Got(s.items[i - 1])
+}
+
+export func flood_fill(comptime n: u32, comptime w: u32, comptime h: u32, img: *mut [h][w]u32, stack: *mut Stack(n), x: u32, y: u32, color: u32) -> (filled: u32, complete: bool) {
+  filled = 0
+  complete = true
+  return when x >= w || y >= h
+  let target = img[y][x]
+  // Painting a region its own colour would find it again forever.
+  return when target == color
+  stack.len = 0
+  push(stack, Seed(x, y))
+
+  while let Got(seed) = pop(stack) {
+    if seed.y < h && seed.x < w {
+      let row = &img[seed.y]
+      continue when row[seed.x] != target
+      // the span of the region through the seed: lo to hi, hi left out
+      let lo: u32#w = seed.x
+      while lo > 0 && row[lo - 1] == target { lo -= 1 }
+      let hi: u32#(w + 1) = seed.x + 1
+      while hi < w && row[hi] == target { hi += 1 }
+      if let span = row[lo..hi] {
+        span[..] = color
+        filled += span.len
+      }
+
+      // One seed per run of the old colour next to the span, in a row.
+      func seeds(ny: u32) {
+        if ny < h {
+          let next = &img[ny]
+          let open = false
+          for k in hi - lo {
+            let here = (next[lo + k] ?? color) == target
+            if here && !open {
+              if !push(stack, Seed(lo + k, ny)) { complete = false }
+            }
+            open = here
+          }
+        }
+      }
+      if seed.y > 0 { seeds(seed.y - 1) }
+      seeds(seed.y + 1)
+    }
+  }
+}
+
+test "flood fill" {
+  data img = mut [[0:u32; 16]; 12]
+  data stack: *mut Stack(32) = mut (0, [(0, 0); 32])
+
+  func clear() { img[..] = [0; 16] }
+  func count(c: u32) -> (n: u32) {
+    n = 0
+    for &row in img {
+      for p in row {
+        if p == c { n += 1 }
+      }
+    }
+  }
+  // A rectangle's outline in colour c, x0 to x1 and y0 to y1 included.
+  func frame(x0: u32#16, y0: u32#12, x1: u32#16, y1: u32#12, c: u32) {
+    for x in 16 {
+      if x >= x0 && x <= x1 {
+        img[y0][x] = c
+        img[y1][x] = c
+      }
+    }
+    for y in 12 {
+      if y >= y0 && y <= y1 {
+        img[y][x0] = c
+        img[y][x1] = c
+      }
+    }
+  }
+
+  test "an empty canvas fills completely" {
+    clear()
+    let (filled, complete) = flood_fill(img, stack, 7, 5, 9)
+    assert filled == 16 * 12 && complete
+    assert count(9) == 16 * 12
+  }
+
+  test "a frame keeps the fill inside, or outside" {
+    clear()
+    frame(2, 2, 10, 8, 1)
+    let inside = flood_fill(img, stack, 5, 5, 2)
+    assert inside.filled == 7 * 5 && inside.complete
+    assert count(2) == 35 && count(1) == 9 * 2 + 5 * 2
+    let outside = flood_fill(img, stack, 0, 0, 3)
+    assert outside.filled == 16 * 12 - 9 * 7
+    assert img[5][5] == 2
+  }
+
+  test "a diagonal gap is a wall" {
+    clear()
+    for i in 12 {
+      img[i][i] = 1
+    }
+    let r = flood_fill(img, stack, 15, 0, 4)
+    // above the diagonal: row y holds 15 - y cells to the right of it
+    assert r.filled == 15 + 14 + 13 + 12 + 11 + 10 + 9 + 8 + 7 + 6 + 5 + 4
+    assert img[11][0] == 0
+  }
+
+  test "a winding path is followed to its end" {
+    clear()
+    // walls of colour 1 with a gap at alternate ends: a serpentine corridor
+    for k in 5 {
+      let y = 1 + 2 * k
+      img[y][..] = 1
+      if k % 2 == 0 { img[y][15] = 0 } else { img[y][0] = 0 }
+    }
+    let r = flood_fill(img, stack, 0, 0, 5)
+    assert r.complete
+    assert r.filled == 16 * 12 - (5 * 15)
+    assert img[11][0] == 5 && img[10][15] == 5
+  }
+
+  test "filling with the same colour, or from off the canvas, does nothing" {
+    clear()
+    assert flood_fill(img, stack, 3, 3, 0).filled == 0
+    assert flood_fill(img, stack, 16, 3, 7).filled == 0
+    assert flood_fill(img, stack, 3, 99, 7).filled == 0
+    assert count(0) == 16 * 12
+  }
+
+  test "a full stack leaves the fill incomplete, and filling again finishes it" {
+    data tiny: *mut Stack(2) = mut (0, [(0, 0); 2])
+    clear()
+    // pillars on every other column make many runs below the first span
+    for x in 8 {
+      for y in 10 {
+        img[y + 1][x * 2 + 1] = 1
+      }
+    }
+    let first = flood_fill(img, tiny, 0, 0, 6)
+    assert !first.complete
+    assert count(0) > 0
+    // the top row is done; each channel between the pillars is still the
+    // old colour from its top down, so filling from there finishes it
+    let total = first.filled
+    for k in 8 {
+      total += flood_fill(img, tiny, k * 2, 1, 6).filled
+    }
+    total += flood_fill(img, tiny, 0, 11, 6).filled
+    assert count(0) == 0
+    assert total == 16 * 12 - 80
+  }
+}

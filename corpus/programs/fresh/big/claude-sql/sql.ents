@@ -1,0 +1,1974 @@
+// A tiny SQL engine: typed tables in memory, and the statements to make,
+// fill and query them.
+//
+//   CREATE TABLE people (id INT NOT NULL, name TEXT, admin BOOL);
+//   INSERT INTO people VALUES (1, 'ada', TRUE), (2, 'bob', NULL);
+//   INSERT INTO people (name, id) VALUES ('cy', 3);
+//   SELECT id * 10, name FROM people WHERE admin IS NULL OR id > 1
+//     ORDER BY 2 DESC LIMIT 5 OFFSET 1
+//
+// execute runs a script of statements separated by ;, and stops at the first
+// that fails. render writes the rows of the last SELECT one to a line, their
+// values separated by |, as sqlite3's list mode does.
+//
+// A statement goes through four stages, each a part of this file:
+//
+//   the tokenizer turns its bytes into tokens;
+//   the parser turns the tokens into a plan: the schema of a CREATE, the
+//     rows of an INSERT, the query of a SELECT, whose expressions are trees
+//     of nodes;
+//   the binder resolves each name in an expression to a column of the
+//     table and works out the type of every node, so that no plan that
+//     reaches the executor mixes types;
+//   the executor runs the plan on the tables.
+//
+// The grammar, with keywords in any case:
+//
+//   script    = statement (";" statement)* [";"]
+//   statement = "CREATE" "TABLE" name "(" column ("," column)* ")"
+//             | "INSERT" "INTO" name ["(" name ("," name)* ")"]
+//                 "VALUES" row ("," row)*
+//             | "SELECT" item ("," item)* ["FROM" name] ["WHERE" expr]
+//                 ["ORDER" "BY" key ("," key)*] ["LIMIT" number ["OFFSET" number]]
+//   column    = name ("INT" | "INTEGER" | "TEXT" | "BOOL" | "BOOLEAN") ["NOT" "NULL"]
+//   row       = "(" expr ("," expr)* ")"
+//   item      = "*" | expr
+//   key       = expr ["ASC" | "DESC"]        a number n is the nth item
+//   expr      = from loosest to tightest: OR; AND; NOT; = <> != < <= > >=
+//               and IS [NOT] NULL; + -; * / %; unary -
+//   operand   = number | 'text' | TRUE | FALSE | NULL | name | "(" expr ")"
+//
+// The types are INT (an i64, whose arithmetic wraps), TEXT (bytes, compared
+// byte by byte) and BOOL. A value may be NULL unless its column is NOT NULL,
+// and NULL works as in SQL: arithmetic or a comparison with it is NULL, AND
+// and OR follow three-valued logic, WHERE keeps a row only where its
+// condition is TRUE, and ORDER BY puts NULLs first. Dividing by zero gives
+// NULL, as in SQLite.
+//
+// Everything has a size fixed in advance: 8 tables of at most 8 columns and
+// 256 rows. The ids of tables, columns, rows and expression nodes are brands
+// of ranged integers, so every lookup by one is proven by its type and checks
+// nothing at run time. An id is made from a number only where it is handed
+// out.
+
+import "../../../../../lib/stack" ("mark" "reset" "alloc")
+import "../../../../../lib/sort" ("sort")
+import "../../../../../lib/fixedvec" ("FixedVec" "push" "items" "items_mut" "clear")
+
+export memory
+
+def max_tables = 8
+def max_columns = 8
+def max_rows = 256
+def max_nodes = 1024      // the nodes of one statement's expressions
+def max_outputs = 16      // the values of a row a SELECT gives
+def max_keys = 4          // the keys of an ORDER BY
+def max_batch = 64        // the rows of one INSERT
+def max_depth = 32        // how deep an expression nests
+def store_size = 65536    // the bytes of every name and TEXT value kept
+
+export type TableId = brand u32#max_tables
+export type ColumnId = brand u32#max_columns
+export type RowId = brand u32#max_rows
+type NodeId = brand u32#max_nodes
+
+// ---- Values ----
+
+export enum Value {
+  Null
+  Int(i64)
+  Text([]u8)
+  Bool(bool)
+}
+
+// The type of a column or an expression. NullType is the type of NULL
+// written alone, which any other type takes.
+export enum Kind { NullType, IntType, TextType, BoolType }
+
+func kind_of(v: Value) -> Kind =>
+  if let Null = v { NullType } elif let Int(_) = v { IntType } elif let Text(_) = v { TextType } elif let Bool(_) = v { BoolType }
+
+func is_null(v: Value) -> bool => if let Null = v { true } else { false }
+func is_true(v: Value) -> bool => if let Bool(b) = v { b } else { false }
+func is_false(v: Value) -> bool => if let Bool(b) = v { !b } else { false }
+
+// -1, 0 or 1, as a is below, equal to or above b
+func order(comptime T: ord, a: T, b: T) -> i32 => if a < b { -1 } elif a > b { 1 } else { 0 }
+
+func bit(b: bool) -> u32 => if b { 1 } else { 0 }
+
+// Byte by byte, and a text before every longer one it begins
+func compare_text(a: []u8, b: []u8) -> i32 {
+  for i, x in a {
+    if let y = b[i] {
+      return order(x, y) when x != y
+    } else {
+      return 1
+    }
+  }
+  return order(a.len, b.len)
+}
+
+// Where a value's type puts it among values of other types: NULL first
+func rank(v: Value) -> u32 =>
+  if let Null = v { 0 } elif let Int(_) = v { 1 } elif let Text(_) = v { 2 } elif let Bool(_) = v { 3 }
+
+// How a sorts against b: values of one type by their order, FALSE before
+// TRUE, and NULL before everything. The binder keeps other types from
+// meeting, but they too have an order, by rank.
+func compare(a: Value, b: Value) -> i32 {
+  if let Int(x) = a {
+    if let Int(y) = b { return order(x, y) }
+  } elif let Text(x) = a {
+    if let Text(y) = b { return compare_text(x, y) }
+  } elif let Bool(x) = a {
+    if let Bool(y) = b { return order(bit(x), bit(y)) }
+  }
+  return order(rank(a), rank(b))
+}
+
+// ---- Operators ----
+
+enum Op { Add, Sub, Mul, Div, Rem, Eq, Ne, Lt, Le, Gt, Ge, And, Or }
+
+func is_arithmetic(op: Op) -> bool => op == Add || op == Sub || op == Mul || op == Div || op == Rem
+func is_logical(op: Op) -> bool => op == And || op == Or
+
+// x op y for an arithmetic op. Division by zero is NULL. The least INT over
+// -1 would trap in wasm: its quotient wraps to itself, as every other
+// result that is too large does, and its remainder is 0.
+func arithmetic(op: Op, x: i64, y: i64) -> Value {
+  if op == Add {
+    return Int(x + y)
+  } elif op == Sub {
+    return Int(x - y)
+  } elif op == Mul {
+    return Int(x * y)
+  }
+  return Null when y == 0
+  if op == Div {
+    return Int(0 - x) when y == -1
+    return Int(x / y)
+  }
+  return Int(0) when y == -1
+  return Int(x % y)
+}
+
+// Whether a comparison op holds of two values that compare as c
+func holds(op: Op, c: i32) -> bool =>
+  if op == Eq { c == 0 } elif op == Ne { c != 0 } elif op == Lt { c < 0 }
+  elif op == Le { c <= 0 } elif op == Gt { c > 0 } else { c >= 0 }
+
+// AND and OR of three-valued logic: a FALSE decides an AND and a TRUE an
+// OR, whatever the other side is, and NULL is what nothing decides
+func logic(op: Op, a: Value, b: Value) -> Value {
+  let decides = op == Or
+  let decided = if decides { is_true(a) || is_true(b) } else { is_false(a) || is_false(b) }
+  return Bool(decides) when decided
+  return Null when is_null(a) || is_null(b)
+  return Bool(!decides)
+}
+
+// a op b, for a binary op
+func apply(op: Op, a: Value, b: Value) -> Value {
+  return logic(op, a, b) when is_logical(op)
+  return Null when is_null(a) || is_null(b)
+  if let Int(x) = a {
+    if let Int(y) = b {
+      return arithmetic(op, x, y) when is_arithmetic(op)
+    }
+  }
+  return Bool(holds(op, compare(a, b)))
+}
+
+func negate(v: Value) -> Value => if let Int(x) = v { Int(0 - x) } else { Null }
+func invert(v: Value) -> Value => if let Bool(b) = v { Bool(!b) } else { Null }
+
+// ---- The tokenizer ----
+
+enum Sym {
+  Comma, Open, Close, Semicolon
+  Star, Plus, Minus, Slash, Percent
+  Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual
+}
+
+export enum Token {
+  Number(u64)      // digits: at most 2^63, the size of the least INT
+  Quoted([]u8)     // the bytes between a string's quotes, each '' still two
+  Word([]u8)       // a keyword or a name
+  Punct(Sym)
+  End              // the end of the source
+  Bad([]u8)        // what is wrong with the text here
+}
+
+def largest_magnitude = 9223372036854775808:u64
+
+func is_blank(c: u8) -> bool => c == ' ' || c == '\t' || c == '\n' || c == '\r'
+func is_digit(c: u8) -> bool => c >= '0' && c <= '9'
+func is_letter(c: u8) -> bool => c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_'
+func in_word(c: u8) -> bool => is_letter(c) || is_digit(c)
+func in_line(c: u8) -> bool => c != '\n'
+
+// s split where keep first says no: the bytes it kept, and the rest
+func split_while(s: []u8, comptime keep: (u8) -> bool) -> (head: []u8, rest: []u8) {
+  for i, c in s {
+    return (s[..i], s[i..]) when !keep(c)
+  }
+  return (s, "")
+}
+
+// s without the blanks and comments it begins with. A comment runs from --
+// to the end of its line.
+export func skip_blanks(s: []u8) -> []u8 {
+  loop {
+    let (rest: text) = s.split_while(is_blank)
+    return text when (text[0] ?? 0) != '-' || (text[1] ?? 0) != '-'
+    let (rest: after) = text.split_while(in_line)
+    s = after
+  }
+}
+
+// The number digits write, or Bad past 2^63
+func number(digits: []u8) -> Token {
+  let value: u64 = 0
+  for c in digits {
+    let digit: u64 = c - '0'
+    return Bad("a number is at most 9223372036854775808") when value > (largest_magnitude - digit) / 10
+    value = value * 10 + digit
+  }
+  return Number(value)
+}
+
+// The string s begins with, at its quote, and what follows it. Inside, ''
+// stands for one quote.
+func quoted(s: []u8) -> (tok: Token, rest: []u8) {
+  let body = s[1..] ?? ""
+  let pair = false
+  for i, c in body {
+    continue when c != '\''
+    pair = !pair
+    continue when !pair                  // the second quote of a pair
+    continue when (body[i + 1] ?? 0) == '\''
+    return (Quoted(body[..i]), body[i + 1..] ?? "")
+  }
+  return (Bad("a string has no closing quote"), "")
+}
+
+// The punctuation c begins, with next after it, and how many bytes it
+// takes: 0 where it is none
+func punctuation(c: u8, next: u8) -> (sym: Sym, width: u32) =>
+  if c == '<' && next == '=' { (LessEqual, 2) } elif c == '<' && next == '>' { (NotEqual, 2) }
+  elif c == '>' && next == '=' { (GreaterEqual, 2) } elif c == '!' && next == '=' { (NotEqual, 2) }
+  elif c == ',' { (Comma, 1) } elif c == '(' { (Open, 1) } elif c == ')' { (Close, 1) }
+  elif c == ';' { (Semicolon, 1) } elif c == '*' { (Star, 1) } elif c == '+' { (Plus, 1) }
+  elif c == '-' { (Minus, 1) } elif c == '/' { (Slash, 1) } elif c == '%' { (Percent, 1) }
+  elif c == '=' { (Equal, 1) } elif c == '<' { (Less, 1) } elif c == '>' { (Greater, 1) }
+  else { (Comma, 0) }
+
+// The token s begins with, and what follows it. s begins with no blank.
+export func next_token(s: []u8) -> (tok: Token, rest: []u8) {
+  return (End, s) when s.len == 0
+  let c = s[0]
+  if is_digit(c) {
+    let (head:, rest: after) = s.split_while(is_digit)
+    return (number(head), after)
+  }
+  if is_letter(c) {
+    let (head:, rest: after) = s.split_while(in_word)
+    return (Word(head), after)
+  }
+  return quoted(s) when c == '\''
+  let (sym, width) = punctuation(c, s[1] ?? 0)
+  return (Bad("no token begins with this character"), s) when width == 0
+  return (Punct(sym), s[width..] ?? "")
+}
+
+// ---- Names ----
+
+func upper(c: u8) -> u8 => if c >= 'a' && c <= 'z' { c - 32 } else { c }
+
+// Whether a and b are one name: names and keywords are in any case
+func same_name(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  let other = b[..a.len]
+  for i, c in a {
+    return false when upper(c) != upper(other[i])
+  }
+  return true
+}
+
+data keywords = [
+  "AND", "ASC", "BY", "CREATE", "DESC", "FALSE", "FROM", "INSERT", "INTO", "IS", "LIMIT",
+  "NOT", "NULL", "OFFSET", "OR", "ORDER", "SELECT", "TABLE", "TRUE", "VALUES", "WHERE"
+]
+
+func is_keyword(word: []u8) -> bool {
+  for k in keywords {
+    return true when same_name(word, k)
+  }
+  return false
+}
+
+type TypeName = (word: []u8, kind: Kind)
+
+data type_names = [
+  TypeName("INT", IntType), TypeName("INTEGER", IntType), TypeName("TEXT", TextType),
+  TypeName("BOOL", BoolType), TypeName("BOOLEAN", BoolType)
+]
+
+// ---- The database ----
+
+export type Column = (name: []u8, kind: Kind, not_null: bool, id: ColumnId)
+export type Schema = (name: []u8, id: TableId, width: u32#(max_columns + 1), count: u32#(max_rows + 1), columns: [ColumnId]Column)
+export type Row = [ColumnId]Value
+
+data schemas: *mut [TableId]Schema = mut [Schema("", 0, 0, 0, [Column("", NullType, false, 0); max_columns]); max_tables]
+data cells: *mut [TableId][RowId]Row = mut [[[Null; max_columns]; max_rows]; max_tables]
+global table_count: u32#(max_tables + 1) = 0
+
+// Every name and TEXT value the tables hold, one after another. Nothing is
+// taken out, so the store only grows, until clear_database.
+data store = mut [0:u8; store_size]
+global store_top: u32 = 0
+
+// A copy of text in the store, or none where the store has no room for it
+func keep(text: []u8) -> ?[]u8 {
+  if let kept = store[store_top..store_top + text.len] {
+    kept[..] = text
+    store_top += text.len
+    return kept
+  }
+  return none
+}
+
+// Drops every table, and all they hold
+export func clear_database() {
+  table_count = 0
+  store_top = 0
+}
+
+// The table called name, or none
+func find_table(name: []u8) -> ?*mut Schema {
+  for t, &s in schemas {
+    return none when t as u32 >= table_count
+    return s when same_name(s.name, name)
+  }
+  return none
+}
+
+// The column of s called name, or none
+func find_column(s: *Schema, name: []u8) -> ?*Column {
+  for c, &column in s.columns {
+    return none when c as u32 >= s.width
+    return column when same_name(column.name, name)
+  }
+  return none
+}
+
+// ---- Expressions ----
+
+// A node of an expression's tree. The parser writes a column as a Name, and
+// the binder makes it the Field of that column.
+enum Node {
+  Constant(Value)
+  Name([]u8)
+  Field(ColumnId)
+  Negate(NodeId)
+  Not(NodeId)
+  IsNull(operand: NodeId, negated: bool)
+  Binary(op: Op, left: NodeId, right: NodeId)
+}
+
+// The nodes of the statement being run, where each is in the source, and
+// the type of each, once bound
+data nodes: *mut [NodeId]Node = mut [Constant(Null); max_nodes]
+data node_at: *mut [NodeId]u32 = mut [0; max_nodes]
+data kinds: *mut [NodeId]Kind = mut [NullType; max_nodes]
+global node_count: u32#(max_nodes + 1) = 0
+
+// ---- The parser ----
+
+global source_size: u32 = 0
+global tok: Token = End      // the token the parser is at
+global at: u32 = 0           // where it begins in the source
+global rest: []u8 = ""       // the source after it
+global problem: []u8 = ""    // what is wrong, once something is
+global problem_at: u32 = 0   // and where
+
+// Moves to the next token
+func advance() {
+  let s = skip_blanks(rest)
+  at = source_size - s.len
+  (tok, rest) = next_token(s)
+}
+
+// Notes what is wrong at `where`, and gives false for the caller to return:
+// every stage stops at the first problem, which is the one reported
+func fail_at(where: u32, why: []u8) -> bool {
+  problem = why
+  problem_at = where
+  return false
+}
+
+// For a token that cannot be where it is: `wanted` says what can, unless the
+// tokenizer could not read it
+func unexpected(wanted: []u8) -> bool =>
+  if let Bad(why) = tok { fail_at(at, why) } else { fail_at(at, wanted) }
+
+func at_end() -> bool => if let End = tok { true } else { false }
+func is_word(keyword: []u8) -> bool => if let Word(w) = tok { same_name(w, keyword) } else { false }
+func is_sym(s: Sym) -> bool => if let Punct(p) = tok { p == s } else { false }
+
+// Moves past the keyword or the punctuation where the parser is at it
+func accept(keyword: []u8) -> bool {
+  return false when !is_word(keyword)
+  advance()
+  return true
+}
+
+func accept_sym(s: Sym) -> bool {
+  return false when !is_sym(s)
+  advance()
+  return true
+}
+
+func expect(keyword: []u8, wanted: []u8) -> bool => accept(keyword) || unexpected(wanted)
+func expect_sym(s: Sym, wanted: []u8) -> bool => accept_sym(s) || unexpected(wanted)
+
+// A name of a table or a column, which is a word and no keyword
+func name(wanted: []u8) -> (text: []u8, ok: bool) {
+  if let Word(w) = tok {
+    return ("", fail_at(at, "a keyword is no name")) when is_keyword(w)
+    advance()
+    return (w, true)
+  }
+  return ("", unexpected(wanted))
+}
+
+// A new node, at `where` in the source
+func add_node(n: Node, where: u32) -> (id: NodeId, ok: bool) {
+  let i = node_count
+  return (0, fail_at(where, "a statement has 1024 nodes at most")) when i >= max_nodes
+  id = i as NodeId
+  nodes[id] = n
+  node_at[id] = where
+  node_count = i + 1
+  ok = true
+}
+
+// How tightly each operator binds: the operand of NOT takes what binds
+// tighter than NOT, and the operand of - only another operand
+def or_binds = 1
+def and_binds = 2
+def not_binds = 3
+def compare_binds = 4
+def sum_binds = 5
+def product_binds = 6
+def prefix_binds = 7
+
+// The operator a token is, and how tightly it binds: 0 for none
+func binary(t: Token) -> (op: Op, binds: u32) {
+  if let Word(w) = t {
+    return (Or, or_binds) when same_name(w, "OR")
+    return (And, and_binds) when same_name(w, "AND")
+  } elif let Punct(p) = t {
+    return if p == Equal { (Eq, compare_binds) } elif p == NotEqual { (Ne, compare_binds) }
+    elif p == Less { (Lt, compare_binds) } elif p == LessEqual { (Le, compare_binds) }
+    elif p == Greater { (Gt, compare_binds) } elif p == GreaterEqual { (Ge, compare_binds) }
+    elif p == Plus { (Add, sum_binds) } elif p == Minus { (Sub, sum_binds) }
+    elif p == Star { (Mul, product_binds) } elif p == Slash { (Div, product_binds) }
+    elif p == Percent { (Rem, product_binds) } else { (Or, 0) }
+  }
+  return (Or, 0)
+}
+
+// An expression of operators that bind at least `least` tightly: an operand,
+// then each such operator with what is on its right, which takes only the
+// operators that bind tighter, so that a - b - c is (a - b) - c
+func expr(least: u32, depth: u32) -> (node: NodeId, ok: bool) {
+  let (left, fine) = prefix(depth)
+  return (left, false) when !fine
+  loop {
+    let where = at
+    if least <= compare_binds && accept("IS") {
+      let negated = accept("NOT")
+      return (left, false) when !expect("NULL", "expected NULL")
+      let (made, added) = add_node(IsNull(left, negated), where)
+      return (made, false) when !added
+      left = made
+      continue
+    }
+    let (op, binds) = binary(tok)
+    return (left, true) when binds < least
+    advance()
+    let (right, parsed) = expr(binds + 1, depth)
+    return (right, false) when !parsed
+    let (made, added) = add_node(Binary(op, left, right), where)
+    return (made, false) when !added
+    left = made
+  }
+}
+
+// An operand, with the NOTs and -s before it
+func prefix(depth: u32) -> (node: NodeId, ok: bool) {
+  return (0, fail_at(at, "expressions nest 32 deep at most")) when depth >= max_depth
+  let where = at
+  if accept("NOT") {
+    let (operand, parsed) = expr(not_binds, depth + 1)
+    return (operand, false) when !parsed
+    return add_node(Not(operand), where)
+  }
+  if accept_sym(Minus) {
+    // A number after - is a negative number, which is how the least INT,
+    // -9223372036854775808, is written: its digits alone are too large
+    if let Number(n) = tok {
+      advance()
+      return add_node(Constant(Int(0 - n as i64)), where)
+    }
+    let (operand, parsed) = expr(prefix_binds, depth + 1)
+    return (operand, false) when !parsed
+    return add_node(Negate(operand), where)
+  }
+  return operand(depth)
+}
+
+// A number, a string, a keyword of a value, a column, or an expression in
+// parentheses
+func operand(depth: u32) -> (node: NodeId, ok: bool) {
+  let where = at
+  if let Number(n) = tok {
+    return (0, fail_at(where, "an INT is at most 9223372036854775807")) when n >= largest_magnitude
+    advance()
+    return add_node(Constant(Int(n as i64)), where)
+  } elif let Quoted(raw) = tok {
+    advance()
+    return add_node(Constant(Text(unquote(raw))), where)
+  } elif accept("NULL") {
+    return add_node(Constant(Null), where)
+  } elif accept("TRUE") {
+    return add_node(Constant(Bool(true)), where)
+  } elif accept("FALSE") {
+    return add_node(Constant(Bool(false)), where)
+  } elif accept_sym(Open) {
+    let (inner, parsed) = expr(or_binds, depth + 1)
+    return (inner, false) when !parsed
+    return (inner, expect_sym(Close, "expected )"))
+  } elif let Word(w) = tok {
+    if !is_keyword(w) {
+      advance()
+      return add_node(Name(w), where)
+    }
+  }
+  return (0, unexpected("expected a value, a column or ("))
+}
+
+// The bytes a string between quotes stands for, each '' one quote. One with
+// none is its bytes in the source; one with some is copied, without the
+// second of each pair, to the stack, which the statement frees.
+func unquote(raw: []u8) -> []u8 {
+  let quotes: u32 = 0
+  for c in raw {
+    if c == '\'' { quotes += 1 }
+  }
+  return raw when quotes == 0
+  let out = alloc(raw.len - quotes / 2) as [*]mut u8
+  let n: u32 = 0
+  let pair = false
+  for c in raw {
+    if c == '\'' {
+      pair = !pair
+      continue when !pair
+    }
+    out[n] = c
+    n += 1
+  }
+  return out[..n]
+}
+
+// ---- Plans ----
+
+// An ORDER BY key, and the SELECT it is of
+type Key = (node: NodeId, descending: bool)
+type Query = (
+  source: ?*Schema,           // none: no FROM, and one row with no columns
+  filter: NodeId,             // TRUE where there is no WHERE
+  width: u32#(max_outputs + 1),
+  outputs: [max_outputs]NodeId,
+  keys: u32#(max_keys + 1),
+  order: [max_keys]Key,
+  offset: u64,
+  limit: u64
+)
+
+export enum Plan {
+  Invalid                     // the parser or the binder noted a problem
+  CreateTable(*Schema)
+  InsertRows(table: *mut Schema, rows: u32#(max_batch + 1))
+  SelectRows(*Query)
+}
+
+// What a plan is made in: one statement is planned and run at a time
+data new_table = mut Schema("", 0, 0, 0, [Column("", NullType, false, 0); max_columns])
+data batch: *mut [max_batch][ColumnId]NodeId = mut [[0; max_columns]; max_batch]
+data query = mut Query(none, 0, 0, [0; max_outputs], 0, [Key(0, false); max_keys], 0, 0)
+
+// A SELECT's item before its table is known: * or an expression
+type Item = (node: NodeId, star: bool, at: u32)
+data select_items: *mut [max_outputs]Item = mut [Item(0, false, 0); max_outputs]
+
+// The columns an INSERT's values are for, in their order
+data targets: *mut [max_columns]ColumnId = mut [0; max_columns]
+
+func invalid(where: u32, why: []u8) -> Plan {
+  fail_at(where, why)
+  return Invalid
+}
+
+// CREATE TABLE, after CREATE
+func create_table() -> Plan {
+  return Invalid when !expect("TABLE", "expected TABLE")
+  let where = at
+  let (text: called, ok: named) = name("expected the table's name")
+  return Invalid when !named
+  return invalid(where, "there is a table of that name already") when find_table(called) != none
+  return Invalid when !expect_sym(Open, "expected (")
+  let s = new_table
+  s.name = called
+  s.width = 0
+  s.count = 0
+  loop {
+    let column_at = at
+    let (text: column, ok: found) = name("expected a column's name")
+    return Invalid when !found
+    let width = s.width
+    return invalid(column_at, "a table has 8 columns at most") when width >= max_columns
+    return invalid(column_at, "there is a column of that name already") when find_column(s, column) != none
+    let (kind, typed) = column_type()
+    return Invalid when !typed
+    let not_null = accept("NOT")
+    return Invalid when not_null && !expect("NULL", "expected NULL")
+    let c = width as ColumnId
+    s.columns[c] = Column(column, kind, not_null, c)
+    s.width = width + 1
+    break when !accept_sym(Comma)
+  }
+  return Invalid when !expect_sym(Close, "expected , or )")
+  return CreateTable(s)
+}
+
+// The type of a column, at its name
+func column_type() -> (kind: Kind, ok: bool) {
+  if let Word(w) = tok {
+    for t in type_names {
+      if same_name(w, t.word) {
+        advance()
+        return (t.kind, true)
+      }
+    }
+  }
+  return (NullType, unexpected("expected INT, TEXT or BOOL"))
+}
+
+// INSERT INTO, after INSERT. Each row of values goes into batch, a node for
+// each column: NULL for the columns not named.
+func insert() -> Plan {
+  return Invalid when !expect("INTO", "expected INTO")
+  let where = at
+  let (text: called, ok: named) = name("expected the table's name")
+  return Invalid when !named
+  let s = find_table(called)
+  return invalid(where, "there is no table of that name") when s == none
+
+  // The columns the values are for, in their order
+  let n: u32#(max_columns + 1) = 0
+  if accept_sym(Open) {
+    loop {
+      let column_at = at
+      let (text: column, ok: found) = name("expected a column's name")
+      return Invalid when !found
+      let c = find_column(s, column)
+      return invalid(column_at, "the table has no column of that name") when c == none
+      for t in targets[..n] {
+        return invalid(column_at, "a column is named twice") when t == c.id
+      }
+      assert n < max_columns     // each of them once, so no more than there are
+      targets[n] = c.id
+      n += 1
+      break when !accept_sym(Comma)
+    }
+    return Invalid when !expect_sym(Close, "expected , or )")
+  } else {
+    for c in s.width {
+      targets[c] = c as ColumnId
+    }
+    n = s.width
+  }
+
+  // The NULL of the columns not named
+  let (null, made) = add_node(Constant(Null), where)
+  return Invalid when !made
+  for c, &column in s.columns {
+    break when c as u32 >= s.width
+    let named_here = false
+    for t in targets[..n] {
+      if t == c { named_here = true }
+    }
+    return invalid(where, "a NOT NULL column is given no value") when column.not_null && !named_here
+  }
+
+  return Invalid when !expect("VALUES", "expected VALUES")
+  let rows: u32#(max_batch + 1) = 0
+  loop {
+    return invalid(at, "an INSERT adds 64 rows at most") when rows >= max_batch
+    return Invalid when !expect_sym(Open, "expected (")
+    let row = &batch[rows]
+    row[..] = null
+    let k: u32 = 0
+    loop {
+      let value_at = at
+      let (value, parsed) = expr(or_binds, 0)
+      return Invalid when !parsed
+      if let c = targets[..n][k] {
+        return Invalid when !bind_value(value, &s.columns[c])
+        row[c] = value
+      } else {
+        return invalid(value_at, "a row has more values than columns")
+      }
+      k += 1
+      break when !accept_sym(Comma)
+    }
+    if !is_sym(Close) {
+      unexpected("expected , or )")
+      return Invalid
+    }
+    return invalid(at, "a row has fewer values than columns") when k < n
+    advance()
+    rows += 1
+    break when !accept_sym(Comma)
+  }
+  return InsertRows(s, rows)
+}
+
+// Binds a value of an INSERT, which names no column, and checks that it is
+// of the column's type
+func bind_value(value: NodeId, column: *Column) -> bool {
+  let (kind, bound) = bind(value, none)
+  return false when !bound
+  if kind == NullType {
+    return fail_at(node_at[value], "NULL in a NOT NULL column") when column.not_null
+  } elif kind != column.kind {
+    return fail_at(node_at[value], "a value is not of its column's type")
+  }
+  return true
+}
+
+// SELECT, after SELECT. The items are read before the FROM that says what
+// their names are, so they are bound after it.
+func select() -> Plan {
+  let q = query
+  let n: u32#(max_outputs + 1) = 0
+  loop {
+    let item_at = at
+    return invalid(item_at, "a SELECT gives 16 values at most") when n >= max_outputs
+    if accept_sym(Star) {
+      select_items[n] = Item(0, true, item_at)
+    } else {
+      let (node, parsed) = expr(or_binds, 0)
+      return Invalid when !parsed
+      select_items[n] = Item(node, false, item_at)
+    }
+    n += 1
+    break when !accept_sym(Comma)
+  }
+
+  q.source = none
+  if accept("FROM") {
+    let where = at
+    let (text: called, ok: named) = name("expected the table's name")
+    return Invalid when !named
+    let s = find_table(called)
+    return invalid(where, "there is no table of that name") when s == none
+    q.source = s
+  }
+
+  q.width = 0
+  for item in select_items[..n] {
+    if !item.star {
+      return Invalid when !bind(item.node, q.source).ok || !add_output(q, item.node, item.at)
+    } elif let s = q.source {
+      for c, &column in s.columns {
+        break when c as u32 >= s.width
+        let (field, made) = add_node(Field(c), item.at)
+        return Invalid when !made
+        kinds[field] = column.kind
+        return Invalid when !add_output(q, field, item.at)
+      }
+    } else {
+      return invalid(item.at, "* needs a FROM")
+    }
+  }
+
+  if accept("WHERE") {
+    let where = at
+    let (filter, parsed) = expr(or_binds, 0)
+    return Invalid when !parsed
+    let (kind, bound) = bind(filter, q.source)
+    return Invalid when !bound
+    return invalid(where, "WHERE needs a BOOL") when kind != BoolType && kind != NullType
+    q.filter = filter
+  } else {
+    let (always, made) = add_node(Constant(Bool(true)), at)
+    return Invalid when !made
+    q.filter = always
+  }
+
+  q.keys = 0
+  if accept("ORDER") {
+    return Invalid when !expect("BY", "expected BY")
+    loop {
+      let key_at = at
+      let k = q.keys
+      return invalid(key_at, "ORDER BY has 4 keys at most") when k >= max_keys
+      let (key, parsed) = expr(or_binds, 0)
+      return Invalid when !parsed
+      if let Constant(v) = nodes[key] {
+        if let Int(position) = v {
+          // ORDER BY 2 is by the second value the SELECT gives
+          let (output, found) = output_at(q, position)
+          return invalid(key_at, "ORDER BY's number is not of a value the SELECT gives") when !found
+          key = output
+        }
+      }
+      return Invalid when !bind(key, q.source).ok
+      let descending = accept("DESC")
+      if !descending { accept("ASC") }
+      q.order[k] = Key(key, descending)
+      q.keys = k + 1
+      break when !accept_sym(Comma)
+    }
+  }
+
+  q.offset = 0
+  q.limit = 0xFFFFFFFFFFFFFFFF
+  if accept("LIMIT") {
+    let (limit, counted) = count("expected the number of rows")
+    return Invalid when !counted
+    q.limit = limit
+    if accept("OFFSET") {
+      let (offset, skipped) = count("expected the number of rows to skip")
+      return Invalid when !skipped
+      q.offset = offset
+    }
+  }
+  return SelectRows(q)
+}
+
+// Adds a value for the SELECT to give
+func add_output(q: *mut Query, node: NodeId, where: u32) -> bool {
+  let w = q.width
+  return fail_at(where, "a SELECT gives 16 values at most") when w >= max_outputs
+  q.outputs[w] = node
+  q.width = w + 1
+  return true
+}
+
+// The node of the value at position k of what a SELECT gives, from 1
+func output_at(q: *Query, k: i64) -> (node: NodeId, ok: bool) {
+  return (0, false) when k < 1 || k > max_outputs
+  let i = (k - 1) to u32
+  let w = q.width
+  return (0, false) when i >= w
+  return (q.outputs[i], true)
+}
+
+// The number of a LIMIT or an OFFSET
+func count(wanted: []u8) -> (value: u64, ok: bool) {
+  if let Number(n) = tok {
+    advance()
+    return (n, true)
+  }
+  return (0, unexpected(wanted))
+}
+
+// A statement, at its first token
+func statement() -> Plan {
+  return create_table() when accept("CREATE")
+  return insert() when accept("INSERT")
+  return select() when accept("SELECT")
+  unexpected("expected CREATE, INSERT or SELECT")
+  return Invalid
+}
+
+// ---- The binder ----
+
+// Whether types a and b are both `kind`, or NULL
+func both_are(kind: Kind, a: Kind, b: Kind) -> bool =>
+  (a == kind || a == NullType) && (b == kind || b == NullType)
+
+// Resolves each name in the expression at id to a column of `table` (none:
+// there is no column to name), and works out the type of each of its nodes.
+// Not ok, with the problem noted, where a name is no column or an operator
+// is given the wrong types. A node bound already is bound again to the same.
+func bind(id: NodeId, table: ?*Schema) -> (kind: Kind, ok: bool) {
+  let node = nodes[id]
+  let where = node_at[id]
+  if let Constant(v) = node {
+    kind = kind_of(v)
+  } elif let Name(called) = node {
+    let column = if let s = table { find_column(s, called) } else { none }
+    return (NullType, fail_at(where, "there is no column of that name")) when column == none
+    nodes[id] = Field(column.id)
+    kind = column.kind
+  } elif let Field(_) = node {
+    kind = kinds[id]
+  } elif let Negate(x) = node {
+    let (inner, bound) = bind(x, table)
+    return (inner, false) when !bound
+    return (inner, fail_at(where, "- needs an INT")) when !both_are(IntType, inner, inner)
+    kind = IntType
+  } elif let Not(x) = node {
+    let (inner, bound) = bind(x, table)
+    return (inner, false) when !bound
+    return (inner, fail_at(where, "NOT needs a BOOL")) when !both_are(BoolType, inner, inner)
+    kind = BoolType
+  } elif let IsNull(operand:) = node {
+    let (inner, bound) = bind(operand, table)
+    return (inner, false) when !bound
+    kind = BoolType
+  } elif let Binary(op:, left:, right:) = node {
+    let (a, left_bound) = bind(left, table)
+    return (a, false) when !left_bound
+    let (b, right_bound) = bind(right, table)
+    return (b, false) when !right_bound
+    if is_arithmetic(op) {
+      return (a, fail_at(where, "arithmetic needs INTs")) when !both_are(IntType, a, b)
+      kind = IntType
+    } elif is_logical(op) {
+      return (a, fail_at(where, "AND and OR need BOOLs")) when !both_are(BoolType, a, b)
+      kind = BoolType
+    } else {
+      return (a, fail_at(where, "a comparison needs two values of one type")) when a != b && a != NullType && b != NullType
+      kind = BoolType
+    }
+  }
+  kinds[id] = kind
+  ok = true
+}
+
+// ---- The executor ----
+
+export enum Outcome {
+  Created
+  Inserted(u32)
+  Selected(u32)                // the rows, which render writes
+  Failed(at: u32, why: []u8)   // what is wrong, and where in the script
+}
+
+global statement_at: u32 = 0
+
+// The rows of no table, for an INSERT's values and a SELECT with no FROM,
+// neither of which reads a column
+data blank: *[RowId]Row = [[Null; max_columns]; max_rows]
+
+// The value of the expression at id, on a row
+func eval(id: NodeId, row: *Row) -> Value {
+  let node = nodes[id]
+  return if let Constant(v) = node {
+    v
+  } elif let Name(_) = node {
+    Null                       // the binder leaves no Name
+  } elif let Field(c) = node {
+    row[c]
+  } elif let Negate(x) = node {
+    negate(eval(x, row))
+  } elif let Not(x) = node {
+    invert(eval(x, row))
+  } elif let IsNull(operand:, negated:) = node {
+    Bool(is_null(eval(operand, row)) != negated)
+  } elif let Binary(op:, left:, right:) = node {
+    apply(op, eval(left, row), eval(right, row))
+  }
+}
+
+func run(plan: Plan) -> Outcome =>
+  if let Invalid = plan {
+    Failed(problem_at, problem)
+  } elif let CreateTable(s) = plan {
+    create(s)
+  } elif let InsertRows(table:, rows:) = plan {
+    insert_rows(table, rows)
+  } elif let SelectRows(q) = plan {
+    select_rows(q)
+  }
+
+// Gives back the store taken since mark, for a statement that fails
+func abandon(mark: u32, where: u32, why: []u8) -> Outcome {
+  store_top = mark
+  return Failed(where, why)
+}
+
+// Adds the table s describes, with no rows
+func create(s: *Schema) -> Outcome {
+  let t = table_count
+  return Failed(statement_at, "the database has 8 tables at most") when t >= max_tables
+  let mark = store_top
+  let id = t as TableId
+  let table = &schemas[id]
+  table.* = s.*
+  table.id = id
+  for c, &column in table.columns {
+    break when c as u32 >= table.width
+    if let kept = keep(column.name) { column.name = kept } else { return abandon(mark, statement_at, "the store is full") }
+  }
+  if let kept = keep(s.name) { table.name = kept } else { return abandon(mark, statement_at, "the store is full") }
+  table_count = t + 1
+  return Created
+}
+
+// The values of the rows an INSERT adds, as they will be stored
+data ready: *mut [max_batch]Row = mut [[Null; max_columns]; max_batch]
+
+// Adds the rows of batch to s. Each value is worked out, and its text kept,
+// before any row is added, so that an INSERT that fails adds none.
+func insert_rows(s: *mut Schema, rows: u32#(max_batch + 1)) -> Outcome {
+  return Failed(statement_at, "a table holds 256 rows at most") when rows > max_rows - s.count
+  let mark = store_top
+  for r in rows {
+    for c, &column in s.columns {
+      break when c as u32 >= s.width
+      let node = batch[r][c]
+      let v = eval(node, &blank[0])
+      return abandon(mark, node_at[node], "NULL in a NOT NULL column") when column.not_null && is_null(v)
+      if let Text(text) = v {
+        if let kept = keep(text) { v = Text(kept) } else { return abandon(mark, node_at[node], "the store is full") }
+      }
+      ready[r][c] = v
+    }
+  }
+  let rows_of = &cells[s.id]
+  for r in rows {
+    let slot = s.count
+    assert slot < max_rows     // there was room for every row
+    rows_of[slot as RowId] = ready[r]
+    s.count = slot + 1
+  }
+  return Inserted(rows)
+}
+
+// What a SELECT gives: a row of values for each row it chose
+data results: *mut [max_rows][max_outputs]Value = mut [[Null; max_outputs]; max_rows]
+global result_count: u32#(max_rows + 1) = 0
+global result_width: u32#(max_outputs + 1) = 0
+
+// The rows a WHERE keeps
+data hit_cells: *mut [max_rows]RowId = mut [0; max_rows]
+data hits: *mut FixedVec(max_rows, RowId) = mut (0, hit_cells)
+
+// The query being sorted and its rows, for before, which sort calls with
+// two rows alone
+global sorting: *Query
+global sorting_rows: *[RowId]Row
+
+// Whether row a goes before row b: by the first key that tells them apart
+func before(a: RowId, b: RowId) -> bool {
+  let q = sorting
+  for key in q.order[..q.keys] {
+    let c = compare(eval(key.node, &sorting_rows[a]), eval(key.node, &sorting_rows[b]))
+    continue when c == 0
+    return if key.descending { c > 0 } else { c < 0 }
+  }
+  return false
+}
+
+// Runs a SELECT: keeps the rows its WHERE holds of, sorts them stably by its
+// keys, so that rows the keys don't tell apart keep the order they were
+// added in, skips its OFFSET and gives at most its LIMIT
+func select_rows(q: *Query) -> Outcome {
+  let rows = if let s = q.source { &cells[s.id] } else { blank }
+  let count: u32#(max_rows + 1) = if let s = q.source { s.count } else { 1 }
+  hits.clear()
+  for id, &row in rows {
+    break when id as u32 >= count
+    if is_true(eval(q.filter, row)) {
+      assert hits.push(id)     // one for each row, at most
+    }
+  }
+  sorting = q
+  sorting_rows = rows
+  hits.items_mut().sort(before)
+
+  let kept = hits.items()
+  let first: u32 = if q.offset < kept.len { q.offset to u32 } else { kept.len }
+  let left = kept.len - first
+  let taken: u32 = if q.limit < left { q.limit to u32 } else { left }
+  result_width = q.width
+  result_count = 0
+  for id in kept[first..first + taken] ?? kept[..0] {
+    let k = result_count
+    assert k < max_rows        // one for each row, at most
+    let out = &results[k]
+    for c in q.width {
+      out[c] = eval(q.outputs[c], &rows[id])
+    }
+    result_count = k + 1
+  }
+  return Selected(result_count)
+}
+
+// Runs each statement of a script in turn, and stops at the first that
+// fails: the outcome of the last statement run. What the statements before
+// it did stays done.
+export func execute(script: []u8) -> (outcome: Outcome) {
+  source_size = script.len
+  rest = script
+  advance()
+  loop {
+    let scope = mark()
+    defer reset(scope)
+    node_count = 0
+    problem = ""
+    statement_at = at
+    let plan = statement()
+    let planned = if let Invalid = plan { false } else { true }
+    if planned && !accept_sym(Semicolon) && !at_end() {
+      unexpected("expected ; or the end")
+      plan = Invalid
+    }
+    outcome = run(plan)
+    let failed = if let Failed(_, _) = outcome { true } else { false }
+    return when failed || at_end()
+  }
+}
+
+// The value at a row and a column of what the last SELECT gave: NULL
+// outside it
+export func result(row: u32, column: u32) -> Value {
+  if let values = &results[..result_count][row] {
+    if let v = values[..result_width][column] { return v }
+  }
+  return Null
+}
+
+// ---- Writing text ----
+
+// Bytes written to a buffer, held in registers and passed along: each
+// function that writes gives the writer back, so writes chain, as in
+// w.put("a").decimal(1). A write that doesn't fit writes nothing, and the
+// writer is full from then on.
+export type Writer = (buf: []mut u8, len: u32, full: bool)
+
+export func writer(buf: []mut u8) -> Writer => Writer(buf, 0, false)
+
+export func written(w: Writer) -> []u8 => w.buf[..w.len] ?? ""
+
+func put(w: Writer, bytes: []u8) -> Writer {
+  return w when w.full
+  if let room = w.buf[w.len..] {
+    if let there = room[..bytes.len] {
+      there[..] = bytes
+      return Writer(w.buf, w.len + bytes.len, false)
+    }
+  }
+  return Writer(w.buf, w.len, true)
+}
+
+data digits = mut [0:u8; 20]         // enough for 2^64
+
+// n in decimal
+func decimal(w: Writer, n: i64) -> Writer {
+  let m: u64 = if n < 0 { (0 - n) as u64 } else { n as u64 }
+  let sign: []u8 = if n < 0 { "-" } else { "" }
+  for k in digits.len {
+    let i = 19 - k
+    digits[i] = '0' + (m % 10) to u8
+    m /= 10
+    return w.put(sign).put(digits[i..]) when m == 0
+  }
+  return w
+}
+
+// A value as sqlite3's list mode shows it, but NULL as NULL
+func value(w: Writer, v: Value) -> Writer =>
+  if let Null = v { w.put("NULL") } elif let Int(n) = v { w.decimal(n) } elif let Text(t) = v { w.put(t) }
+  elif let Bool(b) = v { w.put(if b { "TRUE" } else { "FALSE" }) }
+
+// Writes the rows of the last SELECT to buf, one to a line, their values
+// separated by |: what fits of them, and whether all did
+export func render(buf: []mut u8) -> (text: []u8, complete: bool) {
+  let w = writer(buf)
+  for k in result_count {
+    let out = &results[k]
+    for c in result_width {
+      if c > 0 { w = w.put("|") }
+      w = w.value(out[c])
+    }
+    w = w.put("\n")
+  }
+  return (w.written(), !w.full)
+}
+
+// An outcome in words: the rows of a SELECT as render writes them, or what
+// the other statements did, or what went wrong and where
+export func report(o: Outcome, buf: []mut u8) -> []u8 {
+  let w = writer(buf)
+  if let Created = o {
+    w = w.put("created\n")
+  } elif let Inserted(n) = o {
+    w = w.put("inserted ").decimal(n).put("\n")
+  } elif let Selected(_) = o {
+    return render(buf).text
+  } elif let Failed(at: where, why:) = o {
+    w = w.put("error at ").decimal(where).put(": ").put(why).put("\n")
+  }
+  return w.written()
+}
+
+// ---- Tests ----
+
+test "the engine" {
+  import "../../../../../lib/text" ("eq" "starts_with")
+
+  data page = mut [0:u8; 65536]
+  data scratch = mut [0:u8; 131072]
+  data expected = mut [0:u8; 65536]
+
+  // A script a test wrote with a writer, which held all of it
+  func built(w: Writer) -> []u8 {
+    assert !w.full
+    return w.written()
+  }
+
+  // xorshift32, from a seed each test sets: the same numbers on every run
+  data seed = mut 1:u32
+  func random(n: u32) -> u32 {
+    let x = seed.*
+    x ^= x << 13
+    x ^= x >> 17
+    x ^= x << 5
+    seed.* = x
+    return x % n
+  }
+
+  // What a script does, in words
+  func sql(script: []u8) -> []u8 => report(execute(script), page)
+
+  // The rows a SELECT gives; none for a script that fails
+  func selected(script: []u8) -> u32 => if let Selected(n) = execute(script) { n } else { 0xFFFFFFFF }
+
+  // Where needle first is in s: s.len where it is not, or is empty
+  func find(s: []u8, needle: []u8) -> u32 {
+    return s.len when needle.len == 0
+    for i in s.len {
+      return i when starts_with(s[i..] ?? "", needle)
+    }
+    return s.len
+  }
+
+  // Whether script fails at the first needle in it, or at its end for an
+  // empty needle, saying why
+  func fails(script: []u8, needle: []u8, why: []u8) -> bool {
+    if let Failed(at: where, why: said) = execute(script) {
+      return where == find(script, needle) && eq(said, why)
+    }
+    return false
+  }
+
+  func is_int(v: Value, n: i64) -> bool => if let Int(x) = v { x == n } else { false }
+  func is_text(v: Value, t: []u8) -> bool => if let Text(x) = v { eq(x, t) } else { false }
+
+  def largest = 0x7fffffffffffffff:i64
+
+  test "values compare by type, then by value" {
+    let least: i64 = 0 - largest - 1
+    assert compare(Int(-3), Int(2)) == -1
+    assert compare(Int(5), Int(5)) == 0
+    assert compare(Int(largest), Int(least)) == 1
+    assert compare(Text("ab"), Text("abc")) == -1
+    assert compare(Text("abc"), Text("ab")) == 1
+    assert compare(Text("b"), Text("abc")) == 1
+    assert compare(Text("\xff"), Text("a")) == 1      // bytes, unsigned
+    assert compare(Text(""), Text("")) == 0
+    assert compare(Text(""), Text("a")) == -1
+    assert compare(Bool(false), Bool(true)) == -1
+    assert compare(Bool(true), Bool(true)) == 0
+    assert compare(Null, Null) == 0
+    assert compare(Null, Int(-100)) == -1
+    assert compare(Text("a"), Null) == 1
+    // The binder keeps types apart, but they have an order: by rank
+    assert compare(Int(9), Text("a")) == -1
+    assert compare(Bool(false), Text("z")) == 1
+    assert kind_of(Null) == NullType && kind_of(Int(1)) == IntType
+    assert kind_of(Text("")) == TextType && kind_of(Bool(true)) == BoolType
+  }
+
+  test "AND, OR and NOT follow SQL's three-valued logic" {
+    // The truth tables of the SQL standard: 0 is FALSE, 1 TRUE and 2 NULL
+    data truths = [Bool(false), Bool(true), Null]
+    data and_table = [[0:u8, 0, 0], [0, 1, 2], [0, 2, 2]]
+    data or_table = [[0:u8, 1, 2], [1, 1, 1], [2, 1, 2]]
+    data not_table = [1:u8, 0, 2]
+    func truth(v: Value) -> u8 => if let Bool(b) = v { if b { 1 } else { 0 } } else { 2 }
+    for i, a in truths {
+      assert truth(invert(a)) == not_table[i]
+      for j, b in truths {
+        assert truth(apply(And, a, b)) == and_table[i][j]
+        assert truth(apply(Or, a, b)) == or_table[i][j]
+      }
+    }
+    assert truth(invert(Int(1))) == 2
+  }
+
+  test "comparisons, and what NULL does to them" {
+    data ops = [Eq, Ne, Lt, Le, Gt, Ge]
+    // Whether each op holds of 1 and 2, of 2 and 2, and of 3 and 2
+    data answers = [
+      [false, true, false], [true, false, true], [true, false, false],
+      [true, true, false], [false, false, true], [false, true, true]
+    ]
+    for i, op in ops {
+      for j in 3 {
+        assert is_true(apply(op, Int(j + 1), Int(2))) == answers[i][j]
+        assert holds(op, (j as i32) - 1) == answers[i][j]
+      }
+      assert is_null(apply(op, Null, Int(2)))
+      assert is_null(apply(op, Text("a"), Null))
+    }
+    assert is_true(apply(Eq, Text("it's"), Text("it's")))
+    assert is_true(apply(Lt, Bool(false), Bool(true)))
+  }
+
+  test "arithmetic wraps, and dividing by zero is NULL" {
+    let least: i64 = 0 - largest - 1
+    assert is_int(apply(Add, Int(2), Int(3)), 5)
+    assert is_int(apply(Sub, Int(2), Int(3)), -1)
+    assert is_int(apply(Mul, Int(-4), Int(5)), -20)
+    assert is_int(apply(Div, Int(7), Int(2)), 3)
+    assert is_int(apply(Div, Int(-7), Int(2)), -3)       // toward zero, as in SQLite
+    assert is_int(apply(Rem, Int(-7), Int(3)), -1)       // the sign of the dividend
+    assert is_int(apply(Rem, Int(7), Int(-3)), 1)
+    assert is_null(apply(Div, Int(7), Int(0)))
+    assert is_null(apply(Rem, Int(7), Int(0)))
+    assert is_int(apply(Div, Int(least), Int(-1)), least)
+    assert is_int(apply(Rem, Int(least), Int(-1)), 0)
+    assert is_int(apply(Div, Int(9), Int(-1)), -9)
+    assert is_int(apply(Rem, Int(9), Int(-1)), 0)
+    assert is_int(apply(Add, Int(largest), Int(1)), least)
+    assert is_int(apply(Mul, Int(largest), Int(2)), -2)
+    assert is_null(apply(Add, Null, Int(1)))
+    assert is_null(apply(Mul, Int(1), Null))
+    assert is_int(negate(Int(5)), -5)
+    assert is_int(negate(Int(least)), least)
+    assert is_null(negate(Null))
+  }
+
+  test "the tokenizer" {
+    func is_word_token(t: Token, w: []u8) -> bool => if let Word(x) = t { eq(x, w) } else { false }
+    func is_number(t: Token, n: u64) -> bool => if let Number(x) = t { x == n } else { false }
+    func is_quoted(t: Token, raw: []u8) -> bool => if let Quoted(x) = t { eq(x, raw) } else { false }
+    func is_punct(t: Token, s: Sym) -> bool => if let Punct(p) = t { p == s } else { false }
+    func is_bad(t: Token, why: []u8) -> bool => if let Bad(x) = t { eq(x, why) } else { false }
+
+    test "words, numbers and strings" {
+      let (tok: a, rest: r1) = next_token("select_1 x")
+      assert is_word_token(a, "select_1") && eq(r1, " x")
+      let (tok: b, rest: r2) = next_token("42abc")
+      assert is_number(b, 42) && eq(r2, "abc")
+      let (tok: c, rest: r3) = next_token("'it''s' ok")
+      assert is_quoted(c, "it''s") && eq(r3, " ok")
+      let (tok: d, rest: r4) = next_token("''")
+      assert is_quoted(d, "") && r4.len == 0
+      let (tok: e, rest: r5) = next_token("'''',x")
+      assert is_quoted(e, "''") && eq(r5, ",x")
+      let (tok: f, rest: r6) = next_token("'abc")
+      assert is_bad(f, "a string has no closing quote") && r6.len == 0
+      let (tok: g) = next_token("'ab''")
+      assert is_bad(g, "a string has no closing quote")
+      let (tok: h, rest: r8) = next_token("")
+      assert (if let End = h { true } else { false }) && r8.len == 0
+      let (tok: i) = next_token("_x")
+      assert is_word_token(i, "_x")
+    }
+
+    test "a number is at most 2^63, the size of the least INT" {
+      assert is_number(number("0"), 0)
+      assert is_number(number("007"), 7)
+      assert is_number(number("9223372036854775807"), 0x7fffffffffffffff)
+      assert is_number(number("9223372036854775808"), largest_magnitude)
+      assert is_bad(number("9223372036854775809"), "a number is at most 9223372036854775808")
+      assert is_bad(number("18446744073709551616"), "a number is at most 9223372036854775808")
+      assert is_bad(number("100000000000000000000"), "a number is at most 9223372036854775808")
+    }
+
+    test "punctuation of one and two characters" {
+      data syms = [
+        LessEqual, NotEqual, GreaterEqual, NotEqual, Comma, Open, Close, Semicolon,
+        Star, Plus, Minus, Slash, Percent, Equal, Less, Greater
+      ]
+      let s: []u8 = "<= <> >= != , ( ) ; * + - / % = < >"
+      for sym in syms {
+        let (tok: t, rest: after) = next_token(skip_blanks(s))
+        assert is_punct(t, sym)
+        s = after
+      }
+      assert skip_blanks(s).len == 0
+      let (tok: lone, rest: after) = next_token("<5")
+      assert is_punct(lone, Less) && eq(after, "5")
+      let (tok: bang) = next_token("!x")
+      assert is_bad(bang, "no token begins with this character")
+      let (tok: hash, rest: kept) = next_token("#")
+      assert is_bad(hash, "no token begins with this character") && eq(kept, "#")
+    }
+
+    test "blanks and comments" {
+      assert eq(skip_blanks(" \t\r\n x"), "x")
+      assert eq(skip_blanks("-- a comment\n  -- another\nSELECT"), "SELECT")
+      assert eq(skip_blanks("-- to the end"), "")
+      assert eq(skip_blanks("-x"), "-x")
+      assert eq(skip_blanks("- -"), "- -")
+      assert skip_blanks("").len == 0
+    }
+  }
+
+  test "names and keywords are in any case" {
+    assert same_name("Select", "SELECT") && same_name("abc_1", "ABC_1")
+    assert !same_name("ab", "abc") && !same_name("ab", "ac")
+    assert !same_name("@", "`") && !same_name("[", "{")   // no letters, so no case
+    assert upper('a') == 'A' && upper('z') == 'Z' && upper('A') == 'A' && upper('0') == '0'
+    assert is_keyword("where") && is_keyword("NULL") && is_keyword("Values")
+    assert !is_keyword("people") && !is_keyword("int") && !is_keyword("wher")
+  }
+
+  test "a writer" {
+    data small = mut [0:u8; 8]
+    let w = writer(small).put("abc").decimal(-42)
+    assert eq(w.written(), "abc-42") && !w.full
+    let over = w.put("xyz")                 // 9 bytes: too many, so none of them
+    assert over.full && eq(over.written(), "abc-42")
+    assert over.put("").full                // full stays full
+    let exact = writer(small).put("12345678")
+    assert !exact.full && eq(exact.written(), "12345678")
+    assert !exact.put("").full              // nothing fits where there is no room
+    assert exact.decimal(0).full
+    let least: i64 = 0 - largest - 1
+    assert eq(writer(page).decimal(0).written(), "0")
+    assert eq(writer(page).decimal(10).written(), "10")
+    assert eq(writer(page).decimal(-1).written(), "-1")
+    assert eq(writer(page).decimal(least).written(), "-9223372036854775808")
+    assert eq(writer(page).decimal(largest).written(), "9223372036854775807")
+    let values = writer(page).value(Null).put(",").value(Text("t")).put(",").value(Bool(true))
+    assert eq(values.put(",").value(Bool(false)).put(",").value(Int(-5)).written(), "NULL,t,TRUE,FALSE,-5")
+  }
+
+  test "statements" {
+    test "a table made, filled and read" {
+      clear_database()
+      assert eq(sql("CREATE TABLE people (id INT NOT NULL, name TEXT, admin BOOL)"), "created\n")
+      assert eq(sql("INSERT INTO people VALUES (1, 'ada', TRUE), (2, 'bob', NULL)"), "inserted 2\n")
+      assert eq(sql("INSERT INTO people (name, id) VALUES ('cy', 3)"), "inserted 1\n")
+      assert eq(sql("SELECT * FROM people"), "1|ada|TRUE\n2|bob|NULL\n3|cy|NULL\n")
+      let q = "SELECT id * 10, name FROM people WHERE admin IS NULL OR id > 1 ORDER BY 2 DESC LIMIT 5 OFFSET 1"
+      assert eq(sql(q), "20|bob\n")
+      assert eq(sql("select NAME from PEOPLE where Id = 3"), "cy\n")
+    }
+
+    test "a table's values keep their types" {
+      let s = find_table("people") ?? &schemas[7]
+      assert eq(s.name, "people") && s.width == 3 && s.count == 3
+      let id = &s.columns[0]
+      assert eq(id.name, "id") && id.kind == IntType && id.not_null
+      let admin = &s.columns[2]
+      assert eq(admin.name, "admin") && admin.kind == BoolType && !admin.not_null
+      assert find_column(s, "NAME") != none && find_column(s, "nope") == none
+      assert find_table("nope") == none
+    }
+
+    test "the rows of a WHERE" {
+      let script = "
+        CREATE TABLE pets (name TEXT NOT NULL, kind TEXT, age INTEGER, indoor BOOLEAN);
+        INSERT INTO pets VALUES
+          ('rex', 'dog', 7, FALSE), ('tom', 'cat', 3, TRUE), ('kit', 'cat', NULL, TRUE),
+          ('bo', NULL, 12, NULL), ('ada', 'dog', 3, TRUE);
+        SELECT name FROM pets"
+      assert eq(sql(script), "rex\ntom\nkit\nbo\nada\n")
+      assert eq(sql("SELECT name FROM pets WHERE age > 5"), "rex\nbo\n")
+      assert eq(sql("SELECT name FROM pets WHERE NOT (age > 5)"), "tom\nada\n")
+      assert eq(sql("SELECT name FROM pets WHERE age > 5 OR indoor"), "rex\ntom\nkit\nbo\nada\n")
+      assert eq(sql("SELECT name FROM pets WHERE age > 5 AND indoor"), "")
+      assert eq(sql("SELECT name FROM pets WHERE kind IS NULL"), "bo\n")
+      assert eq(sql("SELECT name FROM pets WHERE age IS NOT NULL AND kind = 'cat'"), "tom\n")
+      assert eq(sql("SELECT name FROM pets WHERE kind <> 'dog'"), "tom\nkit\n")
+      assert eq(sql("SELECT name FROM pets WHERE kind != 'dog' OR kind IS NULL"), "tom\nkit\nbo\n")
+      assert eq(sql("SELECT name FROM pets WHERE age = NULL"), "")
+      assert eq(sql("SELECT name FROM pets WHERE NULL"), "")
+      assert eq(sql("SELECT name FROM pets WHERE age >= 3 AND age <= 7 AND name < 's'"), "rex\nada\n")
+      assert eq(sql("SELECT *, age * 2 FROM pets WHERE name = 'bo'"), "bo|NULL|12|NULL|24\n")
+    }
+
+    test "ORDER BY: NULL first, DESC, several keys, and ties as they were added" {
+      assert eq(sql("SELECT name, age FROM pets ORDER BY age"), "kit|NULL\ntom|3\nada|3\nrex|7\nbo|12\n")
+      assert eq(sql("SELECT name, age FROM pets ORDER BY age DESC"), "bo|12\nrex|7\ntom|3\nada|3\nkit|NULL\n")
+      assert eq(sql("SELECT name FROM pets ORDER BY kind, name DESC"), "bo\ntom\nkit\nrex\nada\n")
+      assert eq(sql("SELECT kind, name FROM pets ORDER BY 1 DESC, 2"), "dog|ada\ndog|rex\ncat|kit\ncat|tom\nNULL|bo\n")
+      assert eq(sql("SELECT name FROM pets ORDER BY indoor, age ASC"), "bo\nrex\nkit\ntom\nada\n")
+      assert eq(sql("SELECT name FROM pets ORDER BY age % 5, name"), "kit\nbo\nrex\nada\ntom\n")
+      assert eq(sql("SELECT name FROM pets ORDER BY kind, indoor DESC, age, name"), "bo\nkit\ntom\nada\nrex\n")
+      assert eq(sql("SELECT age FROM pets WHERE age > 3 ORDER BY 1 DESC"), "12\n7\n")
+    }
+
+    test "LIMIT and OFFSET" {
+      assert eq(sql("SELECT name FROM pets LIMIT 2"), "rex\ntom\n")
+      assert eq(sql("SELECT name FROM pets LIMIT 2 OFFSET 2"), "kit\nbo\n")
+      assert eq(sql("SELECT name FROM pets LIMIT 2 OFFSET 4"), "ada\n")
+      assert eq(sql("SELECT name FROM pets LIMIT 2 OFFSET 5"), "")
+      assert eq(sql("SELECT name FROM pets LIMIT 0"), "")
+      assert eq(sql("SELECT name FROM pets LIMIT 9223372036854775808 OFFSET 3"), "bo\nada\n")
+      assert eq(sql("SELECT name FROM pets LIMIT 1 OFFSET 9223372036854775808"), "")
+      assert eq(sql("SELECT name FROM pets ORDER BY age DESC LIMIT 1"), "bo\n")
+      assert selected("SELECT name FROM pets LIMIT 3") == 3
+      assert selected("SELECT name FROM pets WHERE FALSE") == 0
+    }
+
+    test "the values of the last SELECT, one at a time" {
+      assert selected("SELECT name, age FROM pets ORDER BY age LIMIT 2") == 2
+      assert is_text(result(0, 0), "kit") && is_null(result(0, 1))
+      assert is_text(result(1, 0), "tom") && is_int(result(1, 1), 3)
+      assert is_null(result(2, 0))         // past the rows
+      assert is_null(result(0, 2))         // past the values of a row
+      let (text: all, complete: whole) = render(page)
+      assert whole && eq(all, "kit|NULL\ntom|3\n")
+      data small = mut [0:u8; 12]
+      let (text: part, complete:) = render(small)
+      assert !complete && eq(part, "kit|NULL\ntom")
+    }
+
+    test "INSERT: named columns, NULL for the rest, and quotes in text" {
+      assert eq(sql("INSERT INTO pets (age, name) VALUES (1, 'it''s'), (2 + 3 * 4, '')"), "inserted 2\n")
+      assert eq(sql("SELECT name, kind, age, indoor FROM pets WHERE age = 1 OR name = ''"), "it's|NULL|1|NULL\n|NULL|14|NULL\n")
+      assert eq(sql("SELECT name FROM pets WHERE name = 'it''s'"), "it's\n")
+    }
+
+    test "SELECT with no FROM has one row, of no columns" {
+      assert eq(sql("SELECT 1 + 2 * 3, (1 + 2) * 3, 7 - 2 - 1, -7 % 3, 7 / 0, 'it''s', NULL IS NULL, 2 < 1"), "7|9|4|-1|NULL|it's|TRUE|FALSE\n")
+      assert eq(sql("SELECT 1 WHERE FALSE"), "")
+      assert eq(sql("SELECT 1 WHERE NULL IS NULL"), "1\n")
+      assert eq(sql("SELECT -9223372036854775808, 9223372036854775807 + 1, -(-9223372036854775808)"), "-9223372036854775808|-9223372036854775808|-9223372036854775808\n")
+      assert eq(sql("SELECT - 5, 2 * -3, - (2 * 3), 10 - -2"), "-5|-6|-6|12\n")
+      assert eq(sql("SELECT NOT TRUE AND FALSE, NOT 1 = 2, TRUE OR FALSE AND FALSE, NOT NULL"), "FALSE|TRUE|TRUE|NULL\n")
+      assert eq(sql("SELECT 1 IS NULL, NULL IS NOT NULL, 1 + NULL IS NULL, NULL = NULL"), "FALSE|FALSE|TRUE|NULL\n")
+      assert eq(sql("SELECT 'b' > 'abc', 'ab' < 'abc', TRUE > FALSE, 'x' = 'X'"), "TRUE|TRUE|TRUE|FALSE\n")
+      assert eq(sql("SELECT 3 ORDER BY 1 LIMIT 1"), "3\n")
+    }
+
+    test "a script runs its statements in turn, to the first that fails" {
+      assert eq(sql("SELECT 1; SELECT 2"), "2\n")
+      assert eq(sql("SELECT 1;"), "1\n")
+      assert eq(sql("-- a comment\nSELECT 1 -- one\n; -- done"), "1\n")
+      assert fails("SELECT 1 SELECT 2", "SELECT 2", "expected ; or the end")
+      assert fails("CREATE TABLE a (x INT); SELECT y FROM a; CREATE TABLE b (x INT)", "y FROM", "there is no column of that name")
+      assert find_table("a") != none && find_table("b") == none
+      assert eq(sql("SELECT 1;;"), "error at 9: expected CREATE, INSERT or SELECT\n")
+      assert fails(";", ";", "expected CREATE, INSERT or SELECT")
+      assert fails("", "", "expected CREATE, INSERT or SELECT")
+      assert fails("   ", "", "expected CREATE, INSERT or SELECT")
+    }
+  }
+
+  test "what is wrong, and where" {
+    test "a table to be wrong about" {
+      clear_database()
+      assert eq(sql("CREATE TABLE t (a INT NOT NULL, b TEXT, c BOOL)"), "created\n")
+    }
+
+    test "in a statement" {
+      assert fails("DROP TABLE t", "DROP", "expected CREATE, INSERT or SELECT")
+      assert eq(sql("SELEC 1"), "error at 0: expected CREATE, INSERT or SELECT\n")
+      assert fails("CREATE t", "t", "expected TABLE")
+    }
+
+    test "in a CREATE" {
+      assert fails("CREATE TABLE select (a INT)", "select", "a keyword is no name")
+      assert fails("CREATE TABLE 5 (a INT)", "5", "expected the table's name")
+      assert fails("CREATE TABLE T (a INT)", "T (", "there is a table of that name already")
+      assert fails("CREATE TABLE u a INT", "a INT", "expected (")
+      assert fails("CREATE TABLE u ()", ")", "expected a column's name")
+      assert fails("CREATE TABLE u (a INT, A TEXT)", "A TEXT", "there is a column of that name already")
+      assert fails("CREATE TABLE u (a FLOAT)", "FLOAT", "expected INT, TEXT or BOOL")
+      assert fails("CREATE TABLE u (a INT NOT)", ")", "expected NULL")
+      assert fails("CREATE TABLE u (a INT b INT)", "b INT", "expected , or )")
+      assert fails("CREATE TABLE u (a INT, b INT, c INT, d INT, e INT, f INT, g INT, h INT, i INT)", "i INT", "a table has 8 columns at most")
+      assert eq(sql("CREATE TABLE u (a INT, b INT, c INT, d INT, e INT, f INT, g INT, h INT)"), "created\n")
+    }
+
+    test "in the tokens" {
+      assert fails("SELECT 'abc", "'abc", "a string has no closing quote")
+      assert fails("SELECT 9223372036854775808", "9", "an INT is at most 9223372036854775807")
+      assert fails("SELECT 99999999999999999999", "9", "a number is at most 9223372036854775808")
+      assert fails("SELECT 1 # 2", "#", "no token begins with this character")
+      assert fails("SELECT ?", "?", "no token begins with this character")
+    }
+
+    test "in an expression" {
+      assert fails("SELECT", "", "expected a value, a column or (")
+      assert eq(sql("SELECT"), "error at 6: expected a value, a column or (\n")
+      assert fails("SELECT (1", "", "expected )")
+      assert eq(sql("SELECT (1"), "error at 9: expected )\n")
+      assert fails("SELECT 1 +", "", "expected a value, a column or (")
+      assert fails("SELECT 1 IS 2", "2", "expected NULL")
+      assert fails("SELECT 1 IS NOT", "", "expected NULL")
+      assert fails("SELECT FROM t", "FROM", "expected a value, a column or (")
+      assert fails("SELECT x", "x", "there is no column of that name")
+      assert fails("SELECT a FROM t WHERE zz > 1", "zz", "there is no column of that name")
+    }
+
+    test "in the types" {
+      assert fails("SELECT 1 + 'a'", "+", "arithmetic needs INTs")
+      assert fails("SELECT TRUE * 2", "*", "arithmetic needs INTs")
+      assert fails("SELECT TRUE AND 1", "AND", "AND and OR need BOOLs")
+      assert fails("SELECT 'a' OR FALSE", "OR", "AND and OR need BOOLs")
+      assert fails("SELECT 1 = 'a'", "=", "a comparison needs two values of one type")
+      assert fails("SELECT a FROM t WHERE b < c", "<", "a comparison needs two values of one type")
+      assert fails("SELECT -'a'", "-", "- needs an INT")
+      assert fails("SELECT -b FROM t", "-", "- needs an INT")
+      assert fails("SELECT NOT 1", "NOT", "NOT needs a BOOL")
+      assert eq(sql("SELECT 1 WHERE 1"), "error at 15: WHERE needs a BOOL\n")
+      assert fails("SELECT a FROM t WHERE b", "b", "WHERE needs a BOOL")
+      assert eq(sql("SELECT NULL = NULL, NULL + 1, NOT NULL, -NULL, NULL AND TRUE"), "NULL|NULL|NULL|NULL|NULL\n")
+      assert eq(sql("SELECT 1 WHERE NULL"), "")
+    }
+
+    test "in a SELECT" {
+      assert fails("SELECT 1 FROM", "", "expected the table's name")
+      assert fails("SELECT 1 FROM nowhere", "nowhere", "there is no table of that name")
+      assert fails("SELECT *", "*", "* needs a FROM")
+      assert fails("SELECT 1, * WHERE TRUE", "*", "* needs a FROM")
+      assert eq(sql("SELECT 1 ORDER 1"), "error at 15: expected BY\n")
+      assert fails("SELECT 1 ORDER BY 2", "2", "ORDER BY's number is not of a value the SELECT gives")
+      assert fails("SELECT 1 ORDER BY 0", "0", "ORDER BY's number is not of a value the SELECT gives")
+      assert fails("SELECT 1 ORDER BY -1", "-", "ORDER BY's number is not of a value the SELECT gives")
+      assert fails("SELECT 1 ORDER BY 17", "17", "ORDER BY's number is not of a value the SELECT gives")
+      assert fails("SELECT 1 ORDER BY x", "x", "there is no column of that name")
+      assert fails("SELECT 1 LIMIT x", "x", "expected the number of rows")
+      assert fails("SELECT 1 LIMIT -1", "-", "expected the number of rows")
+      assert fails("SELECT 1 LIMIT 1 OFFSET", "", "expected the number of rows to skip")
+      assert eq(sql("SELECT 1 LIMIT 1 OFFSET 2 LIMIT"), "error at 26: expected ; or the end\n")
+      assert fails("SELECT a FROM t WHERE", "", "expected a value, a column or (")
+    }
+
+    test "in an INSERT" {
+      assert fails("INSERT t", "t", "expected INTO")
+      assert fails("INSERT INTO nowhere VALUES (1)", "nowhere", "there is no table of that name")
+      assert fails("INSERT INTO t (zz) VALUES (1)", "zz", "the table has no column of that name")
+      assert fails("INSERT INTO t (a, b, A) VALUES (1, 'x', 2)", "A)", "a column is named twice")
+      assert fails("INSERT INTO t (b) VALUES ('x')", "t (b)", "a NOT NULL column is given no value")
+      assert fails("INSERT INTO t (a, ) VALUES (1)", ")", "expected a column's name")
+      assert fails("INSERT INTO t (a VALUES (1)", "VALUES", "expected , or )")
+      assert fails("INSERT INTO t (a) (1)", "(1)", "expected VALUES")
+      assert fails("INSERT INTO t VALUES", "", "expected (")
+      assert fails("INSERT INTO t VALUES (1, 'x', TRUE, 4)", "4", "a row has more values than columns")
+      assert fails("INSERT INTO t VALUES (1)", ")", "a row has fewer values than columns")
+      assert fails("INSERT INTO t VALUES (1, 'x' TRUE)", "TRUE", "expected , or )")
+      assert fails("INSERT INTO t VALUES (1, 2, TRUE)", "2", "a value is not of its column's type")
+      assert fails("INSERT INTO t VALUES (1, 'x', 'y')", "'y'", "a value is not of its column's type")
+      assert fails("INSERT INTO t VALUES (NULL, 'x', TRUE)", "NULL", "NULL in a NOT NULL column")
+      assert fails("INSERT INTO t VALUES (1 / 0, 'x', TRUE)", "/", "NULL in a NOT NULL column")
+      assert fails("INSERT INTO t VALUES (a, 'x', TRUE)", "a,", "there is no column of that name")
+      assert fails("INSERT INTO t VALUES (1, 'x', TRUE) (2, 'y', FALSE)", "(2", "expected ; or the end")
+      assert fails("INSERT INTO t VALUES (1, 'x', TRUE), (2, 'y', FALSE), (3 +, 'z', NULL)", ", 'z'", "expected a value, a column or (")
+      // None of the rows of an INSERT that fails is added
+      assert fails("INSERT INTO t VALUES (1, 'x', TRUE), (1 % 0, 'y', FALSE)", "%", "NULL in a NOT NULL column")
+      assert selected("SELECT * FROM t") == 0
+      assert eq(sql("INSERT INTO t (c, a) VALUES (NULL, 1 + 1)"), "inserted 1\n")
+      assert eq(sql("SELECT * FROM t"), "2|NULL|NULL\n")
+    }
+  }
+
+  test "the limits, and what is largest that fits" {
+    test "8 tables" {
+      clear_database()
+      for i in max_tables {
+        assert eq(sql(built(writer(scratch).put("CREATE TABLE t").decimal(i).put(" (x INT)"))), "created\n")
+      }
+      assert fails("CREATE TABLE more (x INT)", "CREATE", "the database has 8 tables at most")
+      assert find_table("t7") != none && find_table("more") == none
+      clear_database()
+      assert find_table("t0") == none
+      assert eq(sql("CREATE TABLE t0 (y TEXT)"), "created\n")
+    }
+
+    test "256 rows, added 64 at a time" {
+      clear_database()
+      assert eq(sql("CREATE TABLE t (x INT NOT NULL)"), "created\n")
+      // The rows of an INSERT from first, count of them
+      func rows(first: u32, count: u32) -> []u8 {
+        let w = writer(scratch).put("INSERT INTO t VALUES ")
+        for i in count {
+          w = w.put(if i > 0 { ", (" } else { "(" }).decimal(first as i64 + i).put(")")
+        }
+        return built(w)
+      }
+      assert fails(rows(0, 65), "(64)", "an INSERT adds 64 rows at most")
+      for k in 3 {
+        assert eq(sql(rows(k * 64, 64)), "inserted 64\n")
+      }
+      assert eq(sql(rows(192, 63)), "inserted 63\n")
+      assert fails(rows(255, 2), "INSERT", "a table holds 256 rows at most")
+      assert selected("SELECT x FROM t") == 255
+      assert eq(sql(rows(255, 1)), "inserted 1\n")
+      assert selected("SELECT x FROM t") == 256
+      assert fails(rows(256, 1), "INSERT", "a table holds 256 rows at most")
+      assert eq(sql("SELECT x FROM t ORDER BY x DESC LIMIT 2"), "255\n254\n")
+      assert eq(sql("SELECT x FROM t WHERE x % 100 = 0"), "0\n100\n200\n")
+      assert selected("SELECT x FROM t LIMIT 1000 OFFSET 250") == 6
+    }
+
+    test "the store of text" {
+      clear_database()
+      assert eq(sql("CREATE TABLE notes (body TEXT)"), "created\n")
+      assert store_top == 9               // "body" and "notes"
+      // An INSERT of one text of n bytes
+      func note(n: u32) -> []u8 {
+        let w = writer(scratch).put("INSERT INTO notes VALUES ('")
+        for _ in n { w = w.put("a") }
+        return built(w.put("')"))
+      }
+      assert eq(sql(note(40000)), "inserted 1\n")
+      let top = store_top
+      assert fails(note(40000), "'", "the store is full")
+      assert store_top == top             // nothing was kept of it
+      let room = store_size - store_top
+      assert eq(sql(note(room)), "inserted 1\n")
+      assert store_top == store_size
+      assert eq(sql("INSERT INTO notes VALUES ('')"), "inserted 1\n")   // nothing takes no room
+      assert fails("CREATE TABLE z (y INT)", "CREATE", "the store is full")
+      assert find_table("z") == none && store_top == store_size
+      assert selected("SELECT body FROM notes") == 3
+      if let Text(first) = result(0, 0) {
+        assert first.len == 40000 && (first[39999] ?? 0) == 'a'
+      } else {
+        assert false
+      }
+    }
+
+    test "a CREATE whose names don't fit keeps none of them" {
+      clear_database()
+      assert eq(sql("CREATE TABLE notes (body TEXT)"), "created\n")
+      let w = writer(scratch).put("INSERT INTO notes VALUES ('")
+      for _ in store_size - store_top - 2 { w = w.put("b") }
+      assert eq(sql(built(w.put("')"))), "inserted 1\n")
+      assert fails("CREATE TABLE zz (y INT)", "CREATE", "the store is full")   // y fits, zz doesn't
+      assert store_top == store_size - 2
+      assert eq(sql("CREATE TABLE z (y INT)"), "created\n")
+      assert store_top == store_size
+    }
+
+    test "16 values, 4 keys, 1024 nodes, 32 levels" {
+      clear_database()
+      assert eq(sql("CREATE TABLE wide (a INT, b INT, c INT, d INT, e INT, f INT, g INT, h INT)"), "created\n")
+      assert eq(sql("INSERT INTO wide VALUES (1, 2, 3, 4, 5, 6, 7, 8)"), "inserted 1\n")
+      assert eq(sql("SELECT *, * FROM wide"), "1|2|3|4|5|6|7|8|1|2|3|4|5|6|7|8\n")
+      assert fails("SELECT zz FROM wide", "zz", "there is no column of that name")
+      assert fails("SELECT *, *, a FROM wide", "a FROM", "a SELECT gives 16 values at most")
+      assert fails("SELECT *, *, * FROM wide", "* FROM", "a SELECT gives 16 values at most")
+      assert selected("SELECT 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16") == 1
+      assert fails("SELECT 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17", "17", "a SELECT gives 16 values at most")
+      assert selected("SELECT a FROM wide ORDER BY a, b, c, d") == 1
+      assert eq(sql("SELECT a FROM wide ORDER BY a, b, c, d, e"), "error at 40: ORDER BY has 4 keys at most\n")
+
+      // 512 ones and 511 +s are 1023 nodes, and the TRUE of no WHERE one more
+      func ones(n: u32) -> []u8 {
+        let w = writer(scratch).put("SELECT 1")
+        for _ in n - 1 { w = w.put("+1") }
+        return built(w)
+      }
+      assert eq(sql(ones(512)), "512\n")
+      // The Binary of the 512th + is the 1025th node
+      if let Failed(at: where, why:) = execute(ones(513)) {
+        assert where == 8 + 2 * 511 && eq(why, "a statement has 1024 nodes at most")
+      } else {
+        assert false
+      }
+
+      // Each (, NOT and - nests one deeper
+      func nested(n: u32, open: []u8, inner: []u8, close: []u8) -> []u8 {
+        let w = writer(scratch).put("SELECT ")
+        for _ in n { w = w.put(open) }
+        w = w.put(inner)
+        for _ in n { w = w.put(close) }
+        return built(w)
+      }
+      assert eq(sql(nested(31, "(", "7", ")")), "7\n")
+      assert fails(nested(32, "(", "7", ")"), "7", "expressions nest 32 deep at most")
+      assert eq(sql(nested(31, "NOT ", "TRUE", "")), "FALSE\n")
+      assert fails(nested(32, "NOT ", "TRUE", ""), "TRUE", "expressions nest 32 deep at most")
+      assert eq(sql(nested(32, "- ", "1", "")), "1\n")      // the last - is of the number
+      assert fails(nested(33, "- ", "1", ""), "- 1", "expressions nest 32 deep at most")
+    }
+  }
+
+  test "against a plain model, over random tables and queries" {
+    seed.* = 0x2545F491
+
+    // The model's table t (a INT, b TEXT, c BOOL): a with a flag for NULL,
+    // b as the rank of a word in words, 5 for NULL, and c as 0 for FALSE, 1
+    // for TRUE, 2 for NULL
+    data words = ["", "ant", "ant b", "bee", "cat"]    // in their order
+    data model_a = mut [0:i64; max_rows]
+    data model_a_null = mut [false; max_rows]
+    data model_b = mut [0:u32; max_rows]
+    data model_c = mut [0:u32; max_rows]
+    data chosen = mut [0:u8; max_rows]                // the rows of a query, in order
+
+    func truth(b: bool) -> u32 => if b { 1 } else { 0 }
+    func and3(x: u32, y: u32) -> u32 => if x == 0 || y == 0 { 0 } elif x == 2 || y == 2 { 2 } else { 1 }
+    func or3(x: u32, y: u32) -> u32 => if x == 1 || y == 1 { 1 } elif x == 2 || y == 2 { 2 } else { 0 }
+    func not3(x: u32) -> u32 => if x == 2 { 2 } else { 1 - x }
+
+    data conditions = [
+      "", " WHERE a < ", " WHERE a >= ", " WHERE b = 'bee'", " WHERE a IS NULL",
+      " WHERE NOT c OR a % 3 = 0", " WHERE b < 'b' OR a * 2 > "
+    ]
+    data conditions_after = ["", "", " AND c", "", "", "", ""]
+    data keys = ["", " ORDER BY a", " ORDER BY a DESC", " ORDER BY b, a DESC", " ORDER BY c DESC, b", " ORDER BY 3, 1"]
+
+    // Whether condition w, with the number k, is TRUE of row i
+    func kept(w: u32#7, k: i64, i: u8) -> bool {
+      let a = model_a[i]
+      let no_a = model_a_null[i]
+      let b = model_b[i]
+      let c = model_c[i]
+      let t: u32 = if w == 0 { 1 }
+      elif w == 1 { if no_a { 2 } else { truth(a < k) } }
+      elif w == 2 { and3(if no_a { 2 } else { truth(a >= k) }, c) }
+      elif w == 3 { if b == 5 { 2 } else { truth(b == 3) } }
+      elif w == 4 { truth(no_a) }
+      elif w == 5 { or3(not3(c), if no_a { 2 } else { truth(a % 3 == 0) }) }
+      else { or3(if b == 5 { 2 } else { truth(b < 3) }, if no_a { 2 } else { truth(a * 2 > k) }) }
+      return t == 1
+    }
+
+    // How rows i and j compare by a, b or c, NULL first
+    func by(x: i64, y: i64) -> i32 => if x < y { -1 } elif x > y { 1 } else { 0 }
+    func by_a(i: u8, j: u8) -> i32 => by(if model_a_null[i] { -100 } else { model_a[i] }, if model_a_null[j] { -100 } else { model_a[j] })
+    func by_b(i: u8, j: u8) -> i32 => by(((model_b[i] + 1) % 6) as i64, ((model_b[j] + 1) % 6) as i64)
+    func by_c(i: u8, j: u8) -> i32 => by(((model_c[i] + 1) % 3) as i64, ((model_c[j] + 1) % 3) as i64)
+
+    // Whether row i goes before row j by the keys of choice o
+    func goes_before(o: u32#6, i: u8, j: u8) -> bool {
+      let c: i32 = if o == 1 { by_a(i, j) }
+      elif o == 2 { 0 - by_a(i, j) }
+      elif o == 3 { if by_b(i, j) != 0 { by_b(i, j) } else { 0 - by_a(i, j) } }
+      elif o == 4 { if by_c(i, j) != 0 { 0 - by_c(i, j) } else { by_b(i, j) } }
+      elif o == 5 { if by_c(i, j) != 0 { by_c(i, j) } else { by_a(i, j) } }
+      else { 0 }
+      return c < 0
+    }
+
+    func show(w: Writer, i: u8) -> Writer {
+      w = if model_a_null[i] { w.put("NULL") } else { w.decimal(model_a[i]) }
+      w = w.put("|").put(words[model_b[i]] ?? "NULL").put("|")
+      let c = model_c[i]
+      return w.put(if c == 0 { "FALSE" } elif c == 1 { "TRUE" } else { "NULL" }).put("\n")
+    }
+
+    for round in 40 {
+      clear_database()
+      assert eq(sql("CREATE TABLE t (a INT, b TEXT, c BOOL)"), "created\n")
+      let count = random(max_rows + 1)
+      // The rows, in INSERTs of at most 64, in one script
+      let w = writer(scratch)
+      for i in count {
+        let r = i as u8
+        model_a_null[r] = random(8) == 0
+        model_a[r] = (random(11) as i64) - 5
+        model_b[r] = random(6)
+        model_c[r] = random(3)
+        w = w.put(if i % 64 == 0 { if i > 0 { "; INSERT INTO t VALUES (" } else { "INSERT INTO t VALUES (" } } else { ", (" })
+        w = if model_a_null[r] { w.put("NULL") } else { w.decimal(model_a[r]) }
+        w = w.put(", ")
+        w = if let word = words[model_b[r]] { w.put("'").put(word).put("'") } else { w.put("NULL") }
+        let c = model_c[r]
+        w = w.put(if c == 0 { ", FALSE)" } elif c == 1 { ", TRUE)" } else { ", NULL)" })
+      }
+      if count > 0 {
+        assert if let Inserted(_) = execute(built(w)) { true } else { false }
+      }
+      assert selected("SELECT * FROM t") == count
+
+      for _ in 25 {
+        let cond = random(7) as u32#7
+        let k = (random(11) as i64) - 5
+        let o = random(6) as u32#6
+        let bounded = random(3)
+        let limit = random(8)
+        let offset = random(8)
+
+        let q = writer(scratch).put("SELECT a, b, c FROM t").put(conditions[cond])
+        if cond == 1 || cond == 2 || cond == 6 { q = q.decimal(k) }
+        q = q.put(conditions_after[cond]).put(keys[o])
+        if bounded > 0 { q = q.put(" LIMIT ").decimal(limit) }
+        if bounded > 1 { q = q.put(" OFFSET ").decimal(offset) }
+
+        // The model: the rows kept, sorted stably by insertion, then the
+        // OFFSET skipped and the LIMIT taken
+        let n: u32 = 0
+        for i in count {
+          let r = i as u8
+          if kept(cond, k, r) {
+            let j = n
+            while j > 0 && goes_before(o, r, chosen[(j - 1) as u8]) {
+              chosen[j as u8] = chosen[(j - 1) as u8]
+              j -= 1
+            }
+            chosen[j as u8] = r
+            n += 1
+          }
+        }
+        let first = if bounded > 1 { min(offset, n) } else { 0 }
+        let last = if bounded > 0 { min(first + limit, n) } else { n }
+        let want = writer(expected)
+        for i in last - first {
+          want = want.show(chosen[(first + i) as u8])
+        }
+        assert eq(sql(built(q)), want.written())
+      }
+    }
+  }
+
+  test "arithmetic against a plain model of precedence" {
+    seed.* = 0x9E3779B9
+    data ops: [][]u8 = ["*", "/", "%"]
+
+    // Sums of products: each term's factors are taken left to right, then
+    // the terms are added or taken away left to right. NULL, from a division
+    // by zero, makes all of it NULL.
+    for _ in 2000 {
+      let w = writer(scratch).put("SELECT ")
+      let total: i64 = 0
+      let null = false
+      for t in random(4) + 1 {
+        let subtract = t > 0 && random(2) == 0
+        if t > 0 { w = w.put(if subtract { " - " } else { " + " }) }
+        let product = (random(41) as i64) - 20
+        w = w.decimal(product)
+        for _ in random(3) {
+          let op = random(3)
+          let x = (random(21) as i64) - 10
+          w = w.put(" ").put(ops[op] ?? "").put(" ").decimal(x)
+          if op == 0 {
+            product *= x
+          } elif x == 0 {
+            null = true
+          } elif op == 1 {
+            product /= x
+          } else {
+            product %= x
+          }
+        }
+        total = if subtract { total - product } else { total + product }
+      }
+      let want = writer(expected)
+      want = if null { want.put("NULL\n") } else { want.decimal(total).put("\n") }
+      assert eq(sql(built(w)), want.written())
+    }
+  }
+}

@@ -1,0 +1,133 @@
+// Two-dimensional vectors in floating point, for any float type.
+//
+// A V2(T) is two floats in registers: passing one costs two parameters and
+// returning one two results, so the operations are small functions called as
+// methods, a.add(b).scale(k), with no memory involved. Each is generic over
+// the float type, so the same code serves f32 for graphics and f64 where
+// precision matters.
+
+func V2(comptime T: float) -> type => (x: T, y: T)
+
+func add(comptime T: float, a: V2(T), b: V2(T)) -> V2(T) => V2(T)(a.x + b.x, a.y + b.y)
+func sub(comptime T: float, a: V2(T), b: V2(T)) -> V2(T) => V2(T)(a.x - b.x, a.y - b.y)
+func scale(comptime T: float, a: V2(T), k: T) -> V2(T) => V2(T)(a.x * k, a.y * k)
+func neg(comptime T: float, a: V2(T)) -> V2(T) => V2(T)(-a.x, -a.y)
+
+func dot(comptime T: float, a: V2(T), b: V2(T)) -> T => a.x * b.x + a.y * b.y
+
+// The z of the 3D cross product: positive when b is counterclockwise of a.
+func cross(comptime T: float, a: V2(T), b: V2(T)) -> T => a.x * b.y - a.y * b.x
+
+func length2(comptime T: float, a: V2(T)) -> T => a.dot(a)
+func length(comptime T: float, a: V2(T)) -> T => sqrt(a.length2())
+func distance(comptime T: float, a: V2(T), b: V2(T)) -> T => a.sub(b).length()
+
+// The vector a quarter turn counterclockwise.
+func perp(comptime T: float, a: V2(T)) -> V2(T) => V2(T)(-a.y, a.x)
+
+// a at length one, or a itself when it has no direction to keep.
+func normalize(comptime T: float, a: V2(T)) -> V2(T) {
+  let len = a.length()
+  return a when len == 0.0
+  return a.scale(1.0 / len)
+}
+
+// The point a fraction t of the way from a to b.
+func lerp(comptime T: float, a: V2(T), b: V2(T), t: T) -> V2(T) => a.add(b.sub(a).scale(t))
+
+// The part of a along b, and the part across it. b must not be zero.
+func project(comptime T: float, a: V2(T), onto: V2(T)) -> V2(T) => onto.scale(a.dot(onto) / onto.length2())
+func reject(comptime T: float, a: V2(T), onto: V2(T)) -> V2(T) => a.sub(a.project(onto))
+
+// a bounced off a surface with unit normal n, as a ball off a wall.
+func reflect(comptime T: float, a: V2(T), n: V2(T)) -> V2(T) => a.sub(n.scale(2.0 * a.dot(n)))
+
+// a turned by the angle whose cosine and sine are c and s. Taking them rather
+// than the angle leaves trigonometry to the caller, who often has them
+// already, as from a unit direction vector.
+func rotate(comptime T: float, a: V2(T), c: T, s: T) -> V2(T) => V2(T)(a.x * c - a.y * s, a.x * s + a.y * c)
+
+// Whether a and b are within eps of each other in each coordinate.
+func near(comptime T: float, a: V2(T), b: V2(T), eps: T) -> bool => abs(a.x - b.x) <= eps && abs(a.y - b.y) <= eps
+
+type V = V2(f64)
+
+func close(a: f64, b: f64) -> bool => abs(a - b) < 0.000000000001
+
+test "arithmetic" {
+  let a = V(1.0, 2.0)
+  let b = V(3.0, -1.0)
+  let s = a.add(b)
+  assert s.x == 4.0 && s.y == 1.0
+  let d = a.sub(b).scale(2.0)
+  assert d.x == -4.0 && d.y == 6.0
+  assert a.neg().x == -1.0
+  assert a.dot(b) == 1.0
+  assert a.cross(b) == -7.0
+  assert b.cross(a) == 7.0
+}
+
+test "lengths" {
+  let v = V(3.0, 4.0)
+  assert v.length2() == 25.0
+  assert v.length() == 5.0
+  assert V(1.0, 1.0).distance(V(4.0, 5.0)) == 5.0
+  let n = v.normalize()
+  assert n.near(V(0.6, 0.8), 0.000000000001)
+  assert n.length().close(1.0)
+  let z = V(0.0, 0.0).normalize()
+  assert z.x == 0.0 && z.y == 0.0
+}
+
+test "perp is a quarter turn" {
+  let v = V(2.0, 1.0)
+  let p = v.perp()
+  assert p.x == -1.0 && p.y == 2.0
+  assert v.dot(p) == 0.0
+  assert v.cross(p) > 0.0
+  let back = p.perp().perp().perp()
+  assert back.x == v.x && back.y == v.y
+}
+
+test "lerp" {
+  let a = V(0.0, 10.0)
+  let b = V(4.0, 2.0)
+  let m = a.lerp(b, 0.5)
+  assert m.x == 2.0 && m.y == 6.0
+  assert a.lerp(b, 0.0).y == 10.0
+  assert a.lerp(b, 1.0).x == 4.0
+  assert a.lerp(b, 2.0).y == -6.0    // past b, along the same line
+}
+
+test "project and reject" {
+  let a = V(3.0, 4.0)
+  let p = a.project(V(2.0, 0.0))
+  assert p.x == 3.0 && p.y == 0.0
+  let r = a.reject(V(2.0, 0.0))
+  assert r.x == 0.0 && r.y == 4.0
+  let q = V(2.0, 0.0).project(V(1.0, 1.0))
+  assert q.x == 1.0 && q.y == 1.0
+}
+
+test "reflect" {
+  let r = V(1.0, -1.0).reflect(V(0.0, 1.0))    // off the floor
+  assert r.x == 1.0 && r.y == 1.0
+  let w = V(2.0, 3.0).reflect(V(-1.0, 0.0))    // off a wall on the right
+  assert w.x == -2.0 && w.y == 3.0
+}
+
+test "rotate" {
+  let q = V(1.0, 0.0).rotate(0.0, 1.0)         // a quarter turn
+  assert q.x == 0.0 && q.y == 1.0
+  let h = sqrt(0.5:f64)
+  let e = V(1.0, 1.0).rotate(h, -h)            // an eighth turn clockwise
+  assert e.near(V(sqrt(2.0), 0.0), 0.000000000001)
+  assert e.length().close(V(1.0, 1.0).length())
+}
+
+test "f32 is its own copy" {
+  let a = V2(f32)(0.5, 1.5)
+  let b = a.scale(2.0).add(V2(f32)(1.0, 1.0))
+  assert b.x == 2.0 && b.y == 4.0
+  assert b.length2() == 20.0
+}

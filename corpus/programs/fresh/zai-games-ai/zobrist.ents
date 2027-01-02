@@ -1,0 +1,210 @@
+// Zobrist hashing, with a small transposition table, for connect four.
+//
+// A transposition table remembers what a search thought of a position, so
+// that a position reached again by another order of moves is not searched
+// twice. It needs a position turned into a number, quickly, from the stones
+// that are there and nothing else: a Zobrist hash. Every (player, cell) pair
+// has a random 64-bit key, and the hash of a position is the xor of the keys
+// of its stones, and of one more key when it is the second player's turn. A
+// move xors two keys in: the stone's and the turn's. So the hash follows a
+// game as it is played, at no more cost than the move itself, and the same
+// stones in the same cells with the same turn hash the same, however they
+// were reached.
+//
+// The keys come from an xorshift generator, three shifts and three xors a
+// draw, which is enough for keys that need only to be unlike each other. The
+// table is direct-mapped: the top ten bits of the hash pick one of 1024
+// slots, and a slot holds one entry, which a newer one replaces.
+
+def seed = 0x9E3779B97F4A7C15:u64
+def slots = 1024
+
+global rng: u64 = 1
+
+// The next random number: never 0 from a non-zero state.
+func next() -> u64 {
+  rng ^= rng << 13
+  rng ^= rng >> 7
+  rng ^= rng << 17
+  return rng
+}
+
+// A key for each stone of each player, by the bit it sets on the board,
+// whose stride is 8 as in connect_four.ents; and one for the second turn.
+data keys = mut [0:u64; 96]
+data turn_key = mut [0:u64]
+
+func init() {
+  turn_key[0] = next()
+  for i in 96 {
+    keys[i] = next()
+  }
+}
+
+func key(player: u32#2, bit: u32#48) -> u64 => keys[player * 48 + bit]
+
+// The stones of each player, whose turn it is, and the hash that follows them.
+type Game = (x: u64, o: u64, turn: u32#2, hash: u64)
+
+func column(c: u32#7) -> u64 => 0x010101010101:u64 << c
+
+func start() -> Game => (0, 0, 0, seed)
+
+// The bit a stone dropped in column c takes: the lowest free cell.
+func cell_of(g: Game, c: u32#7) -> u32#48 {
+  let n = popcnt((g.x | g.o) & column(c))
+  let bit = c + 8 * (n as u32)
+  assert bit < 48
+  return bit
+}
+
+// Whether a stone may be dropped in column c.
+func can_play(g: Game, c: u32#7) -> bool => (g.x | g.o) & (1:u64 << (c + 40)) == 0
+
+// g after the player to move drops a stone in column c: the hash takes the
+// stone's key and the turn's.
+func drop(g: Game, c: u32#7) -> Game {
+  assert can_play(g, c)
+  let bit = g.cell_of(c)
+  let stone = 1:u64 << bit
+  let hash = g.hash ^ key(g.turn, bit) ^ turn_key[0]
+  return if g.turn == 0 { Game(g.x | stone, g.o, 1, hash) } else { Game(g.x, g.o | stone, 0, hash) }
+}
+
+// The position after the players drop stones in these columns in turn.
+func play(moves: []u8) -> Game {
+  let g = start()
+  for c in moves {
+    let col = (c - '0') as u32#7
+    assert can_play(g, col)
+    g = g.drop(col)
+  }
+  return g
+}
+
+// The hash of a position worked out from its stones, as the keys define it:
+// what drop has to match.
+func full_hash(x: u64, o: u64, turn: u32#2) -> (hash: u64) {
+  hash = seed
+  for bit in 48 {
+    if x & (1:u64 << bit) != 0 { hash ^= key(0, bit) }
+    if o & (1:u64 << bit) != 0 { hash ^= key(1, bit) }
+  }
+  return hash ^ (if turn == 1 { turn_key[0] } else { 0 })
+}
+
+// The table's slots, and what they hold.
+data table_key = mut [0:u64; slots]
+data table_value = mut [0:i32; slots]
+global stores: u32 = 0
+global hits: u32 = 0
+
+// The slot a hash picks: its top ten bits.
+func slot_of(hash: u64) -> u32#slots {
+  let s = ((hash >> 54) & 1023) to u32
+  assert s < slots
+  return s
+}
+
+// Remembers a position's value, replacing what its slot held.
+func store(hash: u64, value: i32) {
+  let s = hash.slot_of()
+  table_key[s] = hash
+  table_value[s] = value
+  stores += 1
+}
+
+// The value remembered for a hash, if its slot holds it. A hash of 0 would
+// pass for an empty slot; no position has one in practice.
+func lookup(hash: u64) -> (found: bool, value: i32) {
+  let s = hash.slot_of()
+  return (false, 0) when table_key[s] != hash
+  hits += 1
+  return (true, table_value[s])
+}
+
+export func init_keys() { init() }
+
+// The hash of a position given by its two bitboards and whose turn it is.
+export func hash_of(x: u64, o: u64, turn: u32) -> u64 {
+  assert turn < 2
+  return full_hash(x, o, turn)
+}
+
+test "the generator starts as it does, and never gives 0" {
+  rng = 1
+  assert next() == 0x40822041
+  let zeros: u32 = 0
+  for i in 1000 {
+    if next() == 0 { zeros += 1 }
+  }
+  assert zeros == 0 && rng != 0
+  rng = 0x123456789
+  let a = next()
+  let b = next()
+  assert a != b && a != 0x40822041
+}
+
+test "the keys are unlike each other and never 0" {
+  init()
+  for i in 96 {
+    assert keys[i] != 0
+  }
+  for a in 96 {
+    for b in 96 {
+      if a != b { assert key(a / 48, a % 48) != key(b / 48, b % 48) }
+    }
+  }
+  assert turn_key[0] != 0 && turn_key[0] != keys[0]
+}
+
+test "the hash follows the stones, and the turn" {
+  init()
+  let g = play("330")
+  assert g.x == (1:u64 << 3) | 1 && g.o == 1 << 11 && g.turn == 1   // three stones: the second player's turn
+  assert g.hash == full_hash(g.x, g.o, g.turn)
+  assert start().hash == seed
+  // The same stones reached in another order: the same hash.
+  assert play("3415").hash == play("1435").hash
+  assert play("3415").hash == full_hash(play("3415").x, play("3415").o, play("3415").turn)
+  assert play("3415").hash != play("3414").hash && play("3415").hash != play("3416").hash
+  assert play("341").hash != play("341").drop(5).hash
+  assert hash_of(g.x, g.o, 1) == g.hash
+  // Fifty games of random drops, each hash equal to the one from the stones.
+  rng = 7
+  let dropped: u32 = 0
+  for trial in 50 {
+    let game = start()
+    for i in 42 {
+      let c = (next() % 7) to u32
+      assert c < 7
+      break when !game.can_play(c)
+      game = game.drop(c)
+      dropped += 1
+      assert game.hash == full_hash(game.x, game.o, game.turn)
+    }
+  }
+  assert dropped >= 50
+}
+
+test "the table keeps what it was given, in the slot the hash picks" {
+  init()
+  let h = play("3415").hash
+  h.store(-3)
+  let (found, value) = h.lookup()
+  assert found && value == -3 && stores == 1 && hits == 1
+  let (miss, nothing) = play("3414").hash.lookup()
+  assert !miss && nothing == 0 && hits == 1
+  // A transposition shares the slot, as it shares the position.
+  assert h.slot_of() == play("1435").hash.slot_of()
+  assert slot_of(0) == 0 && slot_of(0xFFFFFFFFFFFFFFFF) == 1023
+  assert slot_of(seed) == ((seed >> 54) & 1023) to u32
+  // A newer entry in a slot replaces the older: another hash with the same
+  // top bits.
+  let newer = h ^ (1:u64 << 20)
+  assert newer.slot_of() == h.slot_of()
+  newer.store(7)
+  let (gone, old) = h.lookup()
+  let (kept, seven) = newer.lookup()
+  assert !gone && old == 0 && kept && seven == 7 && stores == 2 && hits == 2
+}

@@ -1,0 +1,190 @@
+// Tic-tac-toe: the rules, and a player that never loses.
+//
+// A board is two 9-bit masks, one for each side's marks, with square k at bit
+// k (0 top left, 8 bottom right). It's a struct of two u16s, so it lives in
+// registers: playing a move makes a new board and nothing is undone. The
+// whole game tree is small enough to search to the end, so the computer's
+// move is the minimax one, perfect play.
+
+enum Mark { X, O }
+
+enum Outcome {
+  Playing
+  Won(by: Mark)
+  Draw
+}
+
+type Board = (x: u16, o: u16)
+
+def full = 0x1ff:u16
+
+// The eight lines, as masks.
+data lines = [
+  0b000000111:u16, 0b000111000, 0b111000000,   // rows
+  0b001001001, 0b010010010, 0b100100100,       // columns
+  0b100010001, 0b001010100,                    // diagonals
+]
+
+func other(m: Mark) -> Mark => if let X = m { O } else { X }
+
+func empty_squares(b: Board) -> u16 => full & ~(b.x | b.o)
+
+// Whose turn it is: X moves first, so it's X's whenever the counts are even.
+func to_move(b: Board) -> Mark => if popcnt(b.x) == popcnt(b.o) { X } else { O }
+
+func marks(b: Board, m: Mark) -> u16 => if let X = m { b.x } else { b.o }
+
+func has_line(mask: u16) -> bool {
+  for line in lines {
+    return true when mask & line == line
+  }
+  return false
+}
+
+func outcome(b: Board) -> Outcome {
+  return Won(X) when has_line(b.x)
+  return Won(O) when has_line(b.o)
+  return Draw when empty_squares(b) == 0
+  return Playing
+}
+
+// The board after the side to move marks square k. The square must be empty.
+func play(b: Board, k: u32#9) -> Board {
+  let bit = 1:u16 << k
+  assert empty_squares(b) & bit != 0
+  return if let X = b.to_move() { Board(b.x | bit, b.o) } else { Board(b.x, b.o | bit) }
+}
+
+// Reads a board from nine characters, 'x', 'o' or anything else for empty.
+func parse(s: *[9]u8) -> (b: Board) {
+  b = Board(0, 0)
+  for k, c in s {
+    if c == 'x' { b.x |= 1:u16 << k }
+    if c == 'o' { b.o |= 1:u16 << k }
+  }
+}
+
+// The game's value for the side to move, with perfect play from both: 1 a
+// win, 0 a draw, -1 a loss. A quicker win scores higher, so the player
+// doesn't dawdle: the value is scaled by the squares left plus one.
+func value(b: Board) -> i32 {
+  let left = popcnt(empty_squares(b)) as i32
+  if let Won(_) = b.outcome() {
+    return -(left + 1)        // the side that just moved has won
+  } elif let Draw = b.outcome() {
+    return 0
+  }
+  let best: i32 = -100
+  let free = empty_squares(b)
+  for k in 9 {
+    if free & (1:u16 << k) != 0 {
+      best = max(best, -value(b.play(k)))
+    }
+  }
+  return best
+}
+
+// The best square for the side to move, or none when the game is over.
+// Ties go to the lowest square.
+func best_move(b: Board) -> (square: u32, found: bool) {
+  (square, found) = (0, false)
+  if let Playing = b.outcome() {
+    let best: i32 = -100
+    let free = empty_squares(b)
+    for k in 9 {
+      if free & (1:u16 << k) != 0 {
+        let v = -value(b.play(k))
+        if v > best {
+          (best, square, found) = (v, k, true)
+        }
+      }
+    }
+  }
+}
+
+// Every game that can be played from b, to its end: how many X wins, O wins
+// and draws.
+type Tally = (x: u32, o: u32, draws: u32)
+
+func tally(b: Board) -> (t: Tally) {
+  t = Tally(0, 0, 0)
+  let result = b.outcome()
+  if let Won(by) = result {
+    if let X = by { t.x = 1 } else { t.o = 1 }
+    return
+  } elif let Draw = result {
+    t.draws = 1
+    return
+  }
+  let free = empty_squares(b)
+  for k in 9 {
+    if free & (1:u16 << k) != 0 {
+      let sub = tally(b.play(k))
+      t = Tally(t.x + sub.x, t.o + sub.o, t.draws + sub.draws)
+    }
+  }
+}
+
+func won_by(o: Outcome, m: Mark) -> bool {
+  if let Won(by) = o { return by == m }
+  return false
+}
+
+func is_draw(o: Outcome) -> bool => if let Draw = o { true } else { false }
+
+test "lines are found in every direction" {
+  assert parse("xxx.oo...").outcome().won_by(X)
+  assert parse("oxxo..o.x").outcome().won_by(O)
+  assert !parse("oxxo..o.x").outcome().won_by(X)
+  assert parse("x.ox.o.xo").outcome().won_by(O)
+  assert parse("x.o.x.o.x").outcome().won_by(X)
+  assert parse("..x.x.x..").outcome().won_by(X)
+  assert !parse(".........").outcome().won_by(X)
+  assert !parse(".........").outcome().is_draw()
+  assert parse("xoxxoooxx").outcome().is_draw()
+}
+
+test "turns alternate, X first" {
+  let b = Board(0, 0)
+  assert b.to_move() == X
+  b = b.play(4)
+  assert b.to_move() == O && b.x == 0b10000
+  b = b.play(0)
+  assert b.to_move() == X && b.o == 1
+  assert b.marks(X) == 0b10000 && b.marks(O) == 1
+  assert other(X) == O && other(O) == X
+}
+
+test "perfect play from the start is a draw" {
+  assert value(Board(0, 0)) == 0
+  let b = Board(0, 0)
+  loop {
+    let (k, found) = b.best_move()
+    break when !found
+    if k < 9 { b = b.play(k) }
+  }
+  assert b.outcome().is_draw()
+}
+
+test "the player takes a win, and otherwise blocks one" {
+  // X to move with two in the top row: it wins at square 2.
+  assert parse("xx.oo....").best_move().square == 2
+  // O to move, X threatens the left column: O must take square 6.
+  assert parse("xo.x.....").best_move().square == 6
+  // Over: no move.
+  assert !parse("xxxoo....").best_move().found
+}
+
+test "the corner opening loses to anything but the centre" {
+  // O answering a corner on an edge loses; in the centre it draws.
+  assert value(parse("xo.......")) > 0
+  assert value(parse("x...o....")) == 0
+}
+
+test "there are 255168 games, as is well known" {
+  let t = tally(Board(0, 0))
+  assert t.x == 131184
+  assert t.o == 77904
+  assert t.draws == 46080
+  assert t.x + t.o + t.draws == 255168
+}

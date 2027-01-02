@@ -1,0 +1,208 @@
+// Geometry in 16.16 fixed point: a number is an i32 whose low sixteen bits
+// are the fraction, so one is 65536 and the range is about -32768 to 32768,
+// with a step of 1/65536. For a machine without a float unit, or for figures
+// that must come out the same on every machine: every operation here is a
+// whole number of instructions on whole numbers, and the error of each is
+// one step at worst.
+//
+//   let (s, c) = sincos(30 << 16)                // 0.5 and 0.866, within a few steps
+//   let q = p.rotate(deg)                        // p turned by deg degrees round the origin
+//   let d = p.length()                           // |p|, by a square root that is Newton's method
+//
+// A product of two fixed numbers is their 64-bit product shifted back down,
+// and a quotient a 64-bit shift up before the division. The sine is a Taylor
+// series, run on at most 45 degrees once the angle is folded into the first
+// quadrant, with the cosine taking over past the diagonal: that keeps the
+// series within a few steps of the truth, and the quarter turns exact.
+
+// A fixed-point number: 16 bits of fraction.
+type Fixed = i32
+
+def one = 65536              // 1.0
+def half = 32768             // 0.5
+def full = 23592960          // 360 degrees
+def right = 5898240          // 90 degrees
+def diag = 2949120           // 45 degrees
+def rad_per_deg = 292818     // pi / 180, in 8.24: a degree in radians
+
+// The product of two fixed numbers: 64 bits of product, shifted back to 16.16.
+func mul(a: Fixed, b: Fixed) -> Fixed => ((a as i64) * (b as i64) >> 16) to i32
+
+// The quotient of two fixed numbers: the dividend shifted up 16 first.
+func div(a: Fixed, b: Fixed) -> Fixed {
+  assert b != 0
+  return (((a as i64) << 16) / (b as i64)) to i32
+}
+
+// A whole number as a fixed one.
+func fixed(n: i32) -> Fixed => n << 16
+
+// The fraction num / den as a fixed number, truncated.
+func from_frac(num: i32, den: i32) -> Fixed => (((num as i64) << 16) / (den as i64)) to i32
+
+// The whole number nearest to a fixed one: halves go up.
+func rounded(x: Fixed) -> i32 => (((x as i64) + half) >> 16) to i32
+
+// The whole number below a fixed one: a shift rounds toward minus infinity.
+func whole(x: Fixed) -> i32 => x >> 16
+
+// The square root, by Newton's method on the doubled bits: the root of
+// x << 16 is in 16.16 when x is. Starting from a guess too large, each step
+// is the average of the guess and the quotient, until it stops falling.
+func isqrt(x: Fixed) -> Fixed {
+  return 0 when x == 0
+  assert x > 0
+  let n = (x as u64) << 16
+  let guess: u64 = 1 << 32
+  loop {
+    let next = (guess + n / guess) >> 1
+    break when next >= guess
+    guess = next
+  }
+  return guess to i32
+}
+
+// x - x^3 / 3! + x^5 / 5! - x^7 / 7!, for an x of at most 45 degrees in radians.
+func taylor_sin(x: Fixed) -> Fixed {
+  let x2 = x.mul(x)
+  let x3 = x2.mul(x)
+  let x5 = x3.mul(x2)
+  let x7 = x5.mul(x2)
+  return x - x3 / 6 + x5 / 120 - x7 / 5040
+}
+
+// 1 - x^2 / 2! + x^4 / 4! - x^6 / 6! + x^8 / 8!, for the same x.
+func taylor_cos(x: Fixed) -> Fixed {
+  let x2 = x.mul(x)
+  let x4 = x2.mul(x2)
+  let x6 = x4.mul(x2)
+  let x8 = x4.mul(x4)
+  return one - x2 / 2 + x4 / 24 - x6 / 720 + x8 / 40320
+}
+
+// The sine and cosine of an angle in degrees, any angle: folded into the
+// first quadrant, and past 45 degrees read from the other series.
+func sincos(deg: Fixed) -> (sin: Fixed, cos: Fixed) {
+  let turn = deg % full
+  let d = turn + (if turn < 0 { full } else { 0 })
+  let q = d / right                           // the quadrant, 0 to 3
+  let r = d - q * right                       // the angle within it
+  // Past the diagonal, the complement is nearer, and sine and cosine swap.
+  let (x, swapped) = if r > diag { (right - r, true) } else { (r, false) }
+  let radians = ((x as i64) * rad_per_deg >> 24) to i32
+  let (s, c) = if swapped {
+    (taylor_cos(radians), taylor_sin(radians))
+  } else {
+    (taylor_sin(radians), taylor_cos(radians))
+  }
+  if q == 0 {
+    return (s, c)
+  }
+  if q == 1 {
+    return (c, -s)
+  }
+  if q == 2 {
+    return (-s, -c)
+  }
+  return (-c, s)
+}
+
+func sin(deg: Fixed) -> Fixed => sincos(deg).sin
+
+func cos(deg: Fixed) -> Fixed => sincos(deg).cos
+
+// A point in fixed point.
+type Pt = (x: Fixed, y: Fixed)
+
+// p turned by deg degrees counterclockwise round the origin.
+func rotate(p: Pt, deg: Fixed) -> Pt {
+  let (s, c) = sincos(deg)
+  return Pt(p.x.mul(c) - p.y.mul(s), p.x.mul(s) + p.y.mul(c))
+}
+
+func dot(a: Pt, b: Pt) -> Fixed => a.x.mul(b.x) + a.y.mul(b.y)
+
+// The distance from the origin.
+func length(p: Pt) -> Fixed => p.dot(p).isqrt()
+
+// The distance between two points.
+func dist(a: Pt, b: Pt) -> Fixed => Pt(a.x - b.x, a.y - b.y).length()
+
+test "products and quotients keep the scale" {
+  assert mul(one, one) == one
+  assert mul(fixed(2) + half, fixed(4)) == fixed(10)
+  assert mul(half, half) == 16384
+  assert mul(-half, half) == -16384
+  assert mul(fixed(-3), fixed(7)) == fixed(-21)
+  assert div(one, fixed(2)) == half
+  assert div(one, fixed(3)) == 21845
+  assert div(-one, fixed(2)) == -half
+  assert from_frac(1, 3) == 21845
+  assert from_frac(-2, 4) == -half
+  assert from_frac(22, 7) == fixed(3) + 9362
+  assert rounded(half) == 1 && rounded(half - 1) == 0
+  assert rounded(-half) == 0 && rounded(-half - 1) == -1
+  assert whole(half) == 0 && whole(-half) == -1 && whole(fixed(7) + half) == 7
+}
+
+test "square roots by Newton's method" {
+  assert isqrt(fixed(4)) == fixed(2)
+  assert isqrt(fixed(25)) == fixed(5)
+  assert isqrt(one) == one
+  assert isqrt(0) == 0
+  let root2 = isqrt(fixed(2))
+  assert root2 > 92678 && root2 < 92686                  // 1.41421356
+  assert isqrt(mul(root2, root2)) >= one - 1
+  assert isqrt(fixed(100).mul(fixed(100))) == fixed(100)
+  assert isqrt(half) > 46338 && isqrt(half) < 46345       // the diagonal of a unit square's half
+}
+
+test "sines and cosines across the circle" {
+  assert sin(0) == 0 && cos(0) == one
+  assert sin(right) == one && cos(right) == 0
+  assert sin(2 * right) == 0 && cos(2 * right) == -one
+  assert sin(3 * right) == -one && cos(3 * right) == 0
+  assert sin(full) == 0 && cos(full) == one
+  assert sin(-right) == -one && cos(-right) == 0
+  // The third of a right angle and the diagonal, within a few steps.
+  // The third of a right angle and the diagonal, within a few steps.
+  assert sin(right / 3) > half - 8 && sin(right / 3) < half + 2            // 0.5
+  assert cos(right / 3) > 56748 && cos(right / 3) < 56760                 // 0.866025
+  assert cos(2 * right / 3) > half - 8 && cos(2 * right / 3) < half + 2
+  assert sin(diag) > 46338 && sin(diag) < 46345                           // 0.707107
+  assert cos(diag) > 46338 && cos(diag) < 46345
+  // An angle that is not a whole number of degrees, and the same the other way.
+  let s22 = sin(diag / 2)
+  assert s22 > 25074 && s22 < 25086                                       // 22.5 degrees: 0.382683
+  assert sin(-right / 3) < -half + 8 && sin(-right / 3) > -half - 2
+  assert cos(-right / 3) > 56748 && cos(-right / 3) < 56760
+  assert sin(full + right / 3) > half - 8 && sin(full + right / 3) < half + 2
+  // Sine squared and cosine squared make one, on every eighth of a turn.
+  for k in 8 {
+    let (s, c) = sincos((k as i32) * right / 2)
+    let unit = mul(s, s) + mul(c, c)
+    assert unit > one - 4 && unit < one + 4
+  }
+}
+
+test "turning points round the origin" {
+  let p = Pt(fixed(3), fixed(4))
+  let q = p.rotate(right)
+  assert q.x == -fixed(4) && q.y == fixed(3)              // a quarter turn is exact
+  let r = p.rotate(2 * right)
+  assert r.x == -fixed(3) && r.y == -fixed(4)
+  let back = p.rotate(-right)
+  assert back.x == fixed(4) && back.y == -fixed(3)
+  // A sixth of a turn: within a few steps of the figures.
+  let t = Pt(one, 0).rotate(right / 3)
+  assert t.x > 56748 && t.x < 56760 && t.y > half - 8 && t.y < half + 2
+  // A length survives a turn by an angle that is nothing special.
+  let a = Pt(fixed(2) + half, -fixed(1))
+  let turned = a.rotate(diag + diag / 2)                  // 67.5 degrees
+  assert turned.length() > a.length() - 2 && turned.length() < a.length() + 2
+  assert p.length() == fixed(5)
+  assert Pt(one, one).length() > 92678 && Pt(one, one).length() < 92686
+  assert p.dist(Pt(fixed(6), fixed(8))) == fixed(5)
+  assert p.dot(Pt(fixed(4), -fixed(3))) == 0              // at right angles
+  assert p.dot(p) == fixed(25)
+}

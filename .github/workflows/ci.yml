@@ -118,6 +118,12 @@ jobs:
         run: |
           ./target/release/spec --lsp-cases | bun crates/tools/lsp-oracle.ts > "$RUNNER_TEMP/lsp.jsonl"
           ./target/release/spec --lsp "$RUNNER_TEMP/lsp.jsonl" | tail -n 40 | tee -a "$GITHUB_STEP_SUMMARY"
+      # Programs by several writers, with their tests (corpus/README.md)
+      - name: Run the tests of the corpus's programs
+        shell: bash   # with pipefail
+        run: |
+          cargo build --release -p encantis-cli
+          bun run corpus:programs --ents target/release/ents | tee -a "$GITHUB_STEP_SUMMARY"
       # The same documents in the module an editor's web worker loads
       - name: Compare the web worker with the command
         run: |
@@ -283,6 +289,21 @@ jobs:
       - name: Build and test the games
         shell: bash   # with pipefail
         run: bun run corpus | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Programs by several writers, each with its tests (corpus/README.md)
+  programs:
+    name: Corpus programs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
+      - name: Test them, and check their format
+        shell: bash   # with pipefail
+        run: bun run corpus:programs | tee -a "$GITHUB_STEP_SUMMARY"
 
   # `encantis lib` on the native targets an app ships to: the C library of the
   # release build (lib's default) and its FFI layer (packages/cli/test/native)

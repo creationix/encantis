@@ -1,0 +1,169 @@
+// bzip2's coding of zero runs, the step between move-to-front and Huffman.
+// After BWT and move-to-front most bytes are 0, in long runs. bzip2 writes
+// the length of each run in bijective base 2, with two symbols for the
+// digits 1 and 2 (RUNA and RUNB), lowest digit first: so a run of n zeros
+// takes about log2(n) symbols, and needs no symbol for the digit 0. Every
+// other rank r is written as r + 1, and the block ends with its own symbol.
+//
+//   run of 1  A        run of 3  AA       run of 5  AB
+//   run of 2  B        run of 4  BA       run of 6  BB
+
+export memory
+
+def run_a = 0
+def run_b = 1
+def end_of_block = 257
+
+// Symbols run from 0 to 257: two digits, 255 ranks and the end.
+export type Symbol = u16#258
+
+// The symbol of a rank other than 0. It takes the rank as a u32#256, which
+// a u8 is, so that 255 + 1 is 256: as a u8 it would wrap to 0.
+func rank_symbol(r: u32#256) -> Symbol => r + 1
+
+// Codes MTF ranks as symbols, ending with end_of_block, and gives them; none
+// when out is too short.
+export func encode(ranks: []u8, out: []mut Symbol) -> ?[]Symbol {
+  let used: u32 = 0
+  let run: u32 = 0
+
+  func put(s: Symbol) -> bool {
+    if let slot = &out[used] {
+      slot.* = s
+      used += 1
+      return true
+    }
+    return false
+  }
+
+  // Writes the pending run in bijective base 2, lowest digit first.
+  func flush() -> bool {
+    while run > 0 {
+      if run & 1 == 1 {
+        return false when !put(run_a)
+        run = (run - 1) / 2
+      } else {
+        return false when !put(run_b)
+        run = (run - 2) / 2
+      }
+    }
+    return true
+  }
+
+  for r in ranks {
+    if r == 0 {
+      run += 1
+    } else {
+      return none when !flush() || !put(rank_symbol(r))
+    }
+  }
+  return none when !flush() || !put(end_of_block)
+  return out[..used]
+}
+
+// Decodes symbols up to end_of_block back into ranks, and gives them; none
+// when out is too short, a run is longer than a u32 counts, or there is no
+// end_of_block.
+export func decode(symbols: []Symbol, out: []mut u8) -> ?[]u8 {
+  let used: u32 = 0
+  let (run, weight):(u64, u64) = (0, 1)
+
+  // Writes the run the digits so far have spelled, as zeros.
+  func flush() -> bool {
+    return true when run == 0
+    let n = run to u32
+    let zeros = if let z = out[used..used + n] { z } else { return false }
+    zeros[..] = 0
+    used += n
+    (run, weight) = (0, 1)
+    return true
+  }
+
+  for s in symbols {
+    if s <= run_b {
+      // A is the digit 1, B the digit 2, at the next power of two.
+      run += (s as u64 + 1) * weight
+      weight <<= 1
+      return none when run > 0xffffffff
+    } else {
+      return none when !flush()
+      return out[..used] when s == end_of_block
+      if let slot = &out[used] {
+        slot.* = (s - 1) as u8
+      } else {
+        return none
+      }
+      used += 1
+    }
+  }
+  return none
+}
+
+test "zero runs" {
+  data symbols: *mut [2048]Symbol = mut [0; 2048]
+  data ranks = mut [0:u8; 4096]
+
+  func same_symbols(a: []Symbol, b: []Symbol) -> bool {
+    return false when a.len != b.len
+    for i, x in a {
+      return false when x != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  // The symbols of a run of n zeros alone, without the end.
+  func run_of(n: u32) -> []Symbol {
+    let zeros = ranks[..n] ?? []
+    zeros[..] = 0
+    let s = encode(zeros, symbols) ?? []
+    return s[..s.len - 1] ?? []
+  }
+
+  test "runs are bijective base 2, lowest digit first" {
+    assert same_symbols(run_of(1), &[run_a])
+    assert same_symbols(run_of(2), &[run_b])
+    assert same_symbols(run_of(3), &[run_a, run_a])
+    assert same_symbols(run_of(4), &[run_b, run_a])
+    assert same_symbols(run_of(5), &[run_a, run_b])
+    assert same_symbols(run_of(6), &[run_b, run_b])
+    assert same_symbols(run_of(7), &[run_a, run_a, run_a])
+    assert run_of(1000).len == 9
+  }
+
+  test "other ranks move up by one" {
+    let s = encode(x"0102000003ff", symbols) ?? []
+    assert same_symbols(s, &[2, 3, run_b, 4, 256, end_of_block])
+  }
+
+  test "what is encoded decodes" {
+    for i in 4096 {
+      ranks[i] = if i % 37 < 30 { 0 } elif i % 5 == 0 { 0 } else { (i % 251) as u8 }
+    }
+    // Each 37 ranks are a run of 30 zeros (BBBB: 2 + 4 + 8 + 16) and seven
+    // more, a few of them zeros: about a dozen symbols.
+    let s = encode(ranks, symbols) ?? []
+    assert s.len > 0 && s.len < 4096 / 3
+    data back = mut [0:u8; 4096]
+    let r = decode(s, back) ?? []
+    assert r.len == 4096
+    for i, x in r {
+      assert x == ranks[i % 4096]
+    }
+  }
+
+  test "empty input is just the end" {
+    let s = encode("", symbols) ?? []
+    assert same_symbols(s, &[end_of_block])
+    assert (decode(s, ranks) ?? "x").len == 0
+  }
+
+  test "bad streams and short outputs are refused" {
+    assert decode(&[2, 3], ranks) == none                   // no end
+    assert decode(&[run_b, run_b, end_of_block], ranks[..5]) == none
+    assert encode(x"0000", symbols[..1]) == none
+    // 33 B digits spell a run of more than 2^33.
+    data long: *mut [34]Symbol = mut [run_b; 34]
+    long[33] = end_of_block
+    assert decode(long, ranks) == none
+  }
+}

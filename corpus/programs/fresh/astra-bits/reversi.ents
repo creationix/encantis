@@ -1,0 +1,277 @@
+// Reversi with the side to move always in front. A1 is bit zero,
+// B1 is bit one, A2 is bit eight. Every legal turn swaps the two sides,
+// even a pass. Empty squares are implicit.
+export type Board = (us: u64, them: u64)
+export type Square = u32#64
+
+def file_a = 0x0101010101010101:u64
+def file_h = file_a << 7
+
+export func opening() -> Board => Board(0x0000000810000000, 0x0000001008000000)
+
+func swap(b: Board) -> Board => Board(b.them, b.us)
+
+func bit(square: Square) -> u64 => 1:u64 << square
+
+// Mask the source file before a diagonal or horizontal shift. The top
+// and bottom edges fall off the word on their own.
+inline func east(x: u64) -> u64 => (x & ~file_h) << 1
+inline func west(x: u64) -> u64 => (x & ~file_a) >> 1
+inline func north(x: u64) -> u64 => x << 8
+inline func south(x: u64) -> u64 => x >> 8
+inline func ne(x: u64) -> u64 => x.east().north()
+inline func nw(x: u64) -> u64 => x.west().north()
+inline func se(x: u64) -> u64 => x.east().south()
+inline func sw(x: u64) -> u64 => x.west().south()
+
+// Trace through opposing discs from every seed in parallel. Six is
+// the longest line that can still have a disc at each end.
+func ray(seed: u64, theirs: u64, comptime step: (u64) -> u64) -> u64 {
+  let run = step(seed) & theirs
+  for _ in 5 {
+    let more = step(run) & theirs
+    break when more & ~run == 0
+    run |= more
+  }
+  return run
+}
+
+// From our discs outwards, the very next empty square brackets the run.
+func ends(b: Board, comptime step: (u64) -> u64) -> u64 =>
+  step(ray(b.us, b.them, step))
+
+export func moves(b: Board) -> u64 {
+  let straight = b.ends(east) | b.ends(west) | b.ends(north) | b.ends(south)
+  let diagonal = b.ends(ne) | b.ends(nw) | b.ends(se) | b.ends(sw)
+  return (straight | diagonal) & ~(b.us | b.them)
+}
+
+// In reverse, from one proposed move, only keep a run if it reaches us.
+func bracket(b: Board, seed: u64, comptime step: (u64) -> u64) -> u64 {
+  let run = ray(seed, b.them, step)
+  return if step(run) & b.us != 0 { run } else { 0 }
+}
+
+export func flips(b: Board, at: Square) -> u64 {
+  let seed = bit(at)
+  return 0 when seed & (b.us | b.them) != 0
+  let horizontal = b.bracket(seed, east) | b.bracket(seed, west)
+  let vertical = b.bracket(seed, north) | b.bracket(seed, south)
+  let rising = b.bracket(seed, ne) | b.bracket(seed, sw)
+  let falling = b.bracket(seed, se) | b.bracket(seed, nw)
+  return horizontal | vertical | rising | falling
+}
+
+export enum Turn {
+  Play(options: u64)
+  Pass
+  Over(margin: i32)
+}
+
+export func turn(b: Board) -> Turn {
+  let options = b.moves()
+  return Play(options) when options != 0
+  return Pass when b.swap().moves() != 0
+  return Over(popcnt(b.us) as i32 - popcnt(b.them))
+}
+
+export enum Action {
+  Put(at: Square)
+  Skip
+}
+
+export enum Result {
+  Applied(board: Board, turned: u64)
+  Illegal
+}
+
+export func play(b: Board, action: Action) -> Result {
+  if let Put(at) = action {
+    let turned = b.flips(at)
+    return Illegal when turned == 0
+    return Applied(Board(b.them ^ turned, b.us | bit(at) | turned), turned)
+  } elif let Skip = action {
+    if let Pass = b.turn() { return Applied(b.swap(), 0) }
+    return Illegal
+  }
+}
+
+// Game records store a square per byte and 64 for a pass. Report the
+// first bad offset and preserve the position just before it. On success
+// used equals the record length, including for an unfinished game.
+export func replay(start: Board, record: []u8) -> (board: Board, used: u32) {
+  board = start
+  used = 0
+  for code in record {
+    return when code > 64
+    let action = if code < 64 { Put(code) } else { Skip }
+    if let Applied(next, _) = board.play(action) {
+      board = next
+      used += 1
+    } else {
+      return
+    }
+  }
+}
+
+// Count possible continuations to a fixed horizon. Passes cost a turn,
+// and a finished game contributes one leaf regardless of depth. Even
+// 64 choices at each of ten levels fit in a u64.
+export func continuations(b: Board, depth: u32#11) -> (leaves: u64) {
+  return 1 when depth == 0
+  let turn = b.turn()
+  if let Over(_) = turn {
+    return 1
+  } elif let Pass = turn {
+    return b.swap().continuations(depth - 1)
+  } elif let Play(options) = turn {
+    leaves = 0
+    while options != 0 {
+      let at = ctz(options) & 63
+      options &= options - 1
+      if let Applied(next, _) = b.play(Put(at)) {
+        leaves += next.continuations(depth - 1)
+      } else {
+        // Both move generators must agree on every option.
+        assert false
+      }
+    }
+  }
+}
+
+test "count paths, including transpositions" {
+  data expected = [1:u64, 4, 12, 56, 244, 1396, 8200]
+  for depth, count in expected {
+    assert opening().continuations(depth) == count
+  }
+  assert Board(0, 0).continuations(10) == 1
+}
+
+test "a forced pass uses one turn" {
+  // White occupies B1 and B8, black A1 and A8.
+  // Only black can play, at C1 or C8.
+  let b = Board(bit(1) | bit(57), bit(0) | bit(56))
+  assert b.moves() == 0
+  assert b.swap().moves() == bit(2) | bit(58)
+  assert b.continuations(1) == 1
+  assert b.continuations(2) == 2
+}
+
+test "first turn" {
+  func same(a: Board, b: Board) -> bool => a.us == b.us && a.them == b.them
+
+  test "the four choices and the reply to D3" {
+    let b = opening()
+    let choices = bit(19) | bit(26) | bit(37) | bit(44)
+    assert b.moves() == choices
+    if let Applied(next, turned) = b.play(Put(19)) {
+      assert turned == bit(27)
+      assert next.us == bit(36)
+      assert next.them == b.us | bit(19) | bit(27)
+      assert next.moves() == bit(18) | bit(20) | bit(34)
+    } else { assert false }
+  }
+
+  test "bad records leave the valid prefix alone" {
+    let b = opening()
+    assert replay(b, &[]).board.same(b)
+    assert replay(b, &[64]).used == 0
+    assert replay(b, &[27]).used == 0
+    assert replay(b, &[0]).used == 0
+    let (after, n) = replay(b, &[19, 18])
+    assert n == 2 && popcnt(after.us) == 3 && popcnt(after.them) == 3
+    for bad in &[19:u8, 64, 65, 255] {
+      let (stopped, count) = replay(b, &[19, 18, bad, 20])
+      assert count == 2 && stopped.same(after)
+    }
+  }
+}
+
+test "lines stop at gaps and edges" {
+  assert Board(1, 0x7e).flips(7) == 0x7e
+  assert Board(1, 0x76).flips(7) == 0
+  assert Board(0x80, 0x100).moves() == 0
+  assert Board(0x100, 0x80).moves() == 0
+  assert Board(bit(7), bit(16)).flips(25) == 0
+  assert Board(bit(56), bit(49)).flips(42) == bit(49)
+}
+
+test "bracket all eight directions at once" {
+  let ring = bit(18) | bit(19) | bit(20) | bit(26) | bit(28) | bit(34) | bit(35) | bit(36)
+  let anchors = bit(9) | bit(11) | bit(13) | bit(25) | bit(29) | bit(41) | bit(43) | bit(45)
+  let b = Board(anchors, ring)
+  assert b.flips(27) == ring
+  if let Applied(next, _) = b.play(Put(27)) {
+    assert next.us == 0 && popcnt(next.them) == 17
+    if let Over(margin) = next.turn() { assert margin == -17 } else { assert false }
+  } else { assert false }
+}
+
+test "pass exactly once, then finish with empty squares" {
+  let b = Board(2, 1)
+  if let Pass = b.turn() {} else { assert false }
+  let (last, n) = b.replay(&[64, 2, 64])
+  assert n == 2 && last.us == 0 && last.them == 7
+  if let Over(margin) = last.turn() { assert margin == -3 } else { assert false }
+  if let Over(margin) = Board(1, 128).turn() { assert margin == 0 } else { assert false }
+}
+
+test "move generator" {
+  // A coordinate walk makes no assumptions about file masks or shifts.
+  func walk(b: Board, at: Square, dx: i32, dy: i32) -> u64 {
+    let x = (at & 7) as i32
+    let y = (at >> 3) as i32
+    let run: u64 = 0
+    loop {
+      x += dx
+      y += dy
+      return 0 when x < 0 || x >= 8 || y < 0 || y >= 8
+      let cell = 1:u64 << (8 * y + x)
+      return run when cell & b.us != 0
+      return 0 when cell & b.them == 0
+      run |= cell
+    }
+  }
+
+  func slow(b: Board, at: Square) -> (turned: u64) {
+    return 0 when bit(at) & (b.us | b.them) != 0
+    turned = 0
+    for y in 3 {
+      for x in 3 {
+        continue when x == 1 && y == 1
+        turned |= walk(b, at, x as i32 - 1, y as i32 - 1)
+      }
+    }
+  }
+
+  test "every square throughout a game" {
+    let b = opening()
+    let placements: u32 = 0
+    loop {
+      let options: u64 = 0
+      for i in 64 {
+        let flipped = slow(b, i)
+        assert b.flips(i) == flipped
+        if flipped != 0 { options |= bit(i) }
+      }
+      assert b.moves() == options
+      assert b.us & b.them == 0
+      assert popcnt(b.us | b.them) == 4 + placements
+      let turn = b.turn()
+      if let Play(mask) = turn {
+        let i = ctz(mask) & 63
+        if let Applied(next, _) = b.play(Put(i)) {
+          b = next
+          placements += 1
+        } else { assert false }
+      } elif let Pass = turn {
+        b = b.swap()
+        assert b.moves() != 0
+      } elif let Over(_) = turn {
+        assert b.swap().moves() == 0
+        break
+      }
+    }
+    assert placements <= 60 && placements >= 50
+  }
+}

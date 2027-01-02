@@ -1,0 +1,53 @@
+// The coin-operated turnstile, the smallest state machine worth writing:
+// locked until a coin goes in, unlocked until someone walks through.
+//
+// A coin into an unlocked turnstile is kept (it doesn't lock again), and a
+// push on a locked one is refused. The turnstile counts both, so the owner
+// can see how much was paid for nothing and how often people tried to
+// squeeze through.
+
+enum Gate { Locked, Unlocked }
+enum Input { Coin, Push }
+
+type Turnstile = (gate: Gate, coins: u32, passes: u32, refused: u32, wasted: u32)
+
+data booth: *mut Turnstile = mut (Locked, 0, 0, 0, 0)
+
+// The one transition function: every input, in every state.
+export func feed(t: *mut Turnstile, input: Input) {
+  if input == Coin {
+    t.coins += 1
+    if t.gate == Unlocked { t.wasted += 1 }
+    t.gate = Unlocked
+  } elif t.gate == Unlocked {
+    t.passes += 1
+    t.gate = Locked
+  } else {
+    t.refused += 1
+  }
+}
+
+test "a coin lets one person through" {
+  booth.feed(Coin)
+  assert booth.gate == Unlocked
+  booth.feed(Push)
+  assert booth.gate == Locked
+  assert booth.passes == 1 && booth.coins == 1
+}
+
+test "a push on a locked gate is refused" {
+  booth.feed(Push)
+  booth.feed(Push)
+  assert booth.gate == Locked
+  assert booth.refused == 2 && booth.passes == 1
+}
+
+test "a second coin is kept, and still lets only one through" {
+  booth.feed(Coin)
+  booth.feed(Coin)
+  assert booth.wasted == 1
+  booth.feed(Push)
+  booth.feed(Push)
+  assert booth.passes == 2 && booth.refused == 3
+  assert booth.coins == 3
+}

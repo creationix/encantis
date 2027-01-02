@@ -1,0 +1,157 @@
+// Minimum spanning trees by Kruskal's algorithm, and the clustering it gives.
+//
+// Take the edges from lightest to heaviest, and keep each one that joins two
+// pieces not yet joined; skip one whose ends are already connected, as it
+// would close a cycle. The edges kept connect everything at the least total
+// weight. Whether two ends are connected is a union-find question: one find
+// for each end, one union for each edge kept.
+//
+// Stopping while k pieces are left instead groups the vertices into k
+// clusters as far apart as k clusters can be: the next edge that would join
+// two of them is the closest any two clusters come (the spacing).
+
+func Edge(comptime n: u32) -> type => (a: u32#n, b: u32#n, weight: u32)
+
+// A union-find forest with union by rank: a root's rank bounds the height of
+// its tree, so a tree of rank r has at least 2^r vertices and a rank fits in
+// a byte.
+func Forest(comptime n: u32) -> type => (parent: [n]u32#n, rank: [n]u8, pieces: u32)
+
+func reset(comptime n: u32, f: *mut Forest(n)) {
+  for v in n {
+    f.parent[v] = v
+    f.rank[v] = 0
+  }
+  f.pieces = n
+}
+
+// The root of v's tree. Every vertex on the way is pointed straight at it.
+func find(comptime n: u32, f: *mut Forest(n), v: u32#n) -> u32#n {
+  let p = f.parent[v]
+  return v when p == v
+  let root = f.find(p)
+  f.parent[v] = root
+  return root
+}
+
+// Joins the trees of a and b; false when they are one tree already.
+func join(comptime n: u32, f: *mut Forest(n), a: u32#n, b: u32#n) -> bool {
+  let ra = f.find(a)
+  let rb = f.find(b)
+  return false when ra == rb
+  let (ka, kb) = (f.rank[ra], f.rank[rb])
+  if ka < kb {
+    f.parent[ra] = rb
+  } elif ka > kb {
+    f.parent[rb] = ra
+  } else {
+    f.parent[rb] = ra
+    f.rank[ra] = ka + 1
+  }
+  f.pieces -= 1
+  return true
+}
+
+// Sorts edges by weight, lightest first, by insertion: the edge lists here
+// are short. Equal weights keep their order.
+func by_weight(comptime n: u32, edges: []mut Edge(n)) {
+  let p = edges.ptr                // j stays at or below i, below edges.len
+  for i, e in edges {
+    let j = i
+    while j > 0 && p[j - 1].weight > e.weight {
+      p[j] = p[j - 1]
+      j -= 1
+    }
+    p[j] = e
+  }
+}
+
+// Marks the edges of a minimum spanning forest in keep and gives its total
+// weight. Stops when `goal` pieces are left (1 for a spanning tree), and
+// sorts the edges.
+func kruskal(comptime n: u32, f: *mut Forest(n), edges: []mut Edge(n), keep: []mut bool, goal: u32) -> (total: u64) {
+  assert keep.len == edges.len
+  let marks = keep[..edges.len]      // proven: one mark for each edge
+  by_weight(n, edges)
+  f.reset()
+  marks[..] = false
+  total = 0
+  for i, e in edges {
+    break when f.pieces <= goal
+    if f.join(e.a, e.b) {
+      marks[i] = true
+      total += e.weight
+    }
+  }
+}
+
+// The spacing of the best k-clustering: the lightest edge between two of the
+// clusters Kruskal leaves when it stops at k pieces; 0 when no edge joins
+// two clusters.
+func spacing(comptime n: u32, f: *mut Forest(n), edges: []mut Edge(n), keep: []mut bool, k: u32) -> u32 {
+  kruskal(f, edges, keep, k)
+  for e in edges {
+    return e.weight when f.find(e.a) != f.find(e.b)
+  }
+  return 0
+}
+
+data forest = mut Forest(6)([0; 6], [0; 6], 0)
+data keep = mut [false; 9]
+
+// Six towns and the cost of a cable between some of them.
+data cables: *mut [9]Edge(6) = mut [
+  (0, 1, 4), (0, 2, 4), (1, 2, 2), (2, 3, 3), (2, 5, 2),
+  (2, 4, 4), (3, 4, 3), (5, 4, 3), (1, 0, 9),
+]
+
+test "a minimum spanning tree" {
+  assert kruskal(forest, cables, keep, 1) == 14
+  assert forest.pieces == 1
+  let kept: u32 = 0
+  for k in keep {
+    if k { kept += 1 }
+  }
+  assert kept == 5                   // a tree of six vertices has five edges
+}
+
+test "the edges come out sorted, ties in order" {
+  kruskal(forest, cables, keep, 1)
+  for i in cables.len - 1 {
+    assert cables[i].weight <= cables[i + 1].weight
+  }
+  assert cables[0].a == 1 && cables[1].a == 2   // the two of weight 2, in order
+}
+
+test "a forest when the graph isn't connected" {
+  data parts: *mut [3]Edge(6) = mut [(0, 1, 5), (2, 3, 1), (3, 2, 7)]
+  data k3 = mut [false; 3]
+  assert kruskal(forest, parts, k3, 1) == 6
+  assert forest.pieces == 4          // {0, 1}, {2, 3}, {4}, {5}
+  assert !k3[2]                      // the heavier 2-3 edge closes a cycle
+}
+
+test "clusters and their spacing" {
+  // Two tight groups, {0, 1, 2} and {3, 4, 5}, 10 apart at the closest.
+  data pairs: *mut [7]Edge(6) = mut [
+    (0, 1, 1), (1, 2, 2), (0, 2, 2),
+    (3, 4, 1), (4, 5, 1),
+    (2, 3, 10), (0, 5, 12),
+  ]
+  data k7 = mut [false; 7]
+  assert spacing(forest, pairs, k7, 2) == 10
+  assert forest.find(0) == forest.find(2)
+  assert forest.find(3) == forest.find(5)
+  assert forest.find(0) != forest.find(3)
+  assert spacing(forest, pairs, k7, 3) == 2
+  assert spacing(forest, pairs, k7, 1) == 0
+}
+
+test "find flattens the path" {
+  forest.reset()
+  forest.parent[1] = 0
+  forest.parent[2] = 1
+  forest.parent[3] = 2
+  assert forest.find(3) == 0
+  assert forest.parent[3] == 0 && forest.parent[2] == 0
+}

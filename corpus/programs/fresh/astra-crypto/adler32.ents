@@ -1,0 +1,62 @@
+// Combine Adler-32 checksums of independently read chunks, in file order.
+// Carry the length modulo the same prime so even a long chain stays small.
+
+export memory
+
+def prime = 65521
+type Residue = u32#prime
+type Chunk = (a: Residue, b: Residue, length: Residue)
+
+func measure(bytes: []u8) -> Chunk {
+  let a: u32 = 1
+  let b: u32 = 0
+  // Starting with two reduced sums, 5552 bytes of 0xff still fit in u32.
+  for i, byte in bytes {
+    a += byte
+    b += a
+    if i % 5552 == 5551 {
+      a %= prime
+      b %= prime
+    }
+  }
+  return Chunk(a % prime, b % prime, bytes.len % prime)
+}
+
+func then(left: Chunk, right: Chunk) -> Chunk {
+  // Each term in the right-hand b started from 1 instead of left.a.
+  let delta = (left.a + prime - 1) % prime
+  let shift = delta * right.length % prime
+  return Chunk((delta + right.a) % prime, (left.b + right.b + shift) % prime, (left.length + right.length) % prime)
+}
+
+func checksum(c: Chunk) -> u32 => c.b << 16 | c.a
+
+export func adler32(bytes: []u8) -> u32 => measure(bytes).checksum()
+
+test "Go hash/adler32 golden strings" {
+  assert adler32("") == 1
+  assert adler32("abcdef") == 0x081e0256
+  assert adler32("abcdefghi") == 0x118e038e
+}
+
+test "all splits, including the two empty ends" {
+  data text = "abcdefghi"
+  for i in text.len + 1 {
+    assert measure(text[..i]).then(measure(text[i..])).checksum() == 0x118e038e
+  }
+}
+
+test "carry across reduction boundaries and a whole period" {
+  data full = [255:u8; prime]
+  let all = measure(full)
+  assert all.length == 0 && all.checksum() == 1
+  let a = measure(full[..5552])
+  let b = measure(full[5552..11105])
+  let c = measure(full[11105..])
+  assert a.then(b).then(c).checksum() == 1
+  assert a.then(b.then(c)).checksum() == 1
+  // 256 * 255 + 240 is prime - 1. The first sum can be zero.
+  let zero = measure(full[..256]).then(measure(x"f0"))
+  assert zero.a == 0
+  assert zero.then(measure(x"01")).a == 1
+}

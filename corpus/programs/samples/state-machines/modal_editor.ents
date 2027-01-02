@@ -1,0 +1,277 @@
+// The modes of a vi-like editor of one line of text. The same key does
+// different things in each mode: `x` deletes a character in Normal mode and
+// types an x in Insert mode; `d` waits for a motion and then deletes up to
+// it. So the editor is a state machine whose state is the mode, and each
+// key is handled by the mode it arrives in.
+//
+//   Normal     h l 0 $ move, i a insert, x delete, d waits for a motion,
+//              v selects, : starts a command
+//   Insert     keys are typed in; Backspace deletes; Escape leaves
+//   Pending    after d: d deletes the line, w up to the next word, $ to
+//              the end; anything else cancels
+//   Visual     h l move the other end of the selection; d or x deletes it
+//   Command    a command is typed, Enter runs it (w, q, wq)
+
+def width = 80
+def command_room = 16
+def escape = 27
+def backspace = 8
+
+enum Mode {
+  Normal
+  Insert
+  Pending
+  Visual(anchor: u32#(width + 1))
+  Command
+}
+
+type Editor = (
+  mode: Mode,
+  len: u32#(width + 1),
+  cursor: u32#(width + 1),
+  typed: u32#(command_room + 1),   // of the command being typed
+  saves: u32,
+  quit: bool
+)
+
+data ed: *mut Editor = mut (Normal, 0, 0, 0, 0, false)
+data line = mut [0:u8; width]
+data command = mut [0:u8; command_room]
+
+export func text() -> []u8 => line[..ed.len]
+
+// Deletes the characters from `from` up to `end`, and puts the cursor at
+// `from`.
+func cut(from: u32, end: u32) {
+  let n = ed.len
+  end = min(end, n)
+  return when from >= end
+  // what follows the cut moves back over it
+  line[from..from + (n - end)] = line[end..n]
+  // from < end <= n: both fit the range of a place in the line
+  ed.len = (n - (end - from)) as u32#(width + 1)
+  ed.cursor = from as u32#(width + 1)
+}
+
+// Types c at the cursor, moving what follows along one.
+func insert(c: u8) {
+  let n = ed.len
+  let at = ed.cursor
+  return when n >= width
+  assert at <= n
+  line[at + 1..n + 1] = line[at..n]
+  line[at] = c
+  ed.len = n + 1
+  ed.cursor = at + 1
+}
+
+// The start of the next word after the cursor, or the end of the line.
+func next_word() -> (at: u32) {
+  let s = text()
+  at = ed.cursor
+  while at < s.len && s[at] != ' ' { at += 1 }
+  while at < s.len && s[at] == ' ' { at += 1 }
+}
+
+func left() {
+  if ed.cursor > 0 { ed.cursor -= 1 }
+}
+
+// Normal mode keeps the cursor on a character, not after the last.
+func right() {
+  let next = ed.cursor + 1
+  if next < ed.len { ed.cursor = next }
+}
+
+// Runs the command typed.
+func run_command() {
+  let c = command[..ed.typed]
+  let (save, quit) = if c.len == 1 && c[0] == 'w' {
+    (true, false)
+  } elif c.len == 1 && c[0] == 'q' {
+    (false, true)
+  } elif c.len == 2 && c[0] == 'w' && c[1] == 'q' {
+    (true, true)
+  } else {
+    (false, false)
+  }
+  if save { ed.saves += 1 }
+  ed.quit = quit
+}
+
+func normal(key: u8) {
+  if key == 'h' {
+    left()
+  } elif key == 'l' {
+    right()
+  } elif key == '0' {
+    ed.cursor = 0
+  } elif key == '$' {
+    ed.cursor = if ed.len > 0 { ed.len - 1 } else { 0 }
+  } elif key == 'i' {
+    ed.mode = Insert
+  } elif key == 'a' {
+    // after the character under the cursor
+    let at = ed.cursor
+    if at < ed.len { ed.cursor = at + 1 }
+    ed.mode = Insert
+  } elif key == 'x' {
+    cut(ed.cursor, ed.cursor + 1)
+    if ed.cursor >= ed.len { left() }
+  } elif key == 'd' {
+    ed.mode = Pending
+  } elif key == 'v' {
+    ed.mode = Visual(ed.cursor)
+  } elif key == ':' {
+    ed.typed = 0
+    ed.mode = Command
+  }
+}
+
+// One key, in whatever mode the editor is in.
+export func key(k: u8) {
+  let mode = ed.mode
+  if let Normal = mode {
+    normal(k)
+  } elif let Insert = mode {
+    if k == escape {
+      left()
+      ed.mode = Normal
+    } elif k == backspace {
+      if ed.cursor > 0 { cut(ed.cursor - 1, ed.cursor) }
+    } else {
+      insert(k)
+    }
+  } elif let Pending = mode {
+    if k == 'd' {
+      cut(0, ed.len)
+    } elif k == 'w' {
+      cut(ed.cursor, next_word())
+    } elif k == '$' {
+      cut(ed.cursor, ed.len)
+      left()
+    }
+    ed.mode = Normal
+  } elif let Visual(anchor) = mode {
+    if k == 'h' {
+      left()
+    } elif k == 'l' {
+      right()
+    } elif k == 'd' || k == 'x' {
+      cut(min(anchor, ed.cursor), max(anchor, ed.cursor) + 1)
+      if ed.cursor >= ed.len { left() }
+      ed.mode = Normal
+    } elif k == escape {
+      ed.mode = Normal
+    }
+  } elif let Command = mode {
+    if k == '\n' {
+      run_command()
+      ed.mode = Normal
+    } elif k == escape {
+      ed.mode = Normal
+    } elif k == backspace {
+      if ed.typed == 0 { ed.mode = Normal } else { ed.typed -= 1 }
+    } else {
+      let n = ed.typed
+      if n < command_room {
+        command[n] = k
+        ed.typed = n + 1
+      }
+    }
+  }
+}
+
+// Each key of `keys`, in turn.
+export func keys(ks: []u8) {
+  for k in ks { key(k) }
+}
+
+test "the modal editor" {
+  func eq(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    let other = b[..a.len]
+    for i, c in a {
+      return false when c != other[i]
+    }
+    return true
+  }
+  func shows(want: []u8) -> bool => eq(text(), want)
+  func is_normal() -> bool => if let Normal = ed.mode { true } else { false }
+
+  test "typing in insert mode, and escape back" {
+    keys("ihello world")
+    assert shows("hello world") && ed.cursor == 11
+    key(escape)
+    assert is_normal() && ed.cursor == 10
+  }
+
+  test "the same key in two modes" {
+    keys("0x")
+    assert shows("ello world")
+    keys("ix")
+    assert shows("xello world")
+    key(escape)
+  }
+
+  test "d waits for its motion" {
+    keys("0dw")
+    assert shows("world") && is_normal()
+    keys("ld$")
+    assert shows("w") && ed.cursor == 0
+    keys("dq")   // no such motion: nothing is deleted
+    assert shows("w") && is_normal()
+    keys("dd")
+    assert shows("") && ed.cursor == 0
+  }
+
+  test "a selection, either way round" {
+    keys("iabcdef")
+    key(escape)
+    keys("hvhhd")
+    assert shows("abf") && ed.cursor == 2
+    keys("0vllx")
+    assert shows("") && is_normal()
+  }
+
+  test "append, backspace, and the end of the line" {
+    keys("ab")
+    assert shows("b") && ed.cursor == 1
+    key(backspace)
+    key(backspace)
+    assert shows("") && ed.cursor == 0
+    key(escape)
+    keys("axyz")
+    key(escape)
+    keys("0$")
+    assert ed.cursor == 2
+    keys("a!")
+    assert shows("xyz!")
+    key(escape)
+  }
+
+  test "commands" {
+    keys(":w\n")
+    assert ed.saves == 1 && !ed.quit && is_normal()
+    keys(":wx")
+    key(backspace)
+    keys("q\n")
+    assert ed.saves == 2 && ed.quit
+    ed.quit = false
+    keys(":zz\n")
+    assert ed.saves == 2 && !ed.quit
+    keys(":")
+    key(backspace)
+    assert is_normal()
+    // the line was never touched by any of it
+    assert shows("xyz!")
+  }
+
+  test "a full line takes no more" {
+    keys("dd")
+    key('i')
+    for _ in width + 5 { key('.') }
+    assert ed.len == width
+    key(escape)
+  }
+}

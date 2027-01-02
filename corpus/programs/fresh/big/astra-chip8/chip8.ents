@@ -1,0 +1,1383 @@
+// CHIP-8. One machine per Wasm instance, with separate storage for assembly.
+// The host drives the two clocks independently. run(1) single-steps the CPU,
+// tick(1) advances the timers by one sixtieth of a second.
+export memory
+
+def origin = 0x200
+def capacity = 4096 - origin
+def font_base = 0x50
+type Address = u32#4096
+type Register = brand u32#16
+type Nibble = u32#16
+
+// Set a bit to select the behavior on the right.
+//                       clear                 set
+def shift_x = 1       // shift Vy              shift Vx
+def keep_i = 2        // advance after copy    preserve I
+def keep_flag = 4     // clear VF on logic     leave VF alone
+def jump_x = 8        // Bnnn adds V0          Bxnn adds Vx
+def wrap = 16         // clip at edges         wrap each pixel
+
+data font = x"F0909090F0 2060202070 F010F080F0 F010F010F0
+              9090F01010 F080F010F0 F080F090F0 F010204040
+              F090F090F0 F090F010F0 F090F09090 E090E090E0
+              F0808080F0 E0909090E0 F080F080F0 F080F08080"
+
+type Cpu = (
+  pc: Address, index: Address, depth: u32#17,
+  delay: u8, sound: u8, keys: u16, seed: u32, quirks: u32
+)
+data cpu: *mut Cpu = mut (origin, 0, 0, 0, 0, 0, 1, 0)
+data v: *mut [Register]u8 = mut [0; 16]
+data stack: *mut [16]Address = mut [0; 16]
+data ram = mut [0:u8; 4096]
+data screen = mut [0:u64; 32]
+
+// A press and release can both arrive between calls to run. Latch the
+// first complete gesture after Fx0A starts, even when the host is busy.
+enum KeyWait { Idle, Listening, Held(key: Nibble), Released(key: Nibble) }
+global wait: KeyWait = Idle
+
+export func load(bytes: []u8, seed: u32, quirks: u32) -> bool {
+  let length = bytes.len
+  return false when length > capacity
+  // Copy first so the input can even be a slice of the old machine's RAM.
+  let area = ram[origin..]
+  area[..length] = bytes
+  area[length..] = 0
+  ram[..origin] = 0
+  ram[font_base..font_base + font.len] = font
+  v[..] = 0
+  stack[..] = 0
+  screen[..] = 0
+  cpu.* = Cpu(origin, 0, 0, 0, 0, 0, max(seed, 1), quirks)
+  wait = Idle
+  return true
+}
+
+export func inspect() -> Cpu => cpu.*
+export func registers() -> *[Register]u8 => v
+export func bytes() -> *[4096]u8 => ram
+export func framebuffer() -> *[32]u64 => screen
+
+func enabled(bit: u32) -> bool => cpu.quirks & bit != 0
+
+export func tick(frames: u32) {
+  cpu.delay -= min(frames, cpu.delay) as u8
+  cpu.sound -= min(frames, cpu.sound) as u8
+}
+
+func pressed(key: Nibble) -> bool => cpu.keys & (1:u16 << key) != 0
+
+func listen() -> KeyWait {
+  for key in 16 {
+    return Held(key) when pressed(key)
+  }
+  return Listening
+}
+
+export func set_keys(mask: u16) {
+  cpu.keys = mask
+  if let Listening = wait {
+    wait = listen()
+  } elif let Held(key) = wait {
+    if !pressed(key) { wait = Released(key) }
+  }
+}
+
+// xorshift32. Resetting the seed makes a recording of input reproducible.
+func random_byte() -> u8 {
+  let s = cpu.seed
+  s ^= s << 13
+  s ^= s >> 17
+  s ^= s << 5
+  cpu.seed = s
+  return s >> 24
+}
+
+// The bus wraps to twelve bits, including on a fetch split across 0xfff.
+inline func bus(addr: u32) -> Address => addr & 0xfff
+inline func low_digit(comptime T: int, value: T) -> Nibble => (value to u32) & 15
+
+func fetch(pc: Address) -> u16 => ram[pc] as u16 << 8 | ram[bus(pc + 1)]
+
+func bcd(value: u8) {
+  let i = cpu.index
+  ram[i] = value / 100
+  ram[bus(i + 1)] = value / 10 % 10
+  ram[bus(i + 2)] = value % 10
+}
+
+func transfer(last: Register, store: bool) {
+  let i = cpu.index
+  for r, &cell in v {
+    let addr = bus(i + r as u32)
+    if store { ram[addr] = cell.* } else { cell.* = ram[addr] }
+    break when r == last
+  }
+  if !enabled(keep_i) { cpu.index = bus(i + (last as u32) + 1) }
+}
+
+// Bit 63 is the leftmost pixel. Rotate the whole row to get horizontal
+// wrapping for free. In clipping mode a logical shift drops the excess.
+func draw(x: u8, y: u8, height: Nibble) -> u8 {
+  let col = x & 63
+  let top = y & 31
+  let wrapping = enabled(wrap)
+  let erased: u64 = 0
+  for dy in height {
+    let row = top + dy
+    break when !wrapping && row >= 32
+    let sprite = ram[bus(cpu.index + dy)] as u64 << 56
+    let ink = if wrapping { sprite >>> col } else { sprite >> col }
+    let line = &screen[row & 31]
+    erased |= ink & line.*
+    line.* ^= ink
+  }
+  return (erased != 0) as u8
+}
+
+// Both operands must be read before either destination is written. VF
+// may itself be x or y. A flag result always wins a tie with the value.
+func flagged(x: Register, value: u8, flag: u8) {
+  v[x] = value
+  v[15] = flag
+}
+
+func alu(x: Register, y: Register, op: Nibble) -> bool {
+  let a = v[x]
+  let b = v[y]
+  if op == 0 {
+    v[x] = b
+  } elif op <= 3 {
+    v[x] = if op == 1 { a | b } elif op == 2 { a & b } else { a ^ b }
+    if !enabled(keep_flag) { v[15] = 0 }
+  } elif op == 4 {
+    let sum = a as u16 + b
+    flagged(x, sum as u8, sum >> 8)
+  } elif op == 5 {
+    flagged(x, a - b, (a >= b) as u8)
+  } elif op == 7 {
+    flagged(x, b - a, (b >= a) as u8)
+  } elif op == 6 || op == 14 {
+    let src = if enabled(shift_x) { a } else { b }
+    if op == 6 {
+      flagged(x, src >> 1, src & 1)
+    } else {
+      flagged(x, src << 1, src >> 7)
+    }
+  } else {
+    return false
+  }
+  return true
+}
+
+// A native 0nnn call is delivered to the host, with PC already advanced.
+// A wait or fault is restartable. PC still points at the instruction.
+enum Event {
+  Ready
+  Waiting
+  System(addr: Address)
+  Invalid(word: u16)
+  StackFull
+  StackEmpty
+}
+
+func special(x: Register, word: u16) -> Event {
+  let op = word as u8
+  let a = v[x]
+  if op == 0x07 {
+    v[x] = cpu.delay
+  } elif op == 0x0a {
+    if let Idle = wait { wait = listen() }
+    if let Released(key) = wait {
+      v[x] = key
+      wait = Idle
+    } else {
+      return Waiting
+    }
+  } elif op == 0x15 {
+    cpu.delay = a
+  } elif op == 0x18 {
+    cpu.sound = a
+  } elif op == 0x1e {
+    cpu.index = bus(cpu.index + a)
+  } elif op == 0x29 {
+    cpu.index = font_base + 5 * low_digit(a)
+  } elif op == 0x33 {
+    bcd(a)
+  } elif op == 0x55 || op == 0x65 {
+    transfer(x, op == 0x55)
+  } else {
+    return Invalid(word)
+  }
+  return Ready
+}
+
+func step() -> Event {
+  let pc = cpu.pc
+  let word = fetch(pc)
+  let op = word >> 12
+  let x = ((word as u32 >> 8) & 15) as Register
+  let y = ((word as u32 >> 4) & 15) as Register
+  let addr = bus(word)
+  let n = low_digit(word)
+  let imm = word as u8
+  let next: Address = bus(pc + 2)
+  let skip = false
+
+  if word == 0x00e0 {
+    screen[..] = 0
+  } elif word == 0x00ee {
+    let depth = cpu.depth
+    return StackEmpty when depth == 0
+    cpu.depth = depth - 1
+    next = stack[depth - 1]
+  } elif op == 0 {
+    cpu.pc = next
+    return System(addr)
+  } elif op == 1 {
+    next = addr
+  } elif op == 2 {
+    let depth = cpu.depth
+    return StackFull when depth >= 16
+    stack[depth] = next
+    cpu.depth = depth + 1
+    next = addr
+  } elif op == 3 || op == 4 {
+    skip = (v[x] == imm) == (op == 3)
+  } elif op == 5 || op == 9 {
+    return Invalid(word) when n != 0
+    skip = (v[x] == v[y]) == (op == 5)
+  } elif op == 6 {
+    v[x] = imm
+  } elif op == 7 {
+    v[x] += imm
+  } elif op == 8 {
+    return Invalid(word) when !alu(x, y, n)
+  } elif op == 10 {
+    cpu.index = addr
+  } elif op == 11 {
+    next = bus(addr + if enabled(jump_x) { v[x] } else { v[0] })
+  } elif op == 12 {
+    v[x] = random_byte() & imm
+  } elif op == 13 {
+    v[15] = draw(v[x], v[y], n)
+  } elif op == 14 {
+    return Invalid(word) when imm != 0x9e && imm != 0xa1
+    skip = pressed(low_digit(v[x])) == (imm == 0x9e)
+  } else {
+    let event = special(x, word)
+    if let Ready = event { cpu.pc = next }
+    return event
+  }
+  if skip { next = bus(next + 2) }
+  cpu.pc = next
+  return Ready
+}
+
+export func run(budget: u32) -> (retired: u32, event: Event) {
+  for count in budget {
+    let result = step()
+    if let Ready = result { continue }
+    if let System(addr) = result { return (count + 1, result) }
+    return (count, result)
+  }
+  return (budget, Ready)
+}
+
+// Assembly -----------------------------------------------------------------
+//
+// One statement per line, ASCII whitespace between operands. A label can
+// precede the mnemonic or stand alone. Only labels are case sensitive.
+// x and y are registers, n a nibble, b a byte, a an address or label.
+// Each mnemonic has just one spelling and one operand layout.
+
+func Binding(comptime T: type) -> type => (name: []u8, value: T)
+type Encoding = (base: u16, fields: []u8)
+type Mnemonic = Binding(Encoding)
+type Label = Binding(Address)
+
+data ops: *[35]Mnemonic = [
+  ("cls", (0x00e0, "")),
+  ("ret", (0x00ee, "")),
+  ("sys", (0x0000, "a")),
+  ("jp", (0x1000, "a")),
+  ("call", (0x2000, "a")),
+  ("se", (0x3000, "xb")),
+  ("sne", (0x4000, "xb")),
+  ("ser", (0x5000, "xy")),
+  ("ld", (0x6000, "xb")),
+  ("add", (0x7000, "xb")),
+  ("mov", (0x8000, "xy")),
+  ("or", (0x8001, "xy")),
+  ("and", (0x8002, "xy")),
+  ("xor", (0x8003, "xy")),
+  ("addr", (0x8004, "xy")),
+  ("sub", (0x8005, "xy")),
+  ("shr", (0x8006, "xy")),
+  ("subn", (0x8007, "xy")),
+  ("shl", (0x800e, "xy")),
+  ("sner", (0x9000, "xy")),
+  ("ldi", (0xa000, "a")),
+  ("jp0", (0xb000, "a")),
+  ("rnd", (0xc000, "xb")),
+  ("drw", (0xd000, "xyn")),
+  ("skp", (0xe09e, "x")),
+  ("sknp", (0xe0a1, "x")),
+  ("getdt", (0xf007, "x")),
+  ("key", (0xf00a, "x")),
+  ("setdt", (0xf015, "x")),
+  ("setst", (0xf018, "x")),
+  ("addi", (0xf01e, "x")),
+  ("font", (0xf029, "x")),
+  ("bcd", (0xf033, "x")),
+  ("save", (0xf055, "x")),
+  ("load", (0xf065, "x")),
+]
+
+enum Issue {
+  Ok
+  BadLabel
+  Duplicate
+  TooManyLabels
+  UnknownOp
+  Missing
+  Extra
+  BadRegister
+  BadNumber
+  OutOfRange
+  Undefined
+  TooLarge
+  Reserved
+}
+
+def max_labels = 128
+data labels: *mut [max_labels]Label = mut [("", 0); max_labels]
+global used: u32#(max_labels + 1) = 0
+data image = mut [0:u8; capacity]
+data source_buffer = mut [0:u8; 65536]
+
+export func input() -> []mut u8 => source_buffer
+export func rom() -> *[capacity]u8 => image
+
+func lower(c: u8) -> u8 => if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+func exact(c: u8) -> u8 => c
+
+func same(a: []u8, b: []u8, comptime fold: (u8) -> u8) -> bool {
+  return false when a.len != b.len
+  let rhs = b[..a.len]
+  for i, c in a {
+    return false when fold(c) != fold(rhs[i])
+  }
+  return true
+}
+
+func lookup(comptime T: type, table: []Binding(T), name: []u8, comptime fold: (u8) -> u8) -> ?*T {
+  for &entry in table {
+    return &entry.value when entry.name.same(name, fold)
+  }
+  return none
+}
+
+func space(c: u8) -> bool => c == ' ' || c == '\t' || c == '\r'
+func newline(c: u8) -> bool => c == '\n'
+func comment(c: u8) -> bool => c == ';'
+
+func cut(s: []u8, comptime separator: (u8) -> bool) -> (head: []u8, tail: []u8) {
+  for i, c in s {
+    return (s[..i], s[i + 1..] ?? "") when separator(c)
+  }
+  return (s, "")
+}
+
+func token(line: []u8) -> (text: []u8, rest: []u8) {
+  for i, c in line {
+    return line[i..].cut(space) when !space(c)
+  }
+  return ("", "")
+}
+
+func decimal(c: u8) -> bool => c >= '0' && c <= '9'
+
+func identifier(name: []u8) -> bool {
+  for i, c in name {
+    let letter = lower(c)
+    continue when letter >= 'a' && letter <= 'z' || c == '_'
+    return false when i == 0 || !decimal(c)
+  }
+  return name.len > 0
+}
+
+func digit(c: u8) -> u32 {
+  return c - '0' when decimal(c)
+  let d = lower(c)
+  return d - 'a' + 10 when d >= 'a' && d <= 'f'
+  return 16
+}
+
+// Reject excess digits as we go. Even an arbitrarily long literal can
+// never overflow the accumulator and turn into an in-range operand.
+func number(text: []u8, limit: u32#4096) -> (value: u16, issue: Issue) {
+  let base: u32 = 10
+  if text.len >= 2 && text[0] == '0' {
+    let prefix = lower(text[1])
+    if prefix == 'x' || prefix == 'b' {
+      base = if prefix == 'x' { 16 } else { 2 }
+      text = text[2..]
+    }
+  }
+  return (0, BadNumber) when text.len == 0
+  let result: u32 = 0
+  for c in text {
+    let d = digit(c)
+    return (0, BadNumber) when d >= base
+    result = result * base + d
+    return (0, OutOfRange) when result > limit
+  }
+  return (result as u16, Ok)
+}
+
+// During layout a label can be unresolved. The second pass has every
+// definition available, including labels on odd addresses in sprite data.
+func operand(field: u8, text: []u8, layout: bool) -> (bits: u16, issue: Issue) {
+  return (0, Missing) when text.len == 0
+  if field == 'x' || field == 'y' {
+    return (0, BadRegister) when text.len != 2 || lower(text[0]) != 'v'
+    let r = digit(text[1])
+    return (0, BadRegister) when r >= 16
+    return (r as u16 << if field == 'x' { 8 } else { 4 }, Ok)
+  }
+  if field == 'a' && !decimal(text[0]) {
+    return (0, BadLabel) when !identifier(text)
+    return (0, Ok) when layout
+    let target = lookup(labels[..used], text, exact)
+    return (0, Undefined) when target == none
+    return (target.*, Ok)
+  }
+  return number(text, if field == 'a' { 4095 } elif field == 'b' { 255 } else { 15 })
+}
+
+func encode(rule: *Encoding, args: []u8, layout: bool) -> (word: u16, issue: Issue) {
+  word = rule.base
+  for field in rule.fields {
+    let (arg, tail) = args.token()
+    let part = operand(field, arg, layout)
+    return (0, part.issue) when part.issue != Ok
+    word |= part.bits
+    args = tail
+  }
+  return (0, Extra) when args.token().text.len != 0
+  // Two addresses in the SYS space already mean clear and return.
+  return (0, Reserved) when rule.base == 0 && (word == 0x00e0 || word == 0x00ee)
+  issue = Ok
+}
+
+func define(name: []u8, offset: u32) -> Issue {
+  return BadLabel when !identifier(name)
+  return TooLarge when offset >= capacity
+  let count = used
+  return Duplicate when lookup(labels[..count], name, exact) != none
+  return TooManyLabels when count >= max_labels
+  labels[count] = Label(name, origin + offset)
+  used = count + 1
+  return Ok
+}
+
+func emit_bytes(args: []u8, offset: u32, layout: bool) -> (end: u32, issue: Issue) {
+  end = offset
+  loop {
+    let (arg, tail) = args.token()
+    if arg.len == 0 {
+      return (end, if end == offset { Missing } else { Ok })
+    }
+    let byte = number(arg, 255)
+    return (end, byte.issue) when byte.issue != Ok
+    return (end, TooLarge) when end >= capacity
+    if !layout { image[end] = byte.value as u8 }
+    end += 1
+    args = tail
+  }
+}
+
+func statement(line: []u8, offset: u32, layout: bool) -> (end: u32, issue: Issue) {
+  let (name, args) = line.cut(comment).head.token()
+  if name.len > 0 && name[name.len - 1] == ':' {
+    if layout {
+      let error = define(name[..name.len - 1], offset)
+      return (offset, error) when error != Ok
+    }
+    (name, args) = args.token()
+  }
+  return (offset, Ok) when name.len == 0
+  return emit_bytes(args, offset, layout) when name.same("byte", lower)
+  let rule = lookup(ops, name, lower)
+  return (offset, UnknownOp) when rule == none
+  let code = rule.encode(args, layout)
+  return (offset, code.issue) when code.issue != Ok
+  return (offset, TooLarge) when offset > capacity - 2
+  if !layout {
+    image[offset] = code.word >> 8
+    image[offset + 1] = code.word as u8
+  }
+  return (offset + 2, Ok)
+}
+
+func assemble_pass(rest: []u8, layout: bool) -> (size: u32, line: u32, issue: Issue) {
+  size = 0
+  line = 0
+  while rest.len > 0 {
+    let (head, tail) = rest.cut(newline)
+    line += 1
+    (size, issue) = head.statement(size, layout)
+    return (0, line, issue) when issue != Ok
+    rest = tail
+  }
+  return (size, 0, Ok)
+}
+
+func forget_labels() { used = 0 }
+
+// On success, rom()[..size] is ready to save or load. On failure the
+// output buffer is scratch and the diagnostic line is one-based.
+export func assemble(source: []u8) -> (size: u32, line: u32, issue: Issue) {
+  defer forget_labels()
+  let layout = assemble_pass(source, true)
+  return layout when layout.issue != Ok
+  return assemble_pass(source, false)
+}
+
+// Disassembly ---------------------------------------------------------------
+
+// Free the operand bits of each layout and match the rest. CLS and RET
+// precede SYS in the table so the more specific patterns win.
+func decode(word: u16) -> ?*Mnemonic {
+  for &entry in ops {
+    let mask: u16 = 0xffff
+    for field in entry.value.fields {
+      if field == 'x' { mask &= 0xf0ff }
+      elif field == 'y' { mask &= 0xff0f }
+      elif field == 'n' { mask &= 0xfff0 }
+      elif field == 'b' { mask &= 0xff00 }
+      else { mask &= 0xf000 }
+    }
+    return entry when word & mask == entry.value.base
+  }
+  return none
+}
+
+data hex = "0123456789abcdef"
+data listing = mut [0:u8; 16]
+
+// Start each argument with a space. All layouts fit in 16 bytes, including
+// the fallback "byte 0xff 0xff" for words with no instruction encoding.
+func argument(at: u32#11, field: u8, word: u16) -> u32#17 {
+  listing[at] = ' '
+  if field == 'x' || field == 'y' {
+    let shift = if field == 'x' { 8 } else { 4 }
+    listing[at + 1] = 'v'
+    listing[at + 2] = hex[low_digit(word >> shift)]
+    return at + 3
+  }
+  listing[at + 1] = '0'
+  listing[at + 2] = 'x'
+  let middle: u32#15 = at + 3
+  if field == 'a' {
+    listing[at + 3] = hex[low_digit(word >> 8)]
+    middle = at + 4
+  }
+  let last: u32#16 = middle
+  if field != 'n' {
+    listing[middle] = hex[low_digit(word >> 4)]
+    last = middle + 1
+  }
+  listing[last] = hex[low_digit(word)]
+  return last + 1
+}
+
+// The view lasts until the next call. Reading through the bus lets a
+// debugger inspect unaligned instructions and self-modifying programs.
+export func disassemble(pc: u32) -> []u8 {
+  let word = fetch(bus(pc))
+  if let op = decode(word) {
+    let name = op.name
+    assert name.len <= 5
+    listing[..name.len] = name
+    let end: u32#17 = name.len
+    for field in op.value.fields {
+      assert end <= 10
+      end = argument(end, field, word)
+    }
+    return listing[..end]
+  }
+  listing[..4] = "byte"
+  argument(4, 'b', word >> 8)
+  argument(9, 'b', word)
+  return listing[..14]
+}
+
+// Tests --------------------------------------------------------------------
+
+// Only instantiated by tests. The same comparison works for the packed
+// screen and for byte buffers, with the length checked at compile time.
+func equal(comptime T: eq, comptime n: u32, a: *[n]T, b: *[n]T) -> bool {
+  for i in n {
+    return false when a[i] != b[i]
+  }
+  return true
+}
+
+test "assembly" {
+  func expect(source: []u8, expected: []u8) {
+    let result = assemble(source)
+    assert result.issue == Ok && result.line == 0
+    let size = result.size
+    assert size <= capacity
+    assert same(rom()[..size], expected, exact)
+  }
+
+  func reject(source: []u8, line: u32, issue: Issue) {
+    let result = assemble(source)
+    assert result.issue == issue
+    assert result.size == 0 && result.line == line
+    assert used == 0
+  }
+
+  test "every encoding, in fetch order" {
+    expect("
+      cls
+      ret
+      sys 0xabc
+      jp 0xfff
+      call 512
+      se vA 0xff
+      sne vb 9
+      ser vc vd
+      ld ve 0x80
+      add vf 255
+      mov v1 v2
+      or v2 v3
+      and v3 v4
+      xor v4 v5
+      addr v5 v6
+      sub v6 v7
+      shr v7 v8
+      subn v8 v9
+      shl v9 va
+      sner va vb
+      ldi 0x345
+      jp0 0x789
+      rnd vb 0b10100101
+      drw vc vd 15
+      skp ve
+      sknp vf
+      getdt v0
+      key v1
+      setdt v2
+      setst v3
+      addi v4
+      font v5
+      bcd v6
+      save v7
+      load v8
+    ", x"00e0 00ee 0abc 1fff 2200 3aff 4b09 5cd0 6e80 7fff
+         8120 8231 8342 8453 8564 8675 8786 8897 89ae 9ab0
+         a345 b789 cba5 dcdf ee9e efa1 f007 f10a f215 f318
+         f41e f529 f633 f755 f865")
+  }
+
+  test "whitespace, case, labels, and unaligned data" {
+    expect("", "")
+    expect(" \t; no code\r\n\n_empty:\n  ", "")
+    expect("Here: JP here; inline\r\n\tByTe 0XcD\nhere: LdI Here\n",
+      x"1203 cd a200")
+    expect("call _draw2\nByte 0 255 0B11\n_draw2:\nLd VF 0003\nret",
+      x"2205 00ff03 6f03 00ee")
+    expect("jp end\nend:", x"1202")
+    expect("sys 0\ndrw v0 v0 0", x"0000 d000")
+  }
+
+  test "diagnostics and recovery across both passes" {
+    reject("a:\n; blank\na: ret", 3, Duplicate)
+    reject("a: jp b", 1, Undefined)
+    expect("a: jp a", x"1200")
+    reject("jp a", 1, Undefined)
+    reject(":", 1, BadLabel)
+    reject("2abc: cls", 1, BadLabel)
+    reject("a-: cls", 1, BadLabel)
+    reject("jp a!", 1, BadLabel)
+    reject("jp -2", 1, BadLabel)
+    reject("noop", 1, UnknownOp)
+    reject("byte   ; sprite", 1, Missing)
+    reject("call", 1, Missing)
+    reject("drw v0 v1", 1, Missing)
+    reject("ret 1", 1, Extra)
+    reject("ld v0 1 2", 1, Extra)
+    reject("key v", 1, BadRegister)
+    reject("key v10", 1, BadRegister)
+    reject("mov v1 r0", 1, BadRegister)
+    reject("mov v1 vg", 1, BadRegister)
+    reject("byte 1 0x", 1, BadNumber)
+    reject("byte 0b2", 1, BadNumber)
+    reject("byte 0xfg", 1, BadNumber)
+    reject("ld v0 -1", 1, BadNumber)
+    reject("se v0 7a", 1, BadNumber)
+    reject("byte 256", 1, OutOfRange)
+    reject("add v1 0x100", 1, OutOfRange)
+    reject("drw v0 v0 16", 1, OutOfRange)
+    reject("ldi 4096", 1, OutOfRange)
+    reject("jp 100000000000000000000000000000", 1, OutOfRange)
+    reject("sys 224", 1, Reserved)
+    reject("sys 0xEE", 1, Reserved)
+  }
+
+  test "use every byte of the host source buffer" {
+    let source = input()
+    assert source.len == 65536
+    source[..] = ' '
+    source[65533..] = "ret"
+    expect(source, x"00ee")
+    source[..] = '\n'
+    source[65535] = '!'
+    reject(source, 65536, UnknownOp)
+  }
+
+  test "the last label slot" {
+    data names = mut [0:u8; (max_labels + 1) * 6]
+    for i, &line in view([6]u8, names) {
+      line[0] = 'a'
+      line[1] = '0' + i / 100
+      line[2] = '0' + i / 10 % 10
+      line[3] = '0' + i % 10
+      line[4] = ':'
+      line[5] = '\n'
+    }
+    expect(names[..max_labels * 6], "")
+    reject(names, max_labels + 1, TooManyLabels)
+  }
+
+  test "a ROM right up to 0xfff" {
+    data listing = mut [0:u8; capacity * 2 + 16]
+    listing[..5] = "byte "
+    for &pair in view([2]u8, listing[5..5 + capacity * 2]) {
+      pair[..] = "7 "
+    }
+    def end = 5 + capacity * 2
+    listing[end..end + 2] = "1\n"
+    let built = assemble(listing[..end])
+    assert built.issue == Ok && built.size == capacity
+    for b in rom() { assert b == 7 }
+    reject(listing[..end + 2], 1, TooLarge)
+    listing[end - 2..end + 3] = "\ncls\n"
+    reject(listing[..end + 3], 2, TooLarge)
+    listing[end - 4..end + 4] = "\ncls\nz:\n"
+    assert assemble(listing[..end + 1]).size == capacity
+    assert image[capacity - 2] == 0 && image[capacity - 1] == 0xe0
+    reject(listing[..end + 4], 3, TooLarge)
+  }
+}
+
+test "machine" {
+  func start(source: []u8, quirks: u32) {
+    let (size, line, issue) = assemble(source)
+    assert issue == Ok && line == 0
+    assert size <= capacity
+    assert load(rom()[..size], 1, quirks)
+  }
+
+  func advance(steps: u32) {
+    let (count, event) = run(steps)
+    assert count == steps
+    if let Ready = event { return }
+    assert false
+  }
+
+  func blocked(steps: u32) {
+    let (count, event) = run(steps + 1)
+    assert count == steps
+    if let Waiting = event { return }
+    assert false
+  }
+
+  test "host buffers and a cold reset" {
+    let buf = input()
+    assert buf.len >= capacity + 1
+    buf[..capacity + 1] = 0xfd
+    assert load(buf[..capacity], 0, wrap)
+    assert inspect().seed == 1 && bytes()[0xfff] == 0xfd
+    assert !load(buf[..capacity + 1], 5, 0)
+    assert inspect().quirks == wrap && bytes()[0xfff] == 0xfd
+    assert inspect().seed == 1
+    buf[..8] = "ld v3 42"
+    assert assemble(buf[..8]).size == 2
+    assert load(rom()[..2], 42, 0)
+    advance(1)
+    assert registers()[3] == 42 && inspect().pc == 0x202
+    assert assemble("ld v0 0\njp missing").issue == Undefined
+    assert bytes()[origin] == 0x63 && inspect().pc == 0x202
+    assert load(bytes()[origin..origin + 2], 10, 0)
+    assert registers()[3] == 0
+    advance(1)
+    assert registers()[3] == 42
+    start("ld v0 9\nsetdt v0\nsetst v0\nfont v0\ndrw v0 v0 5\ncall sub\nsub: key v1", 0)
+    set_keys(1)
+    blocked(6)
+    assert inspect().depth == 1 && framebuffer()[9] != 0
+    assert load("", 9, 31)
+    let state = inspect()
+    assert state.pc == origin && state.index == 0 && state.depth == 0
+    assert state.sound == 0 && state.delay == 0 && state.keys == 0
+    assert state.seed == 9 && state.quirks == 31
+    if let Idle = wait {} else { assert false }
+    for r in registers() { assert r == 0 }
+    for row in framebuffer() { assert row == 0 }
+    for i, b in bytes() {
+      if i < font_base || i >= font_base + 80 { assert b == 0 }
+    }
+    assert same(bytes()[font_base..font_base + 80], font, exact)
+  }
+
+  test "nested calls return to the instruction after each call" {
+    start("
+      call outer
+      add v0 1
+      jp done
+    outer:
+      ld v0 3
+      call inner
+      add v0 4
+      ret
+    inner:
+      add v0 8
+      ret
+    done:
+      jp done", 0)
+    advance(0)
+    assert cpu.pc == 0x200
+    advance(3)
+    assert cpu.depth == 2 && cpu.pc == 0x20e
+    advance(2)
+    assert cpu.depth == 1 && cpu.pc == 0x20a
+    advance(4)
+    assert cpu.depth == 0 && cpu.pc == 0x212 && v[0] == 16
+    advance(100)
+    assert cpu.pc == 0x212
+  }
+
+  test "precise stop on either stack fault" {
+    start("again: call again", 0)
+    let overflow = run(17)
+    assert overflow.retired == 16
+    if let StackFull = overflow.event {} else { assert false }
+    assert cpu.depth == 16 && cpu.pc == origin
+    for pc in stack { assert pc == origin + 2 }
+    start("ld v1 3\nret", 0)
+    let underflow = run(3)
+    assert underflow.retired == 1 && cpu.pc == origin + 2 && cpu.depth == 0
+    if let StackEmpty = underflow.event {} else { assert false }
+  }
+
+  test "SYS yields, with a return address already in PC" {
+    start("sys 0x123\nld v0 5", 0)
+    let (count, event) = run(10)
+    assert count == 1 && cpu.pc == 0x202 && v[0] == 0
+    if let System(addr) = event { assert addr == 0x123 } else { assert false }
+    advance(1)
+    assert v[0] == 5
+  }
+
+  test "taken and untaken skips, register and immediate" {
+    start("
+      ld va 77
+      ld vb 77
+      se va 77
+      add v0 1
+      se vb 78
+      add v0 2
+      sne va 77
+      add v0 4
+      sne va 0
+      add v0 8
+      ser va vb
+      add v0 16
+      sner va vb
+      add v0 32
+      add va 1
+      ser va vb
+      add v0 64
+      sner va vb
+      add v0 128", 0)
+    advance(15)
+    assert v[0] == 2 + 4 + 32 + 64 && cpu.pc == 0x226
+  }
+
+  test "offset jumps and a split fetch at the top of RAM" {
+    let code: []u8 = "ld v0 5\nld vf 2\njp0 0xffd"
+    start(code, 0)
+    advance(3)
+    assert cpu.pc == 2
+    start(code, jump_x)
+    advance(3)
+    assert cpu.pc == 0xfff
+    ram[0xfff] = 0x6c
+    ram[0] = 0x88
+    advance(1)
+    assert v[12] == 0x88 && cpu.pc == 1
+  }
+
+  test "immediate wrap, register copy, and masking random bytes" {
+    start("
+      ld vf 99
+      ld v0 255
+      add v0 2
+      mov va v0
+      rnd v1 0xff
+      rnd v2 0xff
+      rnd v3 0x0f
+      rnd v4 0", 0)
+    advance(8)
+    assert v[0] == 1 && v[10] == 1 && v[15] == 99
+    assert v[1] == 0 && v[2] == 4 && v[3] == 13 && v[4] == 0
+    assert cpu.seed == 0x1255994f
+  }
+
+  test "index overflow, low digit font selection, and decimal 156" {
+    start("
+      ld vf 11
+      ld v0 156
+      ldi 0xfff
+      bcd v0
+      addi v0
+      font v0", 0)
+    advance(4)
+    assert ram[0xfff] == 1 && ram[0] == 5 && ram[1] == 6
+    assert cpu.index == 0xfff
+    advance(1)
+    assert cpu.index == 155 && v[15] == 11
+    advance(1)
+    assert cpu.index == font_base + 12 * 5
+    assert same(ram[140..145], x"f0808080f0", exact)
+  }
+
+  test "all decimal triples by counting in base ten" {
+    assert load("", 1, 0)
+    cpu.index = 0x300
+    let hundreds: u8 = 0
+    let tens: u8 = 0
+    let ones: u8 = 0
+    for i in 256 {
+      bcd(i)
+      assert ram[0x300] == hundreds && ram[0x301] == tens && ram[0x302] == ones
+      ones += 1
+      if ones == 10 {
+        ones = 0
+        tens += 1
+        if tens == 10 {
+          tens = 0
+          hundreds += 1
+        }
+      }
+    }
+  }
+
+  test "every transfer length, including VF, across the address boundary" {
+    for mode in 2 {
+      for last in 16 {
+        assert load("", 1, mode * keep_i)
+        cpu.index = 0xff8
+        for r, &cell in v { cell.* = (r as u32 + 31) as u8 }
+        transfer(last as Register, true)
+        let after = if mode == 0 { (0xff9 + last) % 4096 } else { 0xff8 }
+        assert cpu.index == after
+        for i in 16 {
+          assert ram[(0xff8 + i) % 4096] == if i <= last { 31 + i } else { 0 }
+        }
+        v[..] = 0xaa
+        cpu.index = 0xff8
+        transfer(last as Register, false)
+        assert cpu.index == after
+        for r, value in v {
+          let i = r as u32
+          assert value == if i <= last { 31 + i } else { 0xaa }
+        }
+      }
+    }
+  }
+
+  test "a program can write its own next instruction" {
+    start("ld v0 0x62\nld v1 0x77\nldi next\nsave v1\nnext: cls", 0)
+    advance(5)
+    assert v[2] == 0x77 && cpu.index == 0x20a
+  }
+  test "SKP and SKNP sample the low nibble without blocking" {
+    start("
+      ld v1 0xfe
+      skp v1
+      add v0 1
+      sknp v1
+      add v0 2
+      skp v1
+      add v0 4
+      sknp v1
+      add v0 8", 0)
+    set_keys(0x4001)
+    advance(4)
+    assert v[0] == 2 && cpu.pc == 0x20a
+    set_keys(1)
+    advance(3)
+    assert v[0] == 6 && cpu.pc == 0x212
+  }
+
+  test "wait for one release, preserving quick taps and held keys" {
+    start("key vf\nkey v0\nkey v1", 0)
+    set_keys(0x8020)
+    blocked(0)
+    set_keys(0x8021)
+    blocked(0)
+    set_keys(0x8000)
+    blocked(1)
+    assert v[15] == 5
+    set_keys(0)
+    blocked(1)
+    assert v[0] == 15 && cpu.pc == 0x204
+    set_keys(0)
+    blocked(0)
+    set_keys(0x200)
+    set_keys(0)
+    set_keys(1)
+    set_keys(0)
+    advance(1)
+    assert v[1] == 9
+  }
+
+  test "keypad display and timers on separate clocks" {
+    start("
+      ld v3 255
+      setdt v3
+      ld v3 3
+      setst v3
+      key v0
+      getdt v1
+      ld v2 24
+      ld v3 12
+      font v0
+      drw v2 v3 5
+      key v0
+      cls", 0)
+    blocked(4)
+    tick(0)
+    assert cpu.delay == 255 && cpu.sound == 3
+    set_keys(1 << 10)
+    blocked(0)
+    tick(2)
+    assert cpu.delay == 253 && cpu.sound == 1
+    set_keys(0)
+    blocked(6)
+    assert v[0] == 10 && v[1] == 253 && cpu.sound == 1
+    data letter = mut [0:u64; 32]
+    letter[12..17] = &[0xf000000000:u64, 0x9000000000, 0xf000000000, 0x9000000000, 0x9000000000]
+    assert equal(framebuffer(), letter)
+    tick(1)
+    assert cpu.delay == 252 && cpu.sound == 0
+    tick(0xffffffff)
+    assert cpu.delay == 0 && cpu.sound == 0
+    set_keys(1)
+    set_keys(0)
+    advance(2)
+    assert v[0] == 0
+    assert equal(framebuffer(), &[0:u64; 32])
+  }
+
+  test "decimal display from three bytes of scratch RAM" {
+    // Langhoff's Fx33 example, then a subroutine draws the three digits.
+    start("
+      ld v4 156
+      ldi score
+      bcd v4
+      load v2
+      ld v3 0
+      ld v4 0
+      font v0
+      call digit
+      font v1
+      call digit
+      font v2
+      call digit
+      key v0
+    digit:
+      drw v3 v4 5
+      add v3 8
+      ret
+    score:
+      byte 0 0 0", 0)
+    blocked(21)
+    assert v[0] == 1 && v[1] == 5 && v[2] == 6 && v[3] == 24
+    data score = mut [0:u64; 32]
+    score[..5] = &[
+      0x20f0f00000000000:u64,
+      0x6080800000000000,
+      0x20f0f00000000000,
+      0x2010900000000000,
+      0x70f0f00000000000,
+    ]
+    assert equal(framebuffer(), score)
+  }
+
+  test "draw the entire hexadecimal font in two rows" {
+    start("
+      ld v0 0
+      ld v1 0
+      ld v2 0
+    next:
+      font v0
+      drw v1 v2 5
+      add v0 1
+      add v1 8
+      sne v0 8
+      ld v2 8
+      se v0 16
+      jp next
+      key vf", 0)
+    // Seven instructions per digit. The eighth also sets the row,
+    // and the sixteenth skips the jump back to next.
+    advance(3 + 16 * 7 - 1)
+    assert cpu.pc == 0x212 && v[0] == 16
+    blocked(1)
+    data chart = mut [0:u64; 32]
+    chart[..5] = &[
+      0xf020f0f090f0f0f0:u64,
+      0x9060101090808010,
+      0x9020f0f0f0f0f020,
+      0x9020801010109040,
+      0xf070f0f010f0f040,
+    ]
+    chart[8..13] = &[
+      0xf0f0f0e0f0e0f0f0:u64,
+      0x9090909080908080,
+      0xf0f0f0e08090f0f0,
+      0x9010909080908080,
+      0xf0f090e0f0e0f080,
+    ]
+    assert equal(framebuffer(), chart)
+  }
+
+  test "an edge sprite clips or wraps, then erases itself" {
+    let source: []u8 = "
+      ld v0 125
+      ld v1 63
+      ldi sprite
+      drw v0 v1 3
+      drw v0 v1 3
+      drw v0 v1 0
+    sprite:
+      byte 0b11110000 0b10011001 0b10000001"
+    data expected = mut [0:u64; 32]
+    expected[..] = 0
+    expected[31] = 7
+    start(source, 0)
+    advance(4)
+    assert v[15] == 0 && equal(framebuffer(), expected)
+    advance(1)
+    assert v[15] == 1 && equal(framebuffer(), &[0:u64; 32])
+    assert !equal(framebuffer(), expected)
+    advance(1)
+    assert v[15] == 0 && equal(framebuffer(), &[0:u64; 32])
+    start(source, wrap)
+    advance(4)
+    expected[31] = 0x8000000000000007
+    expected[0] = 0xc800000000000004
+    expected[1] = 0x0800000000000004
+    assert v[15] == 0 && equal(framebuffer(), expected)
+    advance(1)
+    assert v[15] == 1 && equal(framebuffer(), &[0:u64; 32])
+  }
+
+  test "coordinates are sampled before collision overwrites VF" {
+    start("ld vf 2\nldi dot\ndrw vf vf 1\ndot: byte 128", 0)
+    advance(3)
+    assert screen[2] == 0x2000000000000000 && v[15] == 0
+  }
+}
+
+test "decoder" {
+  test "the debugger reads live RAM, with canonical spellings" {
+    assert load(x"00e0 00ee 0f00 dabc ffa7 6a0f", 1, 0)
+    assert same(disassemble(0x200), "cls", exact)
+    assert same(disassemble(0x202), "ret", exact)
+    assert same(disassemble(0x204), "sys 0xf00", exact)
+    assert same(disassemble(0x206), "drw va vb 0xc", exact)
+    assert same(disassemble(0x208), "byte 0xff 0xa7", exact)
+    assert same(disassemble(0x20a), "ld va 0x0f", exact)
+    ram[0xfff] = 0xf3
+    ram[0] = 0x07
+    assert same(disassemble(0x1fff), "getdt v3", exact)
+  }
+
+  test "every disassembly assembles to the original two bytes" {
+    assert load("", 1, 0)
+    for raw in 65536 {
+      ram[origin] = raw >> 8
+      ram[origin + 1] = raw as u8
+      let code = assemble(disassemble(origin))
+      assert code.issue == Ok && code.size == 2
+      assert image[0] == raw >> 8 && image[1] == (raw & 255)
+    }
+  }
+
+  // Every event has a distinct cause here. In particular 00EE with an
+  // empty stack is a valid instruction, even though it cannot retire.
+  func agrees(event: Event, word: u16, full: bool) -> bool => if let Ready = event {
+    decode(word) != none && (word >= 0x1000 || word == 0xe0 || word == 0xee && full)
+      && word & 0xf0ff != 0xf00a && !(full && word >> 12 == 2)
+  } elif let Waiting = event {
+    word & 0xf0ff == 0xf00a
+  } elif let System(addr) = event {
+    word < 0x1000 && word != 0xe0 && word != 0xee && addr == word
+  } elif let Invalid(bad) = event {
+    bad == word && decode(word) == none
+  } elif let StackFull = event {
+    full && word >> 12 == 2
+  } elif let StackEmpty = event {
+    !full && word == 0xee
+  }
+
+  test "all 65536 words at both stack boundaries" {
+    assert load("", 1, 0)
+    let valid: u32 = 0
+    for raw in 65536 {
+      let word = raw as u16
+      if decode(word) != none { valid += 1 }
+      for depth in 2 {
+        cpu.pc = origin
+        cpu.depth = if depth == 0 { 0 } else { 16 }
+        wait = Idle
+        ram[origin] = word >> 8
+        ram[origin + 1] = word as u8
+        let (retired, event) = run(1)
+        assert agrees(event, word, depth == 1)
+        if let Ready = event {
+          assert retired == 1
+        } elif let System(addr) = event {
+          assert retired == 1 && cpu.pc == origin + 2
+        } else {
+          assert retired == 0 && cpu.pc == origin
+        }
+      }
+    }
+    assert valid == 48048
+  }
+}
+
+test "reference models" {
+  // Independent of the emulated RND. Use high bits so short low-bit
+  // cycles of the congruential generator don't choose our test cases.
+  data state = mut 0:u32
+
+  func sample() -> u8 {
+    state.* = state.* *1664525 + 1013904223
+    return state.* >> 24
+  }
+
+  data expected = mut [0:u8; 16]
+
+  // Work in ordinary integers. A negative flag means no write to VF.
+  func arithmetic(x: Nibble, y: Nibble, op: u8, mode: u32) {
+    let a: i32 = expected[x]
+    let b: i32 = expected[y]
+    let value = b
+    let flag = -1
+    if op == 1 || op == 2 || op == 3 {
+      if op == 1 { value = a | b }
+      if op == 2 { value = a & b }
+      if op == 3 { value = a ^ b }
+      if mode & keep_flag == 0 { flag = 0 }
+    } elif op == 4 {
+      value = a + b
+      flag = value / 256
+    } elif op == 5 || op == 7 {
+      value = if op == 5 { a - b } else { b - a }
+      flag = if value < 0 { 0 } else { 1 }
+    } elif op == 6 || op == 14 {
+      let src = if mode & shift_x == 0 { b } else { a }
+      if op == 6 {
+        value = src / 2
+        flag = src % 2
+      } else {
+        value = src * 2
+        flag = value / 256
+      }
+    }
+    expected[x] = ((value + 256) % 256) as u8
+    if flag >= 0 { expected[15] = flag as u8 }
+  }
+
+  test "every ALU operation and register pairing under all flag and shift policies" {
+    state.* = 0xcafe
+    for mode in &[0:u32, shift_x, keep_flag, shift_x | keep_flag] {
+      assert load("", 1, mode)
+      for op in &[0:u8, 1, 2, 3, 4, 5, 6, 7, 14] {
+        for x in 16 {
+          for y in 16 {
+            for trial in 8 {
+              for &cell in expected { cell.* = sample() }
+              if trial == 0 { expected[x] = expected[y] }
+              if trial == 1 {
+                expected[x] = 0xff
+                expected[y] = 1
+              }
+              let actual = v as *mut [16]u8
+              actual[..] = expected
+              arithmetic(x, y, op, mode)
+              cpu.pc = origin
+              ram[origin] = 0x80 + x
+              ram[origin + 1] = (y as u8) << 4 | op
+              assert run(1).retired == 1
+              assert equal(actual, expected)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  data pixels = mut [[0:u8; 64]; 32]
+
+  func plot(x: u32, y: u32, height: Nibble, addr: Address, wrapping: bool) -> (collision: u8) {
+    collision = 0
+    for j in height {
+      let bits = ram[(addr + j) % 4096]
+      for i in 8 {
+        continue when bits & (128:u8 >> i) == 0
+        let col = x % 64 + i
+        let row = y % 32 + j
+        continue when !wrapping && (col >= 64 || row >= 32)
+        let pixel = &pixels[row % 32][col % 64]
+        if pixel.* == 1 { collision = 1 }
+        pixel.* = 1 - pixel.*
+      }
+    }
+  }
+
+  test "4096 successive sprites against individual pixels" {
+    state.* = 0x5eed
+    for mode in 2 {
+      assert load("", 1, mode * wrap)
+      for &row in pixels { row[..] = 0 }
+      for trial in 2048 {
+        let x = sample()
+        let y = sample()
+        let height = trial % 16
+        let addr = 4095 - trial % 32
+        for i in height { ram[(addr + i) % 4096] = sample() }
+        cpu.index = addr
+        let collision = plot(x, y, height, addr, mode == 1)
+        assert draw(x, y, height) == collision
+        for j, &row in pixels {
+          let packed: u64 = 0
+          for pixel in row { packed = packed * 2 + pixel }
+          assert screen[j] == packed
+        }
+      }
+    }
+  }
+}

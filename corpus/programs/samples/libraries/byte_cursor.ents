@@ -1,0 +1,323 @@
+// Reading and writing binary data: fixed-width integers in either byte
+// order, LEB128 varints as protobuf and wasm use them, and strings with their
+// length in front. A save file, a network message or a wasm module's own
+// sections are read this way.
+//
+// Both ends keep going after something goes wrong, so a caller reads or
+// writes a whole record and checks once: a read past the end gives 0s and
+// records the fault, and a write that does not fit writes nothing from then
+// on. The first fault is the one kept.
+
+export enum Fault {
+  Clean
+  Short      // a read past the end of the bytes
+  Overlong   // a varint of more than 64 bits, or a length past the end
+  Full       // a write past the end of the buffer
+}
+
+export type Cursor = (bytes: []u8, at: u32, fault: Fault)
+
+export type Sink = (out: []mut u8, used: u32, fault: Fault)
+
+func fail(c: *mut Cursor, f: Fault) {
+  if let Clean = c.fault { c.fault = f }
+}
+
+// The next n bytes, or, when fewer are left, none of them and a fault.
+export func take(c: *mut Cursor, n: u32) -> []u8 {
+  if let Clean = c.fault {
+    if let got = c.bytes[c.at..c.at + n] {
+      c.at += n
+      return got
+    }
+    c.fault = Short
+  }
+  return ""
+}
+
+export func left(c: *Cursor) -> u32 => c.bytes.len - c.at
+
+// Little-endian, as wasm memory is: a view of the bytes taken reads it.
+
+export func read_u8(c: *mut Cursor) -> u8 => c.take(1)[0] ?? 0
+export func read_u16le(c: *mut Cursor) -> u16 => c.take(2).u16[0] ?? 0
+export func read_u32le(c: *mut Cursor) -> u32 => c.take(4).u32[0] ?? 0
+export func read_u64le(c: *mut Cursor) -> u64 => c.take(8).u64[0] ?? 0
+
+// Big-endian, as network protocols and most file headers are: the bytes
+// taken, most significant first.
+func big_endian(bytes: []u8) -> (value: u64) {
+  value = 0
+  for b in bytes {
+    value = value << 8 | b
+  }
+}
+
+export func read_u16be(c: *mut Cursor) -> u16 => big_endian(c.take(2)) to u16
+export func read_u32be(c: *mut Cursor) -> u32 => big_endian(c.take(4)) to u32
+
+// An unsigned LEB128 varint: seven bits a byte, low first, the top bit set
+// on every byte but the last. The tenth byte may hold only the one bit that
+// is left of 64.
+export func read_varint(c: *mut Cursor) -> (value: u64) {
+  value = 0
+  for i in 10 {
+    let b = c.read_u8()
+    return 0 when c.fault != Clean
+    if i == 9 && b > 1 {
+      c.fail(Overlong)
+      return 0
+    }
+    value |= (b & 0x7F) to u64 << (7 * i) to u64
+    return value when b & 0x80 == 0
+  }
+  c.fail(Overlong)
+  return 0
+}
+
+// A signed varint in zigzag form, where small magnitudes of either sign are
+// short: 0, -1, 1, -2 are 0, 1, 2, 3.
+export func read_svarint(c: *mut Cursor) -> i64 {
+  let z = c.read_varint()
+  return (z >> 1) as i64 ^ -((z & 1) as i64)
+}
+
+// A string: its length as a varint, then its bytes, which stay where they
+// are. A length past the end is Overlong, not Short, as it is the length
+// that is wrong.
+export func read_str(c: *mut Cursor) -> []u8 {
+  let n = c.read_varint()
+  if n > c.left() {
+    c.fail(Overlong)
+    return ""
+  }
+  return c.take(n to u32)
+}
+
+// Writing. Each put reserves its bytes, then fills them.
+
+func reserve(s: *mut Sink, n: u32) -> ?[]mut u8 {
+  if let Clean = s.fault {
+    if let dst = s.out[s.used..s.used + n] {
+      s.used += n
+      return dst
+    }
+    s.fault = Full
+  }
+  return none
+}
+
+export func written(s: *Sink) -> []u8 => s.out[..s.used] ?? ""
+
+export func put_u8(s: *mut Sink, v: u8) {
+  if let dst = s.reserve(1) { dst[..] = v }
+}
+
+export func put_u16le(s: *mut Sink, v: u16) {
+  if let dst = s.reserve(2) {
+    if let w = &dst.u16[0] { w.* = v }
+  }
+}
+
+export func put_u32le(s: *mut Sink, v: u32) {
+  if let dst = s.reserve(4) {
+    if let w = &dst.u32[0] { w.* = v }
+  }
+}
+
+export func put_u64le(s: *mut Sink, v: u64) {
+  if let dst = s.reserve(8) {
+    if let w = &dst.u64[0] { w.* = v }
+  }
+}
+
+// v's low dst.len bytes, most significant first.
+func fill_big_endian(dst: []mut u8, v: u64) {
+  let p = dst.ptr
+  let i = dst.len
+  while i > 0 {
+    i -= 1
+    p[i] = v to u8
+    v >>= 8
+  }
+}
+
+export func put_u16be(s: *mut Sink, v: u16) {
+  if let dst = s.reserve(2) { fill_big_endian(dst, v) }
+}
+
+export func put_u32be(s: *mut Sink, v: u32) {
+  if let dst = s.reserve(4) { fill_big_endian(dst, v) }
+}
+
+// How many bytes v takes as a varint: 1 to 10.
+export func varint_size(v: u64) -> (n: u32) {
+  n = 1
+  while v >= 0x80 {
+    v >>= 7
+    n += 1
+  }
+}
+
+export func put_varint(s: *mut Sink, v: u64) {
+  if let dst = s.reserve(varint_size(v)) {
+    let p = dst.ptr
+    for i in dst.len {
+      let more: u8 = if i + 1 < dst.len { 0x80 } else { 0 }
+      p[i] = (v & 0x7F) to u8 | more
+      v >>= 7
+    }
+  }
+}
+
+export func put_svarint(s: *mut Sink, v: i64) {
+  s.put_varint((v << 1 ^ v >> 63) as u64)
+}
+
+export func put_str(s: *mut Sink, text: []u8) {
+  s.put_varint(text.len)
+  if let dst = s.reserve(text.len) { dst[..] = text }
+}
+
+func same(a: []u8, b: []u8) -> bool {
+  return false when a.len != b.len
+  for i, c in a {
+    return false when c != (b[i] ?? 0)
+  }
+  return true
+}
+
+test "reading" {
+  data cur = mut Cursor("", 0, Clean)
+
+  func start(bytes: []u8) {
+    cur.* = Cursor(bytes, 0, Clean)
+  }
+
+  test "fixed widths, in both byte orders" {
+    start(x"01 0201 04030201 0807060504030201 0102 01020304")
+    assert cur.read_u8() == 1
+    assert cur.read_u16le() == 0x0102
+    assert cur.read_u32le() == 0x01020304
+    assert cur.read_u64le() == 0x0102030405060708
+    assert cur.read_u16be() == 0x0102
+    assert cur.read_u32be() == 0x01020304
+    assert cur.fault == Clean && cur.left() == 0
+  }
+
+  test "a read past the end gives zeros, and the fault stays" {
+    start(x"aabb")
+    assert cur.read_u32le() == 0
+    assert cur.fault == Short
+    assert cur.at == 0                 // nothing was taken
+    assert cur.read_u8() == 0          // once faulted, nothing more is read
+    assert cur.fault == Short
+  }
+
+  test "varints, from the LEB128 examples" {
+    start(x"00 7f 8001 e58e26 ffffffffffffffffff01")
+    assert cur.read_varint() == 0
+    assert cur.read_varint() == 127
+    assert cur.read_varint() == 128
+    assert cur.read_varint() == 624485
+    assert cur.read_varint() == 0xFFFFFFFFFFFFFFFF
+    assert cur.fault == Clean
+  }
+
+  test "a varint of more than 64 bits is overlong" {
+    start(x"ffffffffffffffffff02")
+    assert cur.read_varint() == 0
+    assert cur.fault == Overlong
+    start(x"8080808080808080808000")
+    cur.read_varint()
+    assert cur.fault == Overlong
+  }
+
+  test "a varint cut short is short" {
+    start(x"8080")
+    assert cur.read_varint() == 0
+    assert cur.fault == Short
+  }
+
+  test "zigzag" {
+    start(x"00 01 02 03 feffffffffffffffff01 ffffffffffffffffff01")
+    assert cur.read_svarint() == 0
+    assert cur.read_svarint() == -1
+    assert cur.read_svarint() == 1
+    assert cur.read_svarint() == -2
+    assert cur.read_svarint() == 9223372036854775807
+    assert cur.read_svarint() == -9223372036854775807 - 1
+  }
+
+  test "strings" {
+    start(x"05 68656c6c6f 00 03 6869")
+    assert same(cur.read_str(), "hello")
+    assert cur.read_str().len == 0
+    assert cur.read_str().len == 0     // says 3, has 2
+    assert cur.fault == Overlong
+  }
+}
+
+test "writing, and reading back" {
+  data buf = mut [0:u8; 128]
+  data sink = mut Sink(buf, 0, Clean)
+  data cur = mut Cursor("", 0, Clean)
+
+  func restart() {
+    sink.* = Sink(buf, 0, Clean)
+  }
+
+  func read_back() {
+    cur.* = Cursor(sink.written(), 0, Clean)
+  }
+
+  test "the bytes of each width" {
+    restart()
+    sink.put_u16le(0x0102)
+    sink.put_u32be(0x0A0B0C0D)
+    sink.put_u16be(0xBEEF)
+    sink.put_u8(0xFF)
+    assert same(sink.written(), x"0201 0a0b0c0d beef ff")
+  }
+
+  test "varint sizes" {
+    assert varint_size(0) == 1
+    assert varint_size(127) == 1
+    assert varint_size(128) == 2
+    assert varint_size(16383) == 2
+    assert varint_size(16384) == 3
+    assert varint_size(0xFFFFFFFF) == 5
+    assert varint_size(0xFFFFFFFFFFFFFFFF) == 10
+  }
+
+  test "every kind, round the trip" {
+    restart()
+    let numbers = &[0:u64, 1, 127, 128, 300, 0xFFFFFFFF, 0x100000000, 0xFFFFFFFFFFFFFFFF]
+    let signed = &[0:i64, -1, 1, -64, 64, -9223372036854775807 - 1, 9223372036854775807]
+    for n in numbers { sink.put_varint(n) }
+    for n in signed { sink.put_svarint(n) }
+    sink.put_u64le(0x1122334455667788)
+    sink.put_str("round trip")
+    sink.put_str("")
+    assert sink.fault == Clean
+    // Varints 27 bytes, zigzags 26, the u64 8, the strings 11 and 1.
+    assert sink.written().len == 73
+    read_back()
+    for n in numbers { assert cur.read_varint() == n }
+    for n in signed { assert cur.read_svarint() == n }
+    assert cur.read_u64le() == 0x1122334455667788
+    assert same(cur.read_str(), "round trip")
+    assert cur.read_str().len == 0
+    assert cur.fault == Clean && cur.left() == 0
+  }
+
+  test "a write that does not fit writes nothing, then or after" {
+    data small = mut [0:u8; 5]
+    data tight = mut Sink(small, 0, Clean)
+    tight.put_u32le(7)
+    tight.put_u16le(1)                 // needs 2, has 1
+    assert tight.fault == Full
+    tight.put_u8(9)                    // would fit, but the sink has failed
+    assert tight.written().len == 4
+  }
+}

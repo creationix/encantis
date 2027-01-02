@@ -1,0 +1,158 @@
+// Knapsack and coin change: dynamic programs over a capacity.
+//
+// best[c] is the most value that fits in capacity c using the items seen so
+// far. Taking an item of weight w at capacity c adds its value to best[c - w].
+// For the 0/1 knapsack, each item is taken at most once, so capacities are
+// updated from the top down: best[c - w] is then still the value without this
+// item. Walking up instead lets an item build on itself, which is exactly the
+// unbounded version, and exactly what counting coin combinations needs.
+//
+// A table has one entry for each capacity from 0 up, so its size is the
+// largest capacity plus one, and is comptime: a capacity is a u32#size.
+// Walking down is size - 1 - k for k counting up, and a constant less a
+// ranged value keeps its range, so every index is proven.
+
+type Item = (weight: u32, value: u32)
+
+// The tables of a 0/1 knapsack of count items and capacities below size.
+// take[i][c] records whether item i was taken at capacity c, so the choice
+// can be read back into chosen.
+func Pack(comptime count: u32, comptime size: u32) -> type =>
+  (best: [size]u32, take: [count][size]bool, chosen: [count]bool)
+
+// The most value of items, each taken at most once, whose weights total at
+// most size - 1.
+func knapsack(comptime count: u32, comptime size: u32, p: *mut Pack(count, size), items: *[count]Item) -> u32 {
+  p.best[..] = 0
+  for i, it in items {
+    p.take[i][..] = false
+    for k in size {
+      let c = size - 1 - k
+      break when c < it.weight
+      let with = p.best[c - it.weight] + it.value
+      if with > p.best[c] {
+        p.best[c] = with
+        p.take[i][c] = true
+      }
+    }
+  }
+  // Read the choice back from the last item: it was taken if its flag at the
+  // full capacity says so, and the items before it fill what it left.
+  let c: u32#size = size - 1
+  for k in count {
+    let i = count - 1 - k
+    let took = p.take[i][c]
+    p.chosen[i] = took
+    if took {
+      let w = items[i].weight
+      assert w <= c                  // it was taken only where it fit
+      c -= w
+    }
+  }
+  return p.best[size - 1]
+}
+
+// The most value when each item may be taken any number of times, for a
+// capacity of best.len - 1.
+func unbounded(comptime size: u32, best: *mut [size]u32, items: []Item) -> u32 {
+  best[..] = 0
+  for c in size {
+    for it in items {
+      continue when it.weight == 0 || it.weight > c
+      best[c] = max(best[c], best[c - it.weight] + it.value)
+    }
+  }
+  return best[size - 1]
+}
+
+// The number of ways to make table.len - 1 from the coins, any number of
+// each, where the order of the coins doesn't matter. Coin by coin, so each
+// combination is counted once, in the order the coins are given.
+func ways(comptime size: u32, table: *mut [size]u64, coins: []u32) -> u64 {
+  table[..] = 0
+  table[0] = 1
+  for coin in coins {
+    continue when coin == 0
+    for c in size {
+      if c >= coin {
+        table[c] += table[c - coin]
+      }
+    }
+  }
+  return table[size - 1]
+}
+
+enum Change {
+  Coins(count: u32)
+  Impossible
+}
+
+def never = 0xffffffff:u32
+
+// The fewest coins that make table.len - 1, any number of each.
+func fewest(comptime size: u32, table: *mut [size]u32, coins: []u32) -> Change {
+  table[..] = never
+  table[0] = 0
+  for c in size {
+    for coin in coins {
+      continue when coin == 0 || coin > c
+      let before = table[c - coin]
+      if before != never {
+        table[c] = min(table[c], before + 1)
+      }
+    }
+  }
+  let n = table[size - 1]
+  return if n == never { Impossible } else { Coins(n) }
+}
+
+data pack = mut Pack(4, 11)([0; 11], [[false; 11]; 4], [false; 4])
+data four = [Item(5, 10), Item(4, 40), Item(6, 30), Item(3, 50)]
+
+test "0/1 knapsack, and the items it chose" {
+  assert knapsack(pack, four) == 90
+  assert !pack.chosen[0] && pack.chosen[1] && !pack.chosen[2] && pack.chosen[3]
+}
+
+test "an item heavier than the knapsack is never taken" {
+  data heavy = [Item(11, 1000), Item(10, 1), Item(1, 1), Item(1, 1)]
+  assert knapsack(pack, heavy) == 2
+  assert !pack.chosen[0] && !pack.chosen[1] && pack.chosen[2] && pack.chosen[3]
+}
+
+test "every item fits" {
+  data light = [Item(1, 1), Item(2, 2), Item(3, 3), Item(4, 4)]
+  assert knapsack(pack, light) == 10
+  for took in &pack.chosen {
+    assert took
+  }
+}
+
+test "unbounded knapsack" {
+  data best = mut [0:u32; 101]
+  assert unbounded(best, &[Item(5, 10), Item(10, 30), Item(15, 20)]) == 300
+  data small = mut [0:u32; 9]
+  assert unbounded(small, &[Item(1, 10), Item(3, 40), Item(4, 50), Item(5, 70)]) == 110
+  assert unbounded(small, &[]) == 0
+}
+
+test "counting the ways to make change" {
+  data table = mut [0:u64; 11]
+  assert ways(table, &[1, 2, 5]) == 10
+  assert ways(table, &[2, 5, 3, 6]) == 5
+  assert ways(table, &[7]) == 0
+  data dollar = mut [0:u64; 101]
+  assert ways(dollar, &[1, 5, 10, 25, 50]) == 292
+}
+
+test "the fewest coins" {
+  data table = mut [0:u32; 12]
+  assert if let Coins(n) = fewest(table, &[1, 2, 5]) { n == 3 } else { false }
+  data odd = mut [0:u32; 4]
+  assert if let Impossible = fewest(odd, &[2]) { true } else { false }
+  data zero = mut [0:u32; 1]
+  assert if let Coins(n) = fewest(zero, &[3]) { n == 0 } else { false }
+  // Greedy would take 4 + 1 + 1; the fewest is 3 + 3.
+  data six = mut [0:u32; 7]
+  assert if let Coins(n) = fewest(six, &[1, 3, 4]) { n == 2 } else { false }
+}

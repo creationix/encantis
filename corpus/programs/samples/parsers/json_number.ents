@@ -1,0 +1,240 @@
+// JSON numbers to machine numbers. A number is first taken apart into its
+// sign, its significant digits as a whole number and a power of ten, with
+// nothing rounded yet. From there:
+//
+// - integer() gives the i64 it is, where it is a whole number that fits:
+//   "1e3" and "15.0" are whole numbers, "1.5" is not.
+// - float() gives the f64, exactly the nearest one where the digits fit in
+//   53 bits and the power of ten is within 22 either way (Clinger's fast
+//   path: both are exact f64s, so one multiplication or division rounds
+//   once, correctly). That covers nearly every number people write. Others
+//   are scaled step by step, which may be one unit in the last place off,
+//   and say so.
+
+type Decimal = (
+  negative: bool,
+  digits: u64,     // the first 19 significant digits, as a whole number
+  exp10: i32,      // the power of ten that digits is scaled by
+  dropped: bool    // whether a non-zero digit past the 19th was left out
+)
+
+enum Scanned {
+  Num(d: Decimal, len: u32)  // len: how many bytes of the text it took
+  NotNumber(at: u32)
+}
+
+def max_digits = 19
+def exp_limit = 100000  // past this, an exponent is infinity or zero anyway
+
+func is_digit(c: u8) -> bool => c >= '0' && c <= '9'
+
+// The number at the start of s, written as JSON writes one:
+// -? (0 | [1-9][0-9]*) (. [0-9]+)? ([eE] [+-]? [0-9]+)?
+export func scan(s: []u8) -> Scanned {
+  let i: u32 = 0
+  let negative = (s[0] ?? 0) == '-'
+  if negative { i += 1 }
+  let digits: u64 = 0
+  let kept: u32 = 0  // significant digits in `digits`
+  let exp10: i32 = 0
+  let dropped = false
+
+  func take(c: u8, fraction: bool) {
+    if kept < max_digits {
+      if digits > 0 || c != '0' {
+        digits = digits * 10 + (c - '0')
+        kept += 1
+      }
+      if fraction { exp10 -= 1 }
+    } else {
+      if c != '0' { dropped = true }
+      if !fraction { exp10 += 1 }
+    }
+  }
+
+  let first = s[i] ?? 0
+  return NotNumber(i) when !is_digit(first)
+  if first == '0' {
+    i += 1
+    return NotNumber(i) when is_digit(s[i] ?? 0)
+  } else {
+    while let c = s[i] {
+      break when !is_digit(c)
+      take(c, false)
+      i += 1
+    }
+  }
+  if (s[i] ?? 0) == '.' {
+    i += 1
+    return NotNumber(i) when !is_digit(s[i] ?? 0)
+    while let c = s[i] {
+      break when !is_digit(c)
+      take(c, true)
+      i += 1
+    }
+  }
+  let e = s[i] ?? 0
+  if e == 'e' || e == 'E' {
+    i += 1
+    let sign = s[i] ?? 0
+    if sign == '+' || sign == '-' { i += 1 }
+    return NotNumber(i) when !is_digit(s[i] ?? 0)
+    let power: i32 = 0
+    while let c = s[i] {
+      break when !is_digit(c)
+      if power < exp_limit { power = power * 10 + (c - '0') }
+      i += 1
+    }
+    exp10 += if sign == '-' { -power } else { power }
+  }
+  if digits == 0 { exp10 = 0 }
+  return Num(Decimal(negative, digits, exp10, dropped), i)
+}
+
+// The i64 d is, where it is a whole number that one holds
+export func integer(d: Decimal) -> (n: i64, ok: bool) {
+  return (0, false) when d.dropped
+  let m = d.digits
+  let e = d.exp10
+  while e < 0 {
+    return (0, false) when m % 10 != 0
+    m /= 10
+    e += 1
+  }
+  while e > 0 {
+    return (0, false) when m > 0x7fffffffffffffff / 10
+    m *= 10
+    e -= 1
+  }
+  return (0, false) when m > 0x7fffffffffffffff
+  return (if d.negative { -(m as i64) } else { m as i64 }, true)
+}
+
+// The powers of ten that are exact in an f64
+data exact_powers = [
+  1.0:f64, 1.0e1, 1.0e2, 1.0e3, 1.0e4, 1.0e5, 1.0e6, 1.0e7, 1.0e8, 1.0e9, 1.0e10, 1.0e11,
+  1.0e12, 1.0e13, 1.0e14, 1.0e15, 1.0e16, 1.0e17, 1.0e18, 1.0e19, 1.0e20, 1.0e21, 1.0e22,
+]
+
+// The f64 d is, and whether it is exactly the nearest one
+export func float (d: Decimal) -> (value: f64, exact: bool) {
+  let m = d.digits to f64
+  let k = abs(d.exp10) as u32
+  exact = d.digits <= 1 << 53 && !d.dropped && k < exact_powers.len
+  if d.digits == 0 {
+    value = 0.0
+  } elif k < exact_powers.len && exact {
+    value = if d.exp10 < 0 { m / exact_powers[k] } else { m * exact_powers[k] }
+  } else {
+    // Steps of 1e22 until what is left is one of the exact powers. A
+    // number far out of range becomes infinity or 0 on the way, and stays
+    // that, so the steps stop there.
+    value = m
+    while k >= exact_powers.len && value != 0.0 && value <= 1.7976931348623157e308 {
+      value = if d.exp10 < 0 { value / 1.0e22 } else { value * 1.0e22 }
+      k -= 22
+    }
+    // k is below 23 unless value is 0 or infinity, where any step will do:
+    // the % says so to the compiler, and costs one instruction
+    let step = exact_powers[k % exact_powers.len]
+    value = if d.exp10 < 0 { value / step } else { value * step }
+  }
+  if d.negative { value = -value }
+}
+
+test "json numbers" {
+  func decimal(s: []u8) -> Decimal {
+    if let Num(d, _) = scan(s) { return d }
+    assert false
+    return Decimal(false, 0, 0, false)
+  }
+
+  func not_number_at(s: []u8) -> u32 => if let NotNumber(at) = scan(s) { at } else { 0xFFFFFFFF }
+
+  func scanned_len(s: []u8) -> u32 => if let Num(_, len) = scan(s) { len } else { 0xFFFFFFFF }
+
+  func int (s: []u8) -> i64 {
+    let (n, ok) = integer(decimal(s))
+    assert ok
+    return n
+  }
+
+  func whole(s: []u8) -> bool => integer(decimal(s)).ok
+
+  func f(s: []u8) -> f64 => float (decimal(s)).value
+
+  func exact(s: []u8) -> bool => float (decimal(s)).exact
+
+  test "taken apart, nothing rounded" {
+    let d = decimal("-12.500e3")
+    assert d.negative && d.digits == 12500 && d.exp10 == 0
+    let small = decimal("0.000123")
+    assert small.digits == 123 && small.exp10 == -6
+    let long = decimal("12345678901234567890123")
+    assert long.digits == 1234567890123456789 && long.exp10 == 4 && long.dropped
+    let zeros = decimal("1.00000000000000000000000")
+    assert zeros.digits == 1000000000000000000 && !zeros.dropped
+    let zero = decimal("0e50")
+    assert zero.digits == 0 && zero.exp10 == 0
+  }
+
+  test "where a number ends, and what is no number" {
+    assert scanned_len("12,") == 2
+    assert scanned_len("-0.5]") == 4
+    assert scanned_len("1e5 ") == 3
+    assert not_number_at("") == 0
+    assert not_number_at("-") == 1
+    assert not_number_at("01") == 1
+    assert not_number_at("1.") == 2
+    assert not_number_at("1.e3") == 2
+    assert not_number_at("2e") == 2
+    assert not_number_at("2e+") == 3
+    assert not_number_at(".5") == 0
+    assert not_number_at("+5") == 0
+  }
+
+  test "whole numbers" {
+    assert int ("0") == 0
+    assert int ("-0") == 0
+    assert int ("42") == 42
+    assert int ("-17") == -17
+    assert int ("1e3") == 1000
+    assert int ("15.0") == 15
+    assert int ("1.50e1") == 15
+    assert int ("12300e-2") == 123
+    assert int ("9223372036854775807") == 0x7fffffffffffffff
+    assert !whole("1.5")
+    assert !whole("9223372036854775808")
+    assert !whole("1e19")
+    assert !whole("1e-1")
+  }
+
+  test "floats that are exact" {
+    assert f("0") == 0.0 && exact("0")
+    assert copysign(1.0, f("-0")) == -1.0  // negative zero stays negative
+    assert f("1.5") == 1.5
+    assert f("0.1") == 0.1 && exact("0.1")
+    assert f("-2.5e-3") == -0.0025
+    assert f("1e22") == 1.0e22 && exact("1e22")
+    assert f("123456789012345e-5") == 1234567890.12345
+    assert f("9007199254740992") == 9007199254740992.0 && exact("9007199254740992")
+  }
+
+  test "floats off the fast path, near enough" {
+    assert !exact("9007199254740993")
+    assert !exact("1e23")
+    let big = f("1e23")
+    assert abs(big - 1.0e23) <= 1.0e23 * 2.3e-16
+    let tiny = f("4.9e-300")
+    assert abs(tiny - 4.9e-300) <= 4.9e-300 * 4.5e-16
+    assert f("1.7976931348623157e308") > 1.79e308
+  }
+
+  test "out of range is infinity or zero" {
+    assert f("1e400") > 1.7976931348623157e308
+    assert f("-1e400") < -1.7976931348623157e308
+    assert f("1e-400") == 0.0
+    assert f("1e99999999999") > 1.7976931348623157e308
+    assert f("1e-99999999999") == 0.0
+  }
+}

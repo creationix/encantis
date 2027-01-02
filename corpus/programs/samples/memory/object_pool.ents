@@ -1,0 +1,132 @@
+// A pool of n objects of one type: allocation and freeing in constant time,
+// with no headers, no fragmentation and no searching. The free slots are
+// chained through `next`, a list of indexes, and `head` is the first of them,
+// or n when every slot is taken. The capacity is a comptime parameter, so
+// each slot index is a u32#n and indexes the arrays with no check.
+//
+// The pool lies in memory as one record: the objects, then the bookkeeping.
+// Freeing a pointer the pool didn't give, or freeing one twice, traps.
+
+func Pool(comptime n: u32, comptime T: type) -> type =>
+  (items: [n]T, next: [n]u32, taken: [n]bool, head: u32, live: u32)
+
+// Chains every slot into the free list: slot i points to i + 1, the last to n.
+func reset(comptime n: u32, comptime T: type, p: *mut Pool(n, T)) {
+  for i in n {
+    p.next[i] = i + 1
+    p.taken[i] = false
+  }
+  p.head = 0
+  p.live = 0
+}
+
+// A free slot, or none when the pool is full. Its object holds whatever was
+// there last: write it before reading it.
+func take(comptime n: u32, comptime T: type, p: *mut Pool(n, T)) -> ?*mut T {
+  let i = p.head
+  return none when i >= n
+  p.head = p.next[i]
+  p.taken[i] = true
+  p.live += 1
+  return &p.items[i]
+}
+
+// The slot of an object of this pool.
+func slot_of(comptime n: u32, comptime T: type, p: *Pool(n, T), item: *T) -> u32 {
+  let offset = (item as u32) - ((&p.items) as u32)
+  assert offset % max(sizeof(T), 1) == 0
+  return offset / max(sizeof(T), 1)
+}
+
+// Gives an object back to the pool. It becomes the next one taken, which
+// keeps recently used memory in use.
+func give(comptime n: u32, comptime T: type, p: *mut Pool(n, T), item: *T) {
+  let i = slot_of(p, item)
+  assert i < n
+  assert p.taken[i]
+  p.taken[i] = false
+  p.next[i] = p.head
+  p.head = i
+  p.live -= 1
+}
+
+func full(comptime n: u32, comptime T: type, p: *Pool(n, T)) -> bool => p.head >= n
+
+// A pool of particles, as a game would keep them.
+type Particle = (x: f32, y: f32, dx: f32, dy: f32, life: u16)
+
+data particle_mem = mut [0:u8; sizeof(Pool(4, Particle))]
+global particles: *mut Pool(4, Particle) = particle_mem as *mut Pool(4, Particle)
+
+// Moves every live particle one step and frees those whose life ran out.
+// Returns how many are left.
+func step() -> u32 {
+  for i in 4 {
+    if particles.taken[i] {
+      let p = &particles.items[i]
+      p.x += p.dx
+      p.y += p.dy
+      p.life -= 1
+      if p.life == 0 { particles.give(p) }
+    }
+  }
+  return particles.live
+}
+
+test "a pool hands out each slot once until it is full" {
+  particles.reset()
+  let a = particles.take()
+  let b = particles.take()
+  let c = particles.take()
+  let d = particles.take()
+  assert a != none && b != none && c != none && d != none
+  assert particles.full()
+  assert particles.take() == none
+  assert (b as u32) - (a as u32) == sizeof(Particle)
+  assert particles.live == 4
+}
+
+test "a freed slot is the next one taken" {
+  particles.reset()
+  let a = particles.take()
+  let b = particles.take()
+  assert a != none && b != none
+  particles.give(a)
+  assert particles.live == 1
+  assert particles.take() == a
+  particles.give(b)
+  particles.give(a)
+  assert particles.take() == a          // last freed, first taken
+  assert particles.take() == b
+}
+
+test "particles live out their lives and go back to the pool" {
+  particles.reset()
+  func spawn(life: u16, dx: f32) {
+    if let p = particles.take() { p.* = Particle(0.0, 0.0, dx, 1.0, life) }
+  }
+  spawn(1, 1.0)
+  spawn(3, 2.0)
+  spawn(2, -1.0)
+  assert step() == 2
+  assert step() == 1
+  let last = &particles.items[1]        // the second one taken
+  assert last.x == 4.0 && last.y == 2.0
+  assert step() == 0
+  // Every slot is free again
+  for _ in 4 { spawn(9, 0.0) }
+  assert particles.full()
+}
+
+test "two pools of two types are separate copies" {
+  data word_mem = mut [0:u8; sizeof(Pool(3, u64))]
+  let words = word_mem as *mut Pool(3, u64)
+  words.reset()
+  let w = words.take()
+  assert w != none
+  w.* = 0xDEADBEEFCAFE
+  assert words.items[0] == 0xDEADBEEFCAFE
+  assert sizeof(Pool(3, u64)) == 3 * 8 + 3 * 4 + 3 + 8
+  words.give(w)
+  assert words.live == 0 && words.head == 0
+}

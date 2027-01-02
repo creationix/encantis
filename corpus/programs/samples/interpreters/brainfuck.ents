@@ -1,0 +1,143 @@
+// A Brainfuck interpreter. The eight commands move a head over a tape of
+// byte cells, change the cell under it, read and write bytes, and loop:
+//
+//   > <   move the head        + -   change the cell
+//   .     write the cell       ,     read into the cell (0 at the end of input)
+//   [     skip past the matching ] when the cell is 0
+//   ]     go back to the matching [ when it is not
+//
+// Every other byte is a comment. The tape here is 256 cells and the head a
+// u8, so moving off either end wraps around, and every access to the tape
+// is proven in range: there is no check to make. Before running, one pass
+// pairs every bracket with its partner, so a jump is one load, not a scan,
+// and a program with an unpaired bracket is refused before it starts.
+
+enum Outcome {
+  Finished(written: u32)
+  Unmatched(at: u32)        // a bracket with no partner
+  TooDeep(at: u32)          // brackets nested past the pairing stack
+  OutputFull(at: u32)
+  TooLong
+}
+
+data tape = mut [0:u8; 256]
+data partner = mut [0:u32; 4096]   // for each bracket, its partner's offset
+data open = mut [0:u32; 64]        // the [s not yet closed, while pairing
+
+// Fills `partner` for each bracket of code. Returns the offset of the first
+// bracket that has no partner, or code.len when all do; nesting deeper than
+// 64 is reported as an offset with `deep` set.
+func pair(code: []u8) -> (at: u32, deep: bool) {
+  let depth: u32#(open.len + 1) = 0
+  for i, c in code {
+    if c == '[' {
+      return (i, true) when depth >= open.len
+      open[depth] = i
+      depth += 1
+    } elif c == ']' {
+      return (i, false) when depth == 0
+      let top = depth - 1
+      let j = open[top]
+      depth = top
+      if let a = &partner[i] { a.* = j }
+      if let b = &partner[j] { b.* = i }
+    }
+  }
+  return (if depth == 0 { code.len } else { open[depth - 1] }, false)
+}
+
+// Runs code with `input`, writing its output to `out`, for at most `limit`
+// commands.
+export func run(code: []u8, input: []u8, out: []mut u8, limit: u32) -> Outcome {
+  return TooDeep(0) when code.len > partner.len
+  let (at, deep) = pair(code)
+  return TooDeep(at) when deep
+  return Unmatched(at) when at != code.len
+
+  tape[..] = 0
+  let head: u8 = 0
+  let read: u32 = 0
+  let written: u32 = 0
+  let pc: u32 = 0
+  let steps: u32 = 0
+  while let c = code[pc] {
+    return TooLong when steps == limit
+    steps += 1
+    if c == '>' { head += 1 }
+    elif c == '<' { head -= 1 }
+    elif c == '+' { tape[head] += 1 }
+    elif c == '-' { tape[head] -= 1 }
+    elif c == '.' {
+      if let slot = &out[written] { slot.* = tape[head] } else { return OutputFull(pc) }
+      written += 1
+    } elif c == ',' {
+      tape[head] = input[read] ?? 0
+      read += 1
+    } elif c == '[' {
+      if tape[head] == 0 { pc = partner[pc] ?? pc }
+    } elif c == ']' {
+      if tape[head] != 0 { pc = partner[pc] ?? pc }
+    }
+    pc += 1
+  }
+  return Finished(written)
+}
+
+test "brainfuck" {
+  data out = mut [0:u8; 64]
+
+  func same(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a { return false when c != (b[i] ?? 0) }
+    return true
+  }
+  // Runs code and compares what it wrote.
+  func writes(code: []u8, input: []u8, want: []u8) -> bool {
+    if let Finished(n) = run(code, input, out, 100000) {
+      return same(out[..n] ?? "", want)
+    }
+    return false
+  }
+
+  test "hello world" {
+    let hello = "++++++++[>++++[>++>+++>+++>+<<<<-]>+>+>->>+[<]<-]>>.>---.+++++++..+++.>>.<-.<.+++.------.--------.>>+.>++."
+    assert writes(hello, "", "Hello World!\n")
+  }
+
+  test "echo, and reading past the end gives 0" {
+    assert writes(",[.,]", "abc", "abc")
+    assert writes(",.,.", "x", "x\x00")
+  }
+
+  test "arithmetic in cells" {
+    // 6 * 7 by a loop that adds 7 to the next cell six times: 42 is '*'
+    assert writes("++++++[>+++++++<-]>.", "", "*")
+    // A cell wraps at 256: 0 - 1 is 255
+    assert writes("-.", "", "\xff")
+    // So does the head: left of cell 0 is cell 255
+    assert writes("<+++.>.<.", "", "\x03\x00\x03")
+  }
+
+  test "a comment is anything else" {
+    // Only the eight commands count: here a read and a write
+    assert writes("read one byte , then write it back . (that is all)", "Q", "Q")
+  }
+
+  test "reversing input uses the tape as a stack" {
+    assert writes(">,[>,]<[.<]", "stressed", "desserts")
+  }
+
+  test "unpaired brackets are refused before running" {
+    assert if let Unmatched(at) = run("+[.", "", out, 100) { at == 1 } else { false }
+    assert if let Unmatched(at) = run("+].[", "", out, 100) { at == 1 } else { false }
+    assert if let Unmatched(at) = run("[[]", "", out, 100) { at == 0 } else { false }
+  }
+
+  test "limits" {
+    assert if let TooLong = run("+[]", "", out, 1000) { true } else { false }
+    assert if let OutputFull(at) = run("+[.]", "", out, 1000) { at == 2 } else { false }
+    data deep = mut [0:u8; 65]
+    deep[..] = '['
+    assert if let TooDeep(at) = run(deep, "", out, 1000) { at == 64 } else { false }
+  }
+}

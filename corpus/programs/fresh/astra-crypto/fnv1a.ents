@@ -1,0 +1,37 @@
+// FNV-1a fingerprints of names stored in fragments. Keep the prime and
+// running hash at the same width so the multiply wraps in that width.
+
+export memory
+
+func Fnv(comptime T: int) -> type => (hash: T, prime: T)
+
+func start32() -> Fnv(u32) => Fnv(u32)(0x811c9dc5, 0x01000193)
+func start64() -> Fnv(u64) => Fnv(u64)(0xcbf29ce484222325, 0x100000001b3)
+
+func append(comptime T: int, state: Fnv(T), bytes: []u8) -> Fnv(T) {
+  for b in bytes {
+    state.hash = (state.hash ^ b to T) * state.prime
+  }
+  return state
+}
+
+export func fnv32(name: []u8) -> u32 => start32().append(name).hash
+export func fnv64(name: []u8) -> u64 => start64().append(name).hash
+
+test "Go hash/fnv golden32a and golden64a" {
+  assert fnv32("") == 0x811c9dc5
+  assert fnv32("a") == 0xe40c292c
+  assert fnv32("ab") == 0x4d2505ca
+  assert fnv32("abc") == 0x1a47e90b
+  assert fnv64("") == 0xcbf29ce484222325
+  assert fnv64("a") == 0xaf63dc4c8601ec8c
+  assert fnv64("ab") == 0x089c4407b545986a
+  assert fnv64("abc") == 0xe71fa2190541574b
+}
+
+test "a prefix can be reused for several names" {
+  let prefix = start64().append("a")
+  assert prefix.append("").append("b").hash == fnv64("ab")
+  assert prefix.append(x"0062").hash == fnv64("a\x00b")
+  assert start32().append("ab").append("c").hash == fnv32("abc")
+}

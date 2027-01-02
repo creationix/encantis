@@ -1,0 +1,191 @@
+// Run-length coding of bitmaps, as Roaring bitmaps keep a dense set: the set
+// bits as runs of (start, length), which for clustered sets take far less
+// room than one bit per element, or a list of the elements.
+//
+// A bitmap is w words of 32 bits, given by the words' type, *[w]u32, so a
+// word index below w needs no check. Runs are found a word at a time with
+// ctz: the next set bit is the trailing zeros of the word with the bits
+// before it cleared, and the next clear one those of its complement.
+
+export memory
+
+export type Run = (start: u32, length: u32)
+
+// How a set is best stored, as Roaring chooses among its containers.
+export enum Container { Bitmap, List, Runs }
+
+// The first bit at or after from that is one (or, with one false, zero),
+// or w * 32 when there is none.
+func next_bit(comptime w: u32, bits: *[w]u32, from: u32, one: bool) -> u32 {
+  let k = from >> 5
+  // The bits before from in its word are masked away.
+  let mask = ~0:u32 << (from & 31)
+  while k < w {
+    let word = if one { bits[k] } else { ~bits[k] }
+    word &= mask
+    return k * 32 + ctz(word) when word != 0
+    mask = ~0:u32
+    k += 1
+  }
+  return w * 32
+}
+
+// The runs of set bits, in order, and gives them; none when runs is too
+// short.
+export func to_runs(comptime w: u32, bits: *[w]u32, runs: []mut Run) -> ?[]Run {
+  let (count, at):(u32, u32) = (0, 0)
+  loop {
+    let start = next_bit(bits, at, true)
+    break when start >= w * 32
+    let end = next_bit(bits, start, false)
+    if let slot = &runs[count] {
+      slot.* = Run(start, end - start)
+    } else {
+      return none
+    }
+    count += 1
+    at = end
+  }
+  return runs[..count]
+}
+
+// Makes bits the set of the runs; false when a run passes its end.
+export func from_runs(comptime w: u32, bits: *mut [w]u32, runs: []Run) -> bool {
+  bits[..] = 0
+  for r in runs {
+    return false when r.start > w * 32 || r.length > w * 32 - r.start
+    for k in r.length {
+      let i = r.start + k
+      // Always so, after the check above; said again, it bounds the word.
+      if i < w * 32 {
+        bits[i >> 5] |= 1:u32 << (i & 31)
+      }
+    }
+  }
+  return true
+}
+
+// How many elements the runs hold.
+export func cardinality(runs: []Run) -> (total: u32) {
+  total = 0
+  for r in runs {
+    total += r.length
+  }
+}
+
+// Whether i is in one of the runs, which are in order: a binary search for
+// the last run that starts at or before i.
+export func contains(runs: []Run, i: u32) -> bool {
+  let (lo, hi):(u32, u32) = (0, runs.len)
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    let r = runs[mid] ?? Run(0, 0)
+    if r.start <= i {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  return false when lo == 0
+  let r = runs[lo - 1] ?? Run(0, 0)
+  return i - r.start < r.length
+}
+
+// The smallest way to store the set: a bitmap of w * 4 bytes, a list of
+// 2-byte elements, or runs of two 2-byte numbers each (these sizes are
+// Roaring's, for sets within 65536).
+export func best_container(comptime w: u32, bits: *[w]u32) -> Container {
+  let (elements, run_count):(u32, u32) = (0, 0)
+  let prev_top: u32 = 0
+  for word in bits {
+    elements += popcnt(word)
+    // A run starts at each set bit whose lower neighbour is clear.
+    let starts = word & ~((word << 1) | prev_top)
+    run_count += popcnt(starts)
+    prev_top = word >> 31
+  }
+  let (bitmap, list, runs) = (w * 4, elements * 2, run_count * 4)
+  return if runs < list && runs < bitmap { Runs } elif list < bitmap { List } else { Bitmap }
+}
+
+test "bitmap runs" {
+  data bits = mut [0:u32; 8]
+  data back = mut [0:u32; 8]
+  data runs: *mut [64]Run = mut [Run(0, 0); 64]
+
+  func set_range(start: u32, n: u32) {
+    for k in n {
+      let i = (start + k) & 255
+      bits[i >> 5] |= 1:u32 << (i & 31)
+    }
+  }
+
+  func is_run(rs: []Run, i: u32, start: u32, length: u32) -> bool {
+    let r = rs[i] ?? Run(0, 0)
+    return r.start == start && r.length == length
+  }
+
+  test "runs are found across words" {
+    bits[..] = 0
+    set_range(3, 4)
+    set_range(30, 40)      // from word 0 into word 2
+    set_range(255, 1)      // the very last bit
+    let rs = bits.to_runs(runs) ?? []
+    assert rs.len == 3
+    assert is_run(rs, 0, 3, 4)
+    assert is_run(rs, 1, 30, 40)
+    assert is_run(rs, 2, 255, 1)
+    assert cardinality(rs) == 45
+    assert back.from_runs(rs)
+    for k in 8 {
+      assert back[k] == bits[k]
+    }
+  }
+
+  test "membership by binary search" {
+    let rs = bits.to_runs(runs) ?? []
+    assert !rs.contains(0) && !rs.contains(2)
+    assert rs.contains(3) && rs.contains(6) && !rs.contains(7)
+    assert rs.contains(30) && rs.contains(69) && !rs.contains(70)
+    assert rs.contains(255) && !rs.contains(254) && !rs.contains(1000)
+    assert !contains(&[], 5)
+  }
+
+  test "full and empty bitmaps" {
+    bits[..] = 0xffffffff
+    let rs = bits.to_runs(runs) ?? []
+    assert rs.len == 1 && cardinality(rs) == 256
+    bits[..] = 0
+    assert (bits.to_runs(runs) ?? runs[..1]).len == 0
+  }
+
+  test "alternating bits need a run each, and too few slots fail" {
+    bits[..] = 0x55555555
+    assert bits.to_runs(runs[..64]) == none
+    data wide: *mut [128]Run = mut [Run(0, 0); 128]
+    assert (bits.to_runs(wide) ?? []).len == 128
+  }
+
+  test "the cheapest container" {
+    bits[..] = 0
+    set_range(10, 200)
+    assert bits.best_container() == Runs
+    bits[..] = 0
+    set_range(5, 1)
+    set_range(77, 1)
+    assert bits.best_container() == List
+    bits[..] = 0x55555555
+    assert bits.best_container() == Bitmap
+    // A run across a word boundary is one run, not two.
+    bits[..] = 0
+    set_range(28, 8)
+    assert bits.best_container() == Runs
+  }
+
+  test "runs past the end are refused" {
+    assert !back.from_runs(&[Run(250, 7)])
+    assert !back.from_runs(&[Run(300, 0)])
+    assert back.from_runs(&[Run(250, 6)])
+    assert back[7] == 0xfc000000
+  }
+}

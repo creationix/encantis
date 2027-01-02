@@ -1,0 +1,198 @@
+// LEB128 varints: a number in as few bytes as it takes, 7 bits to a byte, the
+// top bit set while more bytes follow. It is the format of a wasm module's
+// sections and of protobuf, and a cheap way to pack numbers that are usually
+// small but are not bounded.
+//
+//   0 -> 00        127 -> 7f        128 -> 80 01       300 -> ac 02
+//   16384 -> 80 80 01               2^32 - 1 -> ff ff ff ff 0f
+//
+// The low 7 bits come first, so a varint is little-endian too.
+//
+// Decoding is total: any byte string is a number, a truncated one or an
+// overflow, and the caller takes the answer apart with `if let` rather than
+// read a number and a flag separately.
+
+// A u32 has 32 bits, so at most 5 bytes of 7 bits
+def max_bytes = 5
+
+// The number of bytes n takes.
+func encoded_len(n: u32) -> (len: u32) {
+  len = 1
+  while n >= 0x80 {
+    n >>= 7
+    len += 1
+  }
+}
+
+// Writes n at the start of out and gives the bytes written: none, writing
+// nothing, when out has no room for them.
+func encode(n: u32, out: []mut u8) -> ?[]mut u8 {
+  let len = encoded_len(n)
+  return none when len > out.len
+  let dst = out[..len]                 // len is at most out.len here
+  for i in dst.len {
+    dst[i] = if n >= 0x80 { (n & 0x7f) as u8 | 0x80 } else { n as u8 }
+    n >>= 7
+  }
+  return dst
+}
+
+// What a byte string holds at its start.
+enum Decoded {
+  Value(value: u32, used: u32)        // the number, and the bytes it took
+  Truncated                           // the last byte says more follow
+  Overflow                            // more bits than a u32 holds
+}
+
+// The varint at the start of bytes. The bytes after it are not looked at.
+func decode(bytes: []u8) -> Decoded {
+  let value: u32 = 0
+  let shift: u32 = 0
+  for i, b in bytes {
+    // The fifth byte holds the top 4 bits, and is the last: anything else is
+    // no u32, whether the bits are there or more bytes would follow
+    return Overflow when shift == 28 && b & 0x7f > 0x0f
+    let bits: u32 = b & 0x7f
+    value |= bits << shift
+    return Value(value, i + 1) when b < 0x80
+    return Overflow when shift == 28
+    shift += 7
+  }
+  return Truncated
+}
+
+// The varint at the start of bytes, or fallback when there is none.
+func decode_or(bytes: []u8, fallback: u32) -> u32 => if let Value(v, _) = decode(bytes) { v } else { fallback }
+
+// What decode_all gives when it stops early
+def failed = 0xffffffff:u32
+
+// The varints of bytes, written to out in order: how many there were, or
+// failed when bytes end in a varint that is cut short or too large, or when
+// out has no room. What was written before is left written.
+func decode_all(bytes: []u8, out: []mut u32) -> (count: u32) {
+  count = 0
+  let rest = bytes
+  while rest.len > 0 {
+    return failed when count >= out.len
+    let next = decode(rest)
+    if let Value(v, used) = next {
+      out[count] = v
+      count += 1
+      rest = rest[used..] ?? []      // the varint ended within rest
+    } elif let Truncated = next {
+      return failed
+    } elif let Overflow = next {
+      return failed
+    }
+  }
+}
+
+test "the length of an encoding is one byte per 7 bits" {
+  assert encoded_len(0) == 1
+  assert encoded_len(127) == 1
+  assert encoded_len(128) == 2
+  assert encoded_len(16383) == 2
+  assert encoded_len(16384) == 3
+  assert encoded_len(0xffffffff) == max_bytes
+}
+
+test "varints" {
+  data buf = mut [0:u8; 16]
+
+  // Whether a and b hold the same bytes
+  func eq(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  // An enum with a payload is taken apart, not compared
+  func is_value(d: Decoded, v: u32, used: u32) -> bool => if let Value(got, took) = d { got == v && took == used } else { false }
+  func is_truncated(d: Decoded) -> bool => if let Truncated = d { true } else { false }
+  func is_overflow(d: Decoded) -> bool => if let Overflow = d { true } else { false }
+
+  test "encode writes the known bytes" {
+    assert eq(encode(0, buf) ?? x"ff", x"00")
+    assert eq(encode(127, buf) ?? x"ff", x"7f")
+    assert eq(encode(128, buf) ?? x"ff", x"8001")
+    assert eq(encode(300, buf) ?? x"ff", x"ac02")
+    assert eq(encode(16384, buf) ?? x"ff", x"808001")
+    assert eq(encode(624485, buf) ?? x"ff", x"e58e26")
+    assert eq(encode(0xffffffff, buf) ?? x"ff", x"ffffffff0f")
+  }
+
+  test "an output too short gives none and writes nothing" {
+    buf[..] = 0xaa
+    assert encode(300, buf[..1]) == none
+    assert buf[0] == 0xaa && buf[1] == 0xaa
+    assert eq(encode(300, buf[..2]) ?? x"ff", x"ac02")
+    assert buf[2] == 0xaa               // only the two bytes of the varint
+  }
+
+  test "decode reads the known bytes" {
+    assert is_value(decode(x"00"), 0, 1)
+    assert is_value(decode(x"7f"), 127, 1)
+    assert is_value(decode(x"8001"), 128, 2)
+    assert is_value(decode(x"ac02"), 300, 2)
+    assert is_value(decode(x"e58e26"), 624485, 3)
+    assert is_value(decode(x"ffffffff0f"), 0xffffffff, 5)
+  }
+
+  test "the bytes after a varint are not looked at" {
+    assert is_value(decode(x"ac02ffffffff"), 300, 2)
+    assert decode_or(x"ac02ffff", 7) == 300
+  }
+
+  test "a varint can be longer than it needs to be" {
+    assert is_value(decode(x"8000"), 0, 2)
+    assert is_value(decode(x"8080808000"), 0, 5)
+    assert is_value(decode(x"ff8100"), 255, 3)
+  }
+
+  test "a cut-short varint is truncated" {
+    assert is_truncated(decode(""))
+    assert is_truncated(decode(x"80"))
+    assert is_truncated(decode(x"8080"))
+    assert is_truncated(decode(x"80808080"))        // four bytes, and still more to come
+  }
+
+  test "a varint with more than 32 bits overflows" {
+    assert is_value(decode(x"800010"), 0, 2)          // ends at 00: the 10 is another varint's
+    assert is_value(decode(x"808010"), 262144, 3)
+    assert is_value(decode(x"80808010"), 1 << 25, 4)  // the fourth byte's bits all count
+    assert is_overflow(decode(x"8080808010"))        // a bit in the fifth byte above the 4th
+    assert is_overflow(decode(x"ff80808080"))        // five bytes, and the fifth says more follow
+    assert is_overflow(decode(x"808080808000"))      // six bytes
+    assert is_overflow(decode(x"ff808080807f"))      // 2^35 - 1
+    assert is_value(decode(x"ff8080800f"), 0xf000007f, 5)     // the top 4 bits, and no more
+  }
+
+  test "every value decodes back" {
+    let values: []u32 = &[0, 1, 127, 128, 255, 256, 16383, 16384, 624485, 0x7fffffff, 0x80000000, 0xffffffff]
+    for v in values {
+      let written = encode(v, buf) ?? []
+      assert written.len == encoded_len(v)
+      assert is_value(decode(written), v, written.len)
+    }
+    // A spread of values, with lengths from 1 to 5
+    for k in 2000 {
+      let v = k * 2158271 + 12345
+      let written = encode(v, buf) ?? []
+      assert is_value(decode(written), v, written.len)
+    }
+  }
+
+  test "many varints in a row" {
+    data out = mut [0:u32; 8]
+    assert decode_all(x"00 7f 8001 ac02", out) == 4
+    assert out[0] == 0 && out[1] == 127 && out[2] == 128 && out[3] == 300
+    assert decode_all("", out) == 0
+    assert decode_all(x"ac02 80", out) == failed
+    assert decode_all(x"ac02 8080808010", out) == failed
+    assert decode_all(x"010203040506070809", out) == failed     // nine into eight
+    assert decode_all(x"0102030405060708", out) == 8
+  }
+}

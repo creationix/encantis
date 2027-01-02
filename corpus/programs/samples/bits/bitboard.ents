@@ -1,0 +1,192 @@
+// Bitboards: the 64 squares of a chess board as the 64 bits of a u64, a1 as
+// bit 0, h1 as bit 7, a8 as bit 56. A set of squares is then one register,
+// and moving every piece of the set one step is one shift: north is << 8,
+// east << 1. A shift east would carry the h-file round onto the next rank's
+// a-file, so it is masked off first; that mask is all there is to edges.
+
+type Board = u64
+
+def file_a = 0x0101010101010101:u64
+def file_b = 0x0202020202020202:u64
+def file_g = 0x4040404040404040:u64
+def file_h = 0x8080808080808080:u64
+def rank_1 = 0xff:u64
+def rank_2 = 0xff00:u64
+def rank_4 = 0xff000000:u64
+def rank_8 = 0xff00000000000000:u64
+
+// The square at a file (0 for a) and a rank (0 for 1).
+func square(file: u32#8, rank: u32#8) -> u32#64 => rank * 8 + file
+
+func bit(sq: u32#64) -> Board => 1:u64 << sq
+
+// One step in each direction, with the squares that would wrap dropped.
+func north(b: Board) -> Board => b << 8
+func south(b: Board) -> Board => b >> 8
+func east(b: Board) -> Board => (b & ~file_h) << 1
+func west(b: Board) -> Board => (b & ~file_a) >> 1
+
+// Every square a knight on one of b's squares attacks: the eight L-shaped
+// jumps, each with the files it would wrap from masked off.
+func knight_attacks(b: Board) -> Board {
+  let not_ab = ~(file_a | file_b)
+  let not_gh = ~(file_g | file_h)
+  return (b & ~file_h) << 17 | (b & ~file_a) << 15 | (b & not_gh) << 10 | (b & not_ab) << 6 | (b & ~file_a) >> 17 | (b & ~file_h) >> 15 | (b & not_ab) >> 10 | (b & not_gh) >> 6
+}
+
+func king_attacks(b: Board) -> Board {
+  let row = b | east(b) | west(b)
+  return (row | north(row) | south(row)) & ~b
+}
+
+// White's pawns' moves: a step north to an empty square, and from the
+// second rank a second step, through an empty square to an empty one.
+func pawn_pushes(pawns: Board, empty: Board) -> Board {
+  let one = north(pawns) & empty
+  let two = north(one & (rank_2 << 8)) & empty
+  return one | two
+}
+
+func pawn_captures(pawns: Board, enemies: Board) -> Board => (north(east(pawns)) | north(west(pawns))) & enemies
+
+// The squares a rook on sq reaches, stopped by the first blocker in each
+// direction, which it may capture: the squares of each ray, walked one step
+// at a time until a blocker is in the set.
+func rook_attacks(sq: u32#64, blockers: Board) -> (reach: Board) {
+  reach = 0
+  reach |= ray(sq, blockers, north)
+  reach |= ray(sq, blockers, south)
+  reach |= ray(sq, blockers, east)
+  reach |= ray(sq, blockers, west)
+}
+
+func ray(sq: u32#64, blockers: Board, comptime step: (Board) -> Board) -> (reach: Board) {
+  reach = 0
+  let at = step(bit(sq))
+  while at != 0 {
+    reach |= at
+    break when at & blockers != 0
+    at = step(at)
+  }
+}
+
+// Every square reachable from `from` by king steps through open squares:
+// grown one ring at a time until it stops growing.
+func flood(from: Board, open: Board) -> (reached: Board) {
+  reached = from & open
+  loop {
+    let grown = (reached | king_attacks(reached)) & open
+    break when grown == reached
+    reached = grown
+  }
+}
+
+// The squares of b, lowest first, written to out; the number written.
+func squares_of(b: Board, out: *mut [64]u8) -> (n: u32) {
+  n = 0
+  while b != 0 {
+    out[n & 63] = ctz(b)
+    n += 1
+    b &= b - 1
+  }
+}
+
+// How many of b's squares are on each half, white's (ranks 1-4) and black's.
+func halves(b: Board) -> (white: u8, black: u8) => (popcnt(b & 0xffffffff), popcnt(b >> 32))
+
+// The board seen from the other side: the ranks in reverse order, each rank
+// a byte, so it is a byte swap.
+func flip_vertical(b: Board) -> Board {
+  b = (b >> 8) & 0x00ff00ff00ff00ff | (b & 0x00ff00ff00ff00ff) << 8
+  b = (b >> 16) & 0x0000ffff0000ffff | (b & 0x0000ffff0000ffff) << 16
+  return b >>> 32
+}
+
+test "bitboards" {
+  test "squares" {
+    assert square(0, 0) == 0 && square(7, 0) == 7 && square(0, 7) == 56
+    assert square(4, 3) == 28
+    assert bit(63) == 0x8000000000000000
+  }
+
+  test "steps stop at the edge" {
+    assert east(bit(square(7, 2))) == 0
+    assert west(bit(square(0, 2))) == 0
+    assert north(bit(square(4, 7))) == 0
+    assert south(bit(square(4, 0))) == 0
+    assert east(bit(square(3, 3))) == bit(square(4, 3))
+    assert east(file_a) == file_b
+  }
+
+  test "knights" {
+    // From a corner, two squares; from the middle, eight.
+    assert knight_attacks(bit(square(0, 0))) == bit(square(1, 2)) | bit(square(2, 1))
+    assert popcnt(knight_attacks(bit(square(3, 3)))) == 8
+    assert popcnt(knight_attacks(bit(square(7, 7)))) == 2
+    assert popcnt(knight_attacks(bit(square(6, 0)))) == 3
+    // No attack ever lands on a square the same colour as the knight's.
+    let light = 0x55aa55aa55aa55aa:u64
+    assert knight_attacks(light) & light == 0
+  }
+
+  test "kings" {
+    assert popcnt(king_attacks(bit(square(0, 0)))) == 3
+    assert popcnt(king_attacks(bit(square(4, 4)))) == 8
+    assert popcnt(king_attacks(bit(square(7, 3)))) == 5
+  }
+
+  test "pawns" {
+    let pawns = rank_2
+    let all_empty = ~rank_2
+    assert pawn_pushes(pawns, all_empty) == rank_2 << 8 | rank_4
+    // A piece on e3 blocks e-pawn's both steps; one on d4 only the second.
+    let blocked = all_empty & ~bit(square(4, 2)) & ~bit(square(3, 3))
+    let pushes = pawn_pushes(pawns, blocked)
+    assert pushes & bit(square(4, 2)) == 0 && pushes & bit(square(4, 3)) == 0
+    assert pushes & bit(square(3, 2)) != 0 && pushes & bit(square(3, 3)) == 0
+    assert popcnt(pushes) == 6 * 2 + 1      // the d-pawn has one, the e-pawn none
+    let enemies = bit(square(1, 2)) | bit(square(7, 2)) | bit(square(0, 5))
+    assert pawn_captures(pawns, enemies) == bit(square(1, 2)) | bit(square(7, 2))
+    assert pawn_captures(bit(square(7, 1)), bit(square(0, 3))) == 0
+  }
+
+  test "rooks" {
+    assert popcnt(rook_attacks(square(3, 3), 0)) == 14
+    let blockers = bit(square(3, 5)) | bit(square(1, 3))
+    let reach = rook_attacks(square(3, 3), blockers)
+    assert reach & bit(square(3, 5)) != 0       // may capture the blocker
+    assert reach & bit(square(3, 6)) == 0       // not past it
+    assert reach & bit(square(1, 3)) != 0 && reach & bit(square(0, 3)) == 0
+    assert popcnt(reach) == 2 + 3 + 4 + 2
+  }
+
+  test "flood fill through a wall with a gap" {
+    // A wall along the d-file, open only at d8.
+    let wall = file_a << 3 & ~bit(square(3, 7))
+    let open = ~wall
+    let left_side = file_a | file_b | file_a << 2
+    let reached = flood(bit(square(0, 0)), open)
+    assert reached == open
+    // Closing the gap keeps the fill on the left.
+    let sealed = flood(bit(square(0, 0)), ~(file_a << 3))
+    assert sealed == left_side
+    assert flood(bit(square(3, 3)), ~(file_a << 3)) == 0
+  }
+
+  test "listing squares" {
+    data out = mut [0:u8; 64]
+    let b = bit(square(0, 0)) | bit(square(4, 3)) | bit(square(7, 7))
+    assert squares_of(b, out) == 3
+    assert out[0] == 0 && out[1] == 28 && out[2] == 63
+    assert squares_of(0, out) == 0
+    assert squares_of(~0:u64, out) == 64 && out[63] == 63
+  }
+
+  test "halves and flips" {
+    let (white, black) = halves(rank_1 | rank_2 | rank_8)
+    assert white == 16 && black == 8
+    assert flip_vertical(rank_1) == rank_8
+    assert flip_vertical(bit(square(2, 1))) == bit(square(2, 6))
+    assert flip_vertical(flip_vertical(0x0123456789abcdef)) == 0x0123456789abcdef
+  }
+}

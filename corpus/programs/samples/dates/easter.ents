@@ -1,0 +1,144 @@
+// The date of Easter, and the feasts that move with it.
+//
+// Easter is the first Sunday after the ecclesiastical full moon on or after
+// 21 March: a date from lunar tables, not the real Moon. Working it out was
+// the "computus" of medieval scholars. Western churches follow the Gregorian
+// tables; Orthodox churches still follow the Julian ones, on the Julian
+// calendar, whose dates now run 13 days behind.
+//
+// Both methods here give Easter as a day of March: 1 March is 1, so 32 is
+// 1 April. Western Easter falls from 22 March to 25 April, days 22 to 56.
+
+type MonthDay = (month: u32, day: u32)
+
+// The Gregorian Easter of a year from 1583: the anonymous algorithm of
+// 1876, as Meeus gives it in Astronomical Algorithms
+export func easter_march_day(year: u32) -> u32 {
+  let golden = year % 19                     // the year's place in the 19-year lunar cycle
+  let century = year / 100
+  let in_century = year % 100
+  // The corrections of the Gregorian reform: dropped leap days, and the
+  // drift of the lunar tables
+  let skipped = century / 4
+  let moon_shift = (century + 8) / 25
+  let lunar_correction = (century - moon_shift + 1) / 3
+  let epact = (19 * golden + century - skipped - lunar_correction + 15) % 30
+  let to_sunday = (32 + 2 * (century % 4) + 2 * (in_century / 4) - epact - in_century % 4) % 7
+  let late = (golden + 11 * epact + 22 * to_sunday) / 451
+  return epact + to_sunday - 7 * late + 22
+}
+
+// The Orthodox Easter of a year, as a Julian date: Meeus's Julian method
+export func julian_easter_march_day(year: u32) -> u32 {
+  let a = year % 4
+  let b = year % 7
+  let c = year % 19
+  let d = (19 * c + 15) % 30
+  let e = (2 * a + 4 * b - d + 34) % 7
+  return d + e + 22
+}
+
+// How many days the Julian calendar is behind the Gregorian in year: 10
+// from 1582, 13 from 1900 to 2099, one more each century not divisible by
+// 400 (the difference changes at the end of February, which for Easter,
+// always after it, doesn't matter)
+export func julian_lag(year: u32) -> u32 => year / 100 - year / 400 - 2
+
+// The Orthodox Easter of a year from 1583, as a Gregorian date's day of March
+export func orthodox_easter_march_day(year: u32) -> u32 => julian_easter_march_day(year) + julian_lag(year)
+
+// A day of March as a month and a day. Day 0 is the last of February, and
+// days past March run on into April, May and June.
+export func month_day(march_day: i32, leap: bool) -> MonthDay {
+  let february: i32 = if leap { 29 } else { 28 }
+  return MonthDay(2, (february + march_day) as u32) when march_day <= 0
+  return MonthDay(3, march_day as u32) when march_day <= 31
+  return MonthDay(4, (march_day - 31) as u32) when march_day <= 61
+  return MonthDay(5, (march_day - 61) as u32) when march_day <= 92
+  return MonthDay(6, (march_day - 92) as u32)
+}
+
+func is_leap(year: u32) -> bool => year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+
+// The feasts whose dates are counted from Easter Sunday
+type Feast = (name: []u8, from_easter: i32)
+
+data feasts = [
+  Feast("Ash Wednesday", -46),
+  Feast("Palm Sunday", -7),
+  Feast("Good Friday", -2),
+  Feast("Easter Sunday", 0),
+  Feast("Easter Monday", 1),
+  Feast("Ascension", 39),
+  Feast("Pentecost", 49),
+  Feast("Corpus Christi", 60),
+]
+
+// The date of a feast in year
+export func feast_date(feast: *Feast, year: u32) -> MonthDay =>
+  month_day(easter_march_day(year) as i32 + feast.from_easter, is_leap(year))
+
+export func easter(year: u32) -> MonthDay => month_day(easter_march_day(year) as i32, false)
+
+export func orthodox_easter(year: u32) -> MonthDay => month_day(orthodox_easter_march_day(year) as i32, false)
+
+func is(md: MonthDay, month: u32, day: u32) -> bool => md.month == month && md.day == day
+
+test "Western Easter" {
+  assert is(easter(2024), 3, 31)
+  assert is(easter(2025), 4, 20)
+  assert is(easter(2026), 4, 5)
+  assert is(easter(2027), 3, 28)
+  assert is(easter(2000), 4, 23)
+  assert is(easter(1961), 4, 2)
+  assert is(easter(1818), 3, 22)    // as early as it can be
+  assert is(easter(2285), 3, 22)
+  assert is(easter(1943), 4, 25)    // as late as it can be
+  assert is(easter(2038), 4, 25)
+}
+
+test "Orthodox Easter" {
+  assert is(orthodox_easter(2023), 4, 16)
+  assert is(orthodox_easter(2024), 5, 5)
+  assert is(orthodox_easter(2025), 4, 20)   // the same day as the Western one
+  assert is(orthodox_easter(2026), 4, 12)
+  assert is(orthodox_easter(2027), 5, 2)
+  assert julian_lag(1700) == 11 && julian_lag(1900) == 13 && julian_lag(2100) == 14
+}
+
+test "Easter stays in its window, on a Sunday" {
+  // 1583-03-01 was a Tuesday; the weekday of a March day moves on by
+  // 365 % 7 or 366 % 7 each year
+  let weekday_of_march_1: u32 = 1          // 0 Monday, 6 Sunday
+  for k in 2517 {
+    let year = 1583 + k
+    let day = easter_march_day(year)
+    assert day >= 22 && day <= 56
+    assert (weekday_of_march_1 + day - 1) % 7 == 6
+    let orthodox = orthodox_easter_march_day(year)
+    assert orthodox >= day
+    assert (weekday_of_march_1 + orthodox - 1) % 7 == 6
+    weekday_of_march_1 = (weekday_of_march_1 + if is_leap(year + 1) { 2 } else { 1 }) % 7
+  }
+}
+
+test "the moveable feasts" {
+  assert is(feast_date(&feasts[0], 2026), 2, 18)       // Ash Wednesday
+  assert is(feast_date(&feasts[0], 2024), 2, 14)       // in a leap year
+  assert is(feast_date(&feasts[0], 1818), 2, 4)
+  assert is(feast_date(&feasts[2], 2026), 4, 3)        // Good Friday
+  assert is(feast_date(&feasts[5], 2026), 5, 14)       // Ascension
+  assert is(feast_date(&feasts[6], 2026), 5, 24)       // Pentecost
+  assert is(feast_date(&feasts[7], 2038), 6, 24)       // Corpus Christi, as late as it gets
+  assert feasts[3].from_easter == 0
+}
+
+test "days of March" {
+  assert is(month_day(0, false), 2, 28)
+  assert is(month_day(0, true), 2, 29)
+  assert is(month_day(-27, false), 2, 1)
+  assert is(month_day(31, false), 3, 31)
+  assert is(month_day(32, false), 4, 1)
+  assert is(month_day(92, false), 5, 31)
+  assert is(month_day(93, false), 6, 1)
+}

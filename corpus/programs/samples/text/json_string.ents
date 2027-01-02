@@ -1,0 +1,205 @@
+// JSON strings: escaping text to write one, and reading one back.
+//
+// escape writes the shortest form JSON allows: \" \\ and the named control
+// escapes (\n \t \r \b \f), \u00XX for the other control bytes, and
+// everything else as it is, UTF-8 included. unescape takes the body of a
+// string, between its quotes, and gives the UTF-8 it stands for, joining
+// \uD83D\uDE00 surrogate pairs into one codepoint.
+
+// The output so far, in memory so that each writer appends through a pointer
+type Out = (buf: []mut u8, len: u32)
+
+func put(w: *mut Out, c: u8) -> bool {
+  let p = if let p = &w.buf[w.len] { p } else { return false }
+  p.* = c
+  w.len += 1
+  return true
+}
+
+export func written(w: *Out) -> []u8 => w.buf[..w.len] ?? []
+
+data hex = "0123456789abcdef"
+
+// The letter of a named escape for c, or 0 when it has none.
+func named(c: u8) -> u8 =>
+  if c == '"' { '"' } elif c == '\\' { '\\' } elif c == '\n' { 'n' } elif c == '\r' { 'r' }
+  elif c == '\t' { 't' } elif c == 0x08 { 'b' } elif c == 0x0C { 'f' } else { 0 }
+
+// s escaped for the inside of a JSON string, appended to w. False when it
+// doesn't fit, with part of it written.
+export func escape(w: *mut Out, s: []u8) -> bool {
+  for c in s {
+    let letter = named(c)
+    if letter != 0 {
+      return false when !w.put('\\') || !w.put(letter)
+    } elif c < 0x20 {
+      // a control byte with no name: \u00 and two hex digits
+      for b in "\\u00" { return false when !w.put(b) }
+      return false when !w.put(hex[c >> 4]) || !w.put(hex[c & 15])
+    } else {
+      return false when !w.put(c)
+    }
+  }
+  return true
+}
+
+// What can go wrong in a string's body
+enum Status {
+  Done
+  NoRoom          // the output is too short
+  BadEscape       // a \ followed by no escape JSON has
+  BadHex          // \u followed by fewer than four hex digits
+  LoneSurrogate   // half of a pair, without the other half
+  RawControl      // a control byte, which JSON wants escaped
+  RawQuote        // a " inside the body, which would have ended it
+}
+
+// The value of four hex digits at the start of s, or none (as 0x10000, past
+// any four digits can write).
+func hex4(s: []u8) -> u32 {
+  let v: u32 = 0
+  for k in 4 {
+    let c = s[k] ?? 0
+    let d: u32 = if c >= '0' && c <= '9' { c - '0' }
+    elif c >= 'a' && c <= 'f' { 10 + (c - 'a') }
+    elif c >= 'A' && c <= 'F' { 10 + (c - 'A') }
+    else { return 0x10000 }
+    v = v << 4 | d
+  }
+  return v
+}
+
+// cp as UTF-8, appended to w.
+func put_utf8(w: *mut Out, cp: u32) -> bool {
+  if cp < 0x80 { return w.put(cp as u8) }
+  if cp < 0x800 { return w.put((0xC0 | cp >> 6) as u8) && w.put((0x80 | cp & 0x3F) as u8) }
+  if cp < 0x10000 {
+    return w.put((0xE0 | cp >> 12) as u8) && w.put((0x80 | cp >> 6 & 0x3F) as u8) && w.put((0x80 | cp & 0x3F) as u8)
+  }
+  return w.put((0xF0 | cp >> 18) as u8) && w.put((0x80 | cp >> 12 & 0x3F) as u8) &&
+    w.put((0x80 | cp >> 6 & 0x3F) as u8) && w.put((0x80 | cp & 0x3F) as u8)
+}
+
+// The body of a JSON string, unescaped into w.
+export func unescape(w: *mut Out, s: []u8) -> Status {
+  let i: u32 = 0
+  while let c = s[i] {
+    i += 1
+    if c == '"' { return RawQuote }
+    if c < 0x20 { return RawControl }
+    if c != '\\' {
+      if !w.put(c) { return NoRoom }
+      continue
+    }
+    let e = if let e = s[i] { e } else { return BadEscape }
+    i += 1
+    let out: u8 =
+      if e == '"' || e == '\\' || e == '/' { e }
+      elif e == 'n' { '\n' } elif e == 't' { '\t' } elif e == 'r' { '\r' }
+      elif e == 'b' { 0x08 } elif e == 'f' { 0x0C }
+      elif e == 'u' { 0 }
+      else { return BadEscape }
+    if e != 'u' {
+      if !w.put(out) { return NoRoom }
+      continue
+    }
+    let cp = hex4(s[i..] ?? "")
+    if cp > 0xFFFF { return BadHex }
+    i += 4
+    if cp >= 0xDC00 && cp < 0xE000 { return LoneSurrogate }
+    if cp >= 0xD800 && cp < 0xDC00 {
+      // a high surrogate: the low one must follow, as \uDC00 to \uDFFF
+      let after = s[i..] ?? ""
+      if (after[0] ?? 0) != '\\' || (after[1] ?? 0) != 'u' { return LoneSurrogate }
+      let low = hex4(after[2..] ?? "")
+      if low > 0xFFFF { return BadHex }
+      if low < 0xDC00 || low >= 0xE000 { return LoneSurrogate }
+      cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00)
+      i += 6
+    }
+    if !w.put_utf8(cp) { return NoRoom }
+  }
+  return Done
+}
+
+test "json strings" {
+  data space = mut [0:u8; 64]
+  data out = mut Out(space, 0)
+
+  // Whether what's written is s; then clears it
+  func shows(s: []u8) -> bool {
+    let got = out.written()
+    out.len = 0
+    return false when got.len != s.len
+    for i, c in got {
+      return false when c != (s[i] ?? 0)
+    }
+    return true
+  }
+
+  func is_done(st: Status) -> bool => if let Done = st { true } else { false }
+
+  test "escaping" {
+    assert escape(out, "plain")
+    assert shows("plain")
+    assert escape(out, "say \"hi\"\n")
+    assert shows("say \\\"hi\\\"\\n")
+    assert escape(out, "C:\\dir\ttab")
+    assert shows("C:\\\\dir\\ttab")
+    assert escape(out, x"00 1F 7F")
+    assert shows("\\u0000\\u001f\x7F")     // DEL needs no escape
+    assert escape(out, "naïve €")
+    assert shows("naïve €")
+    assert escape(out, "")
+    assert shows("")
+  }
+
+  test "escaping into too little room" {
+    data three = mut [0:u8; 3]
+    data cell = mut Out(three, 0)
+    assert !escape(cell, "\n\n")
+    assert cell.len == 3     // \n and the \ of the second, which then has no room
+  }
+
+  test "unescaping" {
+    assert is_done(unescape(out, "a\\\"b\\\\c\\/d"))
+    assert shows("a\"b\\c/d")
+    assert is_done(unescape(out, "\\n\\t\\r\\b\\f"))
+    assert shows("\n\t\r\x08\x0C")
+    assert is_done(unescape(out, "\\u0041\\u00e9\\u20AC"))
+    assert shows("Aé€")
+    assert is_done(unescape(out, "\\uD83D\\uDE00!"))
+    assert shows("😀!")
+    assert is_done(unescape(out, "raw é stays"))
+    assert shows("raw é stays")
+  }
+
+  test "a round trip" {
+    let text = "tab\there, \"quoted\", \x01, 日本"
+    data copy = mut [0:u8; 64]
+    data escaped = mut Out(copy, 0)
+    assert escape(escaped, text)
+    assert is_done(unescape(out, escaped.written()))
+    assert shows(text)
+  }
+
+  test "what isn't a JSON string" {
+    assert if let BadEscape = unescape(out, "\\x41") { true } else { false }
+    assert if let BadEscape = unescape(out, "ends in \\") { true } else { false }
+    assert if let BadHex = unescape(out, "\\u12") { true } else { false }
+    assert if let BadHex = unescape(out, "\\u12G4") { true } else { false }
+    assert if let LoneSurrogate = unescape(out, "\\uD83D") { true } else { false }
+    assert if let LoneSurrogate = unescape(out, "\\uD83D\\u0041") { true } else { false }
+    assert if let LoneSurrogate = unescape(out, "\\uDE00") { true } else { false }
+    assert if let RawControl = unescape(out, "a\nb") { true } else { false }
+    assert if let RawQuote = unescape(out, "a\"b") { true } else { false }
+    out.len = 0
+  }
+
+  test "unescaping into too little room" {
+    data tiny = mut [0:u8; 3]
+    data small = mut Out(tiny, 0)
+    assert if let NoRoom = unescape(small, "\\u20AC!") { true } else { false }
+    assert small.len == 3
+  }
+}

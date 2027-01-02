@@ -1,0 +1,316 @@
+// Two transforms of bzip2 that come between its sort and its Huffman code,
+// for a byte string whose repeats have been made local, as a sorted rotation
+// or an LZ77 window does:
+//
+//   move-to-front: each byte is written as its place in a table of the bytes
+//   seen, most recent first, and then moved to the front of the table. A run
+//   of one byte is a run of zeros after it, and a byte seen lately is small.
+//
+//   the zero-run code: a run of n zeros becomes the digits of n in bijective
+//   base 2, least significant first: 0 is RUNA and 1 is RUNB, and a digit d
+//   counts (d + 1) times its place, 1, 2, 4, ... So 1 is A, 2 is B, 3 is AA,
+//   4 is BA, 5 is AB, 6 is BB, 7 is AAA and 8 is BAA: every string of A and B
+//   is one number, which is what bijective means, and no run has a leading
+//   digit that is nothing. A byte that is not zero follows as itself, one
+//   more: the stream is of u16, as bzip2's symbols are, 0 and 1 for the runs
+//   and 2 to 256 for the bytes.
+//
+//   "aabaaaaba"  ->  61 00 62 01 00 00 00 01 01  ->  62 A 63 2 AA 2 2  ->  8 symbols for 9
+
+data table = mut [0:u8; 256]          // the move-to-front table, during a transform
+
+def runa = 0
+def runb = 1
+
+// The table put back in byte order.
+func reset() {
+  for b in 256 {
+    table[b] = b as u8                // a byte never misses a table of 256
+  }
+}
+
+// The place of b in the table, and the table with b moved to its front.
+func front(b: u8) -> u32#256 {
+  let at: u32#256 = 0
+  for j, s in table {
+    if s == b {
+      at = j
+      break
+    }
+  }
+  table[1..at + 1] = table[..at]      // one memory.copy, overlapping, as a shift right
+  table[0] = b
+  return at
+}
+
+// The byte at place in the table, and the table with it moved to its front.
+func unfront(place: u8) -> u8 {
+  let at: u32#256 = place
+  let b = table[at]
+  table[1..at + 1] = table[..at]
+  table[0] = b
+  return b
+}
+
+// input as its places in the move-to-front table: the bytes written, which
+// stop when out is full.
+func mtf_encode(input: []u8, out: []mut u8) -> (written: u32) {
+  reset()
+  let rest = out
+  for b in input {
+    break when rest.len == 0
+    rest[0] = front(b) to u8
+    rest = rest[1..]
+  }
+  written = out.len - rest.len
+}
+
+// The bytes of a move-to-front stream: the bytes written, which stop when out
+// is full.
+func mtf_decode(input: []u8, out: []mut u8) -> (written: u32) {
+  reset()
+  let rest = out
+  for at in input {
+    break when rest.len == 0
+    rest[0] = unfront(at)
+    rest = rest[1..]
+  }
+  written = out.len - rest.len
+}
+
+enum Status {
+  Whole
+  NoRoom                               // out filled before input was done
+}
+
+// The zeros at the start of start, and what follows them.
+func zero_run(start: []u8) -> (run: u32, rest: []u8) {
+  for i, b in start {
+    return (i, start[i..]) when b != 0
+  }
+  return (start.len, start[start.len..])
+}
+
+// A move-to-front stream with its zero runs coded: the symbols written, and
+// how it ended.
+func rle_encode(input: []u8, out: []mut u16) -> (written: u32, status: Status) {
+  let src = input
+  let rest = out
+  while src.len > 0 {
+    if src[0] == 0 {
+      let (run, after) = zero_run(src)
+      src = after
+      let left = run - 1                 // the digits of run: the last one is special
+      loop {
+        return (out.len - rest.len, NoRoom) when rest.len == 0
+        rest[0] = if left & 1 == 1 { runb } else { runa }
+        rest = rest[1..]
+        break when left < 2
+        left = (left - 2) / 2
+      }
+    } else {
+      return (out.len - rest.len, NoRoom) when rest.len == 0
+      rest[0] = src[0] as u16 + 1
+      rest = rest[1..]
+      src = src[1..]
+    }
+  }
+  return (out.len - rest.len, Whole)
+}
+
+// The move-to-front stream that rle_encode coded: the bytes written, and how
+// it ended.
+func rle_decode(input: []u16, out: []mut u8) -> (written: u32, status: Status) {
+  let src = input
+  let rest = out
+  while src.len > 0 {
+    if src[0] == runa || src[0] == runb {
+      // The digits of a run, the first one worth 1 and each next one twice
+      let run: u32 = 0
+      let worth: u32 = 1
+      while src.len > 0 && (src[0] == runa || src[0] == runb) {
+        run += (src[0] as u32 + 1) * worth
+        worth *= 2
+        src = src[1..]
+      }
+      return (out.len - rest.len, NoRoom) when rest.len < run
+      rest[..run] = 0                   // one memory.fill
+      rest = rest[run..]
+    } else {
+      return (out.len - rest.len, NoRoom) when rest.len == 0
+      rest[0] = (src[0] - 1) to u8      // 2 to 256 back to 1 to 255
+      rest = rest[1..]
+      src = src[1..]
+    }
+  }
+  return (out.len - rest.len, Whole)
+}
+
+test "move-to-front" {
+  data buf = mut [0:u8; 256]
+  data back = mut [0:u8; 256]
+
+  // Whether a and b hold the same bytes
+  func eq(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  // Whether input goes to places and comes back from them
+  func round_trips(input: []u8, places: []u8) -> bool {
+    let n = mtf_encode(input, buf)
+    let m = mtf_decode(buf[..n] ?? [], back)
+    return n == places.len && eq(buf[..n] ?? [], places) && m == input.len && eq(back[..m] ?? [], input)
+  }
+
+  test "a byte is its place, and then it is first" {
+    assert round_trips("a", x"61")                  // the table starts in byte order
+    assert round_trips("aa", x"6100")
+    assert round_trips("ab", x"6162")
+    assert round_trips("ba", x"6262")
+    assert round_trips("abc", x"616263")
+    assert round_trips("cba", x"636363")
+    assert round_trips("aabaaaaba", x"61 00 62 01 00 00 00 01 01")
+    assert round_trips("mississippi", x"6d6a 7300 0101 0001 7100 01")
+  }
+
+  test "the table moves one byte at a time" {
+    reset()
+    assert front('c') == 0x63 && table[0] == 'c' && table[1] == 0 && table[0x63] == 0x62
+    assert front('c') == 0                             // it is already first
+    assert front('a') == 0x62                          // everything before it moved one place on
+    assert table[0] == 'a' && table[1] == 'c' && table[2] == 0
+    assert unfront(2) == 0 && table[0] == 0 && table[1] == 'a' && table[2] == 'c'
+    let last = unfront(255)                            // the last place comes to the front too
+    assert table[0] == last
+  }
+
+  test "everything comes back, bytes or text" {
+    data all = mut [0:u8; 256]
+    for i in all.len {
+      all[i] = i as u8
+    }
+    assert round_trips(all, all)                      // in byte order, every byte is its place
+    for k in 50 {
+      for i in buf.len {
+        buf[i] = (i * 31 + k * 17 + 1) as u8
+      }
+      let n = mtf_encode(buf[..200] ?? [], back)
+      let m = mtf_decode(back[..n] ?? [], buf[..200] ?? [])
+      assert n == 200 && m == 200
+    }
+  }
+
+  test "the output stops where it fills" {
+    let n = mtf_encode("abcd", buf[..2] ?? [])
+    assert n == 2 && buf[0] == 'a' && buf[1] == 'b'
+    let m = mtf_decode(x"6162", back[..1] ?? [])
+    assert m == 1 && back[0] == 'a'
+  }
+}
+
+test "the zero-run code" {
+  data buf = mut [0:u16; 512]
+  data back = mut [0:u8; 1024]
+  data cell = mut [0:u8; 600]          // zeros, by the slice
+
+  // Whether a and b hold the same symbols
+  func eq(a: []u16, b: []u16) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+  func is_whole(s: Status) -> bool => if let Whole = s { true } else { false }
+  func is_no_room(s: Status) -> bool => if let NoRoom = s { true } else { false }
+
+  // The A and B digits of a run of n zeros, as symbols
+  func digits(n: u32) -> []u16 {
+    let (k, _) = rle_encode(cell[..n] ?? [], buf)
+    return buf[..k] ?? []
+  }
+
+  // A hex string as the u16 symbols it holds, little-endian
+  func words(bytes: []u8) -> []u16 => view(u16, bytes)
+
+  // Whether a and b hold the same bytes
+  func eq_bytes(a: []u8, b: []u8) -> bool {
+    return false when a.len != b.len
+    for i, c in a {
+      return false when c != (b[i] ?? 0)
+    }
+    return true
+  }
+
+  // Whether a move-to-front stream codes to code, and code decodes back
+  func round_trips(stream: []u8, code: []u8) -> bool {
+    let (n, s) = rle_encode(stream, buf)
+    let (m, t) = rle_decode(buf[..n] ?? [], back)
+    return is_whole(s) && is_whole(t) && n * 2 == code.len && eq(buf[..n] ?? [], words(code)) && m == stream.len && eq_bytes(back[..m] ?? [], stream)
+  }
+
+  test "every run has its digits, least significant first" {
+    // 1: A  2: B  3: AA  4: BA  5: AB  6: BB  7: AAA  8: BAA  9: ABA  10: BBA  11: AAB
+    // 12: BAB  13: ABB  14: BBB  15: AAAA  16: BAAA  17: ABAA  18: BBAA  19: AABA  20: BABA
+    // 21: ABBA  22: BBBA  23: AAAB  24: BAAB
+    let expected: []u16 = &[
+      0, 1,                                        // 1: A        2: B
+      0, 0, 1, 0, 0, 1, 1, 1,                      // 3: AA  4: BA  5: AB  6: BB
+      0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0,          // 7: AAA  8: BAA  9: ABA  10: BBA
+      0, 0, 1, 1, 0, 1, 0, 1, 1, 1, 1, 1,          // 11: AAB  12: BAB  13: ABB  14: BBB
+      0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0,          // 15: AAAA  16: BAAA  17: ABAA
+      1, 1, 0, 0, 0, 0, 1, 0, 1, 0, 1, 0,          // 18: BBAA  19: AABA  20: BABA
+      0, 1, 1, 0, 1, 1, 1, 0, 0, 0, 0, 1,          // 21: ABBA  22: BBBA  23: AAAB
+      1, 0, 0, 1                                   // 24: BAAB
+    ]
+    let at: u32 = 0
+    for n in 24 {
+      let d = digits(n + 1)
+      for i in d.len {
+        assert (d[i] ?? 9) == (expected[at + i] ?? 9)
+      }
+      at += d.len
+    }
+    assert at == expected.len             // 24 runs, 74 digits: three a run on average
+  }
+
+  test "runs and bytes" {
+    assert round_trips("", "")
+    assert round_trips(x"00", x"0000")                                       // one zero: A
+    assert round_trips(x"0000", x"0100")                                     // two: B
+    assert round_trips(x"000000", x"0000 0000")                              // three: AA
+    assert round_trips(x"00 01", x"0000 0200")                               // a zero, then a 1
+    assert round_trips(x"01 00 00 01 01", x"0200 0100 0200 0200")            // 1, B, 1, 1
+    assert round_trips(x"61 00 62 01 00 00 00 01 01", x"6200 0000 6300 0200 0000 0000 0200 0200")   // aabaaaaba, after move-to-front
+    assert round_trips(x"ff", x"0001")                                       // 255 is the symbol 256
+    assert round_trips(x"7f", x"8000")                                       // 127 is 128
+  }
+
+  test "a long run takes about as many digits as a binary number" {
+    let (n, s) = rle_encode(cell[..600] ?? [], buf)
+    assert is_whole(s) && n == 9            // B A A B B A B A A: 2 + 2 + 4 + 16 + 32 + 32 + 128 + 128 + 256
+    assert eq(buf[..n] ?? [], words(x"0100 0000 0000 0100 0100 0000 0100 0000 0000"))
+    let (m, t) = rle_decode(buf[..n] ?? [], back)
+    assert is_whole(t) && m == 600
+    for i in m {
+      assert (back[i] ?? 1) == 0
+    }
+  }
+
+  test "an output too short" {
+    let (n, s) = rle_encode(cell[..5] ?? [], buf[..2] ?? [])                // five zeros: AB, two symbols
+    assert is_whole(s) && n == 2
+    let (m, t) = rle_encode(cell[..8] ?? [], buf[..2] ?? [])                // eight: BAA, three symbols
+    assert is_no_room(t) && m == 2
+    let (k, u) = rle_decode(words(x"0000 0000 0000"), back[..7] ?? [])       // seven zeros into seven
+    assert is_whole(u) && k == 7
+    let (j, v) = rle_decode(words(x"0100 0200"), back[..1] ?? [])            // two zeros, then a byte
+    assert is_no_room(v) && j == 0
+    let (h, w) = rle_decode(words(x"0200 0200"), back[..1] ?? [])
+    assert is_no_room(w) && h == 1
+  }
+}

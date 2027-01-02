@@ -1,0 +1,149 @@
+// Palettes: turning a true-colour image into one of a few colours, as GIF,
+// PNG-8 and old hardware want it.
+//
+// Two parts. Choosing a palette by popularity: count the image's colours,
+// four bits a channel so that near-identical shades count together, and
+// keep the most common. And mapping each pixel to its nearest palette
+// colour, by the "redmean" distance: plain RGB distance weighted as the eye
+// weighs it, green most, and red and blue by how red the pair is. It costs a
+// few multiplications more than plain distance and picks visibly better
+// matches among browns, skin and sky.
+//
+// Colours are 0xRRGGBB, the top byte ignored.
+
+func r(c: u32) -> i32 => ((c >> 16) & 0xff) as i32
+func g(c: u32) -> i32 => ((c >> 8) & 0xff) as i32
+func b(c: u32) -> i32 => (c & 0xff) as i32
+
+// The redmean distance, squared and scaled by 256. 0 only for equal colours.
+export func distance(x: u32, y: u32) -> u32 {
+  let rmean = (r(x) + r(y)) / 2
+  let (dr, dg, db) = (r(x) - r(y), g(x) - g(y), b(x) - b(y))
+  return ((512 + rmean) * dr * dr + 1024 * dg * dg + (767 - rmean) * db * db) as u32
+}
+
+// The palette entry nearest c, and how near. An empty palette has none:
+// index 0 and the largest distance.
+export func closest(palette: []u32, c: u32) -> (index: u32, dist: u32) {
+  (index, dist) = (0, 0xffffffff)
+  for i, p in palette {
+    let d = distance(p, c)
+    if d < dist {
+      (index, dist) = (i, d)
+      break when d == 0
+    }
+  }
+}
+
+// Each pixel's palette index, for a palette of up to 256 colours.
+export func remap(palette: []u32, pixels: []u32, indices: []mut u8) {
+  assert palette.len <= 256
+  for i, &out in indices {
+    if let c = pixels[i] { out.* = closest(palette, c).index as u8 }
+  }
+}
+
+// The pixels back from their indices; an index past the palette is black.
+export func expand(palette: []u32, indices: []u8, pixels: []mut u32) {
+  for i, &out in pixels {
+    if let k = indices[i] { out.* = palette[k] ?? 0 }
+  }
+}
+
+// A colour's bin in a 4-4-4 histogram, and the colour at a bin's middle.
+func bin(c: u32) -> u32#4096 => ((c >> 12) & 0xf00 | (c >> 8) & 0xf0 | (c >> 4) & 0xf) & 0xfff
+func bin_colour(k: u32) -> u32 => ((k >> 8) & 0xf) * 0x110000 + ((k >> 4) & 0xf) * 0x1100 + (k & 0xf) * 0x11
+
+// Up to palette.len of the image's most common colours, most common first,
+// at four bits a channel. Gives how many it found: fewer when the image
+// has fewer. The bins are the caller's, and are left counting what wasn't
+// chosen.
+export func popular(pixels: []u32, bins: *mut [4096]u32, palette: []mut u32) -> (found: u32) {
+  bins[..] = 0
+  for c in pixels { bins[bin(c)] += 1 }
+  found = 0
+  for &slot in palette {
+    let best: u32#4096 = 0
+    let most: u32 = 0
+    for k, n in bins {
+      if n > most { (best, most) = (k, n) }
+    }
+    break when most == 0
+    slot.* = bin_colour(best)
+    bins[best] = 0
+    found += 1
+  }
+}
+
+data primaries = [0x000000:u32, 0xffffff, 0xff0000, 0x00ff00, 0x0000ff, 0xffff00]
+
+test "distance" {
+  assert distance(0x123456, 0x123456) == 0
+  assert distance(0x000000, 0xffffff) == distance(0xffffff, 0x000000)
+  // green differences count most, red more than blue among reds
+  assert distance(0, 0x002000) > distance(0, 0x200000)
+  assert distance(0xff0000, 0xdf0000) > distance(0xff0000, 0xff0020)
+  assert distance(0x00ffff, 0x0000ff) == 1024 * 255 * 255
+}
+
+test "the closest colour" {
+  assert closest(primaries, 0xf01010).index == 2
+  assert closest(primaries, 0x202020).index == 0
+  assert closest(primaries, 0xd0d0d0).index == 1
+  assert closest(primaries, 0xeeee22).index == 5
+  let exact = closest(primaries, 0x00ff00)
+  assert exact.index == 3 && exact.dist == 0
+  let none_at_all = closest(&[], 0x123456)
+  assert none_at_all.index == 0 && none_at_all.dist == 0xffffffff
+}
+
+test "remapping and back" {
+  data pixels = [0x0a0a0a:u32, 0xfefefe, 0x10f010, 0x2020c0]
+  data indices = mut [0:u8; 4]
+  data back = mut [0:u32; 4]
+  remap(primaries, pixels, indices)
+  assert indices[0] == 0 && indices[1] == 1 && indices[2] == 3 && indices[3] == 4
+  expand(primaries, indices, back)
+  assert back[2] == 0x00ff00 && back[3] == 0x0000ff
+  expand(primaries[0..2], indices, back)
+  assert back[0] == 0 && back[1] == 0xffffff && back[2] == 0    // index 3 is past it
+}
+
+test "popularity" {
+  data bins = mut [0:u32; 4096]
+  data image = mut [0:u32; 100]
+  data chosen = mut [0:u32; 8]
+  image[..] = 0x3366cc
+  image[0..30] = 0xff8800
+  image[30..40] = 0x000000
+  image[40..45] = 0x3466cd       // the same bin as the commonest colour
+  let n = popular(image, bins, chosen)
+  assert n == 3
+  assert chosen[0] == 0x3366cc && chosen[1] == 0xff8800 && chosen[2] == 0x000000
+  assert popular(image, bins, chosen[0..1]) == 1
+  assert popular(&[], bins, chosen) == 0
+}
+
+test "a palette from an image maps the image back closely" {
+  data bins = mut [0:u32; 4096]
+  data image = mut [0:u32; 64]
+  data chosen = mut [0:u32; 4]
+  data indices = mut [0:u8; 64]
+  data back = mut [0:u32; 64]
+  // four colours, sixteen pixels each, each pixel slightly varied
+  data bases = [0x204060:u32, 0xc08040, 0x60a020, 0xe0e0e0]
+  for i, &p in image {
+    p.* = bases[i / 16] + i % 3
+  }
+  assert popular(image, bins, chosen) == 4
+  remap(chosen, image, indices)
+  expand(chosen, indices, back)
+  for i, p in image {
+    // each group gets an entry of its own
+    assert indices[i] == indices[i / 16 * 16]
+    if i >= 16 { assert indices[i] != indices[i - 16] }
+    // and comes back within the 17 levels that four bits a channel keep
+    let q = back[i]
+    assert abs(r(p) - r(q)) <= 17 && abs(g(p) - g(q)) <= 17 && abs(b(p) - b(q)) <= 17
+  }
+}
